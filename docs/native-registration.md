@@ -452,8 +452,9 @@ implementation-side objects, never HIR authority.
 
 Source-enabled engines check scoped registrations structurally, with or without
 an export. Registered docs and identities do not require a physical owning source.
-To provide navigation and checking in an independent editor, call
-`kagari::declaration_export::export_declarations(&packages, output_dir)`. Group
+To publish declarations where the project's editor will find them, call
+`kagari::declaration_export::export_project_declarations(&packages, manifest_path)`.
+Pass the path to `Kagari.toml`, not its parent directory. Group
 references to scoped module records by owning package; a sealed assembly exposes
 its records via `declarations().modules()` without preparing adapters. For each
 group use `DeclarationPackage::new(id, dependencies, modules)` from
@@ -471,18 +472,47 @@ for export, take each package's `declarations()` view. For example, if `shop`
 re-exports `items::api::Token`, both routes use `shop`'s binding for `items`,
 not the provider's own alias. The export view does not invoke or publish callbacks.
 
-The Host owns the trigger. Reuse the same declaration records for registration and
-export, for example through a shared declarations crate and a Host build script or
-an explicit build task. Engine construction and ordinary script compilation do
-not export files. Give the exporter the project's dedicated output directory:
-`target/kagari/declarations` next to `Kagari.toml` by default, or the path selected
-by `declarations_dir`. Use a single writer and never point it at authored source:
-a successful export rebuilds the complete set in place. Readers may see missing
-or partial output; a write error does not roll back.
+The exporter and the language server resolve the same directory relative to the
+manifest: top-level `declarations_dir`, or `target/kagari/declarations` if the key
+is absent. A missing or invalid manifest is an error, not a request for the
+default. Export does not resolve the project graph or read project sources. Use
+`export_declarations(&packages, output_dir)` when you want to choose a directory
+without a manifest. In either case, use a dedicated directory and a single writer:
+export replaces the complete set in place, and a write error does not roll back.
 
-The [runnable SDK example](../crates/kagari/examples/export_declarations.rs) exports
-`acme-game::api::number` in `initial` mode and compiles against the same declaration
-without an export in `verify-no-export` mode. With a project dependency
+**Export from `build.rs`.** The Host owns the trigger; engine construction and
+script compilation do not export files. Make the source-enabled SDK and your shared
+declarations crate available to the Host's build script as build dependencies.
+For a `Kagari.toml` next to the Host crate's `Cargo.toml`, the build script can use
+this pattern (`host_api::declaration_packages` represents your declaration provider):
+
+```rust
+use kagari::declaration_export::export_project_declarations;
+use std::{env, error::Error, path::PathBuf};
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let crate_dir = env::var_os("CARGO_MANIFEST_DIR").ok_or("missing CARGO_MANIFEST_DIR")?;
+    let manifest = PathBuf::from(crate_dir).join("Kagari.toml");
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    let packages = host_api::declaration_packages()?;
+    export_project_declarations(&packages, manifest)?;
+    Ok(())
+}
+```
+
+Adjust the join if the Kagari project lives elsewhere; `CARGO_MANIFEST_DIR` names
+this Cargo package, not necessarily the workspace root. Once you emit rerun
+directives, Cargo no longer scans the whole package for input changes. Emit
+`rerun-if-changed` for each additional file the script reads to produce declarations
+and `rerun-if-env-changed` for external environment variables that affect them.
+Cargo tracks the build script and its Rust build dependencies separately. Track
+inputs, not the generated tree: an unchanged `cargo build` need not run the script
+or recreate deleted output. Use an explicit export task for on-demand regeneration.
+
+The [SDK example](../crates/kagari/examples/export_declarations.rs) takes an export
+mode followed by an optional manifest path (default: `Kagari.toml` in the working
+directory). `initial` exports `acme-game::api::number`; `verify-no-export` takes no
+path and compiles against the same declaration without exporting. With a project dependency
 `game = { package = "acme-game", host = "acme-game" }`, the editor resolves
 `game::api::number()` and navigates to `acme-game/api.kgr` under the export directory.
 If generated `shop` refers to `inventory` through `items`, give `shop` that

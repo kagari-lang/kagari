@@ -1,12 +1,14 @@
 //! Publish the sample Host API without constructing an engine or binding callbacks.
-//! Run with `cargo run -p kagari --example export_declarations -- initial <output-dir>`.
+//! Run with `cargo run -p kagari --example export_declarations -- initial [path/to/Kagari.toml]`.
+//! Without a path, the exporter uses `Kagari.toml` in the working directory.
 //! The Host chooses when to run this command; ordinary script compilation is separate.
 
-use kagari::{declaration_export::export_declarations, engine::KagariEngine};
+use kagari::{declaration_export::export_project_declarations, engine::KagariEngine};
 use kagari_common::identity::{
     DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
 };
 use kagari_hir::imports::environment::{ImportEnvironment, ModuleScope};
+use kagari_package::manifest::MANIFEST_NAME;
 use kagari_runtime::native::{builder::ModuleBuilder, typed::NativeContext};
 use kagari_source::source::SourceFile;
 use kagari_types::{
@@ -15,7 +17,7 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::Ty,
 };
-use std::{env, error::Error, path::Path, process::ExitCode};
+use std::{env, error::Error, process::ExitCode};
 
 const PACKAGE: &str = "acme-game";
 
@@ -85,17 +87,17 @@ fn verify_no_export() -> ExampleResult<()> {
 }
 
 fn run() -> ExampleResult<()> {
-    let usage = "usage: export_declarations <initial|rootless|remove|invalid> <output-dir>\n       export_declarations verify-no-export";
+    let usage = "usage: export_declarations <initial|rootless|remove|invalid> [path/to/Kagari.toml]\n       export_declarations verify-no-export";
     let mut args = env::args_os().skip(1);
     let mode = args.next().ok_or(usage)?;
-    let output = args.next();
+    let manifest = args.next();
     if args.next().is_some() {
         return Err(usage.into());
     }
-    if mode == "verify-no-export" && output.is_none() {
+    if mode == "verify-no-export" && manifest.is_none() {
         return verify_no_export();
     }
-    let output = output.ok_or(usage)?;
+
     let modules = match mode.to_str() {
         Some("initial") => vec![retained()?, number()?],
         Some("rootless") => vec![number()?],
@@ -106,8 +108,13 @@ fn run() -> ExampleResult<()> {
         }
         _ => return Err(usage.into()),
     };
-    let package = DeclarationPackage::new(PackageId(PACKAGE.into()), [], modules.iter());
-    export_declarations(&[package], Path::new(&output))?;
+    let packages = [DeclarationPackage::new(
+        PackageId(PACKAGE.into()),
+        [],
+        modules.iter(),
+    )];
+    let manifest_path = manifest.unwrap_or_else(|| MANIFEST_NAME.into());
+    export_project_declarations(&packages, manifest_path)?;
     Ok(())
 }
 

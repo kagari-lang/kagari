@@ -1,16 +1,70 @@
 use crate::{
     error::PackageError,
     input::InputTree,
+    manifest::{MANIFEST_NAME, MAX_MANIFEST_BYTES, Manifest},
     modules::{SourceInput, SourceText},
     path,
 };
 use kagari_common::cancellation::CancellationToken;
+use kagari_source::declaration_tree::DEFAULT_DIRECTORY;
 use std::{
     fs::{self, File},
     io::{self, ErrorKind, Read},
-    path::{Path, PathBuf},
+    path::{MAIN_SEPARATOR, Path, PathBuf, absolute},
     sync::Arc,
 };
+
+/// Reads the selected `Kagari.toml` and resolves its declaration directory without
+/// loading sources, workspace members or dependencies. An omitted override uses
+/// the project default; an absent or malformed manifest is an error.
+///
+/// Paths are relative to the selected manifest, not the process working directory.
+/// Like local package acquisition, an explicit relative path may name a sibling
+/// on the same volume. The returned directory need not exist.
+pub fn read_declaration_project(
+    manifest_path: &Path,
+    cancel: &CancellationToken,
+) -> Result<(Manifest, PathBuf), PackageError> {
+    let origin = manifest_path.display().to_string();
+    if manifest_path
+        .file_name()
+        .is_none_or(|name| name != MANIFEST_NAME)
+    {
+        return Err(PackageError::input(
+            &origin,
+            format!("expected {MANIFEST_NAME}"),
+        ));
+    }
+    let manifest_path =
+        absolute(manifest_path).map_err(|error| PackageError::input(&origin, error.to_string()))?;
+    let volume = manifest_path
+        .ancestors()
+        .last()
+        .expect("absolute path has a root");
+    let directory = manifest_path
+        .parent()
+        .expect("named manifest has a parent")
+        .strip_prefix(volume)
+        .expect("ancestor of manifest")
+        .to_str()
+        .ok_or_else(|| PackageError::input(&origin, "non-UTF-8 manifest path"))?;
+    let directory = directory.replace(MAIN_SEPARATOR, "/");
+    let input = FilesystemSources::new(volume)?;
+    let name = path::join(&directory, MANIFEST_NAME, &origin)?;
+    let source = input
+        .read(&name, MAX_MANIFEST_BYTES, cancel)?
+        .ok_or_else(|| PackageError::input(&origin, "manifest unavailable"))?;
+    let manifest = Manifest::parse(&source.origin, &source.text, cancel)?;
+    let directory = path::join(
+        &directory,
+        manifest
+            .declarations_dir
+            .as_deref()
+            .unwrap_or(DEFAULT_DIRECTORY),
+        &source.origin,
+    )?;
+    Ok((manifest, volume.join(directory)))
+}
 
 /// An explicitly approved filesystem input root, captured independently of cwd.
 ///

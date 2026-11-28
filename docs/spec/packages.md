@@ -58,10 +58,12 @@ runtime implementations remain separate, explicitly installed contracts.
 On initialization with `Kagari.toml`, the language server reads generated `.kgr`
 only from the dedicated `target/kagari/declarations` directory by default. Set
 `declarations_dir` as a top-level key in that project manifest to override it,
-relative to the manifest. An absent default directory means no exports. An absent
-explicit directory is an error. The Host must pass the same directory to the
-[exporter](standard-declarations.md#engine-source-presentation); the editor does
-not build or run the Host. The editor resolves local project edges without reading
+relative to the manifest. At editor startup, an absent default directory means no
+exports; an absent explicitly configured directory is an error. The [SDK's
+`export_project_declarations`](standard-declarations.md#engine-source-presentation)
+uses the same directory resolution without loading project sources or resolving
+dependencies. It requires a valid manifest even when using the default directory.
+The editor does not build or run the Host. The editor resolves local project edges without reading
 or publishing `Kagari.lock`; generated files are not a substitute for locked inputs.
 
 ```toml

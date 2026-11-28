@@ -714,7 +714,7 @@ Generated `.kgr` is a build output for another process. The
 memory or registration records. See the [SDK guide](native-registration.md#analysis-and-declaration-presentation).
 
 ```text
-Host-chosen trigger → SDK: declaration packages + output directory → rebuild .kgr tree → exit
+Host-chosen trigger → SDK: declaration packages + manifest or explicit directory → rebuild .kgr tree → exit
 Editor later: project sources + exported sources + project import settings → ordinary HIR
 ```
 
@@ -729,7 +729,7 @@ the target is compiled: export success means the declarations were published, no
 binary linked. A Host that wants post-build publication can schedule the exporter after linking.
 
 **The defining owner supplies the type; the importer supplies its name.**
-`export_declarations(packages, output_dir)` accepts `&[DeclarationPackage<'_>]`.
+Both export entrypoints accept `&[DeclarationPackage<'_>]`.
 Each package names its dependencies once, groups its scoped module records, and may
 supply a selected module's type catalog instead of publishing that module. If
 `shop` returns `inventory::Token`, obtain the type from the defining record or
@@ -744,7 +744,10 @@ that would change the selected namespaces.
 
 **Disk contract: the path is the module identity.** No `index.toml`, manifest of generated files or
 per-importer `scopes` file. The editor defaults to `target/kagari/declarations/` relative to the
-project manifest; `declarations_dir` overrides it. The Host passes the matching path explicitly. For example, with canonical package ID `acme-game`:
+project manifest; `declarations_dir` overrides it. `export_project_declarations` uses the same
+manifest-to-directory resolution without loading project sources or resolving a package graph.
+A missing or invalid manifest fails before publication. Hosts that supply a directory directly
+use `export_declarations` instead. For example, with canonical package ID `acme-game`:
 
 ```text
 target/kagari/declarations/

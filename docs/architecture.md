@@ -866,9 +866,10 @@ the impl package's ownership of the trait or an ordered input type, not the inpu
 [AnalysisInputs](../crates/kagari-hir/src/analysis/inputs.rs) retains core, registrations,
 scopes and limits. Reproducing a request also requires its physical source snapshot.
 
-SDK compilation always lowers structured registrations. The independent SDK
-[`export_declarations`](../crates/kagari/src/declaration_export.rs) takes declaration
-packages, not an engine or authored project. HIR checks scoped signature references
+SDK compilation always lowers structured registrations. The independent [SDK
+exporter](../crates/kagari/src/declaration_export.rs) takes declaration packages,
+not an engine or project graph. A manifest selects the editor's directory; it
+does not contribute source or definitions to the export. HIR checks scoped signature references
 against selected owner definitions and renders them using the importing package's
 dependency names. The SDK parses the result. The [source tree protocol](../crates/kagari-source/src/declaration_tree.rs)
 validates paths and existing entries before rebuilding the dedicated directory
@@ -1020,6 +1021,7 @@ native libraries. Registration and configuration operations mutate the builder;
 | `builder.install_all(modules) -> NativeResult<()>` | Stage a module set and validate its complete dependency closure before publishing, including mutually dependent standard modules |
 | `builder.install_packages(&[NativePackage])` | Install callback-backed modules with their importing packages' dependency names; `NativePackage::declarations()` supplies the same names for export |
 | `builder.build() -> Result<KagariEngine, EmbeddingError>` | Check required language bindings and seal registrations; with source enabled, prepare structured analysis without filesystem export |
+| `declaration_export::export_project_declarations(packages, manifest_path)` (source feature) | Publish to the directory resolved from the manifest by the same rule as the LSP |
 | `declaration_export::export_declarations(packages, output_dir)` (source feature) | Publish a complete editor source tree from scoped declarations, independent of the engine |
 
 Use mutable builder operations for registration/configuration. `build` consumes

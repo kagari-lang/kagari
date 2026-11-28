@@ -294,14 +294,14 @@ def analyzer(exe, project, timeout, output=None, *, relative_patterns=True):
             client.reader.join(timeout=timeout)
 
 
-def run_export(exe, project, timeout, mode, output=None):
-    args = [exe, mode] if output is None else [exe, mode, output]
-    result = subprocess.run(args, cwd=project, capture_output=True, timeout=timeout)
+def run_export(exe, cwd, timeout, mode, manifest=None, *, expected_error=()):
+    args = [exe, mode] if manifest is None else [exe, mode, manifest]
+    result = subprocess.run(args, cwd=cwd, capture_output=True, timeout=timeout)
     stderr = result.stderr.decode("utf-8", errors="replace")
-    if mode == "invalid":
+    if expected_error:
         require(
-            result.returncode != 0 and "duplicate" in stderr.lower() and "acme-game" in stderr,
-            f"invalid export did not report a duplicate owner (exit {result.returncode}): {stderr}",
+            result.returncode != 0 and all(part in stderr.lower() for part in expected_error),
+            f"expected export failure mentioning {expected_error} (exit {result.returncode}): {stderr}",
         )
     else:
         require(result.returncode == 0, f"exporter {mode} exited {result.returncode}: {stderr}")
@@ -375,7 +375,24 @@ def check_lifecycle(exporter, analyzer_exe, project, timeout):
     draft = (FIXTURES / "draft.kgr").read_text(encoding="utf-8")
     output = project / directory
     api, retained = output / API, output / PACKAGE_ROOT
-    run_export(exporter, project, timeout, "initial", output)
+    # An explicit manifest must never fall back to the valid one in the working directory.
+    bad_project = project.parent / "broken"
+    bad_project.mkdir()
+    bad_manifest = bad_project / "Kagari.toml"
+    for contents in (None, b'declarations_dir = "do not publish"\n[package\n'):
+        if contents is not None:
+            bad_manifest.write_bytes(contents)
+        run_export(exporter, project, timeout, "initial", bad_manifest, expected_error=("kagari.toml",))
+        require(set(bad_project.iterdir()) == ({bad_manifest} if contents is not None else set()),
+                "failed export wrote beside the rejected manifest")
+        if contents is not None:
+            require(bad_manifest.read_bytes() == contents, "failed export changed the rejected manifest")
+        require(not output.exists() and not (project / DEFAULT_OUTPUT).exists(),
+                "failed export fell back to the working directory")
+
+    manifest = Path(project.name) / "Kagari.toml"
+    run_export(exporter, project.parent, timeout, "initial", manifest)
+    require(not (project / DEFAULT_OUTPUT).exists(), "configured export also wrote to the default tree")
     first = published_files(output)
     require(first.keys() == {PACKAGE_ROOT, API}, f"wrong initial export files: {list(first)}")
     api_text = first[API].decode("utf-8")
@@ -408,7 +425,7 @@ def check_lifecycle(exporter, analyzer_exe, project, timeout):
             expect_missing_number(diagnostics, source)
         require(client.definition(root, text, NUMBER) is None, "deleted tree still resolves")
 
-        run_export(exporter, project, timeout, "initial", output)
+        run_export(exporter, project.parent, timeout, "initial", manifest)
         client.watched(output, CREATED)
         expect_clean(client, (root, 1), (extra, 2))
         for path, source in ((root, text), (extra, draft)):
@@ -416,7 +433,7 @@ def check_lifecycle(exporter, analyzer_exe, project, timeout):
         expect_definition(client.definition(extra, draft, "draft_bonus"), extra, draft, "draft_bonus")
 
         client.await_watches(client.tree_covered, "recreated declaration tree watches")
-        run_export(exporter, project, timeout, "remove", output)
+        run_export(exporter, project.parent, timeout, "remove", manifest)
         last = published_files(output)
         require(last == {PACKAGE_ROOT: first[PACKAGE_ROOT]}, f"wrong files after removal: {list(last)}")
         client.watched(api, DELETED)
@@ -430,7 +447,7 @@ def check_lifecycle(exporter, analyzer_exe, project, timeout):
 
     # Equal bytes alone would not detect deletion and rewriting of the old file.
     before = retained.stat()
-    run_export(exporter, project, timeout, "invalid", output)
+    run_export(exporter, project.parent, timeout, "invalid", manifest, expected_error=("duplicate", "acme-game"))
     after = retained.stat()
     require(published_files(output) == last, "failed export changed the last published set")
     require(os.path.samestat(before, after) and before.st_mtime_ns == after.st_mtime_ns,
@@ -462,7 +479,7 @@ def check_rootless(exporter, analyzer_exe, project, timeout):
         # Let the post-registration rescan finish before exporting. Only the ancestor
         # creation (not a startup race or a fabricated child event) can reveal the API.
         require(client.definition(root, text, NUMBER) is None, "definition exists before first export")
-        run_export(exporter, project, timeout, "rootless", output)
+        run_export(exporter, project, timeout, "rootless")
         files = published_files(output)
         require(files.keys() == {API}, f"rootless export has unexpected files: {list(files)}")
         client.watched(ancestor, CREATED)

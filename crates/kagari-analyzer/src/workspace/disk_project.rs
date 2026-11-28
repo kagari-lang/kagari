@@ -10,16 +10,14 @@ use kagari_hir::{
     imports::environment::{ImportEnvironment, ModuleScope},
 };
 use kagari_package::{
-    filesystem::FilesystemSources,
+    filesystem::{FilesystemSources, read_declaration_project},
     graph::{GraphLimits, resolve_local_sources},
     identity::{PackageSelection, SourceRevision},
-    manifest::{MANIFEST_NAME, MAX_MANIFEST_BYTES, Manifest},
-    modules::SourceInput,
-    path,
+    manifest::MANIFEST_NAME,
     workspace::WorkspaceInputs,
 };
 use kagari_source::{
-    declaration_tree::{DEFAULT_DIRECTORY, load},
+    declaration_tree::load,
     identity::FileId,
     source::SourceFile,
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
@@ -67,24 +65,9 @@ impl EditorWorkspace {
         let input = FilesystemSources::new(volume).map_err(display_error)?;
         let directory = root.strip_prefix(volume).map_err(display_error)?;
         let directory = path_text(directory)?.replace('\\', "/");
-        let manifest_name = path::join(&directory, MANIFEST_NAME, path_text(&manifest_path)?)
-            .map_err(display_error)?;
-        let source = input
-            .read(&manifest_name, MAX_MANIFEST_BYTES, cancel)
-            .map_err(display_error)?
-            .ok_or_else(|| format!("{}: manifest unavailable", manifest_path.display()))?;
-        let manifest =
-            Manifest::parse(&source.origin, &source.text, cancel).map_err(display_error)?;
+        let (manifest, export_directory) =
+            read_declaration_project(&manifest_path, cancel).map_err(display_error)?;
         let required = manifest.declarations_dir.is_some();
-        let export_directory = path::join(
-            &directory,
-            manifest
-                .declarations_dir
-                .as_deref()
-                .unwrap_or(DEFAULT_DIRECTORY),
-            &source.origin,
-        )
-        .map_err(display_error)?;
         let limits = GraphLimits::default();
         let project = WorkspaceInputs::load(
             &input,
@@ -157,7 +140,7 @@ impl EditorWorkspace {
             }
         }
         workspace.disk_project = Some(DiskProject {
-            directory: volume.join(export_directory),
+            directory: export_directory,
             required,
             graph,
             contexts: BTreeMap::new(),

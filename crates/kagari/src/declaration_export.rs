@@ -2,6 +2,7 @@
 
 use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_hir::native::render::DeclarationExport;
+use kagari_package::{error::PackageError, filesystem::read_declaration_project};
 use kagari_source::{
     declaration_tree::{self, DeclarationTreeError},
     diagnostic::Diagnostic,
@@ -15,6 +16,8 @@ use thiserror::Error;
 /// The complete declaration set could not be rendered or published.
 #[derive(Debug, Error)]
 pub enum DeclarationExportError {
+    #[error("cannot resolve project declaration directory: {0}")]
+    Project(#[from] PackageError),
     #[error("cannot assemble declaration packages: {0}")]
     Assembly(#[from] DeclarationError),
     #[error("cannot render declarations for {module}: {source}")]
@@ -30,6 +33,21 @@ pub enum DeclarationExportError {
     },
     #[error(transparent)]
     Directory(#[from] DeclarationTreeError),
+}
+
+/// Export to the directory selected by the editor for the given `Kagari.toml`.
+///
+/// A top-level `declarations_dir` overrides `target/kagari/declarations`, relative
+/// to the manifest. A missing or invalid manifest is an error, not a request to
+/// use the default. No script sources, package graph or runtime bindings are needed.
+/// Publication has the same behavior and errors as [`export_declarations`].
+pub fn export_project_declarations(
+    packages: &[DeclarationPackage<'_>],
+    manifest_path: impl AsRef<Path>,
+) -> Result<(), DeclarationExportError> {
+    let (_, directory) =
+        read_declaration_project(manifest_path.as_ref(), &CancellationToken::default())?;
+    export_declarations(packages, directory)
 }
 
 /// Write a complete set of editable-language declarations for an independent editor.

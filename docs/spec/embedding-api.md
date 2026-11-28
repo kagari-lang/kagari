@@ -102,15 +102,21 @@ Loading still validates the receiving runtime's installed bindings before public
 
 ## Declaration export
 
-With the `source` feature, `kagari::declaration_export::export_declarations` takes
-`packages: &[DeclarationPackage<'_>]` and `output_dir: impl AsRef<Path>`, and
-returns `Result<(), DeclarationExportError>`. Each package groups its scoped
+With the `source` feature, `kagari::declaration_export` offers two destinations
+for the same `packages: &[DeclarationPackage<'_>]`:
+
+- `export_project_declarations(&packages, manifest_path)` reads `Kagari.toml` and
+  resolves the directory exactly as the language server does. A missing or invalid
+  manifest is an error; no project graph or project source is needed.
+- `export_declarations(&packages, output_dir)` writes directly to the supplied
+  directory without consulting a manifest and returns `Result<(), DeclarationExportError>`.
+
+Each package groups its scoped
 module records with the importer's `PackageDependency { name, target }` bindings
 and optional type-only owner catalogs. Assembly checks signature applications
 against selected definitions before rendering; type-only providers emit no files.
 The SDK parses the complete rendered batch before rebuilding the dedicated directory.
-The Host chooses when to call it and passes the destination explicitly; engine
-construction and compilation never publish declarations. The exporter takes no
+The Host chooses when to export; engine construction and compilation never publish declarations. The exporter takes no
 project snapshot, engine or callbacks.
 
 For callback-backed modules, `KagariEngineBuilder::install_packages(&[NativePackage])`
@@ -123,8 +129,7 @@ and the [declaration export contract](standard-declarations.md#engine-source-pre
 
 The editor loads only the project's dedicated declaration directory. Its default
 is `target/kagari/declarations` relative to `Kagari.toml`; `declarations_dir` can
-select a different directory. The SDK does not read this setting on the Host's
-behalf. Clients with dynamic watched-file registration refresh automatically;
+select a different directory. Clients with dynamic watched-file registration refresh automatically;
 `kagari/refreshDeclarations` is the manual fallback. [Editor project configuration](packages.md#editor-declaration-exports)
 describes importer scopes and rescan behavior.
 

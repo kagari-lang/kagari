@@ -453,19 +453,23 @@ it is not evidence of successful checking or executable admission.
 ## Engine source presentation
 
 With the SDK `source` feature, call
-`kagari::declaration_export::export_declarations(&packages, output_dir)` with a
+`kagari::declaration_export::export_project_declarations(&packages, manifest_path)` with a
 slice of [`DeclarationPackage`](../../crates/kagari-types/src/declaration/package.rs).
 Each package groups a `PackageId`, importer-local `PackageDependency` bindings,
 borrowed scoped `ModuleDecl` records and optional `ModuleTypeCatalog` providers.
-The Host chooses the trigger and destination; no engine, callbacks, or user source
-snapshot are needed.
+The manifest selects only the export directory; no project graph, project sources,
+engine or callbacks are needed. A missing or invalid manifest fails export. Use
+`export_declarations(&packages, output_dir)` for an explicit directory without a manifest.
 Engine construction and ordinary compilation do not export. The
 [runnable SDK example](../../crates/kagari/examples/export_declarations.rs) exports
 `acme-game::api::number` in `initial` mode and shows compilation against a scoped
-registration without exporting in `verify-no-export` mode. From the Kagari repository:
+registration without exporting in `verify-no-export` mode. Export modes take an
+optional manifest path after the mode, defaulting to `Kagari.toml` in the working
+directory. `verify-no-export` takes no path.
+For example, from the Kagari repository:
 
 ```sh
-cargo run -p kagari --example export_declarations -- initial target/declaration-export-demo
+cargo run -p kagari --example export_declarations -- initial examples/package-workspace/gameplay/Kagari.toml
 cargo run -p kagari --example export_declarations -- verify-no-export
 ```
 
@@ -491,9 +495,9 @@ import scopes resolve those names or that executable bindings exist.
 
 ### Declaration tree filesystem contract
 
-Use a dedicated directory. The editor defaults to `target/kagari/declarations`
-relative to `Kagari.toml`; the project's [settings](packages.md#editor-declaration-exports)
-can override it with `declarations_dir`. The Host passes the actual output path.
+Use a dedicated directory. Project export and the editor both default to
+`target/kagari/declarations` relative to `Kagari.toml`; the project's
+[settings](packages.md#editor-declaration-exports) can override it with `declarations_dir`.
 The shared [`kagari_source::declaration_tree`](../../crates/kagari-source/src/declaration_tree.rs)
 protocol encodes the logical owner in the relative path:
 
