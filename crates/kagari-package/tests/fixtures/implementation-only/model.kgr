@@ -1,0 +1,5 @@
+pub trait Read<Tag, Input> {
+    fn read(self, value: Input) -> Input;
+}
+
+pub struct Data<Input> {}

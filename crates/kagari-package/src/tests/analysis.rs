@@ -9,8 +9,8 @@ use crate::{
     workspace::{WorkspaceInputs, WorkspaceLimits},
 };
 use kagari_common::cancellation::CancellationToken;
-use kagari_hir::analysis::AnalysisDatabase;
-use kagari_source::source_database::SourceDatabase;
+use kagari_hir::{analysis::AnalysisDatabase, program::ProgramCheckError};
+use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
 use std::{collections::BTreeMap, sync::Arc};
 
 fn capture(files: &[(&str, &str)], hosts: BTreeMap<String, Arc<HostPackage>>) -> ProgramInputs {
@@ -310,15 +310,22 @@ fn alias_only_replacement_removes_old_package_inputs_without_mutating_retained_s
 
 #[test]
 fn implementation_only_dependencies_participate_in_selection_and_conflict_checks() {
-    for (dependencies, accepted) in [
+    #[derive(Debug)]
+    enum Expected {
+        Selected,
+        MissingImpl,
+        Overlap,
+    }
+
+    for (dependencies, expected) in [
         (
             "model = { path = 'model' }\nextension = { path = 'extension' }",
-            true,
+            Expected::Selected,
         ),
-        ("model = { path = 'model' }", false),
+        ("model = { path = 'model' }", Expected::MissingImpl),
         (
             "model = { path = 'model' }\nextension = { path = 'extension' }\nconflict = { path = 'conflict' }",
-            false,
+            Expected::Overlap,
         ),
     ] {
         let input = capture(
@@ -331,7 +338,7 @@ fn implementation_only_dependencies_participate_in_selection_and_conflict_checks
                 ),
                 (
                     "src/lib.kgr",
-                    "use model::{Read, Data}; pub fn run() -> i32 { Data {}.read() }",
+                    include_str!("../../tests/fixtures/implementation-only/app.kgr"),
                 ),
                 (
                     "model/Kagari.toml",
@@ -339,7 +346,7 @@ fn implementation_only_dependencies_participate_in_selection_and_conflict_checks
                 ),
                 (
                     "model/src/lib.kgr",
-                    "pub trait Read { fn read(self) -> i32; } pub struct Data {}",
+                    include_str!("../../tests/fixtures/implementation-only/model.kgr"),
                 ),
                 (
                     "extension/Kagari.toml",
@@ -347,15 +354,15 @@ fn implementation_only_dependencies_participate_in_selection_and_conflict_checks
                 ),
                 (
                     "extension/src/lib.kgr",
-                    "use model::{Read, Data}; impl Read for Data { fn read(self) -> i32 { 1 } }",
+                    include_str!("../../tests/fixtures/implementation-only/extension.kgr"),
                 ),
                 (
                     "conflict/Kagari.toml",
-                    "[package]\nname = 'conflict'\nversion = '1.0.0'\n[dependencies]\nmodel = { path = '../model' }",
+                    "[package]\nname = 'conflict'\nversion = '1.0.0'\n[dependencies]\nmodel = { path = '../model' }\nextension = { path = '../extension' }",
                 ),
                 (
                     "conflict/src/lib.kgr",
-                    "use model::{Read, Data}; impl Read for Data { fn read(self) -> i32 { 2 } }",
+                    include_str!("../../tests/fixtures/implementation-only/conflict.kgr"),
                 ),
             ],
             BTreeMap::new(),
@@ -371,12 +378,24 @@ fn implementation_only_dependencies_participate_in_selection_and_conflict_checks
         let snapshot = AnalysisDatabase::default()
             .snapshot(source, &Default::default())
             .unwrap();
-        assert_eq!(
-            snapshot.check_program(root, &Default::default()).is_ok(),
-            accepted,
-            "{:?}",
-            snapshot.file(root).unwrap().result().diagnostics()
-        );
+        match (expected, snapshot.check_program(root, &Default::default())) {
+            (Expected::Selected, Ok(_)) => {}
+            (Expected::MissingImpl, Err(ProgramCheckError::Diagnostics(diagnostics))) => assert!(
+                matches!(diagnostics.as_slice(), [error] if error.file == root && matches!(
+                    &error.diagnostic.kind, DiagnosticKind::UnknownName { name } if name == "read"
+                )),
+                "{diagnostics:?}"
+            ),
+            (Expected::Overlap, Err(ProgramCheckError::Diagnostics(diagnostics))) => assert!(
+                diagnostics.iter().any(|error| matches!(
+                    &error.diagnostic.kind,
+                    DiagnosticKind::InvalidTraitImpl { trait_name, reason, .. }
+                        if trait_name == "Read" && reason.starts_with("overlapping implementations")
+                )),
+                "{diagnostics:?}"
+            ),
+            (expected, result) => panic!("expected {expected:?}, got {result:?}"),
+        }
     }
 }
 

@@ -1,0 +1,9 @@
+use model::{Read, Data};
+
+pub struct Tag {}
+
+impl<Input> Read<Tag, Input> for Data<Input> {
+    fn read(self, value: Input) -> Input {
+        value
+    }
+}

@@ -1,0 +1,11 @@
+use extension::Tag;
+
+use model::{Read, Data};
+
+pub struct Marker {}
+
+impl Read<Tag, Marker> for Data<Marker> {
+    fn read(self, value: Marker) -> Marker {
+        value
+    }
+}
