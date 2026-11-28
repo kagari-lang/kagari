@@ -2,14 +2,13 @@
 
 use crate::{
     analysis::{AnalysisDatabase, core_source, error::AnalysisError},
-    imports::{
-        LocalName,
-        environment::{ImportEnvironment, ModuleScope},
-    },
+    imports::environment::{ImportEnvironment, ModuleScope, source_package_alias},
     lower::LoweredModule,
     native::{api, paths::LibraryPaths},
 };
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_common::{
+    cancellation::CancellationToken, identifier::is_package_alias, identity::ModuleIdentity,
+};
 use kagari_source::{package::PackageEnvironment, source::SourceFile};
 use kagari_types::declaration::module::DeclarationError;
 use std::collections::{BTreeMap, BTreeSet};
@@ -98,9 +97,7 @@ impl AnalysisDatabase {
         for (owner, scope) in &environment.modules {
             cancel.check()?;
             for (alias, target) in &scope.packages.dependencies {
-                if LocalName::new(alias).is_none()
-                    || matches!(alias.as_str(), "_" | "crate" | "self" | "super")
-                {
+                if !is_package_alias(alias) {
                     return Err(DeclarationError(format!("invalid package binding {alias}")).into());
                 }
                 if !declared_packages.contains(target) {
@@ -149,10 +146,43 @@ fn default_scope(
     let producer = producers.get(identity);
     if let Some(producer) = producer {
         scope.dependencies.clone_from(&producer.dependencies);
+        if core_source::resource(identity).is_none()
+            && let Some(selected) = paths.package_scope(identity)
+        {
+            scope.packages = selected.clone();
+            for owner in &scope.dependencies {
+                if let Some(core) = core_source::resource(owner)
+                    && !selected
+                        .dependencies
+                        .values()
+                        .any(|target| target == &owner.package)
+                {
+                    scope
+                        .packages
+                        .dependencies
+                        .entry(core.package_alias.into())
+                        .or_insert_with(|| owner.package.clone());
+                }
+            }
+            return Ok(scope);
+        }
     } else {
         for (&owner, producer) in producers {
             cancel.check()?;
-            scope.dependencies.insert(owner.clone());
+            // Language constructs implicitly reference the bundled language items.
+            // A registration, by contrast, makes a package available for lookup.
+            if core_source::resource(owner).is_some() {
+                scope.dependencies.insert(owner.clone());
+            }
+            if let Some(alias) = source_package_alias(&owner.package)
+                && is_package_alias(&alias)
+            {
+                scope
+                    .packages
+                    .dependencies
+                    .entry(alias)
+                    .or_insert_with(|| owner.package.clone());
+            }
             if producer.prelude {
                 scope.preludes.insert(owner.clone());
             }

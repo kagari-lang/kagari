@@ -1,4 +1,5 @@
 //! Source documents, diagnostics and frontend text utilities.
+pub mod declaration_tree;
 pub mod diagnostic;
 pub mod identity;
 pub mod line_index;

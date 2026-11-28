@@ -2,10 +2,11 @@ use crate::test_support as support;
 
 use crate::{
     filesystem::FilesystemSources,
-    graph::{GraphLimits, ResolvedGraph},
+    graph::{GraphLimits, ResolvedGraph, resolve_local_sources},
     host::HostPackage,
     identity::PackageFamily,
     lock::{Lockfile, ResolutionOptions},
+    manifest::DependencySource,
     modules::{ModuleLimits, VirtualSources},
     workspace::{WorkspaceInputs, WorkspaceLimits},
 };
@@ -65,6 +66,56 @@ fn resolve(
         &CancellationToken::default(),
     )
     .unwrap()
+}
+
+#[test]
+fn local_resolution_preserves_host_requirements_without_granting_a_selection() {
+    let input = support::sources(&[
+        (
+            "Kagari.toml",
+            "[package]\nname = 'app'\nversion = '1.0.0'\nnamespace = 'example/app'\n[dependencies]\nshared = { path = 'shared', version = '1' }\ngame = { package = 'game-api', host = 'game-id' }",
+        ),
+        (
+            "shared/Kagari.toml",
+            "[package]\nname = 'shared'\nversion = '1.0.0'\nnamespace = 'example/shared'",
+        ),
+    ]);
+    let workspace = workspace(&input);
+    let cancel = CancellationToken::default();
+    let packages =
+        resolve_local_sources(&input, &workspace, GraphLimits::default(), &cancel).unwrap();
+    let app = packages
+        .values()
+        .find(|package| package.manifest().name == "app")
+        .unwrap();
+    assert_eq!(app.dependencies().len(), 1);
+    let shared = &app.dependencies()["shared"];
+    assert_eq!(packages[shared].manifest().name, "shared");
+    assert_eq!(packages[shared].selection(), shared);
+    let bindings: Vec<_> = app.package_dependencies().collect();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].name, "shared");
+    assert_eq!(bindings[0].target, shared.family.package_id());
+    assert_eq!(app.manifest().dependencies["game"].package, "game-api");
+    assert!(matches!(
+        &app.manifest().dependencies["game"].source,
+        DependencySource::Host(key) if key == "game-id"
+    ));
+    let strict = ResolvedGraph::resolve(
+        &input,
+        &workspace,
+        &BTreeMap::new(),
+        None,
+        ResolutionOptions::default(),
+        GraphLimits::default(),
+        &cancel,
+    );
+    assert!(
+        strict
+            .unwrap_err()
+            .to_string()
+            .contains("host input game-id is unavailable")
+    );
 }
 
 fn host(namespace: &str, version: &str, revision: &str, body: &str) -> Arc<HostPackage> {

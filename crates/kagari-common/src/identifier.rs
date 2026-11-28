@@ -23,6 +23,7 @@ pub enum Keyword {
     Native,
     Pub,
     Return,
+    SelfType,
     SelfValue,
     Static,
     Struct,
@@ -61,6 +62,7 @@ impl Keyword {
             "native" => Self::Native,
             "pub" => Self::Pub,
             "return" => Self::Return,
+            "Self" => Self::SelfType,
             "self" => Self::SelfValue,
             "static" => Self::Static,
             "struct" => Self::Struct,
@@ -76,6 +78,11 @@ impl Keyword {
             _ => return None,
         })
     }
+}
+
+/// A package alias must be an ordinary identifier, not the anonymous import `_`.
+pub fn is_package_alias(name: &str) -> bool {
+    name != "_" && is_identifier(name)
 }
 
 /// Whether the entire spelling is one ordinary Kagari identifier, not a keyword.

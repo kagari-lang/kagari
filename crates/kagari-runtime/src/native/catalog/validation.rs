@@ -44,51 +44,15 @@ impl DeclarationCatalog {
                     .map(|ty| (ty.kind, ty.generic_params.len()))
             },
         );
-        for ty in &module.types {
-            applications
-                .bounds(&ty.bounds)
-                .map_err(|error| conflict(format!("type applications: {error:?}")))?;
-            applications
-                .types(
-                    ty.fields
-                        .iter()
-                        .map(|field| &field.ty)
-                        .chain(ty.variants.iter().flat_map(|variant| &variant.payload)),
-                )
-                .map_err(|error| conflict(format!("type applications: {error:?}")))?;
-        }
-        for contract in &module.traits {
-            applications
-                .trait_definition(contract)
-                .map_err(|error| conflict(format!("trait applications: {error:?}")))?;
-        }
-        for implementation in &module.implementations {
-            applications
-                .validate_type(&implementation.for_type)
-                .map_err(|error| conflict(format!("receiver application: {error:?}")))?;
-            applications
-                .bounds(&implementation.bounds)
-                .map_err(|error| conflict(format!("implementation bounds: {error:?}")))?;
-            if let Some(interface) = &implementation.trait_type {
-                applications
-                    .trait_application(interface)
-                    .map_err(|error| conflict(format!("implementation application: {error:?}")))?;
-            }
-        }
-        let declarations = module
+        applications
+            .for_registration(&|_, _, _| false)
+            .module(module)
+            .map_err(|error| {
+                conflict(format!("{}: type applications: {error:?}", module.identity))
+            })?;
+        module
             .native_declarations(&self.definitions())
-            .map_err(conflict)?;
-        for declaration in &declarations {
-            applications
-                .function(&declaration.function)
-                .map_err(|error| conflict(format!("function application: {error:?}")))?;
-            if let Some(ty) = &declaration.concrete_result {
-                applications
-                    .validate_type(ty)
-                    .map_err(|error| conflict(format!("concrete result application: {error:?}")))?;
-            }
-        }
-        Ok(declarations)
+            .map_err(conflict)
     }
 
     /// Resolve an exported type/trait or enum variant to its declared owner.

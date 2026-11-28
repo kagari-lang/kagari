@@ -8,6 +8,7 @@ use kagari_common::identity::{
     DefinitionKind, ModuleIdentity, PackageId, metadata::DefinitionMetadata,
 };
 use kagari_contract::language::primitive;
+use kagari_source::source::SourceFile;
 use kagari_stdlib::{identity as library, namespaces};
 use kagari_syntax::parser::{ParseOptions, parse};
 use kagari_types::{
@@ -33,7 +34,7 @@ pub(crate) fn database() -> AnalysisDatabase {
 fn native_fixture_source_is_a_valid_offline_declaration() {
     for module in [module(), text_items_module(false)] {
         let generated = declaration_source(&module, &standard_modules()).unwrap();
-        let source = kagari_source::source::SourceFile::new(&generated.uri, &generated.text);
+        let source = SourceFile::new("fixtures/native/offline.kgr", &generated.text);
         let parsed = parse(&source, ParseOptions::default(), &Default::default()).unwrap();
         assert!(
             parsed.diagnostics().is_empty(),

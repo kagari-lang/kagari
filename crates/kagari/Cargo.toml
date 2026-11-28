@@ -71,6 +71,10 @@ name = "definition_pipeline"
 required-features = ["source"]
 
 [[example]]
+name = "export_declarations"
+required-features = ["source"]
+
+[[example]]
 name = "host_objects"
 required-features = ["source"]
 

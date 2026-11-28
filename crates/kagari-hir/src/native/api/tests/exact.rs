@@ -190,11 +190,12 @@ fn exact_type_applications_check_visibility_arity_kind_and_foreign_scope() {
     );
     let mut offline = AnalysisDatabase::new("/exact").unwrap();
     offline.set_import_environment(published.import_environment().clone());
+    let path = "exports/exact-registration.kgr";
     sources
-        .bind_module(&document.uri, registration_identity.clone())
+        .bind_module(path, registration_identity.clone())
         .unwrap();
     sources
-        .set(&document.uri, document.text, SourceLayer::Overlay)
+        .set(path, document.text, SourceLayer::Overlay)
         .unwrap();
     let editor = offline
         .snapshot(sources.snapshot(), &Default::default())
@@ -232,7 +233,7 @@ fn exact_type_applications_check_visibility_arity_kind_and_foreign_scope() {
             definitions.resolve(secret).unwrap().to_path()
         );
     }
-    sources.close_overlay(&document.uri).unwrap();
+    sources.close_overlay(path).unwrap();
     let consumer = definitions.lookup_root(&identity(&["consumer"])).unwrap();
     let function = definitions
         .lookup_child(consumer, DefinitionKind::Function, "accepts", 0)

@@ -164,7 +164,9 @@ generic_arg         ::= type
 
 associated_type_binding ::= IDENT "=" type ;
 
-path                ::= path_segment ("::" path_segment)* ;
+(* The "Self" root is admitted only in a type or as the receiver of a
+   projection (Self::IDENT) in an expression or pattern, never in a use path. *)
+path                ::= (path_segment | "Self") ("::" path_segment)* ;
 
 path_segment        ::= IDENT
                       | "crate"
@@ -469,6 +471,7 @@ LINE_COMMENT        ::= "//" LINE_TEXT? LINE_END ;
 
 BLOCK_COMMENT       ::= "/*" (BLOCK_COMMENT | BLOCK_COMMENT_CHAR)* "*/" ;
 
+(* Keyword spellings, including case-sensitive "Self", are excluded from IDENT. *)
 IDENT               ::= IDENT_START IDENT_CONTINUE* ;
 
 IDENT_START         ::= "_" | ASCII_LETTER ;

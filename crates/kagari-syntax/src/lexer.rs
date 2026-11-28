@@ -509,6 +509,7 @@ fn identifier_kind(ident: &str) -> TokenKind {
         Keyword::Impl => TokenKind::ImplKw,
         Keyword::Mod => TokenKind::ModKw,
         Keyword::Pub => TokenKind::PubKw,
+        Keyword::SelfType => TokenKind::SelfTypeKw,
         Keyword::SelfValue => TokenKind::SelfKw,
         Keyword::Super => TokenKind::SuperKw,
         Keyword::Trait => TokenKind::TraitKw,

@@ -59,11 +59,7 @@ fn payload(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
 }
 
 fn interface(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
-    let payload = module.reference_type(
-        path("payload", DefinitionKind::Enum, "Payload"),
-        TypeDefKind::Enum,
-        1,
-    )?;
+    let payload = module.reference_type(&owner("payload"), "Payload")?;
     let contract = module.define_trait("Provider", 1, |_, _| Ok(()))?;
     module.define_trait_default(
         &contract,
@@ -97,7 +93,11 @@ fn reciprocal_generic_trait_default_uses_existing_lowering_in_both_orders() {
     for reverse in [false, true] {
         let mut set = ModuleSetBuilder::new(&DeclarationCatalog::default()).unwrap();
         let mut recipes = vec![
-            ModuleDefinition::new(owner("payload"), payload),
+            ModuleDefinition::new(owner("payload"), payload).with_type_header(
+                "Payload",
+                TypeDefKind::Enum,
+                1,
+            ),
             ModuleDefinition::new(owner("interface"), interface),
         ];
         if reverse {

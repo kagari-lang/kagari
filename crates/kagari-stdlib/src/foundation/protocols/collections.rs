@@ -6,7 +6,7 @@ use kagari_runtime::native::{
 
 pub(super) fn configure(module: &mut ModuleDraft<'_>, contract: &mut Contract) -> NativeResult<()> {
     let key = contract.owner.parameter(0)?;
-    let option = enumeration(module, "Option", 1)?;
+    let option = enumeration(module, "Option")?;
     let name = contract.name;
     let value = if contract.arity == 2 {
         contract.owner.parameter(1)?

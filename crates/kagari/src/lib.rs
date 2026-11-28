@@ -12,6 +12,8 @@ compile_error!("Kagari AOT dynamic-library loading/building is unsupported on WA
 #[cfg(all(feature = "aot-load", not(target_family = "wasm")))]
 pub mod aot;
 pub mod context;
+#[cfg(feature = "source")]
+pub mod declaration_export;
 pub mod engine;
 pub mod error;
 pub mod program;

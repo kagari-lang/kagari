@@ -92,18 +92,19 @@ fn registered_enum_views_are_parsed_with_full_documentation_and_owning_sites() {
     let mut database = AnalysisDatabase::default();
     database.set_import_environment(declarations.import_environment().clone());
     let mut sources = SourceDatabase::default();
+    let path = sources.source_name("exports/events.kgr").unwrap();
     sources
-        .bind_module(&generated.uri, module.records().identity.clone())
+        .bind_module(&path, module.records().identity.clone())
         .unwrap();
     sources
-        .set(&generated.uri, generated.text.clone(), SourceLayer::Base)
+        .set(&path, generated.text.clone(), SourceLayer::Base)
         .unwrap();
     let snapshot = database
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();
     let file = snapshot
         .files()
-        .find(|file| file.source().name() == generated.uri)
+        .find(|file| file.source().name() == path)
         .unwrap();
     assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
     let syntax = file
@@ -245,7 +246,7 @@ fn enum_payloads_reject_foreign_binders_and_undeclared_or_malformed_applications
     holder.finish().unwrap();
     assert_eq!(
         invalid.finish().unwrap_err(),
-        RuntimeError::metadata_conflict("type applications: InvalidContract")
+        RuntimeError::metadata_conflict("application::arity: type applications: InvalidContract")
     );
 }
 
@@ -301,6 +302,6 @@ fn declared_native_enum_signatures_reject_missing_provider_contracts() {
     let error = module.finish().unwrap_err();
     assert_eq!(
         error,
-        RuntimeError::metadata_conflict("function application: InvalidContract")
+        RuntimeError::metadata_conflict("application::events: type applications: InvalidContract")
     );
 }

@@ -32,13 +32,15 @@ pub(super) fn publish(
     let documents = declarations
         .native_modules()
         .iter()
-        .map(|provider| {
+        .enumerate()
+        .map(|(index, provider)| {
+            let path = format!("exports/foundation-{index}.kgr");
             let doc = declarations
                 .render_native_document(provider, &cancel)
                 .unwrap();
             CapturedSource {
-                key: doc.uri.clone(),
-                display_name: doc.uri,
+                key: path.clone(),
+                display_name: path,
                 module: provider.records().identity.clone(),
                 text: doc.text,
             }

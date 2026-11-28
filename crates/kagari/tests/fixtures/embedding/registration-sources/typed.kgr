@@ -1,0 +1,8 @@
+use alloc::string::String;
+
+use application::{typed, twin};
+
+fn main() ->(String, String) {
+    twin::duplicate("雪");
+    typed::duplicate("雪")
+}

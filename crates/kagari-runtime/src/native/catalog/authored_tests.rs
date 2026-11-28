@@ -113,7 +113,7 @@ fn verified_public_owners_support_pre_engine_authoring_and_importer_scoped_admis
     let exported_trait = read.clone();
     let unused = envelope.clone();
     set.add(ModuleDefinition::new(facade.clone(), move |module| {
-        let record = module.reference_type(envelope.clone(), TypeDefKind::Struct, 1)?;
+        let record = module.reference_type(&envelope.module, "Envelope")?;
         let applied = record.apply([Type::i32()])?;
         assert!(matches!(applied.abi(), Ty::Struct(ty)
             if applied.definitions().unwrap().lookup(&envelope) == Some(ty.declaration)

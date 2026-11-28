@@ -311,9 +311,18 @@ fn unused_leaf_imports_keep_facade_and_implementation_dependencies() {
     let mut sources = SourceDatabase::default();
     insert(&mut sources, "library", "pub fn value() -> i32 { 1 }");
     insert(&mut sources, "facade", "pub use pkg::library::value;");
-    let root = insert(&mut sources, "root", "use pkg::facade::value; fn main() {}");
+    let root = insert(
+        &mut sources,
+        "root",
+        "use pkg::facade::value as _; fn main() {}",
+    );
     let snapshot = analyze(&sources);
     let imports = &snapshot.file(root).unwrap().result().facts().names.imports;
+    for namespace in NameNamespace::ALL {
+        for name in ["_", "value"] {
+            assert!(imports.scope.lookup(name, namespace).is_none());
+        }
+    }
     for name in ["facade", "library"] {
         assert!(
             imports.directives[0]

@@ -11,9 +11,12 @@ use crate::{
         pattern::PatternKind,
         writeability::Writeability,
     },
-    imports::{ModuleImportFacts, NamespaceId, SourceDeclRef, catalog::NamespaceCatalog},
+    imports::{
+        ModuleImportFacts, NamespaceId, SourceDeclRef, SourceItem, catalog::NamespaceCatalog,
+    },
     resolver::table::NameTable,
 };
+use kagari_types::declaration::names::NameNamespace;
 use std::sync::Arc;
 
 /// One canonical lexical declaration in the matching lowering, including unused binders.
@@ -59,6 +62,23 @@ pub enum ResolvedName {
     Enum(EnumId),
     /// A local trait declaration.
     Trait(TraitId),
+}
+
+impl ResolvedName {
+    pub(crate) fn is_variant(self) -> bool {
+        matches!(self, Self::Source(source) if matches!(source.item, SourceItem::Variant(_)))
+    }
+}
+
+/// Braced constructors and patterns prefer the type binding; only an enum
+/// variant can supply the fallback value binding. Keep the selected lookup's
+/// payload so graph construction retains the route through a re-export.
+pub(crate) fn lookup_named_fields<T>(
+    mut lookup: impl FnMut(NameNamespace) -> Option<T>,
+    name: impl Fn(&T) -> ResolvedName,
+) -> Option<T> {
+    lookup(NameNamespace::Type)
+        .or_else(|| lookup(NameNamespace::Value).filter(|hit| name(hit).is_variant()))
 }
 
 /// Shared module-level lookup inputs prepared before traversing bodies.

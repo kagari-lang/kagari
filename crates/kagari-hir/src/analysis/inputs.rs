@@ -2,11 +2,13 @@
 
 use crate::imports::environment::ImportEnvironment;
 use crate::{analysis::AnalysisDatabase, typeck::const_budget::ConstLimits};
-use kagari_common::identity::metadata::DefinitionMetadata;
-use kagari_source::{source::SourceFile, source_database::SourceDatabaseError};
+use kagari_common::identity::{PackageId, metadata::DefinitionMetadata};
+use kagari_source::{
+    package::PackageScope, source::SourceFile, source_database::SourceDatabaseError,
+};
 use kagari_syntax::parser::ParseLimits;
 use kagari_types::declaration::module::ModuleDecl;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// Immutable core documents, scoped registrations, import selections and query limits.
 /// Restoring starts with a fresh identity context. User and editor documents are
@@ -15,6 +17,7 @@ use std::sync::Arc;
 pub struct AnalysisInputs {
     source_root: String,
     import_environment: ImportEnvironment,
+    native_packages: BTreeMap<PackageId, PackageScope>,
     native_modules: Vec<Arc<DefinitionMetadata<ModuleDecl>>>,
     core: Arc<[Arc<SourceFile>]>,
     const_limits: ConstLimits,
@@ -40,6 +43,7 @@ impl AnalysisDatabase {
         Arc::new(AnalysisInputs {
             source_root: self.source_root.clone(),
             import_environment: self.import_environment.clone(),
+            native_packages: self.native_packages.clone(),
             native_modules: self.native_modules.clone(),
             core: self.core.clone(),
             const_limits: self.const_limits,
@@ -54,6 +58,7 @@ impl AnalysisInputs {
     pub fn database(&self) -> Result<AnalysisDatabase, SourceDatabaseError> {
         let mut database = AnalysisDatabase::new(&self.source_root)?;
         database.import_environment = self.import_environment.clone();
+        database.native_packages = self.native_packages.clone();
         database.native_modules = self.native_modules.clone();
         database.core = self.core.clone();
         database.const_limits = self.const_limits;

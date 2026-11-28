@@ -54,11 +54,13 @@ fn capture_documents(
     let published = publisher.declarations(sources.snapshot(), &cancel).unwrap();
     let documents = providers
         .iter()
-        .map(|provider| {
+        .enumerate()
+        .map(|(index, provider)| {
             let view = published.render_native_document(provider, &cancel).unwrap();
+            let path = format!("exports/provider-{index}.kgr");
             CapturedSource {
-                key: view.uri.clone(),
-                display_name: view.uri,
+                key: path.clone(),
+                display_name: path,
                 module: provider.records().identity.clone(),
                 text: view.text,
             }
@@ -71,7 +73,7 @@ fn capture_documents(
 
 #[test]
 fn structured_registrations_compile_without_claiming_complete_authored_source() {
-    let text = include_str!("../../../tests/fixtures/source_package/declaration-swaps.kgr");
+    let text = "use fixture as _; fn main() {}";
     let mut sources = SourceDatabase::default();
     let root = sources
         .set("exact.kgr", text.into(), SourceLayer::Base)
@@ -81,6 +83,7 @@ fn structured_registrations_compile_without_claiming_complete_authored_source() 
         package: PackageId("structured-fixture".into()),
         path: vec!["schema".into()],
     });
+    native.package_alias = Some("fixture".into());
     native.types.push(TypeDef {
         name: "Handle".into(),
         kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),

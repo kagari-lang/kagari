@@ -127,7 +127,7 @@ fn each_package_resolves_its_own_alias_and_cannot_import_transitive_dependencies
 }
 
 #[test]
-fn declared_unused_dependency_bodies_and_all_module_bodies_are_checked() {
+fn acquired_bodies_are_checked_but_only_participating_errors_block_the_program() {
     for (root, child, dependency) in [
         ("fn main() {}", "", "fn broken() -> i32 { true }"),
         ("mod child; fn main() {}", "fn broken() -> i32 { true }", ""),
@@ -153,13 +153,39 @@ fn declared_unused_dependency_bodies_and_all_module_bodies_are_checked() {
             .unwrap();
         let root = source
             .files()
-            .find(|file| file.module_identity().package == input.root().family.package_id())
+            .find(|file| {
+                file.module_identity().package == input.root().family.package_id()
+                    && file.module_identity().path.is_empty()
+            })
             .unwrap()
             .id();
         let analysis = AnalysisDatabase::default()
             .snapshot(source, &Default::default())
             .unwrap();
-        assert!(analysis.check_program(root, &Default::default()).is_err());
+        let broken = analysis
+            .files()
+            .find(|file| file.source().text().contains("fn broken"))
+            .unwrap();
+        assert!(
+            broken
+                .result()
+                .diagnostics()
+                .iter()
+                .any(|d| matches!(d.kind, DiagnosticKind::ReturnTypeMismatch { .. }))
+        );
+        let program = analysis.check_program(root, &Default::default());
+        if child.is_empty() {
+            program.unwrap();
+        } else {
+            let Err(ProgramCheckError::Diagnostics(errors)) = program else {
+                panic!("expected the child body's error")
+            };
+            assert!(errors.iter().any(|error| error.file == broken.source().id()
+                && matches!(
+                    error.diagnostic.kind,
+                    DiagnosticKind::ReturnTypeMismatch { .. }
+                )));
+        }
     }
 }
 
@@ -309,7 +335,7 @@ fn alias_only_replacement_removes_old_package_inputs_without_mutating_retained_s
 }
 
 #[test]
-fn implementation_only_dependencies_participate_in_selection_and_conflict_checks() {
+fn referenced_packages_supply_impls_without_importing_their_names() {
     #[derive(Debug)]
     enum Expected {
         Selected,
@@ -317,29 +343,43 @@ fn implementation_only_dependencies_participate_in_selection_and_conflict_checks
         Overlap,
     }
 
-    for (dependencies, expected) in [
+    for (references, expected) in [
+        ("", Expected::MissingImpl),
         (
-            "model = { path = 'model' }\nextension = { path = 'extension' }",
+            "mod extension { pub struct Tag {} } fn local(value: extension::Tag) {}",
+            Expected::MissingImpl,
+        ),
+        ("use extension::Tag;", Expected::Selected),
+        ("use extension as _; use model as _;", Expected::Selected),
+        ("fn witness(value: extension::Tag) {}", Expected::Selected),
+        ("fn witness() { extension::marker(); }", Expected::Selected),
+        (
+            "fn witness() -> model::Message { extension::Event { n: 1 } }",
             Expected::Selected,
         ),
-        ("model = { path = 'model' }", Expected::MissingImpl),
         (
-            "model = { path = 'model' }\nextension = { path = 'extension' }\nconflict = { path = 'conflict' }",
-            Expected::Overlap,
+            "fn witness(message: model::Message) -> i32 { match message { extension::Event { n } => n } }",
+            Expected::Selected,
         ),
+        ("fn witness(value: bridge::Token) {}", Expected::Selected),
+        ("use extension as _; use conflict as _;", Expected::Overlap),
     ] {
         let input = capture(
             &[
                 (
                     "Kagari.toml",
-                    &format!(
-                        "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\nnamespace = 'example/app'\nmembers = ['model', 'extension', 'conflict']\n[dependencies]\n{dependencies}"
-                    ),
+                    "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\nnamespace = 'example/app'\nmembers = ['model', 'extension', 'conflict', 'bridge']\n[dependencies]\nmodel = { path = 'model' }\nextension = { path = 'extension' }\nconflict = { path = 'conflict' }\nbridge = { path = 'bridge' }",
                 ),
                 (
                     "src/lib.kgr",
                     include_str!("../../tests/fixtures/implementation-only/app.kgr"),
                 ),
+                ("src/inputs.kgr", references),
+                (
+                    "bridge/Kagari.toml",
+                    "[package]\nname = 'bridge'\nversion = '1.0.0'\n[dependencies]\nextension = { path = '../extension' }",
+                ),
+                ("bridge/src/lib.kgr", "pub use extension::Tag as Token;"),
                 (
                     "model/Kagari.toml",
                     "[package]\nname = 'model'\nversion = '1.0.0'",
@@ -372,7 +412,10 @@ fn implementation_only_dependencies_participate_in_selection_and_conflict_checks
             .unwrap();
         let root = source
             .files()
-            .find(|file| file.module_identity().package == input.root().family.package_id())
+            .find(|file| {
+                file.module_identity().package == input.root().family.package_id()
+                    && file.module_identity().path.is_empty()
+            })
             .unwrap()
             .id();
         let snapshot = AnalysisDatabase::default()
@@ -387,7 +430,7 @@ fn implementation_only_dependencies_participate_in_selection_and_conflict_checks
                 "{diagnostics:?}"
             ),
             (Expected::Overlap, Err(ProgramCheckError::Diagnostics(diagnostics))) => assert!(
-                diagnostics.iter().any(|error| matches!(
+                diagnostics.iter().any(|error| error.file == root && matches!(
                     &error.diagnostic.kind,
                     DiagnosticKind::InvalidTraitImpl { trait_name, reason, .. }
                         if trait_name == "Read" && reason.starts_with("overlapping implementations")

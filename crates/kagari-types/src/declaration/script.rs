@@ -6,6 +6,7 @@ use crate::ty::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
+    identifier::is_identifier,
     identity::{
         DefinitionKind,
         mapping::{DefinitionMapper, DefinitionMappingError, check_cancel},
@@ -183,7 +184,7 @@ impl ScriptExpr {
                 {
                     return Err(DefinitionMappingError::InvalidContract);
                 }
-                Self::Name(name) if name.is_empty() => {
+                Self::Name(name) if name != "self" && !is_identifier(name) => {
                     return Err(DefinitionMappingError::InvalidContract);
                 }
                 Self::Call {

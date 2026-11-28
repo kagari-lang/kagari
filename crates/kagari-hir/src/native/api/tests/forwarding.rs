@@ -171,16 +171,25 @@ fn qualified_script_callee_matches_rendered_offline_semantics() {
     );
     let mut offline = AnalysisDatabase::new("/project").unwrap();
     let mut documents = SourceDatabase::default();
+    let path = "exports/forwarding.kgr";
     documents
-        .bind_module(&rendered.uri, registration.records().identity.clone())
+        .bind_module(path, registration.records().identity.clone())
         .unwrap();
     documents
-        .set(&rendered.uri, rendered.text, SourceLayer::Base)
+        .set(path, rendered.text, SourceLayer::Base)
         .unwrap();
     offline.set_import_environment(published.import_environment().clone());
+    let old_publication = offline.snapshot(documents.snapshot(), &cancel).unwrap();
+    let standalone = super::standalone(&registration, &cancel).unwrap();
+    documents
+        .set(path, standalone.text, SourceLayer::Base)
+        .unwrap();
     for snapshot in [
         direct.snapshot(Default::default(), &cancel).unwrap(),
-        offline.snapshot(documents.snapshot(), &cancel).unwrap(),
+        old_publication,
+        AnalysisDatabase::default()
+            .snapshot(documents.snapshot(), &cancel)
+            .unwrap(),
     ] {
         let file = snapshot
             .files()
@@ -250,11 +259,15 @@ fn script_registration_without_its_body_cannot_be_lowered() {
     module.script_bodies.clear();
     let cancel = Default::default();
     let mut db = AnalysisDatabase::default();
-    db.set_native_modules(vec![Arc::new(
-        DefinitionMetadata::checked(definitions, module, &cancel).unwrap(),
-    )]);
+    let metadata = Arc::new(DefinitionMetadata::checked(definitions, module, &cancel).unwrap());
+    db.set_native_modules(vec![metadata.clone()]);
     assert!(
         matches!(db.declarations(Default::default(), &cancel), Err(AnalysisError::NativeApi(error)) if error.0 == "Script registration requires a complete body")
+    );
+    let error = super::standalone(&metadata, &cancel).unwrap_err();
+    assert!(
+        error.0.contains("requires a complete body for export"),
+        "{error}"
     );
 }
 

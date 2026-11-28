@@ -1,0 +1,5 @@
+use sdk::cmp::Comparable;
+
+fn same<T: Comparable>(a: T, b: T) -> bool {
+    a == b
+}

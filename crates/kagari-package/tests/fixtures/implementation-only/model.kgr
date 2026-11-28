@@ -3,3 +3,9 @@ pub trait Read<Tag, Input> {
 }
 
 pub struct Data<Input> {}
+
+pub enum Message {
+    Event {
+        n: i32
+    },
+}

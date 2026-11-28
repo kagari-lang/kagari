@@ -2,9 +2,7 @@
 pub(super) mod operations;
 use crate::{
     catalog::documentation,
-    foundation::{
-        Entry, arrays::operations as arrays, bound, interface, map_type, override_entry, raw,
-    },
+    foundation::{Entry, arrays::operations as arrays, bound, interface, override_entry, raw},
 };
 use kagari_runtime::native::{
     assembly::draft::{ModuleDraft, TraitImplementation},
@@ -12,12 +10,11 @@ use kagari_runtime::native::{
     declarations::MethodDecl,
     types::Type,
 };
-use kagari_types::ty::Ty;
 
 pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
     module.inherent_with(
         1,
-        |arguments| array(arguments[0].clone()),
+        |arguments| Type::array(arguments[0].clone()),
         |_, methods| {
             for (name, result, callback) in [
                 ("len", Type::u64(), arrays::length as Entry),
@@ -52,7 +49,7 @@ pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
         .documentation("Return the element at the given index; an out-of-bounds index traps.");
     module.trait_implementation_with(1, |arguments| {
         Ok(TraitImplementation {
-            receiver: array(arguments[0].clone())?,
+            receiver: Type::array(arguments[0].clone())?,
             interface: output.bind(index.apply([Type::u64()])?, arguments[0].clone())?,
             bounds: vec![],
             bindings: vec![],
@@ -64,7 +61,7 @@ pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
     let entry = override_entry(module, &equal, "eq", 0, raw(2, arrays::equal))?.documentation("Compare lengths, then compare elements in order using their selected PartialEq implementation.");
     module.trait_implementation_with(1, |arguments| {
         Ok(TraitImplementation {
-            receiver: array(arguments[0].clone())?,
+            receiver: Type::array(arguments[0].clone())?,
             interface: equal.apply([])?,
             bounds: vec![bound(&arguments[0], equal.apply([])?)],
             bindings: vec![],
@@ -75,10 +72,6 @@ pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
             [],
         )?)]))
     })
-}
-
-pub(super) fn array(item: Type) -> NativeResult<Type> {
-    map_type(item, |item| Ty::Array(Box::new(item)))
 }
 
 pub(super) const MODULE_DOCS: (&str, &str) = (

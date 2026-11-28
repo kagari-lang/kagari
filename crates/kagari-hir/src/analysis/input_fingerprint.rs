@@ -34,6 +34,11 @@ impl AnalysisDatabase {
             format!("{:?}", self.import_environment).as_bytes(),
             cancel,
         )?;
+        hash_bytes(
+            &mut hash,
+            format!("{:?}", self.native_packages).as_bytes(),
+            cancel,
+        )?;
         let mut providers = self.native_modules.iter().collect::<Vec<_>>();
         providers.sort_by(|a, b| a.records().identity.cmp(&b.records().identity));
         hash.update(&(providers.len() as u64).to_le_bytes());

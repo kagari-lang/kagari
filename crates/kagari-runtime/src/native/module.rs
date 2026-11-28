@@ -15,7 +15,7 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, DefinitionPath,
+        DefinitionKind, DefinitionPath, PackageDependency, PackageId,
         map::DefinitionMap,
         metadata::DefinitionMetadata,
         table::{DefinitionId, DefinitionTable},
@@ -23,7 +23,10 @@ use kagari_common::{
 };
 use kagari_types::{
     callable::CallableImplementation,
-    declaration::{TraitDef, TypeDefKind, module::ModuleDecl, path::HostPathDeclaration},
+    declaration::{
+        TraitDef, TypeDefKind, module::ModuleDecl, package::DeclarationPackage,
+        path::HostPathDeclaration,
+    },
     language::binding::future_declaration,
 };
 use std::{
@@ -31,6 +34,25 @@ use std::{
     iter, slice,
     sync::Arc,
 };
+
+/// Callback-backed modules and the dependency names selected by their package.
+#[derive(Debug, Clone)]
+pub struct NativePackage {
+    pub id: PackageId,
+    pub dependencies: Vec<PackageDependency>,
+    pub modules: Vec<NativeModule>,
+}
+
+impl NativePackage {
+    /// Borrow the export inputs without retaining or invoking the callbacks.
+    pub fn declarations(&self) -> DeclarationPackage<'_> {
+        DeclarationPackage::new(
+            self.id.clone(),
+            self.dependencies.clone(),
+            self.modules.iter().map(|m| m.declaration.as_ref()),
+        )
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct NativeModule {

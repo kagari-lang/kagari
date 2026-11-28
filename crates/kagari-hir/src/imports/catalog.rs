@@ -457,6 +457,9 @@ impl NamespaceCatalog {
         };
         let prefix = NamespaceId::InstalledPrefix(root);
         if self.namespaces.contains_key(&prefix) {
+            if components.is_empty() && namespace == NameNamespace::Value {
+                return Ok(LookupResult::Missing);
+            }
             return self.resolve_path(
                 ctx,
                 LookupResult::Found(LookupHit {

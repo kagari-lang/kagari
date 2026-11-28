@@ -356,7 +356,7 @@ fn reserve(
                     names.add(namespace, name.clone(), binding.clone());
                 }
             }
-        } else {
+        } else if matches!(import.kind, ImportLeaf::Glob) {
             pending.push(binding);
         }
     }

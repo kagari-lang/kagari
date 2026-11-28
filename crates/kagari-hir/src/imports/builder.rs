@@ -8,6 +8,7 @@ use crate::{
         ModuleOrderError, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
         bindings::LookupOutcome,
         catalog::{NamespaceCatalog, NamespaceTable},
+        participation,
         solver::{ImportSolveError, SolvedImports, SolverLimits, solve},
     },
     lower::LoweredModule,
@@ -146,7 +147,7 @@ impl ModuleGraph {
         add_package_prefixes(&mut base, &sources, cancel)?;
         let SolvedImports {
             catalog,
-            facts: resolved,
+            facts: mut resolved,
             work: _work,
         } = solve(&sources, base, cancel, limits)?;
         // A package hub retains the complete module set without a quadratic clique.
@@ -163,8 +164,12 @@ impl ModuleGraph {
         }
         let mut nodes = BTreeMap::new();
         let mut source_facts = HashMap::default();
-        for (unit, mut facts) in resolved {
+
+        for module in &sources {
             cancel.check()?;
+            let unit = SourceUnit::of(module, &catalog.definitions);
+            let mut facts = resolved.remove(&unit).expect("solved module");
+            participation::add_references(module, &mut facts, &catalog, &members, cancel)?;
             let identity = &unit.module;
             let package = &members[&catalog.identity(*identity).package];
             let hub = &package[0];
@@ -172,11 +177,6 @@ impl ModuleGraph {
                 facts
                     .dependencies
                     .extend(package.iter().filter(|member| *member != identity).cloned());
-                if let Some(scope) = packages.scope(&catalog.identity(*identity).package) {
-                    for target in scope.dependencies.values() {
-                        facts.dependencies.push(members[target][0]);
-                    }
-                }
             } else {
                 facts.dependencies.push(*hub);
             }

@@ -265,10 +265,14 @@ implementation family for complete free-function submissions. Configurations run
 once, in insertion order, after fluent signature setters and `produces`, regardless
 of where `.configure(...)` appeared in the chain.
 
-Forward references are **incomplete promises**, not fabricated `TypeRef`/`TraitRef`
-contracts. `reference_type`, `reference_trait`, `reference_method` and
-`reference_associated_type` record expected scope/category/arity; sealing checks
-fulfillment even for unused references. `DraftMember::projection`/`bind` express
+For a nominal type, call `draft.reference_type(&owner, name)`: the owner supplies
+kind and arity through its declaration, a forward `ModuleDefinition::with_type_header`,
+or the selected provider catalog. Sealing checks the owner's headers against the
+completed records, including unused headers. With independent scoped records,
+use `TypeRef::from_module` or `DeclarationCatalog::named_type`; `Type::in_context`
+adopts the applied type into the signature writer's context. Do not reconstruct a
+type by guessing its kind from its spelling. Trait and member forward references
+are still incomplete promises; sealing checks their fulfillment. `DraftMember::projection`/`bind` express
 associated outputs. `DraftMember::requirement` creates a `DraftCallableRequirement`;
 `FunctionBuilder::requires_draft` submits that selected member call;
 `bound_draft` expresses an admission bound. A bound alone is not a selected call.
@@ -446,20 +450,48 @@ current scopes, and scope changes reset the environment fingerprint. Runtime
 `NativeBinding` values and Rust storage/access adapters remain valid
 implementation-side objects, never HIR authority.
 
-Source-enabled engines check registrations structurally. Registered docs and
-identities do not require a physical owning source. For navigation, call
-`engine.native_declaration_sources(project, cancel)` with the authored project
-snapshot: the SDK returns generated documents and their effective import scopes.
-Without a cache this request renders in memory. Set `builder.declaration_cache(path)`
-before `build()` to publish immutable files instead. Build publishes the
-source-independent registrations; the tooling request can include registrations
-that require trait declarations from the project. Neither publication nor the CLI
-changes which inputs the compiler checks. See the
-[materialization example](spec/standard-declarations.md#engine-source-presentation).
+Source-enabled engines check scoped registrations structurally, with or without
+an export. Registered docs and identities do not require a physical owning source.
+To provide navigation and checking in an independent editor, call
+`kagari::declaration_export::export_declarations(&packages, output_dir)`. Group
+references to scoped module records by owning package; a sealed assembly exposes
+its records via `declarations().modules()` without preparing adapters. For each
+group use `DeclarationPackage::new(id, dependencies, modules)` from
+`kagari_types::declaration::package`. Supply the importer's direct names as
+`kagari_common::identity::PackageDependency { name, target }` (or reuse
+`ResolvedPackage::package_dependencies()`). If a signature needs a type owner
+that should not emit a file, add `catalog.module_types(&owner)?` to **that owner's**
+package's `type_providers`. It checks the reference, not the editor's name scope.
+The exporter needs no engine, running Host, callbacks or project snapshot.
 
-An editor can replace its generated documents and scope selections together.
-Publication does not add a directory watcher or provider discovery protocol. A
-generated URI cannot select a Rust implementation or grant layout access.
+If the modules already carry callbacks, group them in a
+[`NativePackage`](../crates/kagari-runtime/src/native/module.rs) with the same `id`
+and `dependencies`. Pass the packages to `builder.install_packages(&packages)`;
+for export, take each package's `declarations()` view. For example, if `shop`
+re-exports `items::api::Token`, both routes use `shop`'s binding for `items`,
+not the provider's own alias. The export view does not invoke or publish callbacks.
+
+The Host owns the trigger. Reuse the same declaration records for registration and
+export, for example through a shared declarations crate and a Host build script or
+an explicit build task. Engine construction and ordinary script compilation do
+not export files. Give the exporter the project's dedicated output directory:
+`target/kagari/declarations` next to `Kagari.toml` by default, or the path selected
+by `declarations_dir`. Use a single writer and never point it at authored source:
+a successful export rebuilds the complete set in place. Readers may see missing
+or partial output; a write error does not roll back.
+
+The [runnable SDK example](../crates/kagari/examples/export_declarations.rs) exports
+`acme-game::api::number` in `initial` mode and compiles against the same declaration
+without an export in `verify-no-export` mode. With a project dependency
+`game = { package = "acme-game", host = "acme-game" }`, the editor resolves
+`game::api::number()` and navigates to `acme-game/api.kgr` under the export directory.
+If generated `shop` refers to `inventory` through `items`, give `shop` that
+dependency name at export and configure `[declaration_imports."shop"]` with
+`items = "inventory"` for the editor. Neither the directory name nor the target
+package grants the alias. Editors with dynamic watched-file registration pick up
+the first export and later rebuilds automatically; otherwise request
+`kagari/refreshDeclarations`. See [editor configuration](spec/packages.md#editor-declaration-exports)
+and the [export contract](spec/standard-declarations.md#engine-source-presentation).
 
 ### Private core Native bindings
 

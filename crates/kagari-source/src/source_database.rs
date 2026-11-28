@@ -2,13 +2,15 @@ mod generated;
 #[cfg(test)]
 mod generated_tests;
 
-use self::generated::GeneratedDocuments;
 use crate::{
     identity::{FileId, FileSpan, Revision},
     package::PackageEnvironment,
     source::SourceFile,
 };
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_common::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, ModuleIdentityError},
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs, io,
@@ -60,23 +62,25 @@ pub enum SourceDatabaseError {
     SourceModuleAlreadyBound,
     #[error("module `{module}` is already bound to another source")]
     ModuleAlreadyBound { module: ModuleIdentity },
-    #[error("module identity path segment limit exceeded")]
-    ModulePathLimitExceeded,
-    #[error("module identity requires a package and nonempty path components")]
-    InvalidModuleIdentity,
-    #[error("generated source `{name}` is read-only")]
-    GeneratedReadOnly { name: String },
-    #[error("generated source key `{key}` conflicts with another source")]
-    GeneratedKeyConflict { key: String },
-    #[error("generated display name `{display}` conflicts with another source")]
-    GeneratedDisplayNameConflict { display: String },
-    #[error("generated source key `{key}` belongs to a different module")]
-    GeneratedKeyModuleMismatch { key: String },
+    #[error("invalid module `{module}` for source `{name}`: {source}")]
+    InvalidModuleIdentity {
+        name: String,
+        module: ModuleIdentity,
+        #[source]
+        source: ModuleIdentityError,
+    },
+
+    #[error("generated source name `{name}` conflicts with another source")]
+    GeneratedNameConflict { name: String },
+    #[error("generated source name `{name}` does not match its display name `{display}`")]
+    GeneratedSourceNameMismatch { name: String, display: String },
 }
 
 #[derive(Debug, Clone, Copy)]
 pub enum SourceLayer {
     Base,
+    /// A disk base under the export directory, retired when absent from the next scan.
+    ExportBase,
     Overlay,
 }
 
@@ -85,11 +89,13 @@ struct Document {
     id: FileId,
     module: ModuleIdentity,
     base: Option<String>,
+    export_base: bool,
     overlay: Option<String>,
     display_name: String,
 }
 
 /// One captured document: stable database key, diagnostic origin, module and bytes.
+/// For generated batches, the key and origin must resolve to the same source name.
 pub struct CapturedSource {
     pub key: String,
     pub display_name: String,
@@ -116,6 +122,41 @@ impl SourceSnapshot {
 
     pub fn revision(&self) -> Revision {
         self.revision
+    }
+
+    /// Select and bind physical documents for one analysis context. Omitted files
+    /// do not participate; selected files share their text, FileId and revision
+    /// with the original snapshot. Module ownership must be unique within the view.
+    pub fn project_modules(
+        &self,
+        mut select: impl FnMut(&SourceFile) -> Option<ModuleIdentity>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, SourceDatabaseError> {
+        let mut files = BTreeMap::new();
+        let mut modules = BTreeSet::new();
+        for file in self.files() {
+            cancel
+                .check()
+                .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
+            let Some(module) = select(file) else { continue };
+            validate_module(&module, file.name())?;
+            if !modules.insert(module.clone()) {
+                return Err(SourceDatabaseError::ModuleAlreadyBound { module });
+            }
+            let bound = if file.module_identity() == &module {
+                file.clone()
+            } else {
+                Arc::new(file.with_module(module))
+            };
+            files.insert(bound.id(), bound);
+        }
+        cancel
+            .check()
+            .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
+        Ok(Self {
+            files: Arc::new(files),
+            ..self.clone()
+        })
     }
 
     pub fn packages(&self) -> &PackageEnvironment {
@@ -146,7 +187,6 @@ impl SourceSnapshot {
 pub struct SourceDatabase {
     root: String,
     documents: BTreeMap<String, Document>,
-    generated: GeneratedDocuments,
     snapshot: SourceSnapshot,
 }
 
@@ -174,7 +214,6 @@ impl SourceDatabase {
         Ok(Self {
             root,
             documents: BTreeMap::new(),
-            generated: GeneratedDocuments::default(),
             snapshot: SourceSnapshot::default(),
         })
     }
@@ -198,7 +237,7 @@ impl SourceDatabase {
     }
 
     pub fn load_file(&mut self, path: &str) -> Result<FileId, SourceDatabaseError> {
-        let name = self.writable_name(path)?;
+        let name = self.source_name(path)?;
         if source_uri_scheme(&name).is_some() {
             return Err(SourceDatabaseError::VirtualSourceRequiresHost);
         }
@@ -234,7 +273,12 @@ impl SourceDatabase {
                 .check()
                 .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
             let key = self.source_name(&source.key)?;
-            validate_module(&source.module)?;
+            let origin = if source.display_name == source.key {
+                &key
+            } else {
+                &source.display_name
+            };
+            validate_module(&source.module, origin)?;
             if !identities.insert(source.module.clone()) || documents.contains_key(&key) {
                 return Err(SourceDatabaseError::DuplicateCapturedSource);
             }
@@ -242,9 +286,14 @@ impl SourceDatabase {
                 .documents
                 .get(&key)
                 .map(|document| document.id)
-                .or_else(|| self.generated.keys.get(&key).copied())
                 .unwrap_or_else(FileId::fresh);
-            let file = self.captured_file(id, revision, &source);
+            let file = self.captured_file(
+                id,
+                revision,
+                &source.display_name,
+                &source.module,
+                &source.text,
+            );
             files.insert(id, file);
             documents.insert(
                 key,
@@ -252,6 +301,7 @@ impl SourceDatabase {
                     id,
                     module: source.module,
                     base: Some(source.text),
+                    export_base: false,
                     overlay: None,
                     display_name: source.display_name,
                 },
@@ -269,7 +319,7 @@ impl SourceDatabase {
             .check()
             .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
         self.documents = documents;
-        self.generated = GeneratedDocuments::default();
+
         self.snapshot = SourceSnapshot {
             revision: if unchanged {
                 self.snapshot.revision
@@ -288,7 +338,7 @@ impl SourceDatabase {
         text: String,
         layer: SourceLayer,
     ) -> Result<FileId, SourceDatabaseError> {
-        let name = self.writable_name(name)?;
+        let name = self.source_name(name)?;
         if !self.documents.contains_key(&name)
             && self.module_bound_elsewhere(&name, &ModuleIdentity::single_file(name.clone()))
         {
@@ -301,11 +351,15 @@ impl SourceDatabase {
                 id: FileId::fresh(),
                 module: ModuleIdentity::single_file(name.clone()),
                 base: None,
+                export_base: false,
                 overlay: None,
                 display_name: name.clone(),
             });
         match layer {
-            SourceLayer::Base => document.base = Some(text),
+            SourceLayer::Base | SourceLayer::ExportBase => {
+                document.base = Some(text);
+                document.export_base = matches!(layer, SourceLayer::ExportBase);
+            }
             SourceLayer::Overlay => document.overlay = Some(text),
         }
         let id = document.id;
@@ -314,11 +368,15 @@ impl SourceDatabase {
     }
 
     pub fn close_overlay(&mut self, name: &str) -> Result<(), SourceDatabaseError> {
-        let name = self.writable_name(name)?;
+        let name = self.source_name(name)?;
         if let Some(document) = self.documents.get_mut(&name) {
             document.overlay = None;
+            let retired = document.export_base && document.base.is_none();
+            self.refresh(&name);
+            if retired {
+                self.documents.remove(&name);
+            }
         }
-        self.refresh(&name);
         Ok(())
     }
 
@@ -328,8 +386,8 @@ impl SourceDatabase {
         name: &str,
         module: ModuleIdentity,
     ) -> Result<FileId, SourceDatabaseError> {
-        let name = self.writable_name(name)?;
-        validate_module(&module)?;
+        let name = self.source_name(name)?;
+        validate_module(&module, &name)?;
         if self.module_bound_elsewhere(&name, &module) {
             return Err(SourceDatabaseError::ModuleAlreadyBound { module });
         }
@@ -340,6 +398,7 @@ impl SourceDatabase {
                 id: FileId::fresh(),
                 module: module.clone(),
                 base: None,
+                export_base: false,
                 overlay: None,
                 display_name: name.clone(),
             });
@@ -351,29 +410,13 @@ impl SourceDatabase {
 
     pub fn file_id(&self, name: &str) -> Option<FileId> {
         let name = self.source_name(name).ok()?;
-        self.documents
-            .get(&name)
-            .map(|doc| doc.id)
-            .or_else(|| self.generated.lookup(&name))
-    }
-
-    fn writable_name(&self, name: &str) -> Result<String, SourceDatabaseError> {
-        let name = self.source_name(name)?;
-        if self.generated.lookup(&name).is_some() {
-            return Err(SourceDatabaseError::GeneratedReadOnly { name });
-        }
-        Ok(name)
+        self.documents.get(&name).map(|doc| doc.id)
     }
 
     fn module_bound_elsewhere(&self, key: &str, module: &ModuleIdentity) -> bool {
         self.documents
             .iter()
             .any(|(other, document)| other != key && &document.module == module)
-            || self
-                .generated
-                .keys
-                .values()
-                .any(|id| self.snapshot.files[id].module_identity() == module)
     }
 
     fn next_revision(&self) -> Revision {
@@ -390,24 +433,18 @@ impl SourceDatabase {
         &self,
         id: FileId,
         revision: Revision,
-        source: &CapturedSource,
+        name: &str,
+        module: &ModuleIdentity,
+        text: &str,
     ) -> Arc<SourceFile> {
         self.snapshot
             .file(id)
             .filter(|file| {
-                file.text() == source.text
-                    && file.module_identity() == &source.module
-                    && file.name() == source.display_name
+                file.text() == text && file.module_identity() == module && file.name() == name
             })
             .cloned()
             .unwrap_or_else(|| {
-                Arc::new(
-                    SourceFile::new(&source.display_name, &source.text).with_identity(
-                        id,
-                        revision,
-                        source.module.clone(),
-                    ),
-                )
+                Arc::new(SourceFile::new(name, text).with_identity(id, revision, module.clone()))
             })
     }
 
@@ -442,14 +479,14 @@ impl SourceDatabase {
     }
 }
 
-fn validate_module(module: &ModuleIdentity) -> Result<(), SourceDatabaseError> {
-    if !module.within_path_limit() {
-        return Err(SourceDatabaseError::ModulePathLimitExceeded);
-    }
-    if module.package.0.is_empty() || module.path.iter().any(String::is_empty) {
-        return Err(SourceDatabaseError::InvalidModuleIdentity);
-    }
-    Ok(())
+fn validate_module(module: &ModuleIdentity, name: &str) -> Result<(), SourceDatabaseError> {
+    module
+        .validate_source()
+        .map_err(|source| SourceDatabaseError::InvalidModuleIdentity {
+            name: name.to_owned(),
+            module: module.clone(),
+            source,
+        })
 }
 
 /// Lexically normalize a filesystem path or source URI without requiring it to exist.
@@ -620,7 +657,10 @@ mod tests {
             )
             .unwrap();
         assert!(next.file(id).is_none());
-        assert_eq!(next.files().next().unwrap().name(), "src/lib.kgr");
+        let captured = next.files().next().unwrap();
+        assert_eq!(captured.name(), "src/lib.kgr");
+        assert_eq!(db.file_id("mem://new"), Some(captured.id()));
+        assert_eq!(db.file_id("src/lib.kgr"), None);
         assert_eq!(old.file(id).unwrap().text(), "before");
         let unchanged = db
             .replace_captured(

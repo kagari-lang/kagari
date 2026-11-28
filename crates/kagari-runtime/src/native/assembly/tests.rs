@@ -288,11 +288,7 @@ fn fluent_configuration_composes_once_after_signature_setters() {
 fn reciprocal_type_references_resolve_in_either_recipe_order() {
     fn recipe(name: &'static str, other: &'static str) -> ModuleDefinition {
         ModuleDefinition::new(owner(name), move |module| {
-            let reference = module.reference_type(
-                path(other, DefinitionKind::Enum, "Node"),
-                TypeDefKind::Enum,
-                0,
-            )?;
+            let reference = module.reference_type(&owner(other), "Node")?;
             let payload = reference.apply([])?;
             module.define_type("Node", TypeDefKind::Enum, 0, |record, _| {
                 record.variants.push(VariantDef {
@@ -305,6 +301,7 @@ fn reciprocal_type_references_resolve_in_either_recipe_order() {
             })?;
             Ok(())
         })
+        .with_type_header("Node", TypeDefKind::Enum, 0)
     }
     for order in [
         [("left", "right"), ("right", "left")],
@@ -331,21 +328,13 @@ fn reciprocal_type_references_resolve_in_either_recipe_order() {
 fn unresolved_category_arity_and_missing_exports_reject_before_preparation() {
     for case in 0..4 {
         let mut set = ModuleSetBuilder::new(&DeclarationCatalog::default()).unwrap();
-        set.add(ModuleDefinition::new(owner("references"), move |module| {
+        let recipe = ModuleDefinition::new(owner("references"), move |module| {
             match case {
                 0 => {
-                    module.reference_type(
-                        path("absent", DefinitionKind::Enum, "Missing"),
-                        TypeDefKind::Enum,
-                        0,
-                    )?;
+                    module.reference_type(&owner("absent"), "Missing")?;
                 }
                 1 => {
-                    module.reference_type(
-                        path("references", DefinitionKind::Enum, "Node"),
-                        TypeDefKind::Enum,
-                        1,
-                    )?;
+                    module.reference_type(&owner("references"), "Node")?;
                     enumeration(module, "Node")?;
                 }
                 2 => {
@@ -370,7 +359,12 @@ fn unresolved_category_arity_and_missing_exports_reject_before_preparation() {
                 }),
             ))?;
             Ok(())
-        }))
+        });
+        set.add(if case == 1 {
+            recipe.with_type_header("Node", TypeDefKind::Enum, 1)
+        } else {
+            recipe
+        })
         .unwrap();
         assert!(set.finish().is_err(), "case {case}");
     }
@@ -401,11 +395,7 @@ fn duplicate_owners_members_and_foreign_receiver_are_rejected() {
     assert!(set.finish().unwrap().into_modules().is_ok());
     let mut set = ModuleSetBuilder::new(&DeclarationCatalog::default()).unwrap();
     set.add(ModuleDefinition::new(owner("foreign"), |module| {
-        let node = module.reference_type(
-            path("local", DefinitionKind::Enum, "Node"),
-            TypeDefKind::Enum,
-            0,
-        )?;
+        let node = module.reference_type(&owner("local"), "Node")?;
         module.inherent(node.apply([])?, |methods| {
             methods.define(
                 MethodDecl::static_method("bad").implementation(NativeBinding::new(
@@ -418,9 +408,10 @@ fn duplicate_owners_members_and_foreign_receiver_are_rejected() {
         })
     }))
     .unwrap();
-    set.add(ModuleDefinition::new(owner("local"), |module| {
-        enumeration(module, "Node")
-    }))
+    set.add(
+        ModuleDefinition::new(owner("local"), |module| enumeration(module, "Node"))
+            .with_type_header("Node", TypeDefKind::Enum, 0),
+    )
     .unwrap();
     assert!(set.finish().is_err());
 }
@@ -456,11 +447,7 @@ fn external_providers_are_adopted_but_cannot_be_redefined() {
                 )
                 .is_err()
         );
-        let local = module.reference_type(
-            path("provider", DefinitionKind::Enum, "Node"),
-            TypeDefKind::Enum,
-            0,
-        )?;
+        let local = module.reference_type(&owner("provider"), "Node")?;
         module.export(
             ExportName {
                 namespace: NameNamespace::Type,

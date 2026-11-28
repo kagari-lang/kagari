@@ -1,6 +1,6 @@
 use crate::test_support::standard::standard_library;
 use crate::{BytecodeArtifact, context::ExecutionContext, engine::KagariEngine, program::Program};
-use kagari_common::identity::map::DefinitionContext;
+
 use kagari_runtime::{
     host::HostError,
     module::entry::ProgramEntry,
@@ -54,11 +54,7 @@ fn host_results_preserve_builtin_array_shape_through_artifacts_and_binding_check
             .unwrap();
         builder.finish().unwrap()
     };
-    let array = Type::from_semantic(
-        Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32))),
-        &DefinitionContext::new().unwrap().snapshot(),
-    )
-    .unwrap();
+    let array = Type::array(Type::i32()).unwrap();
     let engine = KagariEngine::with_native_modules(
         Default::default(),
         standard_library()

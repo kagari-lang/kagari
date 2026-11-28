@@ -32,13 +32,14 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        map::DefinitionContext, mapping::DefinitionMappingError, metadata::DefinitionMetadata,
-        table::DefinitionTable,
+        PackageId, map::DefinitionContext, mapping::DefinitionMappingError,
+        metadata::DefinitionMetadata, table::DefinitionTable,
     },
 };
 use kagari_source::{
     diagnostic::Diagnostic,
     identity::{FileId, Revision},
+    package::PackageScope,
     source::SourceFile,
     source_database::{SourceDatabase, SourceDatabaseError, SourceSnapshot},
 };
@@ -134,10 +135,11 @@ pub struct AnalysisDatabase {
     /// Stable synthetic file IDs keyed by parent file and inline-module name.
     inline_ids: HashMap<(FileId, String), FileId>,
     import_environment: ImportEnvironment,
+    native_packages: BTreeMap<PackageId, PackageScope>,
     native_modules: Vec<Arc<DefinitionMetadata<ModuleDecl>>>,
     core: Arc<[Arc<SourceFile>]>,
     /// Validated, adopted registration metadata.
-    /// Invalidated by registration or importer spelling changes, not source revisions.
+    /// Reused only while registrations, importer spellings and selected source headers match.
     native_files: OnceCell<NativeFiles>,
     /// Portable provider/settings identity, invalidated by every environment setter.
     environment_fingerprint: OnceCell<String>,
@@ -169,6 +171,7 @@ impl AnalysisDatabase {
             max_semantic_diagnostics: DEFAULT_MAX_SEMANTIC_DIAGNOSTICS,
             inline_ids: HashMap::default(),
             import_environment: Default::default(),
+            native_packages: Default::default(),
             native_modules: vec![],
             core: core_source::shared_modules(),
             native_files: OnceCell::new(),
@@ -185,6 +188,12 @@ impl AnalysisDatabase {
         self.environment_fingerprint.take();
         self.native_modules = modules;
         self.native_files.take();
+    }
+
+    /// Replace direct package bindings for registered importers only. Explicit module scopes take precedence.
+    pub fn set_native_package_scopes(&mut self, scopes: BTreeMap<PackageId, PackageScope>) {
+        self.native_packages = scopes;
+        self.environment_fingerprint.take();
     }
 
     /// Sets the per-analysis diagnostic budget.

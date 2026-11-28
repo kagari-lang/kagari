@@ -1,5 +1,5 @@
 use crate::query_tests::native_fixture::function_module;
-use crate::query_tests::{publish_native_documents, standard_modules};
+use crate::query_tests::{native_document_path, publish_native_documents, standard_modules};
 use crate::{AnalyzerQueries, query_tests::test_analysis};
 use kagari_common::identity::{
     DefinitionKind, ModuleIdentity, PackageId, metadata::DefinitionMetadata,
@@ -33,10 +33,11 @@ fn installed_declaration_inventory_preserves_every_named_source_site() {
     );
     let mut identities = HashSet::new();
     let mut count = 0;
-    for (installed, generated) in installed_modules.iter().zip(&views) {
+    for (index, (installed, generated)) in installed_modules.iter().zip(&views).enumerate() {
+        let path = sources.source_name(&native_document_path(index)).unwrap();
         let file = snapshot
             .files()
-            .find(|file| file.source().name() == generated.uri)
+            .find(|file| file.source().name() == path)
             .unwrap();
         let module_doc = snapshot
             .queries()
@@ -104,7 +105,7 @@ fn installed_declaration_inventory_preserves_every_named_source_site() {
             );
             let other_file = independent
                 .files()
-                .find(|file| file.source().name() == generated.uri)
+                .find(|file| file.source().name() == path)
                 .unwrap();
             let other_id = other_file
                 .declarations()
@@ -429,24 +430,22 @@ fn native_view_locations_are_snapshot_owned_and_do_not_select_binding_identity()
             .analysis_at(provider.source().id(), 0)
             .is_none()
     );
-    let uris = [
-        "file:///not-installed/provider.kgr",
-        "kagari://std/math.kgr",
-    ];
+    let path = sources.source_name("exports/renamed-provider.kgr").unwrap();
     let view = declaration_snapshot
         .render_native_document(&module, &Default::default())
         .unwrap();
     let mut editor = AnalysisDatabase::default();
     editor.set_import_environment(declaration_snapshot.import_environment().clone());
     let mut retained = Vec::new();
-    for uri in uris {
+    let revised = view.text.replace("fn echo(", "fn  echo(");
+    for text in [view.text, revised] {
         let input = sources
             .replace_generated(
                 vec![CapturedSource {
-                    key: view.uri.clone(),
-                    display_name: uri.into(),
+                    key: path.clone(),
+                    display_name: path.clone(),
                     module: identity.clone(),
-                    text: view.text.clone(),
+                    text,
                 }],
                 &Default::default(),
             )
@@ -469,12 +468,10 @@ fn native_view_locations_are_snapshot_owned_and_do_not_select_binding_identity()
             &identity
         );
         let docs = snapshot.queries().documentation_at(root, offset).unwrap();
+        assert_eq!(docs.documentation, structured_docs.documentation);
         assert_eq!(
-            snapshot
-                .source(docs.declaration.source_location().unwrap().file)
-                .unwrap()
-                .name(),
-            uri
+            snapshot.queries().definition_at(root, offset),
+            Some(&docs.declaration)
         );
         assert!(docs.written_signature.as_deref().unwrap().contains("echo"));
         retained.push((snapshot, docs));
@@ -483,19 +480,18 @@ fn native_view_locations_are_snapshot_owned_and_do_not_select_binding_identity()
     let new = retained[1].1.declaration.source_location().unwrap();
     assert_eq!(old.file, new.file);
     assert_ne!(old.revision, new.revision);
+    assert_ne!(old.range, new.range);
     drop(database);
     assert_eq!(
         structured.queries().documentation_at(root, offset),
         Some(structured_docs)
     );
-    for ((snapshot, docs), uri) in retained.iter().zip(uris) {
-        assert_eq!(
-            snapshot
-                .source(docs.declaration.source_location().unwrap().file)
-                .unwrap()
-                .name(),
-            uri
-        );
+    for (snapshot, docs) in &retained {
+        let location = docs.declaration.source_location().unwrap();
+        let source = snapshot.source(location.file).unwrap();
+        assert_eq!(source.name(), path);
+        let range = source.local_range(location).unwrap();
+        assert_eq!(&source.text()[range.start..range.end], "echo");
         assert_eq!(
             snapshot.queries().documentation_at(root, offset),
             Some(docs.clone())

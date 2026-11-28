@@ -1,7 +1,8 @@
 //! Both publication paths reject the same malformed semantic records, before bindings.
 use super::seal;
-use crate::native::{
-    assembly::draft::DraftState, catalog::DeclarationCatalog, module::NativeModule,
+use crate::{
+    error::{RuntimeError, reason::ErrorReason},
+    native::{assembly::draft::DraftState, catalog::DeclarationCatalog, module::NativeModule},
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -56,6 +57,17 @@ fn assert_rejected_with_providers(
     modules: &[ModuleDecl],
     message: &str,
 ) {
+    let (native, catalog, sealed) = rejection_errors(context, draft, modules);
+    for error in [Some(native), catalog, Some(sealed)].into_iter().flatten() {
+        assert!(error.to_string().contains(message), "{error}");
+    }
+}
+
+fn rejection_errors(
+    context: &DefinitionContext,
+    draft: DraftState,
+    modules: &[ModuleDecl],
+) -> (RuntimeError, Option<RuntimeError>, RuntimeError) {
     let providers = DeclarationCatalog::declared(modules, context).unwrap();
     let native = NativeModule::checked(
         draft.declaration.clone(),
@@ -66,13 +78,13 @@ fn assert_rejected_with_providers(
         &providers,
     )
     .expect_err("native preparation must reject the semantic record");
-    assert!(native.to_string().contains(message), "{native}");
+
     let metadata = DefinitionMetadata::checked(
         context.snapshot(),
         draft.declaration.clone(),
         &CancellationToken::default(),
     );
-    if let Ok(metadata) = metadata {
+    let catalog = metadata.ok().map(|metadata| {
         let mut inputs = modules
             .iter()
             .map(|module| {
@@ -85,13 +97,12 @@ fn assert_rejected_with_providers(
             })
             .collect::<Vec<_>>();
         inputs.push(metadata);
-        let imported = DeclarationCatalog::from_declarations(&inputs)
-            .expect_err("declaration catalog must reject the semantic record");
-        assert!(imported.to_string().contains(message), "{imported}");
-    }
+        DeclarationCatalog::from_declarations(&inputs)
+            .expect_err("declaration catalog must reject the semantic record")
+    });
     let sealed = seal(context, &providers, &mut [draft])
         .expect_err("declaration sealing must reject the semantic record");
-    assert!(sealed.to_string().contains(message), "{sealed}");
+    (native, catalog, sealed)
 }
 
 #[test]
@@ -111,7 +122,16 @@ fn constructor_tag_cannot_install_a_foreign_string_owner() {
 
 #[test]
 fn registered_payload_labels_must_be_source_identifiers() {
-    for label in ["bad-label", "where", "false", "2nd", "café", "host", "_x2"] {
+    for label in [
+        "bad-label",
+        "where",
+        "false",
+        "Self",
+        "2nd",
+        "café",
+        "host",
+        "_x2",
+    ] {
         let (context, mut draft, _) = fixture();
         let variant = &mut draft.declaration.types[0].variants[0];
         variant.payload.push(Ty::Builtin(BuiltinType::I32));
@@ -120,7 +140,14 @@ fn registered_payload_labels_must_be_source_identifiers() {
             let providers = DeclarationCatalog::declared(&[], &context).unwrap();
             seal(&context, &providers, &mut [draft]).unwrap();
         } else {
-            assert_rejected(&context, draft, "invalid or unsupported native declaration");
+            let (native, catalog, sealed) = rejection_errors(&context, draft, &[]);
+            let catalog = catalog.expect("payload spelling does not invalidate identity metadata");
+            let expected = ErrorReason::MetadataConflict(format!(
+                "native API: invalid declaration identifier {label:?}"
+            ));
+            for error in [native, catalog, sealed] {
+                assert_eq!(error.reason(), &expected);
+            }
         }
     }
 }

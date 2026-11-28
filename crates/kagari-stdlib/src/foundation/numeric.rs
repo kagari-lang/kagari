@@ -62,7 +62,7 @@ pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
     }
     let conversion = interface(module, "TryFrom", 1)?;
     let error = module.reference_associated_type(&conversion, "Error", 0)?;
-    let fallible = enumeration(module, "TryFromIntError", 0)?.apply([])?;
+    let fallible = enumeration(module, "TryFromIntError")?.apply([])?;
     let never = Type::scalar(BuiltinType::Never);
     for source in SCALARS {
         for target in SCALARS {
@@ -101,7 +101,7 @@ pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
     }
     let parse = interface(module, "FromStr", 0)?;
     let parse_error = module.reference_associated_type(&parse, "Err", 0)?;
-    let parse_error_type = enumeration(module, "ParseError", 0)?.apply([])?;
+    let parse_error_type = enumeration(module, "ParseError")?.apply([])?;
     for target in SCALARS {
         let applied = parse_error.bind(parse.apply([])?, parse_error_type.clone())?;
         let entry = override_entry(

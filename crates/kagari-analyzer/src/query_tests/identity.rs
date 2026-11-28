@@ -764,7 +764,7 @@ fn generic_type_equality_and_hash_use_owner_and_position() {
 
 #[test]
 fn implicit_self_types_belong_to_their_trait() {
-    let text = "trait A { fn copy(self) -> Self; } trait B { fn copy(self) -> Self; } fn identity<Self>(value: Self) -> Self { value }";
+    let text = "trait A { fn copy(self) -> Self; } trait B { fn copy(self) -> Self; } fn identity<T>(value: T) -> T { value }";
     let mut sources = SourceDatabase::default();
     let file = sources
         .set("self-types.kgr", text.into(), SourceLayer::Base)
@@ -801,7 +801,7 @@ fn implicit_self_types_belong_to_their_trait() {
         .unwrap();
     let generic = analysis
         .queries()
-        .type_at(text.find("value: Self").unwrap() + 7)
+        .type_at(text.find("value: T").unwrap() + 7)
         .unwrap();
     assert!(matches!(first, TypeId::SelfType(_)));
     assert!(matches!(second, TypeId::SelfType(_)));

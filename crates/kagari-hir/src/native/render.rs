@@ -1,10 +1,18 @@
 //! Complete native declaration views derived from authoritative registrations.
-use self::publication::ReferencePaths;
-use crate::{analysis::core_source::packaged_modules, native::paths::LibraryPaths};
+use self::{export::ExportPaths, publication::ReferencePaths};
+use crate::{
+    analysis::core_source::packaged_modules,
+    native::{
+        adoption::{AssemblySources, assemble},
+        paths::LibraryPaths,
+        source_headers::SourceHeaders,
+    },
+};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, DefinitionPath,
+        DefinitionKind, DefinitionPath, ModuleIdentity, PackageId,
+        map::DefinitionContext,
         metadata::DefinitionMetadata,
         table::{DefinitionId, DefinitionTable, DefinitionView},
     },
@@ -18,6 +26,7 @@ use kagari_types::{
         module::{DeclarationError, ModuleDecl},
         names::NameNamespace,
         native::NativeTypeConstructor,
+        package::DeclarationPackage,
         script::ScriptExpr,
     },
     language::{Protocol, role::LangRole},
@@ -56,16 +65,14 @@ pub struct NativeBoundSite {
 ///
 /// ```text
 /// registered ModuleDecl + providers -> declaration_source
-///   -> DeclarationSource { uri, text, sites }
-///   -> bind text to its logical module for source-only tooling
+///   -> DeclarationSource { text, sites, definitions }
+///   -> supply a source name and bind the text to its logical module
 /// ```
 ///
 /// The generated view is presentation/analysis input, not an independently authored
 /// source of native authority. All sites refer to this exact text, in bytes.
 #[derive(Debug, Clone)]
 pub struct DeclarationSource {
-    /// Source URI assigned to the generated module view.
-    pub uri: String,
     /// Complete rendered Kagari declarations and documentation.
     pub text: String,
     /// Scoped definition IDs to their generated source locations.
@@ -74,9 +81,9 @@ pub struct DeclarationSource {
     pub definitions: DefinitionTable,
 }
 
-/// Renders a declaration preview using default producer spellings. For
-/// standalone source publication use [`DeclarationSnapshot::render_native_document`](crate::analysis::declarations::DeclarationSnapshot::render_native_document),
-/// which checks the actual importer and both namespaces.
+/// Renders a declaration preview using default producer spellings. Use [`DeclarationExport`]
+/// for standalone source or [`DeclarationSnapshot::render_native_document`](crate::analysis::declarations::DeclarationSnapshot::render_native_document)
+/// to publish against a solved importer scope.
 ///
 /// # Errors
 ///
@@ -98,6 +105,19 @@ pub fn declaration_source_with_core(
     core: &[Arc<SourceFile>],
 ) -> Result<DeclarationSource, DeclarationError> {
     let cancel = &CancellationToken::default();
+    // A preview retains the caller's site IDs. Validate the selected registrations
+    // against their records and the actual source declarations selected for this view.
+    let context = DefinitionContext::new().map_err(|e| DeclarationError(e.to_string()))?;
+    assemble(
+        providers
+            .iter()
+            .map(Arc::as_ref)
+            .filter(|p| p.records().identity != module.records().identity)
+            .chain([module]),
+        &context,
+        AssemblySources::Project(&SourceHeaders::from_documents(core, cancel)?),
+        cancel,
+    )?;
     let paths = LibraryPaths::new(providers, core);
     let paths = paths.importer(&module.records().identity);
     let exports = module
@@ -114,6 +134,67 @@ pub fn declaration_source_with_core(
         })
         .collect::<Result<Vec<_>, DeclarationError>>()?;
     render_module(module, ReferencePaths::Preview(paths), &exports, cancel)
+}
+
+/// Immutable standalone declaration set. All signatures have been checked against
+/// their selected owners before any module can be rendered.
+pub struct DeclarationExport {
+    owners: BTreeMap<ModuleIdentity, Arc<DefinitionMetadata<ModuleDecl>>>,
+    packages: BTreeMap<PackageId, BTreeMap<String, PackageId>>,
+}
+
+impl DeclarationExport {
+    pub fn assemble(
+        packages: &[DeclarationPackage<'_>],
+        cancel: &CancellationToken,
+    ) -> Result<Self, DeclarationError> {
+        check_cancel(cancel)?;
+        let mut bindings = BTreeMap::new();
+        for package in packages {
+            if bindings
+                .insert(package.id.clone(), package.bindings()?)
+                .is_some()
+            {
+                return Err(DeclarationError(format!(
+                    "duplicate package {:?}",
+                    package.id
+                )));
+            }
+        }
+        let context = DefinitionContext::new().map_err(|e| DeclarationError(e.to_string()))?;
+        let modules = assemble(
+            packages.iter().flat_map(|p| p.modules.iter().copied()),
+            &context,
+            AssemblySources::Standalone(packages.iter().flat_map(|p| &p.type_providers).collect()),
+            cancel,
+        )?;
+        Ok(Self {
+            owners: modules
+                .into_iter()
+                .map(|m| (m.records().identity.clone(), m))
+                .collect(),
+            packages: bindings,
+        })
+    }
+
+    pub fn modules(&self) -> impl Iterator<Item = &ModuleIdentity> {
+        self.owners.keys()
+    }
+
+    pub fn render(
+        &self,
+        owner: &ModuleIdentity,
+        cancel: &CancellationToken,
+    ) -> Result<DeclarationSource, DeclarationError> {
+        check_cancel(cancel)?;
+        let metadata = self
+            .owners
+            .get(owner)
+            .ok_or_else(|| DeclarationError(format!("unknown declaration owner {owner}")))?;
+        let paths = ExportPaths::new(metadata.records(), &self.packages[&owner.package]);
+        let exports = paths.reexports(metadata, &self.owners, cancel)?;
+        render_module(metadata, ReferencePaths::Export(paths), &exports, cancel)
+    }
 }
 
 fn render_module(
@@ -436,15 +517,13 @@ impl<'a> DeclarationView<'a> {
                 None,
             )?;
         }
+        if let ReferencePaths::Export(paths) = &self.paths {
+            paths.write_imports(&mut output.text, self.cancel)?;
+        }
         while output.text.ends_with("\n\n") {
             output.text.pop();
         }
         let source = DeclarationSource {
-            uri: format!(
-                "kagari://native/{}/{}.kgr",
-                self.identity.package.0,
-                self.identity.path.join("/")
-            ),
             text: output.text,
             sites: output.sites,
             definitions: self.definitions.clone(),
@@ -770,6 +849,15 @@ impl Renderer<'_> {
 ",
             );
         } else {
+            if matches!(self.module.paths, ReferencePaths::Export(_))
+                && function.implementation == CallableImplementation::Script
+            {
+                return Err(DeclarationError(format!(
+                    "{}: Script declaration {:?} requires a complete body for export",
+                    self.module.identity,
+                    self.module.view(id)?.to_path()
+                )));
+            }
             self.text.push_str(";\n");
         }
         self.site(id, start, name_span, generics, parameters, bounds);
@@ -873,6 +961,7 @@ impl Renderer<'_> {
     }
 }
 
+mod export;
 mod publication;
 
 #[cfg(test)]

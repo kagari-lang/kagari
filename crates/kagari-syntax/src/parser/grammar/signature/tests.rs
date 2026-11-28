@@ -41,7 +41,7 @@ fn angle_lookahead_preserves_type_shapes_and_delimiter_ownership() {
         "Item = (i32, [u8]),",
         "crate::types::Item, super::Other, self::Value",
         "fn((i32, [u8]), !) -> [Vec<i32>]",
-        "<T as Trait<Item = U>>::Assoc<V>",
+        "<Self as Trait<Item = Self>>::Assoc<Self::Item>",
         "<T as Fn((i32, [u8])) -> V>::Output",
     ] {
         let text = format!("<{arguments}>; next");

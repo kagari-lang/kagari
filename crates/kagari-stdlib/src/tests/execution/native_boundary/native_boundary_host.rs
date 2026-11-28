@@ -14,12 +14,10 @@ use kagari_runtime::{
     value_semantics::{identity_equal, script_equal},
 };
 
-use kagari_common::identity::{DefinitionKind, map::DefinitionContext};
+use kagari_common::identity::DefinitionKind;
 use kagari_types::{
     declaration::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle},
-    language::binding,
     scalar::BuiltinType,
-    ty::Ty,
 };
 use std::sync::{
     Arc,
@@ -81,35 +79,29 @@ fn nested_arguments_and_results_obey_the_complete_host_signature() {
     )
     .unwrap();
     let loaded = runtime.select_program(&installed).unwrap();
-    let definitions = runtime.host().definitions();
-    let option = binding::option(&definitions, Ty::Builtin(BuiltinType::I32)).unwrap();
-    let result = binding::result(
-        &definitions,
-        Ty::Builtin(BuiltinType::I32),
-        Ty::Builtin(BuiltinType::String),
-    )
-    .unwrap();
+    let standard = test_library::standard();
+    let string = Type::scalar(BuiltinType::String);
+    let array = Type::array(Type::i32()).unwrap();
+    let option = standard.option(Type::i32()).unwrap();
+    let result = standard
+        .enumeration("Result")
+        .unwrap()
+        .apply([Type::i32(), string.clone()])
+        .unwrap();
     let cases = [
         (
             "tuple_values",
             "([i32], String)",
-            Ty::Tuple(vec![
-                Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32))),
-                Ty::Builtin(BuiltinType::String),
-            ]),
+            Type::tuple([array.clone(), string]).unwrap(),
         ),
-        (
-            "array_values",
-            "[i32]",
-            Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32))),
-        ),
+        ("array_values", "[i32]", array),
         ("option_values", "Option<i32>", option.clone()),
         ("option_result", "Option<i32>", option.clone()),
         ("option_empty", "Option<i32>", option),
         ("result_error_type", "Result<i32, String>", result.clone()),
         ("result_option", "Result<i32, String>", result),
     ];
-    let catalog = test_library::standard().catalog();
+    let catalog = standard.catalog();
     let mut builder = ModuleBuilder::new("fixtures::composites", catalog).unwrap();
     let mut source = format!("{fixture_source}\nuse fixtures::composites;\n");
     let mut checks = Vec::new();
@@ -125,7 +117,7 @@ fn nested_arguments_and_results_obey_the_complete_host_signature() {
             let bad = cx.tuple_element(&tuple, 1).unwrap();
             (cx.retain(&good).unwrap(), cx.retain(&bad).unwrap())
         };
-        let ty = Type::from_semantic(ty, &definitions).unwrap();
+
         let calls = Arc::new(AtomicUsize::new(0));
         let called = calls.clone();
         let echo = builder
@@ -223,12 +215,7 @@ fn composite_arguments_survive_callback_collection_and_reject_foreign_ownership(
     let calls = Arc::new(AtomicUsize::new(0));
     let called = calls.clone();
     let mut builder = ModuleBuilder::new("fixtures::rooted", &Default::default()).unwrap();
-    let ty = Type::tuple([Type::from_semantic(
-        Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32))),
-        &DefinitionContext::new().unwrap().snapshot(),
-    )
-    .unwrap()])
-    .unwrap();
+    let ty = Type::tuple([Type::array(Type::i32()).unwrap()]).unwrap();
     let echo = builder
         .define_function(
             FunctionDecl::new("echo")

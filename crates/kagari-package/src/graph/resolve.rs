@@ -48,11 +48,41 @@ pub(super) fn resolve(
             ));
         }
     }
+    let graph = resolve_graph(
+        input,
+        workspace,
+        Some(HostInputs {
+            preferred: hosts,
+            selections: host_selections,
+            previous,
+        }),
+        limits,
+        cancel,
+    )?;
+    Lockfile::from_graph(&graph).check_policy(previous, options)?;
+    cancel.check()?;
+    Ok(graph)
+}
+
+pub(super) fn resolve_local(
+    input: &impl InputTree,
+    workspace: &WorkspaceInputs,
+    limits: GraphLimits,
+    cancel: &CancellationToken,
+) -> Result<BTreeMap<PackageSelection, ResolvedPackage>, PackageError> {
+    Ok(resolve_graph(input, workspace, None, limits, cancel)?.packages)
+}
+
+fn resolve_graph(
+    input: &impl InputTree,
+    workspace: &WorkspaceInputs,
+    hosts: Option<HostInputs<'_>>,
+    limits: GraphLimits,
+    cancel: &CancellationToken,
+) -> Result<ResolvedGraph, PackageError> {
     let mut resolver = Resolver {
         input,
         hosts,
-        host_selections,
-        previous,
         limits,
         cancel,
         locals: workspace.members.clone(),
@@ -85,7 +115,9 @@ pub(super) fn resolve(
                     "dependency graph exceeds edge limit",
                 ));
             }
-            let dependency = resolver.dependency(&selection, alias, requirement)?;
+            let Some(dependency) = resolver.dependency(&selection, alias, requirement)? else {
+                continue;
+            };
             package
                 .dependencies
                 .insert(alias.clone(), dependency.selection.clone());
@@ -104,16 +136,19 @@ pub(super) fn resolve(
     for root in graph.members.values() {
         graph.closure(root, cancel)?;
     }
-    Lockfile::from_graph(&graph).check_policy(previous, options)?;
     cancel.check()?;
     Ok(graph)
 }
 
+struct HostInputs<'a> {
+    preferred: &'a BTreeMap<String, Arc<HostPackage>>,
+    selections: BTreeMap<PackageSelection, Arc<HostPackage>>,
+    previous: Option<&'a Lockfile>,
+}
+
 struct Resolver<'a, T> {
     input: &'a T,
-    hosts: &'a BTreeMap<String, Arc<HostPackage>>,
-    host_selections: BTreeMap<PackageSelection, Arc<HostPackage>>,
-    previous: Option<&'a Lockfile>,
+    hosts: Option<HostInputs<'a>>,
     limits: GraphLimits,
     cancel: &'a CancellationToken,
     locals: BTreeMap<String, WorkspacePackage>,
@@ -125,7 +160,7 @@ impl<T: InputTree> Resolver<'_, T> {
         importer: &PackageSelection,
         alias: &str,
         requirement: &DependencyRequirement,
-    ) -> Result<ResolvedPackage, PackageError> {
+    ) -> Result<Option<ResolvedPackage>, PackageError> {
         self.cancel.check()?;
         let package = match &requirement.source {
             DependencySource::Path(directory) => {
@@ -146,20 +181,23 @@ impl<T: InputTree> Resolver<'_, T> {
                 local(directory, package)
             }
             DependencySource::Host(key) => {
-                let preferred = self.hosts.get(key).ok_or_else(|| {
+                let Some(hosts) = &self.hosts else {
+                    return Ok(None);
+                };
+                let preferred = hosts.preferred.get(key).ok_or_else(|| {
                     PackageError::input(
                         &requirement.origin,
                         format!("host input {key} is unavailable"),
                     )
                 })?;
                 let mut package = preferred.clone();
-                if let Some(edge) = self.previous.and_then(|lock| lock.edge(importer, alias))
+                if let Some(edge) = hosts.previous.and_then(|lock| lock.edge(importer, alias))
                     && edge.host_key.as_deref() == Some(key)
                     && edge.package.family == preferred.selection.family
                     && matches_requirement(requirement, &edge.package)
                 {
-                    package = self
-                        .host_selections
+                    package = hosts
+                        .selections
                         .get(&edge.package)
                         .cloned()
                         .ok_or_else(|| {
@@ -187,7 +225,7 @@ impl<T: InputTree> Resolver<'_, T> {
                 ),
             ));
         }
-        Ok(package)
+        Ok(Some(package))
     }
 }
 

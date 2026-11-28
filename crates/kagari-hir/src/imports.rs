@@ -30,6 +30,7 @@ pub mod constants;
 pub mod environment;
 pub mod functions;
 mod mapping;
+mod participation;
 mod resolve;
 pub mod solver;
 pub mod statics;

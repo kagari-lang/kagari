@@ -97,6 +97,7 @@ pub struct Import {
 /// | --- | --- | --- |
 /// | `use pkg::sum;` | `Named { alias: None }` | `Some("sum")` |
 /// | `use pkg::sum as add;` | `Named { alias: Some("add") }` | `Some("add")` |
+/// | `use pkg as _;` | `Named { alias: Some("_") }` | `None` |
 /// | `use pkg::*;` | `Glob` | `None` |
 ///
 /// Named imports retain an optional written alias, not a selected semantic target.
@@ -113,12 +114,11 @@ pub enum ImportLeaf {
 }
 
 impl Import {
-    /// Returns the alias or written terminal, or None for a glob/empty recovered path.
+    /// Returns the binding name, if this leaf introduces one.
     pub fn local_name(&self) -> Option<&str> {
         match &self.kind {
-            ImportLeaf::Named { alias } => alias
-                .as_deref()
-                .or_else(|| self.segments.last().map(String::as_str)),
+            ImportLeaf::Named { alias: Some(alias) } => (alias != "_").then_some(alias.as_str()),
+            ImportLeaf::Named { alias: None } => self.segments.last().map(String::as_str),
             ImportLeaf::Glob => None,
         }
     }

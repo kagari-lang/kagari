@@ -27,6 +27,10 @@ pub(crate) fn render_native(
     declaration_source(module, providers).unwrap()
 }
 
+pub(crate) fn native_document_path(index: usize) -> String {
+    format!("exports/provider-{index}.kgr")
+}
+
 /// Publish with the real project importers; the querying database gets only documents and scopes.
 pub(crate) fn publish_native_documents(
     sources: &mut SourceDatabase,
@@ -47,11 +51,15 @@ pub(crate) fn publish_native_documents(
     let capture = providers
         .iter()
         .zip(&views)
-        .map(|(module, view)| CapturedSource {
-            key: view.uri.clone(),
-            display_name: view.uri.clone(),
-            module: module.records().identity.clone(),
-            text: view.text.clone(),
+        .enumerate()
+        .map(|(index, (module, view))| {
+            let path = native_document_path(index);
+            CapturedSource {
+                key: path.clone(),
+                display_name: path,
+                module: module.records().identity.clone(),
+                text: view.text.clone(),
+            }
         })
         .collect();
     sources.replace_generated(capture, &cancel).unwrap();

@@ -17,7 +17,7 @@ use crate::{
 
 impl Parser<'_> {
     pub(crate) fn pattern_starts(&self) -> bool {
-        self.path_starts() || self.at(TokenKind::LParen) || self.pattern_literal_starts()
+        self.value_path_starts() || self.at(TokenKind::LParen) || self.pattern_literal_starts()
     }
 
     fn pattern_literal_starts(&self) -> bool {
@@ -114,7 +114,7 @@ impl Parser<'_> {
                 self.account_depth(1);
                 Built::present(Pattern::Wildcard(token), self.completed_depth)
             }
-            _ if self.path_starts() => {
+            _ if self.value_path_starts() => {
                 let path = self.parse_path_expr();
                 if self.at(TokenKind::LParen) {
                     let mark = self.begin_at(self.first(&path, self.cursor()), path.depth);
@@ -199,7 +199,7 @@ impl Parser<'_> {
                 Required::Missing { at: self.anchor() }
             }
         };
-        let end = if self.path_starts() {
+        let end = if self.value_path_starts() {
             match self.parse_path_expr().node {
                 Required::Present(value) => Required::Present(PatternBound::Path(value)),
                 Required::Missing { at } => Required::Missing { at },

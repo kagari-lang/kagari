@@ -16,7 +16,7 @@ use crate::{
 
 impl Parser<'_> {
     pub(crate) fn type_starts(&self) -> bool {
-        self.path_starts()
+        self.type_path_starts()
             || self.at_any(&[
                 TokenKind::Bang,
                 TokenKind::LParen,
@@ -32,29 +32,23 @@ impl Parser<'_> {
     }
 
     fn parse_type_inner(&mut self) -> Built<TypeSyntax> {
-        if self.path_starts() {
+        if self.type_path_starts() {
             let mark = self.begin();
-            let path = self.parse_path();
+            let path = self.parse_started_path();
             if self.at(TokenKind::Lt) {
                 let (arguments, _) = self.parse_generic_arg_list();
                 let site = self.end(mark);
                 return Built::present(
                     TypeSyntax::Applied(Box::new(AppliedType {
                         site,
-                        path,
+                        path: Required::Present(path),
                         arguments,
                     })),
                     self.completed_depth,
                 );
             }
             self.end(mark);
-            return Built {
-                node: match path {
-                    Required::Present(path) => Required::Present(TypeSyntax::Named(path)),
-                    Required::Missing { at } => Required::Missing { at },
-                },
-                depth: self.completed_depth,
-            };
+            return Built::present(TypeSyntax::Named(path), self.completed_depth);
         }
         match self.current_kind() {
             TokenKind::Bang => {

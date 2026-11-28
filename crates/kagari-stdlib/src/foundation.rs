@@ -9,9 +9,8 @@ pub(crate) mod string;
 mod tasks;
 
 use crate::{catalog::documentation, identity, namespaces};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_runtime::{
-    error::RuntimeError,
     native::{
         assembly::{
             authoring::PendingBinding,
@@ -24,10 +23,7 @@ use kagari_runtime::{
     },
     value::view::ValueView,
 };
-use kagari_types::{
-    declaration::TypeDefKind,
-    ty::{GenericBound, Ty},
-};
+use kagari_types::ty::{GenericBound, Ty};
 
 type Entry = for<'call> fn(&mut NativeCall<'call>) -> NativeResult<ValueView<'call>>;
 
@@ -105,16 +101,8 @@ fn interface(
     module.reference_trait(identity::trait_id(name), arity)
 }
 
-fn enumeration(
-    module: &mut ModuleDraft<'_>,
-    name: &str,
-    arity: usize,
-) -> NativeResult<DraftReference> {
-    module.reference_type(
-        identity::type_id(name, DefinitionKind::Enum),
-        TypeDefKind::Enum,
-        arity,
-    )
+fn enumeration(module: &mut ModuleDraft<'_>, name: &str) -> NativeResult<DraftReference> {
+    module.reference_type(&namespaces::type_owner(name), name)
 }
 
 fn raw(arguments: usize, entry: Entry) -> PendingBinding {
@@ -144,14 +132,6 @@ fn bound(ty: &Type, interface: Type) -> GenericBound {
         ty: ty.abi().clone(),
         constraints: vec![interface.clone()],
     }
-}
-
-fn map_type(item: Type, build: impl FnOnce(Ty) -> Ty) -> NativeResult<Type> {
-    let scope = match item.definitions() {
-        Some(scope) => scope.clone(),
-        None => DefinitionContext::new().map_err(conflict)?.snapshot(),
-    };
-    Type::from_semantic(build(item.abi().clone()), &scope)
 }
 
 fn type_docs(
@@ -199,10 +179,6 @@ fn default_impl(
         }
         .with_overrides([entry]))
     })
-}
-
-fn conflict(error: impl ToString) -> RuntimeError {
-    RuntimeError::metadata_conflict(error.to_string())
 }
 
 /// Native canonical owners only; std facades reuse their documentation.

@@ -53,6 +53,83 @@ selection with different content is rejected, including against retained locks.
 Host source packages do not register native Rust code. Native declarations and
 runtime implementations remain separate, explicitly installed contracts.
 
+## Editor declaration exports
+
+On initialization with `Kagari.toml`, the language server reads generated `.kgr`
+only from the dedicated `target/kagari/declarations` directory by default. Set
+`declarations_dir` as a top-level key in that project manifest to override it,
+relative to the manifest. An absent default directory means no exports. An absent
+explicit directory is an error. The Host must pass the same directory to the
+[exporter](standard-declarations.md#engine-source-presentation); the editor does
+not build or run the Host. The editor resolves local project edges without reading
+or publishing `Kagari.lock`; generated files are not a substitute for locked inputs.
+
+```toml
+# Optional top-level override, before any tables:
+# declarations_dir = "target/editor-api"
+
+[package]
+name = "gameplay"
+namespace = "example/gameplay"
+version = "1.0.0"
+
+[dependencies]
+game = { package = "acme-game", host = "acme-game" }
+```
+
+For editor analysis, a `host` dependency binds its declared alias (`game`) only
+when the decoded export tree contains the exact `PackageId` from `host`
+(`acme-game`). Neither the alias nor the `package` name is a lookup key for the
+export. For example, `game::api::number()` can resolve to the declaration in
+`acme-game/api.kgr` under the export directory, even if the Host package has no
+exported root file. The tree carries no package versions or acquisition metadata;
+it does not satisfy ordinary `HostPackage` resolution, provide Rust bindings or
+alter the package lock.
+
+Add a `declaration_imports` table to the project manifest only if a generated
+importer needs an ordinary package alias. For example, if the generated
+`acme-game` declarations refer to `health_api::traits` using a direct
+`PackageDependency` named `health_api` targeting `acme-health`, add:
+
+```toml
+[declaration_imports."acme-game"]
+health_api = "acme-health"
+```
+
+The table key is the exact, unencoded ID of the generated importing package,
+not `game`. Within the table, the key is the alias written in generated source,
+and the value is the exact target package ID. Use the same source name the
+importer supplied at [export](standard-declarations.md#engine-source-presentation).
+It must be an ordinary identifier, not a keyword or `_`. An entry applies only when both
+packages are present in the generated tree; it cannot bind a target found only
+in authored project source or add an alias to authored importers. Filenames and
+canonical IDs create no hidden aliases; authored files use their own declared
+dependencies and both routes retain ordinary bundled-core scopes and access checks.
+
+Clients supporting dynamic `workspace/didChangeWatchedFiles` registration refresh
+automatically. If a parent of the export directory is missing, the server watches
+only the first missing ancestor by its exact path. As parents appear, it requests
+a new registration; once the parents exist, it watches the export root itself and
+its descendants. This reaches the first export under an ignored `target` without
+watching unrelated build output. The server retires the old registration only
+after the client acknowledges its replacement and rescans on acknowledgement to
+pick up changes during the handoff. Clients without dynamic registration can send
+the parameterless `kagari/refreshDeclarations` request after export.
+
+A rescan replaces the discovered files and their scopes together. Watched scans
+treat a temporarily absent directory as empty, even for an explicit path; manual
+refresh, like startup, requires an explicitly configured directory to exist. No
+completion marker separates batches: a partial tree may produce diagnostics until
+a later scan observes the settled files. Reinitialize to pick up manifest edits.
+
+Opening a new or changed export before its notification triggers the same validated
+tree scan. The editor opens the normalized physical file read-only only if the
+supplied text matches its captured contents; it never creates an editable overlay
+for the export. Two different files cannot claim one module in a context. A failed
+scan leaves the prior inputs intact. A successful one preserves unsaved authored
+overlays; retained analysis snapshots still own their bytes, ranges and scopes.
+Go-to-definition uses the real file URI, not a promise that old bytes remain on disk.
+
 ## Workspaces
 
 A root may contain `[workspace]` alone (a virtual workspace) or both `[workspace]`
@@ -149,6 +226,20 @@ dependency chains. Different disjoint closures in the shared graph may select di
 revisions. This does not enable simultaneous revisions within one Program or implement
 a remote version solver. Diamond dependencies share the same exact node.
 
+The editor keeps exact local selections in one workspace graph and analyzes each
+requested file in its owning selection's closure. Modules keep their canonical
+family `PackageId` and module path. If `game` selects `rules` v1 and `tools` selects
+v2, the two versions can even share one physical `rules.kgr`: its `FileId`, text
+revision and unsaved overlay are shared, but `backend::verify` inside it resolves
+through each version's own dependency edge. Closing the overlay restores the disk
+base in both contexts; snapshots taken before close retain the edit.
+
+For a query on the shared file with no importer hint, go-to-definition returns a
+location only if every owning context resolves to the same physical file and range.
+Diagnostics for an open editable file combine the owning contexts' results without
+repeating identical messages. Joining both selections in **one** member's declared
+closure still fails at acquisition, even if its source never mentions `rules`.
+
 | Mode | Behavior |
 | --- | --- |
 | Ordinary load | Preserve available valid locked selections and resolve required configuration changes |
@@ -185,10 +276,21 @@ not a separate interpretation of package syntax. See [source-tool selection](too
 
 ## Checking and host entries
 
-The selected closure includes every declared dependency and every module reached
-by `mod` declarations, including unused dependencies and uncalled function bodies.
-Unrelated directory files are not modules. Dependencies used only for trait
-implementations still participate in candidate selection and overlap checks.
+Package acquisition follows declared dependencies. Module discovery follows `mod`
+declarations; unrelated directory files are not modules. Checking a participating
+module includes its uncalled function bodies.
+
+**Impl participation follows resolved references.** A manifest entry makes a
+package available by name; it does not add its impls to method lookup or overlap
+checks. `use extension as _;` includes the provider without binding a local name.
+A resolved `extension::Tag` in a signature or a call to `extension::marker()` also
+includes it; a path resolving to a same-named local module does not. References
+through other participating packages count transitively. If two referenced
+providers supply overlapping impls, checking reports the overlap. Compiler and
+editor use the same HIR graph. Its participating packages contribute all their
+modules, not only the one that supplied the referenced name. An acquired but
+unreferenced dependency can have file diagnostics without blocking this program.
+
 The impl’s package, not its module path, workspace, dependency alias or registration
 origin, is the ownership boundary for the [trait orphan rule](traits.md#coherence-guidance).
 A sibling module can implement a package-owned trait; importing or re-exporting

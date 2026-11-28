@@ -1,6 +1,6 @@
 use crate::{error::PackageError, path};
 use blake3::Hasher;
-use kagari_common::identity::PackageId;
+use kagari_common::identity::{PackageDependency, PackageId};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
@@ -77,6 +77,17 @@ pub struct PackageSelection {
     pub family: PackageFamily,
     pub version: Version,
     pub revision: SourceRevision,
+}
+
+/// Project a resolved edge into source spelling without substituting the manifest's
+/// requested package name for the selected family identity.
+impl PackageSelection {
+    pub(crate) fn dependency(&self, name: &str) -> PackageDependency {
+        PackageDependency {
+            name: name.into(),
+            target: self.family.package_id(),
+        }
+    }
 }
 
 /// Selects a namespace, rejecting disagreement between host and manifest inputs.

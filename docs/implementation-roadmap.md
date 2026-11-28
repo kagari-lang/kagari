@@ -1325,7 +1325,24 @@ The [Native boundary contracts](native-model-design.md#9-frontend-and-linking-bo
 [embedding](spec/embedding-api.md) describe the resulting owners. Completed implementation steps
 are not a second pending queue.
 
-**HIR declaration inputs: implemented and checked locally.** Compilation lowers scoped Rust registrations; the editor analyzes generated `.kgr` plus importer scopes and bundled core, without registrations. Both use the [same HIR graph and type checker](architecture/hir.md#native-declaration-inputs-and-origins). The [declaration contract](spec/standard-declarations.md#source-visible-declarations-and-executable-evidence) distinguishes a visible Host handle from a managed object without granting a binding. Local checks sampled declaration selection, retained editor snapshots, package coherence, decoded execution and independent rejection of incompatible installations; full workspace tests and exhaustive matrices remain CI-only.
+**HIR declaration inputs: implemented and checked locally.** Compilation lowers scoped Rust registrations; the editor analyzes generated `.kgr` with project dependency bindings and bundled core, without registrations. Both use the [same HIR graph and type checker](architecture/hir.md#native-declaration-inputs-and-origins). The [declaration contract](spec/standard-declarations.md#source-visible-declarations-and-executable-evidence) distinguishes a visible Host handle from a managed object without granting a binding. Local checks sampled declaration selection, retained editor snapshots, package coherence, decoded execution and independent rejection of incompatible installations; full workspace tests and exhaustive matrices remain CI-only.
+
+**Host declaration disk export: review fixes implemented and checked locally.** The [export and editor design](native-model-design.md#host-build-exports-independent-editor-reads) owns the disk contract. Compilation still consumes structured declarations. The SDK validates the declarations, dependency names and output layout before rebuilding the dedicated directory directly; a write failure can leave partial output. The editor observes ordinary filesystem changes. Opening and scanning the same path share a file identity without discarding dirty buffers or changing retained snapshots. Logical module segments and reserved names are checked at the common input boundaries.
+
+The [package rules](spec/packages.md#checking-and-host-entries) distinguish dependencies available by name from the referenced package closure that contributes implementations. In a three-crate Rust 2024 comparison (rustc 1.100.0), listing the extension only in the manifest gave E0599; `use extension as _;` made the same call succeed without importing its public names. Both Kagari analysis routes follow that rule. Structured references take their type from the defining module or its catalog and their spelling from the importing package's named dependency. Following [Cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html) and [rust-analyzer's crate graph](https://rust-analyzer.github.io/book/non_cargo_based_projects.html), workspace dependency names target exact selections. Independent members can navigate to different versions; Kagari still requires [one selection per family within a program](spec/packages.md#graph-resolution-and-locking).
+
+The [cross-process acceptance](../scripts/test_declaration_export.py) checks real-file definition ranges after the exporter exits, later callers without re-export, unsaved edits during removal/recreation, fresh-reader behavior after pre-write rejection and compilation without an export tree. On Windows, Zed 1.30.2 also discovered the first export beneath an initially absent, Git-ignored target directory, including when ancestors were created in steps. Deleting and recreating the output updated diagnostics without restarting Zed or changing client settings. Local checks cover the affected contracts, structure, formatting and workspace all-targets Clippy; full workspace tests and exhaustive platform/backend combinations remain CI-only.
+
+Broader filters reconfirmed unrelated failures on clean `cce3143b7`: the analyzer's
+`inferred_foreign_fields_invalidate_through_unchanged_function_facades` (cross-snapshot
+lowering IDs differ), Runtime's
+`source_only_inventory_imports_without_reverification_and_honors_cancellation`
+(source function query unavailable), and SDK's
+`structural_agreement_does_not_authorize_an_unknown_or_wrong_native_entry`
+(bytecode Host implementation validation fails before provider loading). Reproduce
+with `cargo test -p kagari-analyzer --lib <test>`, `cargo test -p kagari-runtime --lib <test>`
+or `cargo test -p kagari --lib <test>` respectively. Their owners are analyzer
+invalidation, Runtime source inspection and executable Host validation, not disk export.
 
 The [unified declaration input review](hir-model-review.md#unified-declaration-input-review) retains pending items 4–9 from `341662b37`; the P0/P1 syntax checkpoint addresses the first three.
 

@@ -227,6 +227,14 @@ impl SourceFile {
             .offset(&self.content.text, position, encoding)
     }
 
+    /// Bind the same bytes, physical spans and revision in another analysis context.
+    pub(crate) fn with_module(&self, module: ModuleIdentity) -> Self {
+        Self {
+            module,
+            ..self.clone()
+        }
+    }
+
     /// Assigns the database identity of a newly captured whole source.
     pub(crate) fn with_identity(
         mut self,

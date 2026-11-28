@@ -1,5 +1,5 @@
 //! Library-owned interpretation of normal outputs; Runtime owns branch lifetimes.
-use crate::{foundation::enumeration, identity};
+use crate::{foundation::enumeration, identity, namespaces};
 use kagari_common::identity::DefinitionKind;
 use kagari_runtime::{
     error::RuntimeError,
@@ -12,20 +12,13 @@ use kagari_runtime::{
         types::{Type, VariantRef},
     },
 };
-use kagari_types::{
-    declaration::{TypeDefKind, native::NativeStorageLayout},
-    ty::Ty,
-};
+use kagari_types::ty::Ty;
 use std::sync::Arc;
 
 pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
     for fallible in [false, true] {
-        let future = module.reference_type(
-            identity::type_id("Future", DefinitionKind::AssociatedType),
-            TypeDefKind::NativeStorage(NativeStorageLayout::Future),
-            1,
-        )?;
-        let result = enumeration(module, "Result", 2)?;
+        let future = module.reference_type(&namespaces::type_owner("Future"), "Future")?;
+        let result = enumeration(module, "Result")?;
         let name = if fallible { "try_join" } else { "join" };
         let docs = if fallible {
             "Compose two cold Futures. Awaiting runs both cooperatively; the first observed Err closes the sibling before returning, retaining its original diagnostic origin. Otherwise return Ok of the input-ordered pair. Execution failures terminate the parent.\n\n# Examples\n\n```kgr\nasync fn sample() -> Result<(i32, i32), String> { core::task::try_join(async { Ok(1) }, async { Ok(2) }).await }\n```"

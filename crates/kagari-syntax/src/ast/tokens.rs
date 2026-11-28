@@ -162,7 +162,7 @@ markers!(
     /// The single `||` token used for an empty closure parameter list in `|| 42`.
     PipePipe,
     /// An identifier or a keyword admitted in a name position.
-    /// Admits `Ident` (including `_`), `CrateKw`, `SelfKw` and `SuperKw`;
+    /// Admits `Ident` (including `_`), `CrateKw`, `SelfKw`, `SelfTypeKw` and `SuperKw`;
     /// each grammar position decides which of these is allowed. For example,
     /// `super::value` stores two names, and a receiver parameter stores `self`.
     NameToken,

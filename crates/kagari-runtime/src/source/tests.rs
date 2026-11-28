@@ -70,12 +70,11 @@ fn compiled_in(
         let view = declarations
             .render_native_document(&metadata, &Default::default())
             .unwrap();
+        let path = "exports/provider.kgr";
         sources
-            .bind_module(&view.uri, metadata.records().identity.clone())
+            .bind_module(path, metadata.records().identity.clone())
             .unwrap();
-        sources
-            .set(&view.uri, view.text, SourceLayer::Base)
-            .unwrap();
+        sources.set(path, view.text, SourceLayer::Base).unwrap();
         analysis.set_import_environment(declarations.import_environment().clone());
     }
     let checked = analysis

@@ -1,5 +1,5 @@
 use crate::query_tests::native_fixture as fixture;
-use crate::query_tests::{publish_native_documents, standard_modules};
+use crate::query_tests::{native_document_path, publish_native_documents, standard_modules};
 use crate::{AnalyzerQueries, query_tests::test_analysis};
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_hir::{
@@ -46,8 +46,10 @@ fn native_and_script_defaults_keep_source_identity() {
         .into_iter()
         .chain([fixture::module()])
         .collect::<Vec<_>>();
-    let (mut editor, views) = publish_native_documents(&mut sources, &providers);
-    let fixture_view = views.last().unwrap();
+    let (mut editor, _) = publish_native_documents(&mut sources, &providers);
+    let fixture_path = sources
+        .source_name(&native_document_path(providers.len() - 1))
+        .unwrap();
     let snapshot = analyze(&mut editor, &sources);
     let file = snapshot.file(root).unwrap();
     assert!(
@@ -81,7 +83,7 @@ fn native_and_script_defaults_keep_source_identity() {
         let source = snapshot
             .source(method.declaration.source_location().unwrap().file)
             .unwrap();
-        assert_eq!(source.name(), fixture_view.uri);
+        assert_eq!(source.name(), fixture_path);
         let native = snapshot
             .file(method.declaration.source_location().unwrap().file)
             .unwrap();

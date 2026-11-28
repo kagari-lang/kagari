@@ -3,6 +3,7 @@ use crate::{
     engine::{EngineConfig, KagariEngine},
     error::EmbeddingError,
 };
+use kagari_common::identity::PackageId;
 #[cfg(feature = "source")]
 use kagari_compiler::source::core_library;
 #[cfg(feature = "source")]
@@ -12,24 +13,23 @@ use kagari_hir::{
 use kagari_runtime::{
     error::RuntimeError,
     native::{
-        binding::NativeResult, catalog::DeclarationCatalog, installation::NativeInstallation,
-        module::NativeModule,
+        binding::NativeResult,
+        catalog::DeclarationCatalog,
+        installation::NativeInstallation,
+        module::{NativeModule, NativePackage},
     },
 };
 #[cfg(feature = "source")]
 use kagari_source::source_database::SourceDatabase;
-use std::collections::HashSet;
-#[cfg(feature = "source")]
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug)]
 pub struct KagariEngineBuilder {
     pub(super) config: EngineConfig,
     pub(super) modules: Vec<NativeModule>,
+    pub(super) package_bindings: BTreeMap<PackageId, BTreeMap<String, PackageId>>,
     catalog: DeclarationCatalog,
     pub(super) installation: NativeInstallation,
-    #[cfg(feature = "source")]
-    pub(super) declaration_cache: Option<PathBuf>,
     #[cfg(feature = "source")]
     pub(super) imports: ImportEnvironment,
     #[cfg(feature = "source")]
@@ -41,10 +41,9 @@ impl KagariEngineBuilder {
         Ok(Self {
             config: EngineConfig::default(),
             modules: Vec::new(),
+            package_bindings: BTreeMap::new(),
             catalog: authoring_catalog(&[])?,
             installation: NativeInstallation::prepare(&[])?,
-            #[cfg(feature = "source")]
-            declaration_cache: None,
             #[cfg(feature = "source")]
             imports: ImportEnvironment::default(),
             #[cfg(feature = "source")]
@@ -91,7 +90,27 @@ impl KagariEngineBuilder {
         Ok(())
     }
 
-    /// Set the sealed import selections for registration checking and publication.
+    /// Install a batch with importer-owned package names. Names do not select implementations.
+    pub fn install_packages(&mut self, packages: &[NativePackage]) -> NativeResult<()> {
+        let mut staged = self.package_bindings.clone();
+        for package in packages {
+            let bindings = package
+                .declarations()
+                .bindings()
+                .map_err(|e| RuntimeError::module_validation(e.0))?;
+            if staged.insert(package.id.clone(), bindings).is_some() {
+                return Err(RuntimeError::module_validation(format!(
+                    "duplicate native package {:?}",
+                    package.id
+                )));
+            }
+        }
+        self.install_all(packages.iter().flat_map(|p| p.modules.iter().cloned()))?;
+        self.package_bindings = staged;
+        Ok(())
+    }
+
+    /// Set the sealed import selections for structured source analysis.
     /// Construction checks the complete scopes of bundled core and registrations
     /// that do not need project owners. Project importers and registrations that
     /// depend on them are checked with the project snapshot. Fresh sessions inherit
@@ -100,19 +119,6 @@ impl KagariEngineBuilder {
     #[cfg(feature = "source")]
     pub fn import_environment(&mut self, imports: ImportEnvironment) -> &mut Self {
         self.imports = imports;
-        self
-    }
-
-    /// Publish immutable tooling documents, never compiler inputs.
-    ///
-    /// Building publishes the source-independent registrations. Use
-    /// [`KagariEngine::native_declaration_sources`] with the authored project to
-    /// include registrations that depend on its declarations. Without a cache,
-    /// only an explicit tooling request renders text, with no filesystem IO.
-    /// Publication cannot give a structured program a complete source manifest.
-    #[cfg(feature = "source")]
-    pub fn declaration_cache(&mut self, path: impl Into<PathBuf>) -> &mut Self {
-        self.declaration_cache = Some(path.into());
         self
     }
 

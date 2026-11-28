@@ -6,9 +6,8 @@ use crate::{
         enumerations::value::{self as enums, EnumSymbols},
         type_docs,
     },
-    identity,
+    namespaces,
 };
-use kagari_common::identity::DefinitionKind;
 use kagari_runtime::{
     native::{
         assembly::draft::ModuleDraft,
@@ -87,12 +86,8 @@ pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
         ),
         &variants,
     )?;
-    let future = module.reference_type(
-        identity::type_id("Future", DefinitionKind::AssociatedType),
-        TypeDefKind::NativeStorage(NativeStorageLayout::Future),
-        1,
-    )?;
-    let result = enumeration(module, "Result", 2)?;
+    let future = module.reference_type(&namespaces::type_owner("Future"), "Future")?;
+    let result = enumeration(module, "Result")?;
     let spawned = task.clone();
     module.inherent(scope.apply([])?, |methods| {
         methods.define(MethodDecl::instance("spawn")

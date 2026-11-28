@@ -127,6 +127,7 @@ The following keywords are reserved:
 - `pub`
 - `return`
 - `self`
+- `Self`
 - `static`
 - `struct`
 - `super`
@@ -137,6 +138,13 @@ The following keywords are reserved:
 - `type`
 - `where`
 - `while`
+
+`Self` is reserved for the contextual self type, as in `fn make() -> Self` or
+`Self::Item`. It cannot name a user declaration or binding (`struct Self {}` and
+`fn f<Self>()` are invalid). The same restriction applies to names supplied by
+structured declarations. `Self` may start a type path, or a qualified path such
+as `Self::Item` in an expression or pattern. It is not a `use` path root or an
+ordinary segment (`api::Self` is invalid). Lowercase `self` is unchanged.
 
 `host` is an ordinary identifier. Only between `native` and `type` is it a
 [declaration modifier](#native-declarations): `native type host;` names a type
@@ -595,14 +603,17 @@ use_tail        ::= "as" IDENT
 
 use_tree_list   ::= use_tree ("," use_tree)* (",")? ;
 
-use_path        ::= path ;
+use_path        ::= path_segment ("::" path_segment)* ;
 ```
 
 Notes:
 
 - `mod name;` declares a module through external loading rules defined elsewhere.
 - `mod name { ... }` declares an inline module body.
-- `use` supports aliasing, globs, and grouped import trees.
+- `use` supports aliasing, globs, and grouped import trees. `use extension as _;`
+  references the resolved package without binding a local name; its impls can
+  participate even if no item is imported. A manifest alias alone has no such
+  effect. See [package participation](packages.md#checking-and-host-entries).
 - Supplied `core`, `alloc`, and `std` declarations can be accessed by paths selected
   by the analysis import environment, such as `core::hash::Hash`, without a `use`.
   Explicit package aliases determine their targets before dependency-derived package
@@ -858,13 +869,9 @@ where_predicate ::= type ":" type_bound_list ;
 
 trait_ref       ::= path generic_args? ;
 
-path            ::= path_segment ("::" path_segment)* ;
+path            ::= (path_segment | "Self") ("::" path_segment)* ;
 
-path_segment    ::= IDENT
-                  | "self"
-                  | "super"
-                  | "crate"
-                  | "Self" ;
+path_segment    ::= IDENT | "self" | "super" | "crate" ;
 ```
 
 Kagari does not include Rust reference type syntax such as `&T`, and it does not include caller-slot alias parameters.

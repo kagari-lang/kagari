@@ -7,13 +7,17 @@ use crate::{
         expr::ExprKind,
         item::function::{FunctionImplementation, NativeContract},
     },
+    imports::environment::{ImportEnvironment, ModuleScope},
     types::TypeId,
 };
 use kagari_common::identity::{
     DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext,
     metadata::DefinitionMetadata, table::DefinitionId,
 };
-use kagari_source::source_database::{CapturedSource, SourceDatabase, SourceLayer};
+use kagari_source::{
+    package::PackageScope,
+    source_database::{CapturedSource, SourceDatabase, SourceLayer},
+};
 use kagari_types::{
     callable::{CallableImplementation, MethodPolicy},
     declaration::{
@@ -357,8 +361,30 @@ fn structured_and_offline_apis_share_fields_calls_traits_and_diagnostic_rules() 
     sources
         .set("support.kgr", SUPPORT.into(), SourceLayer::Base)
         .unwrap();
+    let independent = sources
+        .set(
+            "independent.kgr",
+            "fn independent() {}".into(),
+            SourceLayer::Base,
+        )
+        .unwrap();
     let mut direct = AnalysisDatabase::new("/project").unwrap();
     direct.set_native_modules(vec![registration()]);
+    // Both the exact type references and the parsed API refer to support; its
+    // alias must suffice without an unconditional module dependency.
+    direct.set_import_environment(ImportEnvironment {
+        modules: [(
+            identity("api"),
+            ModuleScope {
+                packages: PackageScope {
+                    dependencies: [("support".into(), identity("support").package)].into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )]
+        .into(),
+    });
     let mut offline = AnalysisDatabase::new("/project").unwrap();
     for (text, valid) in [(CLIENT, true), (INVALID, false)] {
         let root = sources
@@ -390,6 +416,21 @@ fn structured_and_offline_apis_share_fields_calls_traits_and_diagnostic_rules() 
         let offline_snapshot = offline
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();
+        // Installing the registration (or loading its exported document) makes
+        // its package name available, not its impls in every program.
+        for snapshot in [&direct_snapshot, &offline_snapshot] {
+            let file = snapshot.file(independent).unwrap();
+            assert!(
+                !file
+                    .result()
+                    .facts()
+                    .aggregates
+                    .implementations()
+                    .any(|item| {
+                        file.definitions().resolve(item.id).unwrap().module() == &identity("api")
+                    })
+            );
+        }
         let direct_file = direct_snapshot.file(root).unwrap();
         let offline_file = offline_snapshot.file(root).unwrap();
         let diagnostic_kinds = |file: &FileAnalysis| {

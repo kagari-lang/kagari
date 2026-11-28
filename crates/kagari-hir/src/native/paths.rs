@@ -8,6 +8,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
+    identifier::is_package_alias,
     identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata, table::DefinitionView},
 };
 use kagari_source::{
@@ -62,12 +63,16 @@ impl LibraryPaths {
         native: &[Arc<DefinitionMetadata<ModuleDecl>>],
         environment: &ImportEnvironment,
         packages: &PackageEnvironment,
+        installed: &BTreeMap<PackageId, PackageScope>,
     ) -> Self {
         for module in native {
             let id = &module.records().identity;
             if let Some(scope) = environment.scope(id) {
                 self.explicit.insert(id.clone(), scope.clone());
-            } else if let Some(scope) = packages.scope(&id.package) {
+            } else if let Some(scope) = installed
+                .get(&id.package)
+                .or_else(|| packages.scope(&id.package))
+            {
                 self.package_scopes
                     .insert(id.package.clone(), scope.clone());
             }
@@ -75,9 +80,13 @@ impl LibraryPaths {
         self
     }
 
+    pub(crate) fn package_scope(&self, importer: &ModuleIdentity) -> Option<&PackageScope> {
+        self.package_scopes.get(&importer.package)
+    }
+
     pub(crate) fn bindings(&self) -> impl Iterator<Item = (&String, &PackageId)> {
         self.packages.iter().flat_map(|(package, aliases)| {
-            let canonical = LocalName::new(&package.0).map(|_| &package.0);
+            let canonical = is_package_alias(&package.0).then_some(&package.0);
             aliases
                 .iter()
                 .chain(canonical)
@@ -170,6 +179,26 @@ impl<'a> ImporterPaths<'a> {
             {
                 return Ok(path);
             }
+        }
+        if self.scope.is_none()
+            && let Some(scope) = self.packages
+        {
+            let root = if identity.package == importer.package {
+                "crate"
+            } else if let Some(core) = core_source::resource(identity)
+                && !scope.dependencies.contains_key(core.package_alias)
+            {
+                core.package_alias
+            } else {
+                return Err(DeclarationError(format!(
+                    "no package spelling for {identity} from {importer}"
+                )));
+            };
+            return candidate(root)?.ok_or_else(|| {
+                DeclarationError(format!(
+                    "no accessible package spelling for {identity} from {importer}"
+                ))
+            });
         }
         if let Some(defaults) = self.defaults {
             for name in defaults.preferred.get(identity).into_iter().chain(

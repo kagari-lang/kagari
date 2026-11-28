@@ -66,7 +66,7 @@ pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
     }
     let conversion = interface(module, "TryFrom", 1)?;
     let error = module.reference_associated_type(&conversion, "Error", 0)?;
-    let error_type = enumeration(module, "CharTryFromError", 0)?.apply([])?;
+    let error_type = enumeration(module, "CharTryFromError")?.apply([])?;
     let applied = error.bind(
         conversion.apply([Type::scalar(BuiltinType::U32)])?,
         error_type,

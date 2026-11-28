@@ -12,6 +12,10 @@ fn capture(key: &str, display: &str, owner: &str, text: &str) -> CapturedSource 
     }
 }
 
+fn generated(name: &str, owner: &str, text: &str) -> CapturedSource {
+    capture(name, name, owner, text)
+}
+
 #[test]
 fn generated_refresh_preserves_editor_layers_and_retained_locations() {
     let mut db = SourceDatabase::new("/project").unwrap();
@@ -28,33 +32,34 @@ fn generated_refresh_preserves_editor_layers_and_retained_locations() {
     let user = db
         .set("user.kgr", "unsaved".into(), SourceLayer::Overlay)
         .unwrap();
-    let key = "mem://host";
+    let name = "/project/cache/host.kgr";
+    let uri = "file:///project/cache/host.kgr";
     let retained = db
         .replace_generated(
             vec![
-                capture(key, "cache/old.kgr", "host", "old"),
-                capture("mem://gone", "mem://gone", "gone", "gone"),
+                generated("cache/host.kgr", "host", "old"),
+                generated("mem://gone", "gone", "gone"),
             ],
             &cancel,
         )
         .unwrap();
-    let id = db.generated_file_id(key).unwrap();
+    let id = db.generated_file_id(name).unwrap();
     let old_file = retained.file(id).unwrap();
     let old_span = old_file.span(Span::new(0, 3)).unwrap();
 
-    let refresh = || vec![capture(key, "cache/new.kgr", "host", "updated")];
-    let current = db.replace_generated(refresh(), &cancel).unwrap();
+    let current = db
+        .replace_generated(
+            vec![capture(uri, "./cache/host.kgr", "host", "updated")],
+            &cancel,
+        )
+        .unwrap();
     let new_file = current.file(id).unwrap();
-    assert_eq!(
-        (new_file.name(), new_file.text()),
-        ("cache/new.kgr", "updated")
-    );
+    assert_eq!((new_file.name(), new_file.text()), (name, "updated"));
     assert_eq!(current.revision().0, retained.revision().0 + 1);
     assert!(!current.contains(old_span));
     assert!(retained.contains(old_span));
-    assert_eq!((old_file.name(), old_file.text()), ("cache/old.kgr", "old"));
-    assert_eq!(db.file_id("file:///project/cache/new.kgr"), Some(id));
-    assert_eq!(db.file_id("cache/old.kgr"), None);
+    assert_eq!((old_file.name(), old_file.text()), (name, "old"));
+    assert_eq!(db.file_id(uri), Some(id));
     assert_eq!(db.file_id("mem://gone"), None);
     assert_eq!(current.files().count(), 2);
     assert_eq!(db.generated_file_id("user.kgr"), None);
@@ -64,7 +69,9 @@ fn generated_refresh_preserves_editor_layers_and_retained_locations() {
     ));
     assert_eq!(current.file(user).unwrap().text(), "unsaved");
     assert_eq!(current.packages(), &packages);
-    let same = db.replace_generated(refresh(), &cancel).unwrap();
+    let same = db
+        .replace_generated(vec![generated(name, "host", "updated")], &cancel)
+        .unwrap();
     assert_eq!(same.revision(), current.revision());
     assert!(Arc::ptr_eq(same.file(id).unwrap(), new_file));
     db.close_overlay("user.kgr").unwrap();
@@ -74,20 +81,67 @@ fn generated_refresh_preserves_editor_layers_and_retained_locations() {
         &ModuleIdentity::single_file("app")
     );
 
-    // A whole capture still replaces *all* layers and does not inherit read-only aliases.
-    let whole = db.replace_captured(refresh(), packages, &cancel).unwrap();
+    let moved = "/project/cache/moved.kgr";
+    let next = db
+        .replace_generated(vec![generated(moved, "host", "updated")], &cancel)
+        .unwrap();
+    let moved_id = db.generated_file_id(moved).unwrap();
+    assert_ne!(moved_id, id);
+    assert!(next.file(id).is_none());
+    assert_eq!(db.file_id(uri), None);
+    assert_eq!(current.file(id).unwrap().name(), name);
+
+    // A whole capture replaces all layers and can make a formerly generated file editable.
+    let whole = db
+        .replace_captured(vec![generated(moved, "host", "updated")], packages, &cancel)
+        .unwrap();
     assert!(whole.file(user).is_none());
-    assert_eq!(db.generated_file_id(key), None);
-    assert_eq!(db.file_id("cache/new.kgr"), None);
+    assert_eq!(db.generated_file_id(moved), None);
+    assert_eq!(db.file_id(moved), Some(moved_id));
     assert_eq!(
-        db.set(key, "editable".into(), SourceLayer::Overlay)
+        db.set(moved, "editable".into(), SourceLayer::Overlay)
             .unwrap(),
-        id
+        moved_id
     );
 }
 
 #[test]
-fn generated_owner_rejects_alias_edits_and_conflicting_or_cancelled_batches() {
+fn discovery_updates_the_base_and_binding_under_an_existing_overlay() {
+    let mut db = SourceDatabase::new("/project").unwrap();
+    let cancel = CancellationToken::default();
+    let name = "cache/host.kgr";
+    let id = db.set(name, "draft".into(), SourceLayer::Overlay).unwrap();
+    let provisional = db.snapshot();
+    let scan = |db: &mut SourceDatabase, disk| {
+        db.replace_generated(
+            vec![generated("file:///project/cache/host.kgr", "host", disk)],
+            &cancel,
+        )
+        .unwrap()
+    };
+    let bound = scan(&mut db, "first disk");
+    let file = bound.file(id).unwrap();
+    assert_eq!(file.text(), "draft");
+    assert_eq!(file.module_identity(), &ModuleIdentity::single_file("host"));
+    assert_ne!(file.revision(), provisional.file(id).unwrap().revision());
+    let same = scan(&mut db, "second disk");
+    assert!(Arc::ptr_eq(file, same.file(id).unwrap()));
+    assert_eq!(same.revision(), bound.revision());
+    db.close_overlay(name).unwrap();
+    assert_eq!(db.snapshot().file(id).unwrap().text(), "second disk");
+
+    db.set(name, "last draft".into(), SourceLayer::Overlay)
+        .unwrap();
+    let retired = db.replace_generated(vec![], &cancel).unwrap();
+    assert_eq!(db.generated_file_id(name), None);
+    assert_eq!(retired.file(id).unwrap().text(), "last draft");
+    db.close_overlay(name).unwrap();
+    assert_eq!(db.file_id(name), None);
+    assert!(db.snapshot().file(id).is_none());
+}
+
+#[test]
+fn generated_refresh_rejects_conflicting_or_cancelled_batches() {
     let mut db = SourceDatabase::new("/project").unwrap();
     let cancel = CancellationToken::default();
     db.replace_captured(
@@ -96,88 +150,56 @@ fn generated_owner_rejects_alias_edits_and_conflicting_or_cancelled_batches() {
         &cancel,
     )
     .unwrap();
-    let first = || capture("mem://host", "cache/first.kgr", "host", "first");
+    let first = || generated("cache/first.kgr", "host", "first");
     let old = db.replace_generated(vec![first()], &cancel).unwrap();
-    let id = db.generated_file_id("mem://host").unwrap();
-    for (alias, normalized) in [
-        ("MEM://host", "mem://host"),
-        (
-            "file:///project/cache/%66irst.kgr",
-            "/project/cache/first.kgr",
-        ),
-    ] {
-        assert_eq!(db.generated_file_id(alias), Some(id));
-        for layer in [SourceLayer::Base, SourceLayer::Overlay] {
-            assert!(matches!(
-                db.set(alias, "edit".into(), layer),
-                Err(SourceDatabaseError::GeneratedReadOnly { name }) if name == normalized
-            ));
-        }
-        assert!(matches!(
-            db.bind_module(alias, ModuleIdentity::single_file("new")),
-            Err(SourceDatabaseError::GeneratedReadOnly { name }) if name == normalized
-        ));
-        assert!(matches!(
-            db.close_overlay(alias),
-            Err(SourceDatabaseError::GeneratedReadOnly { name }) if name == normalized
-        ));
-    }
+    let name = "/project/cache/first.kgr";
+    let id = db.generated_file_id(name).unwrap();
+    assert_eq!(
+        db.generated_file_id("file:///project/cache/%66irst.kgr"),
+        Some(id)
+    );
     assert!(matches!(
         db.bind_module("other", first().module),
         Err(SourceDatabaseError::ModuleAlreadyBound { module }) if module == first().module
     ));
 
-    let staged = || capture("mem://next", "cache/next.kgr", "next", "next");
-    let key_conflict = |key: &str| SourceDatabaseError::GeneratedKeyConflict { key: key.into() };
-    let display_conflict = |name: &str| SourceDatabaseError::GeneratedDisplayNameConflict {
-        display: name.into(),
-    };
+    let staged = || generated("cache/next.kgr", "next", "next");
+    let name_conflict =
+        |name: &str| SourceDatabaseError::GeneratedNameConflict { name: name.into() };
     let module_conflict = |owner| SourceDatabaseError::ModuleAlreadyBound {
         module: ModuleIdentity::single_file(owner),
     };
-    for (key, display, owner, expected) in [
-        ("MEM://next", "other", "other", key_conflict("mem://next")),
+    for (source, expected) in [
         (
-            "mem://other",
-            "./cache/next.kgr",
-            "other",
-            display_conflict("/project/cache/next.kgr"),
+            generated("file:///project/cache/next.kgr", "other", "other"),
+            name_conflict("/project/cache/next.kgr"),
         ),
         (
-            "cache/next.kgr",
-            "other",
-            "other",
-            key_conflict("/project/cache/next.kgr"),
+            generated("app://src", "other", "other"),
+            name_conflict("app://src"),
         ),
         (
-            "mem://other",
-            "mem://next",
-            "other",
-            display_conflict("mem://next"),
+            generated("./user.kgr", "other", "other"),
+            name_conflict("/project/user.kgr"),
         ),
-        ("app://src", "other", "other", key_conflict("app://src")),
         (
-            "mem://other",
-            "./user.kgr",
-            "other",
-            display_conflict("/project/user.kgr"),
+            generated("cache/other.kgr", "user", "other"),
+            module_conflict("user"),
         ),
-        ("mem://other", "other", "user", module_conflict("user")),
-        ("mem://other", "other", "next", module_conflict("next")),
         (
-            "mem://host",
-            "other",
-            "other",
-            SourceDatabaseError::GeneratedKeyModuleMismatch {
-                key: "mem://host".into(),
+            generated("cache/other.kgr", "next", "other"),
+            module_conflict("next"),
+        ),
+        (
+            capture("mem://other", "cache/other.kgr", "other", "other"),
+            SourceDatabaseError::GeneratedSourceNameMismatch {
+                name: "mem://other".into(),
+                display: "/project/cache/other.kgr".into(),
             },
         ),
     ] {
         let error = db
-            .replace_generated(
-                vec![staged(), capture(key, display, owner, "other")],
-                &cancel,
-            )
+            .replace_generated(vec![staged(), source], &cancel)
             .unwrap_err();
         assert_eq!(discriminant(&error), discriminant(&expected), "{error:?}");
         assert_eq!(error.to_string(), expected.to_string());
@@ -188,8 +210,7 @@ fn generated_owner_rejects_alias_edits_and_conflicting_or_cancelled_batches() {
         Err(SourceDatabaseError::CaptureCancelled)
     ));
     assert_eq!(db.file_id("cache/next.kgr"), None);
-    assert_eq!(db.file_id("mem://next"), None);
-    assert_eq!(db.generated_file_id("cache/first.kgr"), Some(id));
+    assert_eq!(db.generated_file_id(name), Some(id));
     assert_eq!(db.snapshot().revision(), old.revision());
     assert!(Arc::ptr_eq(
         db.snapshot().file(id).unwrap(),

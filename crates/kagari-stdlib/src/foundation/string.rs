@@ -22,7 +22,7 @@ fn documented(method: MethodDecl, text: &str, name: &str, arguments: &str) -> Me
 
 pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
     let string = Type::scalar(BuiltinType::String);
-    let option = enumeration(module, "Option", 1)?.apply([Type::u64()])?;
+    let option = enumeration(module, "Option")?.apply([Type::u64()])?;
     module.inherent(string.clone(), |methods| {
         methods.define(documented(MethodDecl::instance("len").returns(Type::u64()), "Return the UTF-8 byte length.", "len", "")
             .implementation_send(NativeBinding::primitive(NativePrimitive::StringByteLength)))?;

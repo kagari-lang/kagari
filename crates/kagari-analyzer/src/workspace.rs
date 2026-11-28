@@ -1,17 +1,28 @@
 //! Live editor sources, buffer lifetimes and their matching analysis inputs.
 
-use kagari_common::cancellation::CancellationToken;
+use self::disk_project::DiskProject;
+use crate::AnalyzerQueries;
+use kagari_common::{cancellation::CancellationToken, identity::PackageId};
 use kagari_hir::{
-    analysis::{AnalysisDatabase, AnalysisSnapshot, error::AnalysisError},
+    analysis::{AnalysisDatabase, AnalysisSnapshot},
     imports::environment::ImportEnvironment,
 };
+use kagari_package::identity::PackageSelection;
+
 use kagari_source::{
-    identity::FileId,
+    identity::{FileId, FileSpan},
     source_database::{
         CapturedSource, SourceDatabase, SourceDatabaseError, SourceLayer, SourceSnapshot,
     },
 };
-use std::{collections::HashMap, fs, io::ErrorKind, path::Path};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs,
+    io::ErrorKind,
+    path::Path,
+};
+
+mod disk_project;
 
 #[cfg(test)]
 mod tests;
@@ -21,8 +32,44 @@ mod tests;
 pub struct EditorWorkspace {
     sources: SourceDatabase,
     analysis: AnalysisDatabase,
-    // Key by the name that was opened: a generated display path can retire while still open.
+    disk_project: Option<DiskProject>,
+    exports: ExportScopes,
+    // A generated source name can retire while its buffer is still open.
     buffers: HashMap<String, BufferKind>,
+}
+
+#[derive(Default)]
+struct ExportScopes {
+    imports: ImportEnvironment,
+    available: BTreeSet<PackageId>,
+}
+
+/// Analysis of the requested physical files in one exact importing package context.
+/// A file shared by selections occurs in each relevant group, with the same FileId.
+/// Without a local package owner, `selection` is `None`.
+pub struct ContextAnalysis {
+    pub selection: Option<PackageSelection>,
+    pub files: BTreeSet<FileId>,
+    pub snapshot: AnalysisSnapshot,
+}
+
+impl ContextAnalysis {
+    /// Resolve a physical byte position without an importer hint. Return a span
+    /// only when all owners of the requested file agree on its physical target.
+    pub fn common_definition(contexts: &[Self], file: FileId, offset: usize) -> Option<FileSpan> {
+        let mut targets = contexts
+            .iter()
+            .filter(|context| context.files.contains(&file))
+            .map(|context| {
+                context
+                    .snapshot
+                    .queries()
+                    .definition_at(file, offset)?
+                    .source_location()
+            });
+        let first = targets.next()??;
+        targets.all(|target| target == Some(first)).then_some(first)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -38,17 +85,36 @@ impl EditorWorkspace {
         Ok(Self {
             sources,
             analysis,
+            disk_project: None,
+            exports: ExportScopes::default(),
             buffers: HashMap::new(),
         })
     }
 
-    /// Read-only access to source identities and immutable text snapshots.
+    /// Read-only access to physical documents and overlays. For disk projects their
+    /// package bindings belong to the contextual snapshots returned by `analyze_files`.
     pub fn sources(&self) -> &SourceDatabase {
         &self.sources
     }
 
+    /// Whether a source name is at or below the configured export directory, even
+    /// if it does not exist or has not yet appeared in a declaration scan.
+    pub fn contains_declaration_path(&self, name: &str) -> bool {
+        let Some(directory) = self
+            .declaration_directory()
+            .and_then(Path::to_str)
+            .and_then(|dir| self.sources.source_name(dir).ok())
+        else {
+            return false;
+        };
+        self.sources
+            .source_name(name)
+            .is_ok_and(|name| Path::new(&name).starts_with(directory))
+    }
+
     /// Opens a user overlay, capturing the local disk base if the project has not supplied one.
-    /// A generated key or display path may only open its exact published text, without an overlay.
+    /// A generated view must match validated declaration text and never owns an overlay.
+    /// A new path or changed text under the export directory triggers the same scan as a watcher.
     pub fn open(&mut self, name: &str, text: String) -> Result<FileId, String> {
         let name = self
             .sources
@@ -57,17 +123,7 @@ impl EditorWorkspace {
         if self.buffers.contains_key(&name) {
             return Err(format!("document already open: {name}"));
         }
-        let (id, kind) = if let Some(id) = self.sources.generated_file_id(&name) {
-            if self
-                .sources
-                .snapshot()
-                .file(id)
-                .expect("live generated file")
-                .text()
-                != text
-            {
-                return Err("open text differs from read-only generated source".into());
-            }
+        let (id, kind) = if let Some(id) = self.generated_view(&name, &text)? {
             (id, BufferKind::Generated)
         } else {
             self.capture_missing_base(&name)?;
@@ -80,6 +136,56 @@ impl EditorWorkspace {
         };
         self.buffers.insert(name, kind);
         Ok(id)
+    }
+
+    fn generated_view(&mut self, name: &str, text: &str) -> Result<Option<FileId>, String> {
+        const MISMATCH: &str = "open text differs from read-only generated source";
+        let installed = self.sources.generated_file_id(name);
+        if let Some(id) = installed
+            && self
+                .sources
+                .snapshot()
+                .file(id)
+                .is_some_and(|file| file.text() == text)
+        {
+            return Ok(Some(id));
+        }
+        let Some(project) = self
+            .disk_project
+            .as_ref()
+            .filter(|_| self.contains_declaration_path(name))
+        else {
+            return if installed.is_some() {
+                Err(MISMATCH.into())
+            } else {
+                Ok(None)
+            };
+        };
+
+        // Rejected opens do not trigger diagnostics. Leave the whole batch for the
+        // watcher unless this view matches a normalized physical key and its bytes.
+        let (documents, scopes) = project.capture_exports(false)?;
+        let document = documents
+            .iter()
+            .find(|doc| doc.key == name)
+            .ok_or_else(|| format!("{name}: not in the declaration tree"))?;
+        if document.text != text {
+            return Err(MISMATCH.into());
+        }
+        self.replace_generated(documents, scopes, &CancellationToken::default())
+            .map_err(|err| err.to_string())?;
+        Ok(Some(
+            self.sources
+                .generated_file_id(name)
+                .expect("installed declaration"),
+        ))
+    }
+
+    /// Whether an open view accepts changes, independent of later rescans or removal.
+    pub fn is_editable_buffer(&self, name: &str) -> bool {
+        self.sources
+            .source_name(name)
+            .is_ok_and(|name| matches!(self.buffers.get(&name), Some(BufferKind::Editable)))
     }
 
     fn capture_missing_base(&mut self, name: &str) -> Result<(), String> {
@@ -138,26 +244,54 @@ impl EditorWorkspace {
         Ok(())
     }
 
-    /// Installs one complete export: stable keys, display paths, module identities and bytes,
-    /// together with the exact import selections supplied for those documents and the project.
+    /// Installs one complete export and its matching import selections.
     /// Invalid or cancelled source replacement leaves both the sources and selections unchanged.
-    pub fn replace_generated(
+    fn replace_generated(
         &mut self,
         documents: Vec<CapturedSource>,
-        imports: ImportEnvironment,
+        exports: ExportScopes,
         cancel: &CancellationToken,
     ) -> Result<SourceSnapshot, SourceDatabaseError> {
         let snapshot = self.sources.replace_generated(documents, cancel)?;
-        self.analysis.set_import_environment(imports);
+        self.exports = exports;
         Ok(snapshot)
     }
 
-    /// Checks the effective sources against the current export's import environment.
+    /// Checks the entire workspace only if it has one consistent set of bindings.
+    /// Use `analyze_files` for navigation and diagnostics across independent selections.
     /// The returned result retains both across subsequent edits, closes and Host refreshes.
-    pub fn analyze(
+    pub fn analyze(&mut self, cancel: &CancellationToken) -> Result<AnalysisSnapshot, String> {
+        let physical = self.sources.snapshot();
+        if let Some(project) = &self.disk_project {
+            return project.analyze_all(&mut self.analysis, &physical, &self.exports, cancel);
+        }
+        self.analysis
+            .set_import_environment(self.exports.imports.clone());
+        self.analysis
+            .snapshot(physical, cancel)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Checks only the contexts of the requested files. Each snapshot binds the
+    /// current physical revisions to canonical modules in that selection's closure.
+    pub fn analyze_files(
         &mut self,
+        files: impl IntoIterator<Item = FileId>,
         cancel: &CancellationToken,
-    ) -> Result<AnalysisSnapshot, AnalysisError> {
-        self.analysis.snapshot(self.sources.snapshot(), cancel)
+    ) -> Result<Vec<ContextAnalysis>, String> {
+        if let Some(project) = &mut self.disk_project {
+            return project.analyze_files(
+                self.sources.root(),
+                &self.sources.snapshot(),
+                &self.exports,
+                files,
+                cancel,
+            );
+        }
+        Ok(vec![ContextAnalysis {
+            selection: None,
+            files: files.into_iter().collect(),
+            snapshot: self.analyze(cancel)?,
+        }])
     }
 }

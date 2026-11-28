@@ -3,7 +3,7 @@
 //! referenced arity and members without an implicit standard-library catalog.
 
 use crate::{
-    declaration::{FnDecl, TraitDef, TypeDefKind},
+    declaration::{FnDecl, TraitDef, TypeDefKind, module::ModuleDecl, script::ScriptExpr},
     ty::{
         GenericBound, NominalTy, Ty,
         substitution::{MAX_TYPE_NODES, TypeTransformError},
@@ -11,10 +11,22 @@ use crate::{
 };
 use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionId};
 
+/// Representation required by a structured signature before lowering to a source type reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceTypeKind {
+    Struct,
+    Enum,
+    Host,
+    NativeStorage,
+    Trait,
+    AssociatedType(DefinitionId),
+}
+
 pub struct ApplicationValidator<'a, F, G> {
     lookup: F,
     nominal: G,
     cancel: &'a CancellationToken,
+    source_type: Option<&'a dyn Fn(DefinitionId, SourceTypeKind, usize) -> bool>,
 }
 
 impl<'a, 'declaration, F, G> ApplicationValidator<'a, F, G>
@@ -27,7 +39,29 @@ where
             lookup,
             nominal,
             cancel,
+            source_type: None,
         }
+    }
+
+    /// Validate Host types and admit external applications only against selected source headers.
+    pub fn for_registration(
+        mut self,
+        source_type: &'a dyn Fn(DefinitionId, SourceTypeKind, usize) -> bool,
+    ) -> Self {
+        self.source_type = Some(source_type);
+        self
+    }
+
+    fn matches_source(&self, id: DefinitionId, kind: SourceTypeKind, arity: usize) -> bool {
+        self.source_type
+            .is_some_and(|source| source(id, kind, arity))
+    }
+
+    fn source_trait(&self, ty: &NominalTy) -> bool {
+        self.matches_source(ty.declaration, SourceTypeKind::Trait, ty.arguments.len())
+            && ty.associated_types.keys().all(|member| {
+                self.matches_source(*member, SourceTypeKind::AssociatedType(ty.declaration), 0)
+            })
     }
 
     /// Look up a trait in this validator's retained declaration closure.
@@ -75,11 +109,22 @@ where
                     member,
                     arguments,
                 } => {
-                    let record = self.trait_application_contract(interface)?;
-                    if !record.associated_types.iter().any(|definition| {
-                        definition.declaration == *member
-                            && definition.generic_params.len() == arguments.len()
-                    }) {
+                    let valid = if self.source_trait(interface) {
+                        self.matches_source(
+                            *member,
+                            SourceTypeKind::AssociatedType(interface.declaration),
+                            arguments.len(),
+                        )
+                    } else {
+                        self.trait_application_contract(interface)?
+                            .associated_types
+                            .iter()
+                            .any(|definition| {
+                                definition.declaration == *member
+                                    && definition.generic_params.len() == arguments.len()
+                            })
+                    };
+                    if !valid {
                         return Err(TypeTransformError::InvalidContract);
                     }
                     pending.push(receiver);
@@ -88,7 +133,24 @@ where
                     pending.extend(arguments);
                 }
                 Ty::Trait(applied) => {
-                    self.trait_application_contract(applied)?;
+                    if !self.source_trait(applied) {
+                        self.trait_application_contract(applied)?;
+                    }
+                    pending.extend(&applied.arguments);
+                    pending.extend(applied.associated_types.values());
+                }
+                Ty::NativeObject(applied) | Ty::Struct(applied) | Ty::Enum(applied)
+                    if applied.associated_types.is_empty()
+                        && self.matches_source(
+                            applied.declaration,
+                            match ty {
+                                Ty::Struct(_) => SourceTypeKind::Struct,
+                                Ty::Enum(_) => SourceTypeKind::Enum,
+                                _ => SourceTypeKind::NativeStorage,
+                            },
+                            applied.arguments.len(),
+                        ) =>
+                {
                     pending.extend(&applied.arguments);
                     pending.extend(applied.associated_types.values());
                 }
@@ -130,6 +192,14 @@ where
                 }
                 Ty::Array(item) | Ty::Range(item, _) => pending.push(item),
 
+                Ty::Host(id)
+                    if self.source_type.is_some()
+                        && !self.matches_source(*id, SourceTypeKind::Host, 0) =>
+                {
+                    if !matches!((self.nominal)(id), Some((TypeDefKind::Host(_), 0))) {
+                        return Err(TypeTransformError::InvalidContract);
+                    }
+                }
                 Ty::Builtin(_) | Ty::Host(_) | Ty::Parameter { .. } | Ty::SelfType(_) => {}
             }
             if pending.len() > remaining {
@@ -145,7 +215,9 @@ where
     }
 
     pub fn trait_application(&self, ty: &NominalTy) -> Result<(), TypeTransformError> {
-        self.trait_application_contract(ty)?;
+        if !self.source_trait(ty) {
+            self.trait_application_contract(ty)?;
+        }
         self.nominal_arguments(ty)
     }
 
@@ -183,6 +255,69 @@ where
         self.bounds(&function.bounds)?;
         self.types(function.params.iter().map(|p| &p.ty))?;
         self.validate_type(&function.return_type)
+    }
+
+    /// Check the complete structured signature surface, not just native entrypoints.
+    pub fn module(&self, module: &ModuleDecl) -> Result<(), TypeTransformError> {
+        for ty in &module.types {
+            self.bounds(&ty.bounds)?;
+            self.types(
+                ty.fields
+                    .iter()
+                    .map(|f| &f.ty)
+                    .chain(ty.variants.iter().flat_map(|v| &v.payload)),
+            )?;
+        }
+        for item in &module.traits {
+            self.trait_definition(item)?;
+        }
+        for implementation in &module.implementations {
+            self.validate_type(&implementation.for_type)?;
+            self.bounds(&implementation.bounds)?;
+            if let Some(interface) = &implementation.trait_type {
+                self.trait_application(interface)?;
+            }
+            for method in &implementation.methods {
+                self.function(method)?;
+            }
+        }
+        for function in &module.functions {
+            self.function(function)?;
+        }
+        self.types(module.concrete_results.values())?;
+        for req in module.callable_requirements.values().flatten() {
+            self.validate_type(&req.receiver)?;
+            self.trait_application(&req.interface)?;
+            self.types(&req.arguments)?;
+        }
+        for body in module.script_bodies.values() {
+            body.validate_shape(self.cancel)
+                .map_err(|_| TypeTransformError::InvalidContract)?;
+            let mut pending = vec![body];
+            while let Some(expr) = pending.pop() {
+                match expr {
+                    ScriptExpr::Call {
+                        callee,
+                        arguments,
+                        type_arguments,
+                    } => {
+                        self.types(type_arguments)?;
+                        pending.push(callee);
+                        pending.extend(arguments);
+                    }
+                    ScriptExpr::TraitMethod {
+                        receiver,
+                        interface,
+                        ..
+                    } => {
+                        self.validate_type(receiver)?;
+                        self.trait_application(interface)?;
+                    }
+                    ScriptExpr::Definition(_) | ScriptExpr::Name(_) => {}
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn trait_definition(&self, record: &TraitDef) -> Result<(), TypeTransformError> {

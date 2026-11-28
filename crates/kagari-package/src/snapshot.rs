@@ -91,7 +91,8 @@ impl ProgramInputs {
                     dependencies: package
                         .dependencies
                         .iter()
-                        .map(|(alias, selection)| (alias.clone(), selection.family.package_id()))
+                        .map(|(alias, selection)| selection.dependency(alias))
+                        .map(|edge| (edge.name, edge.target))
                         .collect(),
                     selection: hash.finalize().to_hex().to_string(),
                 },

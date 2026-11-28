@@ -76,11 +76,12 @@ fn mixed_adapter_exposes_only_its_declared_method() {
         let mut db = AnalysisDatabase::default();
         db.set_import_environment(imports.clone());
         let location = if from_text {
+            let path = "exports/explicit-method.kgr";
             sources
-                .bind_module(&document.uri, hosts.modules[0].identity.clone())
+                .bind_module(path, hosts.modules[0].identity.clone())
                 .unwrap();
             let provider = sources
-                .set(&document.uri, document.text.clone(), SourceLayer::Base)
+                .set(path, document.text.clone(), SourceLayer::Base)
                 .unwrap();
             let start = document.text.find("fn read_selected(").unwrap() + "fn ".len();
             Some(

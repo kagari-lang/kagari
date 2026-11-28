@@ -57,15 +57,14 @@ MIR options. Export derives metadata from the exact seal, while editable/importe
 artifacts remain untrusted and independently validated. Caller cancellation is
 carried by lowering options through source checking and preparation admission.
 
-SDK compilation always consumes Native registrations structurally, even when the host
-opts into file publication with `builder.declaration_cache(path)`. `Compilation` retains
-immutable compilation inputs independently of an optional complete source package.
-Ordinary compilation and artifact export work without that package;
-`ArtifactOptions::retain_source = true` instead requires a complete compiler-captured manifest and
-returns `EmbeddingError::SourcePackage { error: SourcePackageError::MissingManifest }` when absent.
-Publishing navigation documents does not supply the missing manifest. Whole-file updates
-can still use the retained compilation inputs. For the explicit tooling request, see
-[engine source presentation](standard-declarations.md#engine-source-presentation).
+SDK compilation always consumes scoped Native registrations structurally, regardless
+of whether they are exported for tooling. `Compilation` retains immutable compilation
+inputs independently of an optional complete source package. Ordinary compilation and
+artifact export work without that package; `ArtifactOptions::retain_source = true`
+instead requires a complete compiler-captured manifest and returns
+`EmbeddingError::SourcePackage { error: SourcePackageError::MissingManifest }` when
+absent. Publishing navigation documents does not supply the missing manifest. Whole-file
+updates can still use the retained compilation inputs.
 
 [Declaration inputs](standard-declarations.md#declaration-analysis-inputs) use common
 binding-free HIR facts and static checks, whether lowered directly from registration or parsed from source.
@@ -98,8 +97,36 @@ expression. Portable metadata, signatures or digests cannot replace it. See
 Source options propagate cancellation through checking, lowering and bytecode
 admission. `Program::from_artifact` propagates its caller token through
 resource checks, identity adoption and executable graph validation; interruption
-returns `ProgramPreparationError::Cancelled` without a prepared program. Loading
-still validates the receiving runtime's installed bindings before publication.
+returns `ProgramPreparationError::Cancelled` without a prepared program.
+Loading still validates the receiving runtime's installed bindings before publication.
+
+## Declaration export
+
+With the `source` feature, `kagari::declaration_export::export_declarations` takes
+`packages: &[DeclarationPackage<'_>]` and `output_dir: impl AsRef<Path>`, and
+returns `Result<(), DeclarationExportError>`. Each package groups its scoped
+module records with the importer's `PackageDependency { name, target }` bindings
+and optional type-only owner catalogs. Assembly checks signature applications
+against selected definitions before rendering; type-only providers emit no files.
+The SDK parses the complete rendered batch before rebuilding the dedicated directory.
+The Host chooses when to call it and passes the destination explicitly; engine
+construction and compilation never publish declarations. The exporter takes no
+project snapshot, engine or callbacks.
+
+For callback-backed modules, `KagariEngineBuilder::install_packages(&[NativePackage])`
+installs the modules and retains each importer's dependency names for structured
+analysis. `NativePackage::declarations()` projects the same module records and
+`PackageDependency` bindings into the export input, without passing callbacks to
+the renderer. A binding supplies a source spelling, not an impl-selection edge.
+See the [runnable SDK example](../../crates/kagari/examples/export_declarations.rs)
+and the [declaration export contract](standard-declarations.md#engine-source-presentation).
+
+The editor loads only the project's dedicated declaration directory. Its default
+is `target/kagari/declarations` relative to `Kagari.toml`; `declarations_dir` can
+select a different directory. The SDK does not read this setting on the Host's
+behalf. Clients with dynamic watched-file registration refresh automatically;
+`kagari/refreshDeclarations` is the manual fallback. [Editor project configuration](packages.md#editor-declaration-exports)
+describes importer scopes and rescan behavior.
 
 ## Source snapshots
 

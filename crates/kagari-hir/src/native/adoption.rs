@@ -1,18 +1,31 @@
 //! Import a provider batch once before attaching its records to source lowering.
-use crate::collections::HashSet;
+#[cfg(test)]
+use crate::analysis::core_source::packaged_modules;
+use crate::{
+    collections::{HashMap, HashSet},
+    native::source_headers::SourceHeaders,
+};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{map::DefinitionContext, metadata::DefinitionMetadata},
+    identity::{DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata},
 };
 use kagari_types::declaration::{
+    applications::ApplicationValidator,
     module::{DeclarationError, ModuleDecl},
     native::NativeTypeConstructor,
+    package::ModuleTypeCatalog,
 };
 use kagari_types::range::RangeKind;
 use std::sync::Arc;
 
+pub(crate) enum AssemblySources<'a> {
+    Project(&'a SourceHeaders),
+    Standalone(Vec<&'a ModuleTypeCatalog>),
+}
+
 /// Return one retained prefix containing all provider references and implicit names.
 /// Identity adoption does not grant declaration, binding or source correspondence evidence.
+#[cfg(test)]
 pub(crate) fn adopt(
     providers: &[Arc<DefinitionMetadata<ModuleDecl>>],
     context: &DefinitionContext,
@@ -21,13 +34,35 @@ pub(crate) fn adopt(
     cancel
         .check()
         .map_err(|_| DeclarationError("native provider adoption cancelled".into()))?;
+    assemble(
+        providers.iter().map(Arc::as_ref),
+        context,
+        AssemblySources::Project(&SourceHeaders::from_documents(packaged_modules(), cancel)?),
+        cancel,
+    )
+}
+
+/// Mixed source analysis resolves absent owners against actual source declarations.
+/// Standalone assembly has no source graph and requires definition evidence here.
+pub(crate) fn assemble<'a>(
+    providers: impl IntoIterator<Item = &'a DefinitionMetadata<ModuleDecl>>,
+    context: &DefinitionContext,
+    sources: AssemblySources<'a>,
+    cancel: &CancellationToken,
+) -> Result<Vec<Arc<DefinitionMetadata<ModuleDecl>>>, DeclarationError> {
     let invalid = |error| DeclarationError(format!("native provider adoption: {error}"));
     let mut identities = HashSet::default();
-    let mut records = Vec::with_capacity(providers.len());
+    let mut records = Vec::new();
     for provider in providers {
         if !identities.insert(&provider.records().identity) {
-            return Err(DeclarationError("duplicate native provider module".into()));
+            return Err(DeclarationError(format!(
+                "duplicate native provider module {}",
+                provider.records().identity
+            )));
         }
+        provider
+            .records()
+            .validate_source_names(provider.definitions(), cancel)?;
         let imported = provider.import_into(context, cancel).map_err(invalid)?;
         imported.records().collect_definitions(context)?;
         records.push(imported.into_records());
@@ -46,7 +81,90 @@ pub(crate) fn adopt(
                 .map_err(|error| invalid(error.into()))?;
         }
     }
+    let (headers, catalogs) = match sources {
+        AssemblySources::Project(headers) => (Some(headers), Vec::new()),
+        AssemblySources::Standalone(catalogs) => (None, catalogs),
+    };
+    let mut external = Vec::new();
+    for catalog in catalogs {
+        if !identities.insert(catalog.owner()) {
+            return Err(DeclarationError(format!(
+                "duplicate type provider {}",
+                catalog.owner()
+            )));
+        }
+        let traits = catalog
+            .traits()
+            .import_into(context, cancel)
+            .map_err(invalid)?
+            .into_records();
+        external.push((catalog, traits));
+    }
+    let mut traits = HashMap::default();
+    let mut types = HashMap::default();
+    let owners = records
+        .iter()
+        .map(|m| (&m.identity, m.types.as_slice(), m.traits.as_slice()))
+        .chain(external.iter().map(|(catalog, traits)| {
+            (
+                catalog.owner(),
+                catalog.types().records().as_slice(),
+                traits.as_slice(),
+            )
+        }));
+    for (owner, owned_types, owned_traits) in owners {
+        let mut names = HashSet::default();
+        let root = context
+            .intern_root(owner)
+            .map_err(|e| DeclarationError(e.to_string()))?;
+        for ty in owned_types {
+            if !names.insert(&ty.name) {
+                return Err(DeclarationError(format!(
+                    "{owner}: duplicate type {}",
+                    ty.name
+                )));
+            }
+            let id = context
+                .intern_child(root, ty.kind.definition_kind(), &ty.name, 0)
+                .map_err(|e| DeclarationError(e.to_string()))?;
+            types.insert(id, (ty.kind, ty.generic_params.len()));
+        }
+        for item in owned_traits {
+            if !names.insert(&item.name) {
+                return Err(DeclarationError(format!(
+                    "{owner}: duplicate type {}",
+                    item.name
+                )));
+            }
+            let id = context
+                .intern_child(root, DefinitionKind::Trait, &item.name, 0)
+                .map_err(|e| DeclarationError(e.to_string()))?;
+            traits.insert(id, item);
+        }
+    }
     let definitions = context.snapshot();
+    let source = |id, kind, arity| {
+        headers.is_some_and(|headers| {
+            definitions
+                .resolve(id)
+                .is_ok_and(|v| !identities.contains(v.module()))
+                && headers.matches(&definitions, id, kind, arity)
+        })
+    };
+    let applications = ApplicationValidator::new(
+        cancel,
+        |id| traits.get(id).copied(),
+        |id| types.get(id).copied(),
+    )
+    .for_registration(&source);
+    for module in &records {
+        applications.module(module).map_err(|e| {
+            DeclarationError(format!(
+                "{}: signature does not match selected type declarations: {e:?}",
+                module.identity
+            ))
+        })?;
+    }
     records
         .into_iter()
         .map(|records| {

@@ -15,6 +15,31 @@ use kagari_common::cancellation::CancellationToken;
 use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
 
 #[test]
+fn self_type_keyword_is_not_a_user_name() {
+    for source in [
+        "struct Self {}",
+        "fn f<Self>() {}",
+        "fn f() { val (Self, x) = pair; }",
+        "use crate::Thing as Self;",
+    ] {
+        let parsed = common::parse(source);
+        let keyword = parsed
+            .tokens()
+            .find(|token| token.text() == "Self")
+            .unwrap();
+        assert_eq!(keyword.kind(), SyntaxKind::SelfTypeKw);
+        assert!(
+            parsed
+                .diagnostics()
+                .iter()
+                .any(|diagnostic| diagnostic.span == Some(keyword.span())),
+            "{source}: {:?}",
+            parsed.diagnostics()
+        );
+    }
+}
+
+#[test]
 fn native_signatures_preserve_docs_source_and_grammar_tokens() {
     let fixture = include_str!("../../tests/fixtures/declarations/signatures.kgr");
     for text in [fixture.to_owned(), fixture.replace('\n', "\r\n")] {

@@ -11,7 +11,12 @@ use crate::{
     declare_analysis,
     imports::{ModuleGraph, SourceUnit},
     lower::LoweredModule,
-    native::{adoption, api::preparation::NativeFiles, paths::LibraryPaths},
+    native::{
+        adoption::{self, AssemblySources},
+        api::preparation::NativeFiles,
+        paths::LibraryPaths,
+        source_headers::SourceHeaders,
+    },
     resolver::resolved::DeclarationNames,
 };
 
@@ -177,17 +182,36 @@ impl AnalysisDatabase {
     ) -> Result<DeclarationSnapshot, AnalysisError> {
         cancel.check()?;
         let mut lowered_files = self.prepare_core(cancel)?;
+        let project = source_preparation::prepare(
+            SourcePreparer {
+                inline_ids: &mut self.inline_ids,
+                limits: self.parse_limits,
+            },
+            &source,
+            cancel,
+        )?;
+        let headers = SourceHeaders::collect(
+            lowered_files
+                .values()
+                .chain(project.values())
+                .map(|file| file.lowered.as_ref()),
+            &self.native_modules,
+            cancel,
+        );
+        cancel.check()?;
+        let headers = headers?;
         let paths = Arc::new(
             LibraryPaths::new(&self.native_modules, &self.core).with_importers(
                 &self.native_modules,
                 &self.import_environment,
                 source.packages(),
+                &self.native_packages,
             ),
         );
         if self
             .native_files
             .get()
-            .is_some_and(|files| !files.matches_paths(&paths))
+            .is_some_and(|files| !files.matches_inputs(&paths, &headers))
         {
             self.native_files.take();
         }
@@ -198,8 +222,16 @@ impl AnalysisDatabase {
                 attached?
             }
             None => {
-                let modules = adoption::adopt(&self.native_modules, &self.definitions, cancel)?;
-                let prepared = NativeFiles::new(modules, paths.clone(), &self.source_root, cancel);
+                let modules = adoption::assemble(
+                    self.native_modules.iter().map(Arc::as_ref),
+                    &self.definitions,
+                    AssemblySources::Project(&headers),
+                    cancel,
+                );
+                cancel.check()?;
+                let modules = modules?;
+                let prepared =
+                    NativeFiles::new(modules, paths.clone(), headers, &self.source_root, cancel);
                 cancel.check()?;
                 let prepared = prepared?;
                 let attached = prepared.attach(cancel);
@@ -236,11 +268,7 @@ impl AnalysisDatabase {
                 .into());
             }
         }
-        let preparer = SourcePreparer {
-            inline_ids: &mut self.inline_ids,
-            limits: self.parse_limits,
-        };
-        let project = source_preparation::prepare(preparer, &source, cancel)?;
+
         // Competing library owners are input errors; two project files claiming one
         // module must both reach the import solver so it can diagnose ambiguity.
         for (id, prepared) in &project {

@@ -59,6 +59,8 @@ pub enum SyntaxKind {
     PubKw,
     /// The `self` keyword.
     SelfKw,
+    /// The contextual self type, `Self`.
+    SelfTypeKw,
     /// The `super` keyword.
     SuperKw,
     /// The `trait` keyword.

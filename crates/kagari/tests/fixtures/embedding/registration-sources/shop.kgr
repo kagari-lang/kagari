@@ -1,0 +1,6 @@
+use shop::api::{Item, answer};
+
+fn main() -> i32 {
+    val item: Item = Item::Ready;
+    answer()
+}

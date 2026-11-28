@@ -5,6 +5,7 @@ pub mod script;
 pub mod traits;
 use crate::native::{
     assembly::{
+        TypeHeaders,
         authoring::{MethodDefinition, PendingBinding},
         conflict,
         draft::{
@@ -18,6 +19,7 @@ use crate::native::{
     },
     binding::NativeResult,
     builder::inherent::InherentMethodsBuilder,
+    catalog::DeclarationCatalog,
     declarations::{FunctionBuilder, MethodDecl, normalize_bounds},
     storage::NativeStorage,
     types::{FunctionRef, Type},
@@ -71,12 +73,24 @@ impl DraftState {
 /// inspect incomplete contracts as a checked provider catalog.
 pub struct ModuleDraft<'a> {
     context: &'a DefinitionContext,
+    providers: &'a DeclarationCatalog,
+    headers: &'a TypeHeaders,
     state: &'a mut DraftState,
 }
 
 impl<'a> ModuleDraft<'a> {
-    pub(crate) fn new(context: &'a DefinitionContext, state: &'a mut DraftState) -> Self {
-        Self { context, state }
+    pub(crate) fn new(
+        context: &'a DefinitionContext,
+        providers: &'a DeclarationCatalog,
+        headers: &'a TypeHeaders,
+        state: &'a mut DraftState,
+    ) -> Self {
+        Self {
+            context,
+            providers,
+            headers,
+            state,
+        }
     }
 
     pub fn identity(&self) -> &ModuleIdentity {
@@ -150,13 +164,37 @@ impl<'a> ModuleDraft<'a> {
             .map_err(conflict)
     }
 
+    /// Select the owner's declared type, including an explicitly published forward
+    /// header. Neither the caller nor a source alias determines representation or arity.
     pub fn reference_type(
         &mut self,
-        path: DefinitionPath,
-        kind: TypeDefKind,
-        arity: usize,
+        owner: &ModuleIdentity,
+        name: &str,
     ) -> NativeResult<DraftReference> {
-        self.reference(path, ReferenceKind::Type(kind), arity)
+        let shape = self
+            .headers
+            .get(owner)
+            .and_then(|h| h.get(name))
+            .copied()
+            .or_else(|| {
+                (owner == self.identity())
+                    .then(|| self.state.declaration.types.iter().find(|t| t.name == name))
+                    .flatten()
+                    .map(|t| (t.kind, t.generic_params.len()))
+            });
+        let (kind, arity) = match shape {
+            Some(header) => header,
+            None => {
+                let ty = self.providers.named_type(owner, name)?;
+                (ty.declaration.kind, ty.declaration.generic_params.len())
+            }
+        };
+        let root = self.context.intern_root(owner).map_err(conflict)?;
+        let id = self
+            .context
+            .intern_child(root, kind.definition_kind(), name, 0)
+            .map_err(conflict)?;
+        Ok(self.retain_reference(id, ReferenceKind::Type(kind), arity))
     }
 
     pub fn reference_trait(
@@ -164,25 +202,22 @@ impl<'a> ModuleDraft<'a> {
         path: DefinitionPath,
         arity: usize,
     ) -> NativeResult<DraftReference> {
-        self.reference(path, ReferenceKind::Trait, arity)
-    }
-
-    fn reference(
-        &mut self,
-        path: DefinitionPath,
-        kind: ReferenceKind,
-        arity: usize,
-    ) -> NativeResult<DraftReference> {
-        let expected = match kind {
-            ReferenceKind::Type(kind) => kind.definition_kind(),
-            ReferenceKind::Trait => DefinitionKind::Trait,
-        };
-        if path.path.len() != 1 || path.path[0].kind != expected || path.path[0].occurrence != 0 {
+        if !matches!(path.path.as_slice(), [item] if item.kind == DefinitionKind::Trait && item.occurrence == 0)
+        {
             return Err(conflict(
                 "forward reference category differs from its identity",
             ));
         }
         let id = self.context.intern(&path).map_err(conflict)?;
+        Ok(self.retain_reference(id, ReferenceKind::Trait, arity))
+    }
+
+    fn retain_reference(
+        &mut self,
+        id: DefinitionId,
+        kind: ReferenceKind,
+        arity: usize,
+    ) -> DraftReference {
         let reference = DraftReference {
             id,
             definitions: self.definitions(),
@@ -190,7 +225,7 @@ impl<'a> ModuleDraft<'a> {
             arity,
         };
         self.state.references.push(reference.clone());
-        Ok(reference)
+        reference
     }
 
     /// Collect a nominal record under its final binder. The callback runs once;

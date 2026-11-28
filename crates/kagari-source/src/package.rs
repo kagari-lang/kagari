@@ -1,6 +1,6 @@
 //! Immutable package bindings supplied to source analysis, without acquisition policy.
 
-use kagari_common::identity::PackageId;
+use kagari_common::{identifier::is_package_alias, identity::PackageId};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
@@ -53,13 +53,7 @@ impl PackageEnvironment {
                 if edge_count > 16384 {
                     return Err(PackageEnvironmentError::EdgeLimitExceeded);
                 }
-                let mut chars = alias.chars();
-                if !chars
-                    .next()
-                    .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
-                    || !chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-                    || matches!(alias.as_str(), "_" | "crate" | "self" | "super")
-                {
+                if !is_package_alias(alias) {
                     return Err(PackageEnvironmentError::InvalidAlias {
                         alias: alias.clone(),
                     });
@@ -114,6 +108,28 @@ impl PackageEnvironment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dependency_binding_needs_a_name_even_when_the_target_exists() {
+        let target = PackageId("Self".into());
+        for alias in ["Self", "_"] {
+            let importer = PackageScope {
+                dependencies: [(alias.into(), target.clone())].into(),
+                ..Default::default()
+            };
+            let scopes = [
+                (PackageId("app".into()), importer),
+                (target.clone(), PackageScope::default()),
+            ]
+            .into();
+            assert_eq!(
+                PackageEnvironment::new(scopes),
+                Err(PackageEnvironmentError::InvalidAlias {
+                    alias: alias.into()
+                })
+            );
+        }
+    }
 
     #[test]
     fn package_graph_distinguishes_missing_targets_from_cycles() {

@@ -41,6 +41,8 @@ pub enum TokenKind {
     PubKw,
     /// The `self` keyword.
     SelfKw,
+    /// The contextual self type, `Self`.
+    SelfTypeKw,
     /// The `super` keyword.
     SuperKw,
     /// The `trait` keyword.
@@ -239,6 +241,7 @@ impl TokenKind {
             Self::ModKw => SyntaxKind::ModKw,
             Self::PubKw => SyntaxKind::PubKw,
             Self::SelfKw => SyntaxKind::SelfKw,
+            Self::SelfTypeKw => SyntaxKind::SelfTypeKw,
             Self::SuperKw => SyntaxKind::SuperKw,
             Self::TraitKw => SyntaxKind::TraitKw,
             Self::TypeKw => SyntaxKind::TypeKw,

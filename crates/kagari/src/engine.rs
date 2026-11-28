@@ -1,7 +1,7 @@
 //! Engine configuration and sealed registration state.
 pub mod builder;
 #[cfg(feature = "source")]
-pub mod declarations;
+mod declarations;
 #[cfg(feature = "source")]
 pub mod packages;
 #[cfg(feature = "source")]
@@ -15,21 +15,15 @@ use crate::{
     runtime::Runtime,
 };
 #[cfg(feature = "source")]
-use kagari_common::cancellation::CancellationToken;
-#[cfg(feature = "source")]
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::{
     RuntimeConfig,
     native::{binding::NativeResult, installation::NativeInstallation, module::NativeModule},
 };
 #[cfg(feature = "source")]
-use kagari_source::source_database::{SourceDatabase, SourceSnapshot};
+use kagari_source::source_database::SourceDatabase;
 #[cfg(feature = "source")]
-use std::{
-    cell::RefCell,
-    path::{self, PathBuf},
-    sync::Arc,
-};
+use std::{cell::RefCell, sync::Arc};
 
 #[derive(Debug, Clone, Default)]
 pub struct EngineConfig {
@@ -44,8 +38,6 @@ pub struct KagariEngine {
     native_analysis: AnalysisDatabase,
     #[cfg(feature = "source")]
     pins: Arc<InstallationPins>,
-    #[cfg(feature = "source")]
-    declaration_cache: Option<PathBuf>,
     #[cfg(feature = "source")]
     sources: RefCell<SourceDatabase>,
     #[cfg(feature = "source")]
@@ -81,24 +73,12 @@ impl KagariEngine {
 
     fn from_builder(builder: KagariEngineBuilder) -> Result<Self, EmbeddingError> {
         #[cfg(feature = "source")]
-        let declaration_cache = builder
-            .declaration_cache
-            .as_ref()
-            .map(|root| {
-                path::absolute(root).map_err(|error| EmbeddingError::DeclarationCache {
-                    path: root.clone(),
-                    error,
-                })
-            })
-            .transpose()?;
-        #[cfg(feature = "source")]
         let sources = match &builder.source_root {
             Some(root) => SourceDatabase::new(root)?,
             None => SourceDatabase::default(),
         };
         #[cfg(feature = "source")]
-        let analysis =
-            declarations::prepare(&builder, sources.root(), declaration_cache.as_deref())?;
+        let analysis = declarations::prepare(&builder, sources.root())?;
         Ok(Self {
             config: builder.config,
             installation: builder.installation,
@@ -107,30 +87,10 @@ impl KagariEngine {
             #[cfg(feature = "source")]
             pins: Arc::new(InstallationPins::capture(&builder.modules)?),
             #[cfg(feature = "source")]
-            declaration_cache,
-            #[cfg(feature = "source")]
             sources: RefCell::new(sources),
             #[cfg(feature = "source")]
             analysis: RefCell::new(analysis),
         })
-    }
-
-    /// Render the installed Host API for an editor analyzing `project`.
-    ///
-    /// Supply authored project sources only, not an earlier export. The returned
-    /// import selections apply to these exact module owners. Document keys survive
-    /// edits to registered documentation; display paths point to immutable files
-    /// if publication was requested, and otherwise are virtual. No files are read
-    /// back as compiler inputs. Returns an error for unrepresentable declarations,
-    /// invalid import selections, cancellation, or failed filesystem publication.
-    #[cfg(feature = "source")]
-    pub fn native_declaration_sources(
-        &self,
-        project: SourceSnapshot,
-        cancel: &CancellationToken,
-    ) -> Result<declarations::DeclarationSources, EmbeddingError> {
-        let snapshot = self.declarations(project, cancel)?;
-        declarations::export(&snapshot, self.declaration_cache.as_deref(), cancel)
     }
 
     pub fn config(&self) -> &EngineConfig {
@@ -152,8 +112,6 @@ impl KagariEngine {
             native_analysis: self.native_analysis.clone(),
             #[cfg(feature = "source")]
             pins: self.pins.clone(),
-            #[cfg(feature = "source")]
-            declaration_cache: self.declaration_cache.clone(),
             #[cfg(feature = "source")]
             sources: RefCell::new(
                 SourceDatabase::new(self.sources.borrow().root()).expect("captured source root"),

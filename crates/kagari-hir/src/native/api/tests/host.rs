@@ -99,12 +99,11 @@ fn host_bounce_checks_the_same_kagari_call_without_a_passing_policy_on_both_rout
     let direct = structured.snapshot(sources.snapshot(), &cancel).unwrap();
     let mut editor = AnalysisDatabase::default();
     editor.set_import_environment(declarations.import_environment().clone());
+    let path = "exports/host-bounce.kgr";
     sources
-        .bind_module(&view.uri, module.records().identity.clone())
+        .bind_module(path, module.records().identity.clone())
         .unwrap();
-    sources
-        .set(&view.uri, view.text, SourceLayer::Base)
-        .unwrap();
+    sources.set(path, view.text, SourceLayer::Base).unwrap();
     let parsed = editor.snapshot(sources.snapshot(), &cancel).unwrap();
     for snapshot in [direct, parsed] {
         let file = snapshot.file(root).unwrap();

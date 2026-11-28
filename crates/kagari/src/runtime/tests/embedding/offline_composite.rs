@@ -24,16 +24,11 @@ use kagari_stdlib::declarations::StandardDeclarations;
 use kagari_types::{
     declaration::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle},
     scalar::BuiltinType,
-    ty::Ty,
 };
 use std::sync::{Arc, Mutex};
 
 fn array() -> Type {
-    Type::from_semantic(
-        Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32))),
-        standard_library().declarations().declarations()[0].definitions(),
-    )
-    .unwrap()
+    Type::array(Type::i32()).unwrap()
 }
 
 fn composite(standard: &StandardDeclarations) -> Type {

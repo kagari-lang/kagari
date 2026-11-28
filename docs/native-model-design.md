@@ -101,11 +101,10 @@ or an editable declaration document. Complete-source packaging rejects absent au
 normal executable compilation, whole-document updates and source-free loading remain valid.
 Debug capture omits unavailable positions rather than inventing implementation spans.
 
-SDK preparation consumes structured registrations with or without `declaration_cache`.
-The cache opts into publishing generated documents for navigation; without it, only an
-explicit tooling request renders them. Neither route makes text installation authority.
-Future build data must encode portable library/member attribution and remap identities,
-not persist process-local handles.
+SDK preparation consumes structured registrations, independently of the editor
+export. Only an explicit export renders declaration files. Those files are not
+installation authority. Future build data must encode portable library/member
+attribution and remap identities, not persist process-local handles.
 
 ### Library APIs versus compiler intrinsics
 
@@ -612,10 +611,9 @@ their ordinary inner calls still use current links. Refresh target-dependent map
 
 ## 6. Preparation and standard-library scale
 
-**Deferred build/tooling integration:** retained discussion, not this migration's deliverable.
-Binary products versus generated Rust tables, producer ownership and startup-cost work need a
-separate approved design. Parsing exported declarations is in scope; generating/publishing them
-after Cargo builds, directory watching and new binary products are not.
+**Deferred binary products:** binary formats versus generated Rust tables, producer ownership
+and startup-cost work need a separate design. The [implemented source export](#host-build-exports-independent-editor-reads)
+is independent: the Host chooses its build trigger, and the editor consumes ordinary files.
 
 ### Private product and compiler/bootstrap boundary
 
@@ -703,23 +701,109 @@ file. Embedded data survives in its matching executable. Existing KBC/ABI contra
 
 ### Native API discovery for tooling
 
-The SDK already publishes the editor input; it does not produce the proposed private
-library binaries. `engine.native_declaration_sources(project, cancel)` renders the
-selected registrations against the project's declarations. The result supplies
-logical owners, stable document keys, display locations, text and effective import
-selections. [`render_native_document`](../crates/kagari-hir/src/native/render/publication.rs)
-checks re-export identity and both namespaces in the solved importer scope.
+The SDK publishes editor input as ordinary source, not as the proposed private
+library binaries. Complete Script defaults remain bodies; only a `TypeDefKind::Host`
+owner renders as `native host type`. Publishing `Player` does not change its `===`
+or protocol rules, or publish an adapter.
 
-Without `declaration_cache` the documents stay in memory. Opting into a cache publishes
-immutable files; it does not change compiler input. The [editor workspace](../crates/kagari-analyzer/src/workspace.rs)
-can replace the generated set and import environment. It analyzes those documents with
-user source and packaged core, retaining real ranges for navigation and no registration
-IDs. Complete Script defaults remain bodies; only a `TypeDefKind::Host` owner renders
-as `native host type`. Consequently publishing `Player` does not change its `===`
-or protocol rules, or publish an adapter. See the [SDK publication guide](native-registration.md#analysis-and-declaration-presentation).
+#### Host build exports, independent editor reads
 
-Automating discovery after a Cargo build, selecting a declaration directory and
-watching it for changes are separate proposals, not implicit SDK or LSP behavior.
+Generated `.kgr` is a build output for another process. The
+[SDK exporter](../crates/kagari/src/declaration_export.rs) and the
+[stdio server](../crates/kagari-analyzer/src/server.rs) share the disk contract, not
+memory or registration records. See the [SDK guide](native-registration.md#analysis-and-declaration-presentation).
+
+```text
+Host-chosen trigger → SDK: declaration packages + output directory → rebuild .kgr tree → exit
+Editor later: project sources + exported sources + project import settings → ordinary HIR
+```
+
+**Host owns the trigger and the declarations.** Keep one declaration of the script API. For
+example, the exporter needs the declaration of `Player.hp: i32`; only the application needs the
+adapter that reads `hp` from a live player. To export during ordinary `cargo build`, the Host
+can put its declarations in a shared crate used by the application as a normal dependency and by
+its [`build.rs`](https://doc.rust-lang.org/cargo/reference/build-scripts.html) as a build dependency.
+That crate layout is a Host choice, not a Kagari requirement. A Cargo workspace task or a Python
+script invoking a small Rust exporter can call the same SDK entrypoint. A build script runs before
+the target is compiled: export success means the declarations were published, not that the Host
+binary linked. A Host that wants post-build publication can schedule the exporter after linking.
+
+**The defining owner supplies the type; the importer supplies its name.**
+`export_declarations(packages, output_dir)` accepts `&[DeclarationPackage<'_>]`.
+Each package names its dependencies once, groups its scoped module records, and may
+supply a selected module's type catalog instead of publishing that module. If
+`shop` returns `inventory::Token`, obtain the type from the defining record or
+catalog. Assembly checks its kind and arity against the selected definition: a
+struct reference cannot silently become an enum. A type-only provider supplies
+this evidence, not a value namespace for `pub use`, an impl, or a generated file.
+With `PackageDependency { name: "items", target: inventory_id }` (schematic),
+`shop`'s generated imports use `items`. A callback-backed `NativePackage` supplies
+this same binding to `builder.install_packages` and to export via `declarations()`.
+The target's ID and own `package_alias` are not fallback spellings. Rendering rejects unspellable references and re-exports
+that would change the selected namespaces.
+
+**Disk contract: the path is the module identity.** No `index.toml`, manifest of generated files or
+per-importer `scopes` file. The editor defaults to `target/kagari/declarations/` relative to the
+project manifest; `declarations_dir` overrides it. The Host passes the matching path explicitly. For example, with canonical package ID `acme-game`:
+
+```text
+target/kagari/declarations/
+├── acme-game.kgr              # package root, module path [] (only if exported)
+└── acme-game/
+    ├── api.kgr                # ["api"]
+    └── api/
+        └── player.kgr         # ["api", "player"]
+```
+
+Remove the final `.kgr` suffix; the first relative component is the canonical `PackageId`, the
+remaining components must be valid module identifiers. `api-v2` cannot be a module segment,
+and the reserved contextual type `Self` cannot name a declaration. These rules do not require a
+standalone filename to be an identifier. The writer applies the inverse path rule. Both use the same
+reversible, filesystem-safe component encoding: a `/` or `%` inside an opaque package ID is data,
+not a separator or an escape supplied by the caller. Reject noncanonical paths, filesystem name
+collisions and paths escaping the export root. No root stub or `mod` declarations are required to
+discover child exports. This convention is for generated documents, not a change to ordinary
+[source package discovery](spec/packages.md#manifests).
+
+**Editor loading.** Scan at startup and capture exported files as read-only sources using their
+real paths for navigation. If a new or changed export opens before its watch event, validate the
+tree first and accept only the captured text, without an editable overlay. A missing default
+directory means no Host input; an explicitly selected directory must exist at startup. The filename establishes only
+ownership: it does not grant visibility, an alias or an implicit import. The project supplies its
+import environment and HIR resolves written names across user, core and exported modules together.
+`[dependencies]` binds project aliases; an optional `[declaration_imports."<package>"]`
+table supplies aliases specifically for a generated importer package. Adding a user
+caller through a project's existing alias does not require exporting the Host again.
+Independent workspace members can bind the same alias to different exact local package selections;
+queries follow the caller's edge. A shared source file has one physical overlay, but each owning
+selection analyzes it with its own dependency closure and canonical module identities. One member's
+declared closure still cannot select two versions of one family. A dependency name alone does not activate impls: a resolved reference such as
+`use extension as _;` includes the provider for method lookup and overlap checking without
+introducing a local name. See [package checking](spec/packages.md#checking-and-host-entries).
+
+**Direct rebuild, not a transaction.** The Host supplies a dedicated directory and exclusive
+write access. The writer validates the batch, paths and existing entries first, removes only
+inspected files and empty directories, then recreates the root and writes in place. It does not
+touch a staging or backup sibling or take a lock. There is no ownership marker: canonical `.kgr`
+files in that directory are disposable. An I/O error after removal may leave partial output.
+
+**Refresh means eventual convergence, not an atomic generation.** The workspace's watched
+rescan accepts transient absence (even of a configured directory) or a partial tree. A later
+scan after writes settle restores final navigation and diagnostics without a completion marker.
+A rejected scan leaves the previous inputs intact. Editable overlays and retained snapshots'
+bytes and scopes are independent of the mutable files. The [stdio watcher](../crates/kagari-analyzer/src/watch.rs)
+registers for the exact first missing parent, then the export root and its descendants once the
+parents exist. Each acknowledged registration triggers a rescan; only then can the old watch
+retire. Clients with dynamic registration refresh automatically; others can request
+`kagari/refreshDeclarations`.
+
+The [process acceptance](../scripts/test_declaration_export.py) exercises a Host's
+`game::api::number` declaration with an exporter that exits before a separate
+analyzer starts. Its client advertises watch support, waits for registration and sends file events for directory
+removal/recreation; it checks navigation, dirty overlays and fresh-reader behavior after a batch
+rejected before writing. Separately, live **Zed 1.30.2 on Windows** picked up the first export
+under an ignored `target` and refreshed after the export directory was deleted and recreated,
+without manual refresh. This result is specific to that client and platform.
 
 ### Production versus installation
 
@@ -765,8 +849,8 @@ signature check or an artifact-supplied digest.
 
 Remaining directions require separate authorization: registration/provider products, reusable
 preparation and generic/link caches, binary versus generated-code prebuild representation,
-producer/bootstrap and HOST/TARGET configuration, standalone MIR/shared libraries, automatic
-directory discovery/watching, and any replacement for the script reference views.
+producer/bootstrap and HOST/TARGET configuration, standalone MIR/shared libraries, and any
+replacement for the script reference views.
 Reference representation, access API and lifetime policy remain undecided. Existing
 preparation/workflow is active, not an obsolete compatibility reader. The roadmap owns the removal
 checkpoint; it does not schedule a replacement reference feature.
@@ -950,7 +1034,7 @@ versus retained-body reload selection are unchanged. Runtime depends on neither 
 to manufacture absent executable products.
 
 These adaptations introduce no compatibility reader, routine ABI/format bump, provider/prebuild
-product, directory watcher or new reference operation. Wider Native backend/platform
+product or new reference operation. Wider Native backend/platform
 support remains deferred; executable validation and the roadmap's known failures are not waived.
 
 ### G. Remove script reference views

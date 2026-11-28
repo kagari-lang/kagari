@@ -4,9 +4,10 @@ pub mod mapping;
 pub mod metadata;
 pub mod scoped;
 pub mod table;
-use crate::decode_limits::bounded_vec;
+use crate::{decode_limits::bounded_vec, identifier::is_identifier};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;
+use thiserror::Error;
 
 pub const MAX_IDENTITY_PATH_SEGMENTS: usize = 64;
 
@@ -31,6 +32,13 @@ fn definition_path<'de, D: Deserializer<'de>>(
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PackageId(pub String);
 
+/// A direct source name selected by the importing package, not a module requirement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageDependency {
+    pub name: String,
+    pub target: PackageId,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ModuleIdentity {
     pub package: PackageId,
@@ -38,7 +46,33 @@ pub struct ModuleIdentity {
     pub path: Vec<String>,
 }
 
+/// Why a logical module cannot be bound to source.
+#[derive(Debug, PartialEq, Eq, Error)]
+pub enum ModuleIdentityError {
+    #[error("module identity path segment limit exceeded")]
+    PathLimit,
+    #[error("module identity requires a nonempty package ID")]
+    EmptyPackage,
+    #[error("invalid module path segment `{0}`: expected a Kagari identifier")]
+    InvalidSegment(String),
+}
+
 impl ModuleIdentity {
+    /// Check a source binding. Only the module path uses identifier syntax;
+    /// the package ID is opaque and the source filename need not match either.
+    pub fn validate_source(&self) -> Result<(), ModuleIdentityError> {
+        if !self.within_path_limit() {
+            return Err(ModuleIdentityError::PathLimit);
+        }
+        if self.package.0.is_empty() {
+            return Err(ModuleIdentityError::EmptyPackage);
+        }
+        if let Some(segment) = self.path.iter().find(|segment| !is_identifier(segment)) {
+            return Err(ModuleIdentityError::InvalidSegment(segment.clone()));
+        }
+        Ok(())
+    }
+
     pub fn within_path_limit(&self) -> bool {
         self.path.len() <= MAX_IDENTITY_PATH_SEGMENTS
     }

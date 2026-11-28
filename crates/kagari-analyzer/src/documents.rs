@@ -1,29 +1,109 @@
 //! Open-document protocol metadata over source-owned identities, text and snapshots.
-use crate::protocol::source_name;
+use crate::{language, protocol::source_name};
 use kagari_analyzer::workspace::EditorWorkspace;
+use kagari_common::cancellation::CancellationToken;
+use lsp_server::Notification;
 use lsp_types::{
-    DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams, Uri,
+    DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
+    GotoDefinitionParams, Location, PublishDiagnosticsParams, Uri,
+    notification::{Notification as NotificationMethod, PublishDiagnostics},
 };
-use std::collections::HashMap;
+use std::{collections::BTreeMap, path::Path};
 
 struct OpenDocument {
     uri: Uri,
     language_id: String,
     version: i32,
+    editable: bool,
 }
 
 pub(crate) struct Documents {
     workspace: EditorWorkspace,
-    // A generated display URI may outlive its binding in the current snapshot.
-    open: HashMap<String, OpenDocument>,
+
+    // An open generated document may outlive its source in the current snapshot.
+    open: BTreeMap<String, OpenDocument>,
 }
 
 impl Documents {
-    pub(crate) fn new(workspace: EditorWorkspace) -> Self {
+    fn new(workspace: EditorWorkspace) -> Self {
         Self {
             workspace,
-            open: HashMap::new(),
+
+            open: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn from_disk(root: &Path) -> Result<Self, String> {
+        let workspace = EditorWorkspace::from_disk(root, &CancellationToken::default())?;
+        Ok(Self::new(workspace))
+    }
+
+    pub(crate) fn is_project(&self) -> bool {
+        self.workspace.is_disk_project()
+    }
+
+    pub(crate) fn refresh_declarations(&mut self) -> Result<bool, String> {
+        self.workspace
+            .refresh_declarations(&CancellationToken::default())
+    }
+
+    pub(crate) fn declaration_directory(&self) -> Option<&Path> {
+        self.workspace.declaration_directory()
+    }
+
+    pub(crate) fn rescan_watched(&mut self) -> Result<bool, String> {
+        self.workspace
+            .refresh_watched_declarations(&CancellationToken::default())
+    }
+
+    pub(crate) fn contains_declaration_path(&self, name: &str) -> bool {
+        self.workspace.contains_declaration_path(name)
+    }
+
+    pub(crate) fn definition(
+        &mut self,
+        params: GotoDefinitionParams,
+    ) -> Result<Option<Location>, String> {
+        let params = params.text_document_position_params;
+        let name = source_name(&params.text_document.uri)?;
+        let Some(file) = self.workspace.sources().file_id(&name) else {
+            return Ok(None);
+        };
+        language::definition(&mut self.workspace, file, params.position)
+    }
+
+    pub(crate) fn diagnostics(&mut self) -> Result<Vec<Notification>, String> {
+        if !self.is_project() {
+            return Ok(Vec::new());
+        }
+        let open: Vec<_> = self
+            .open
+            .iter()
+            .filter_map(|(name, doc)| {
+                if !doc.editable {
+                    return None;
+                }
+                Some((doc, self.workspace.sources().file_id(name)?))
+            })
+            .collect();
+        if open.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut diagnostics =
+            language::diagnostics(&mut self.workspace, open.iter().map(|(_, file)| *file))?;
+        Ok(open
+            .into_iter()
+            .map(|(doc, file)| {
+                Notification::new(
+                    PublishDiagnostics::METHOD.into(),
+                    PublishDiagnosticsParams::new(
+                        doc.uri.clone(),
+                        diagnostics.remove(&file).unwrap_or_default(),
+                        Some(doc.version),
+                    ),
+                )
+            })
+            .collect())
     }
 
     pub(crate) fn open(&mut self, params: DidOpenTextDocumentParams) -> Result<(), String> {
@@ -43,12 +123,14 @@ impl Documents {
             ));
         }
         self.workspace.open(&name, item.text)?;
+        let editable = self.workspace.is_editable_buffer(&name);
         self.open.insert(
             name,
             OpenDocument {
                 uri: item.uri,
                 language_id: item.language_id,
                 version: item.version,
+                editable,
             },
         );
         Ok(())
@@ -80,14 +162,22 @@ impl Documents {
         Ok(())
     }
 
-    pub(crate) fn close(&mut self, params: DidCloseTextDocumentParams) -> Result<(), String> {
+    pub(crate) fn close(
+        &mut self,
+        params: DidCloseTextDocumentParams,
+    ) -> Result<Option<Notification>, String> {
         let name = source_name(&params.text_document.uri)?;
         if !self.open.contains_key(&name) {
             return Err("document is not open".into());
         }
         self.workspace.close(&name)?;
-        self.open.remove(&name);
-        Ok(())
+        let document = self.open.remove(&name).expect("open document");
+        Ok((self.is_project() && document.editable).then(|| {
+            Notification::new(
+                PublishDiagnostics::METHOD.into(),
+                PublishDiagnosticsParams::new(document.uri, Vec::new(), None),
+            )
+        }))
     }
 }
 
@@ -284,45 +374,43 @@ mod tests {
     }
 
     #[test]
-    fn open_generated_views_remain_read_only_until_closed_even_after_removal() {
-        const KEY: &str = "kagari://native/host/api";
-        const DISPLAY: &str = "file:///c:/cache/abc.kgr";
-        let mut docs = documents();
-        let cancel = Default::default();
+    fn generated_file_uris_share_one_read_only_view() {
+        const NAME: &str = "c:/project/declarations/api.kgr";
+        const URI: &str = "file:///c:/project/declarations/api.kgr";
+        const EQUIVALENT_URI: &str = "file:///C:/project/declarations/%61pi.kgr";
+        let mut sources = SourceDatabase::new("c:/project").unwrap();
         let generated = CapturedSource {
-            key: KEY.into(),
-            display_name: "c:/cache/abc.kgr".into(),
-            module: ModuleIdentity::single_file(KEY),
+            key: NAME.into(),
+            display_name: NAME.into(),
+            module: ModuleIdentity::single_file("host"),
             text: "// published".into(),
         };
-        let snapshot = docs
-            .workspace
-            .replace_generated(vec![generated], Default::default(), &cancel)
+        let snapshot = sources
+            .replace_generated(vec![generated], &Default::default())
             .unwrap();
+        let mut docs = Documents::new(EditorWorkspace::new(sources).unwrap());
         assert!(
-            docs.open(open(DISPLAY, 1, "different bytes"))
+            docs.open(open(URI, 1, "different bytes"))
                 .unwrap_err()
                 .contains("read-only")
         );
-        for uri in [KEY, DISPLAY] {
-            docs.open(open(uri, 1, "// published")).unwrap();
-        }
+        docs.open(open(URI, 1, "// published")).unwrap();
+        assert!(!docs.open[NAME].editable);
+        assert!(
+            docs.open(open(EQUIVALENT_URI, 1, "// published"))
+                .unwrap_err()
+                .contains("already open")
+        );
+        assert!(
+            docs.change(change(EQUIVALENT_URI, 2, vec![full("not an overlay")]))
+                .unwrap_err()
+                .contains("read-only")
+        );
+        docs.close(close(EQUIVALENT_URI)).unwrap();
         assert_eq!(
             docs.workspace.sources().snapshot().revision(),
             snapshot.revision()
         );
-        docs.workspace
-            .replace_generated(vec![], Default::default(), &cancel)
-            .unwrap();
-        for uri in [DISPLAY, KEY] {
-            assert!(
-                docs.change(change(uri, 2, vec![full("not an overlay")]))
-                    .unwrap_err()
-                    .contains("read-only")
-            );
-            docs.close(close(uri)).unwrap();
-        }
-        assert_eq!(docs.workspace.sources().snapshot().files().count(), 0);
     }
 
     #[test]

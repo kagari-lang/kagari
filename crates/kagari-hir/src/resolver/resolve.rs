@@ -14,9 +14,9 @@ use crate::{
         ty::TypeKind,
         writeability::Writeability,
     },
-    imports::{ModuleImportFacts, SourceItem, catalog::NamespaceCatalog},
+    imports::{ModuleImportFacts, catalog::NamespaceCatalog},
     resolver::{
-        resolved::{Binding, QualifiedMember, ResolvedName, ResolvedNames},
+        resolved::{Binding, QualifiedMember, ResolvedName, ResolvedNames, lookup_named_fields},
         table::{NameResolution, NameTable},
     },
 };
@@ -290,13 +290,12 @@ impl<'a> BodyResolver<'a> {
             ExprKind::StructInit {
                 path, fields, base, ..
             } => {
-                if self.resolve_name(path, NameNamespace::Type).is_none() {
-                    if let Some(resolved) = self.resolve_name(path, NameNamespace::Value)
-                        && matches!(resolved, ResolvedName::Source(source) if matches!(source.item, SourceItem::Variant(_)))
-                    {
-                        self.resolved.insert_expr(expr_id, resolved);
-                    } else if let Some((owner, name)) = path.rsplit_once("::")
-                        && let Some(owner) = self.resolve_name(owner, NameNamespace::Type)
+                match self.resolve_named_fields(path) {
+                    Some(resolved) if resolved.is_variant() => {
+                        self.resolved.insert_expr(expr_id, resolved)
+                    }
+                    None if let Some((owner, name)) = path.rsplit_once("::")
+                        && let Some(owner) = self.resolve_name(owner, NameNamespace::Type) =>
                     {
                         self.resolved.insert_qualified_member(
                             expr_id,
@@ -306,6 +305,7 @@ impl<'a> BodyResolver<'a> {
                             },
                         );
                     }
+                    _ => {}
                 }
                 for field in fields {
                     self.resolve_expr(field.value);
@@ -380,10 +380,12 @@ impl<'a> BodyResolver<'a> {
                 }
             }
             PatternKind::Struct { path, fields, .. } => {
-                if self.resolve_name(&path, NameNamespace::Type).is_some() {
-                    self.resolved.struct_patterns.insert(pattern);
-                } else {
-                    self.record_pattern_variant(pattern, &path);
+                if let Some(resolved) = self.resolve_named_fields(&path) {
+                    if resolved.is_variant() {
+                        self.resolved.pattern_variants.insert(pattern, resolved);
+                    } else {
+                        self.resolved.struct_patterns.insert(pattern);
+                    }
                 }
                 for field in fields {
                     self.resolve_pattern_variants(field.pattern, bare_variants);
@@ -393,12 +395,15 @@ impl<'a> BodyResolver<'a> {
         }
     }
 
+    fn resolve_named_fields(&self, path: &str) -> Option<ResolvedName> {
+        lookup_named_fields(|namespace| self.resolve_name(path, namespace), |name| *name)
+    }
+
     fn record_pattern_variant(&mut self, pattern: PatternId, path: &str) {
         let Some(resolved) = self.resolve_name(path, NameNamespace::Value) else {
             return;
         };
-        if matches!(&resolved, ResolvedName::Source(source) if matches!(source.item, SourceItem::Variant(_)))
-        {
+        if resolved.is_variant() {
             self.resolved.pattern_variants.insert(pattern, resolved);
         }
     }

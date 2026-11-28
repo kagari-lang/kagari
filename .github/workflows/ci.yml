@@ -270,6 +270,13 @@ jobs:
         timeout-minutes: 5
         run: cargo test --locked -p kagari-analyzer --test stdio --no-fail-fast
 
+      - name: Test independent Host export and LSP refresh
+        timeout-minutes: 10
+        run: |
+          cargo build --locked -p kagari --example export_declarations
+          cargo build --locked -p kagari-analyzer --bin kagari-analyzer
+          uv run python scripts/test_declaration_export.py
+
       - name: Test CLI AOT and JIT arguments
         run: cargo test --locked -p kagari-cli --features aot,jit -- tests::parses tests::rejects_jit_for_aot_bundle
 

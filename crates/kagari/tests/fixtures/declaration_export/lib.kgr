@@ -1,0 +1,5 @@
+mod extra;
+
+fn main() -> i32 {
+    game::api::number()
+}

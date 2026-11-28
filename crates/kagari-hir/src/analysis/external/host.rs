@@ -215,12 +215,11 @@ fn host_async_capture_and_await_typecheck_on_both_routes() {
 
     let mut editor = AnalysisDatabase::default();
     editor.set_import_environment(declarations.import_environment().clone());
+    let path = "exports/host-async.kgr";
     sources
-        .bind_module(&document.uri, host.records().identity.clone())
+        .bind_module(path, host.records().identity.clone())
         .unwrap();
-    sources
-        .set(&document.uri, document.text, SourceLayer::Base)
-        .unwrap();
+    sources.set(path, document.text, SourceLayer::Base).unwrap();
     let parsed = editor.snapshot(sources.snapshot(), &cancel).unwrap();
     for (snapshot, registered) in [(structured, true), (parsed, false)] {
         let file = snapshot.file(root).unwrap();

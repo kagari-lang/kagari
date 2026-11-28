@@ -53,7 +53,7 @@ pub struct Type {
 
 impl Type {
     /// Retain a checked identity scope, without granting semantic verification.
-    pub fn from_semantic(ty: Ty, definitions: &DefinitionTable) -> NativeResult<Self> {
+    pub(crate) fn from_semantic(ty: Ty, definitions: &DefinitionTable) -> NativeResult<Self> {
         DefinitionMetadata::checked(
             definitions.clone(),
             ty.clone(),
@@ -135,6 +135,14 @@ impl Type {
     /// None denotes an identity-free type, not an alternate identity representation.
     pub fn definitions(&self) -> Option<&DefinitionTable> {
         self.definitions.as_ref()
+    }
+
+    /// Import this type for a structured signature, retaining the writer's identity
+    /// prefix even when the original declaration was built in another scope.
+    pub fn in_context(&self, context: &DefinitionContext) -> NativeResult<DefinitionMetadata<Ty>> {
+        let ty = self.adopt(context)?;
+        DefinitionMetadata::checked(context.snapshot(), ty, &CancellationToken::default())
+            .map_err(conflict)
     }
 
     pub(crate) fn adopt(&self, context: &DefinitionContext) -> NativeResult<Ty> {
@@ -219,6 +227,41 @@ pub struct TypeRef {
 }
 
 impl TypeRef {
+    /// Obtain a reference from its defining module without constructing a runtime.
+    /// A later assembly checks applications against the definitions actually selected.
+    pub fn from_module(owner: &DefinitionMetadata<ModuleDecl>, name: &str) -> NativeResult<Self> {
+        let mut matches = owner.records().types.iter().filter(|ty| ty.name == name);
+        let ty = matches
+            .next()
+            .ok_or_else(|| conflict(format!("{}: no type {name}", owner.records().identity)))?;
+        if matches.next().is_some() || owner.records().traits.iter().any(|t| t.name == name) {
+            return Err(conflict(format!(
+                "{}: ambiguous type {name}",
+                owner.records().identity
+            )));
+        }
+        let id = owner
+            .records()
+            .definition(ty.kind.definition_kind(), name, owner.definitions())
+            .map_err(conflict)?;
+        Ok(Self::from_record(id, owner.definitions().clone(), ty))
+    }
+
+    pub(crate) fn from_record(
+        id: DefinitionId,
+        definitions: DefinitionTable,
+        ty: &TypeDef,
+    ) -> Self {
+        Self {
+            id,
+            definitions,
+            parameter_names: (0..ty.generic_params.len())
+                .map(|i| format!("T{i}"))
+                .collect(),
+            declaration: Arc::new(ty.clone()),
+        }
+    }
+
     pub(crate) fn adopt(&self, context: &DefinitionContext) -> NativeResult<Self> {
         let (id, declaration, _) = adopt_reference(
             self.id,
@@ -273,9 +316,11 @@ impl TypeRef {
             associated_types: BTreeMap::new(),
         };
         let root = match self.declaration.kind {
+            TypeDefKind::Struct => Ty::Struct(nominal),
             TypeDefKind::Enum => Ty::Enum(nominal),
             TypeDefKind::NativeStorage(_) => Ty::NativeObject(nominal),
-            TypeDefKind::Host(_) => Ty::Host(self.id),
+            TypeDefKind::Host(_) if arguments.is_empty() => Ty::Host(self.id),
+            TypeDefKind::Host(_) => return Err(conflict("external identities cannot be generic")),
             _ => return Err(conflict("unsupported authoring type kind")),
         };
         let mut inputs = vec![Type::from_semantic(root, &self.definitions)?];
@@ -283,7 +328,9 @@ impl TypeRef {
         Type::assemble(inputs, |mut inputs| {
             let mut result = inputs.remove(0);
             match &mut result {
-                Ty::Enum(nominal) | Ty::NativeObject(nominal) => nominal.arguments = inputs,
+                Ty::Struct(nominal) | Ty::Enum(nominal) | Ty::NativeObject(nominal) => {
+                    nominal.arguments = inputs
+                }
                 Ty::Host(_) if inputs.is_empty() => {}
                 _ => unreachable!("nominal input"),
             }

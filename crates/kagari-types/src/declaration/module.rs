@@ -18,6 +18,7 @@ use crate::{
 
 use kagari_common::{
     cancellation::CancellationToken,
+    identifier::is_identifier,
     identity::{
         DefinitionKind, ModuleIdentity,
         scoped::DefinitionReferences,
@@ -313,24 +314,15 @@ impl ModuleDecl {
         definitions: &DefinitionTable,
     ) -> Result<(), DeclarationError> {
         let fail = || DeclarationError("invalid or unsupported native declaration".into());
-        if self.identity.package.0.is_empty()
-            || self
-                .package_alias
-                .as_ref()
-                .is_some_and(|alias| !identifier(alias))
-            || self.identity.path.iter().any(|name| !identifier(name))
-            || self.dependencies.len() > 4096
-            || self.dependencies.iter().any(|dependency| {
-                dependency == &self.identity
-                    || dependency.package.0.is_empty()
-                    || dependency.path.iter().any(|name| !identifier(name))
-            })
+        if self.dependencies.len() > 4096
+            || self.dependencies.contains(&self.identity)
             || !self.declaration_count_valid()
         {
             return Err(fail());
         }
         let mut names = HashSet::new();
         let cancel = CancellationToken::default();
+        self.validate_source_names(definitions, &cancel)?;
         self.visit_definition_ids(&mut |id| Ok(definitions.resolve(*id).map(|_| ())?), &cancel)
             .map_err(|error| DeclarationError(format!("invalid native identities: {error}")))?;
         self.validate_script_bodies(definitions, &cancel)?;
@@ -362,8 +354,7 @@ impl ModuleDecl {
             {
                 supported_type(payload, definitions)?;
             }
-            if !identifier(&ty.name)
-                || !names.insert((NameNamespace::Type, &ty.name))
+            if !names.insert((NameNamespace::Type, &ty.name))
                 || !matches!(
                     ty.kind,
                     TypeDefKind::Struct
@@ -372,8 +363,6 @@ impl ModuleDecl {
                         | TypeDefKind::NativeStorage(_)
                         | TypeDefKind::Host(_)
                 )
-                || ty.fields.iter().any(|field| !identifier(&field.name))
-                || ty.variants.iter().any(|variant| !identifier(&variant.name))
             {
                 return Err(fail());
             }
@@ -383,26 +372,18 @@ impl ModuleDecl {
             }
         }
         for item in &self.traits {
-            if !identifier(&item.name)
-                || !names.insert((NameNamespace::Type, &item.name))
+            if !names.insert((NameNamespace::Type, &item.name))
                 || item.associated_types.iter().any(|member| {
-                    definitions
-                        .resolve(member.declaration)
-                        .ok()
-                        .and_then(|view| view.last())
-                        .is_none_or(|part| !identifier(part.name))
-                        || !member.generic_params.is_empty()
-                        || !member.parameter_bounds.is_empty()
+                    !member.generic_params.is_empty() || !member.parameter_bounds.is_empty()
                 })
                 || !item.associated_consts.is_empty()
                 || item.methods.iter().any(|method| {
-                    !identifier(&method.name)
-                        || !matches!(
-                            method.implementation,
-                            CallableImplementation::Required
-                                | CallableImplementation::Script
-                                | CallableImplementation::Native(_)
-                        )
+                    !matches!(
+                        method.implementation,
+                        CallableImplementation::Required
+                            | CallableImplementation::Script
+                            | CallableImplementation::Native(_)
+                    )
                 })
             {
                 return Err(fail());
@@ -414,8 +395,7 @@ impl ModuleDecl {
         }
         for function in &self.functions {
             let owner = self.definition(DefinitionKind::Function, &function.name, definitions)?;
-            if !identifier(&function.name) || !names.insert((NameNamespace::Value, &function.name))
-            {
+            if !names.insert((NameNamespace::Value, &function.name)) {
                 return Err(fail());
             }
             if !(matches!(
@@ -453,8 +433,7 @@ impl ModuleDecl {
         for (name, target) in &self.exports {
             let target = definitions.resolve(*target).map_err(|_| fail())?;
             let segments = target.segments().collect::<Vec<_>>();
-            if !identifier(&name.name)
-                || !names.insert((name.namespace, &name.name))
+            if !names.insert((name.namespace, &name.name))
                 || target
                     .last()
                     .and_then(|part| NameNamespace::of_definition(part.kind))
@@ -470,7 +449,7 @@ impl ModuleDecl {
                 )
                 || segments
                     .iter()
-                    .any(|part| !identifier(part.name) || part.occurrence != 0)
+                    .any(|part| !is_identifier(part.name) || part.occurrence != 0)
                 || (segments.len() == 2
                     && (segments[0].kind != DefinitionKind::Enum
                         || segments[1].kind != DefinitionKind::Variant))
@@ -546,7 +525,6 @@ impl ModuleDecl {
                             || implementation.for_type != Ty::Host(op.path.root)
                             || !implementation.generic_params.is_empty()
                     })
-                    || !identifier(&method.name)
                     || !matches!(
                         method.implementation,
                         CallableImplementation::Native(_) | CallableImplementation::Script
@@ -624,11 +602,7 @@ impl ModuleDecl {
             !matches!(
                 item.function.implementation,
                 CallableImplementation::Native(_)
-            ) || item
-                .function
-                .params
-                .iter()
-                .any(|param| !identifier(&param.name))
+            )
         }) {
             return Err(fail());
         }
@@ -701,9 +675,17 @@ fn supported_type(ty: &Ty, definitions: &DefinitionTable) -> Result<(), Declarat
     if !ty.within_wire_limits() {
         return Err(invalid());
     }
+    let named = |id| {
+        definitions
+            .resolve(id)
+            .ok()
+            .and_then(|view| view.last())
+            .is_some_and(|part| is_identifier(part.name))
+    };
     let mut pending = vec![ty];
     while let Some(ty) = pending.pop() {
         match ty {
+            Ty::Host(id) if !named(*id) => return Err(invalid()),
             Ty::Builtin(_) | Ty::Parameter { .. } | Ty::SelfType(_) | Ty::Host(_) => {}
             Ty::Array(item) | Ty::Range(item, _) => pending.push(item),
 
@@ -722,31 +704,15 @@ fn supported_type(ty: &Ty, definitions: &DefinitionTable) -> Result<(), Declarat
                 member,
                 arguments,
             } => {
-                if !arguments.is_empty()
-                    || definitions
-                        .resolve(*member)
-                        .ok()
-                        .and_then(|view| view.last())
-                        .is_none_or(|part| !identifier(part.name))
-                {
+                if !arguments.is_empty() || !named(*member) {
                     return Err(invalid());
                 }
                 pending.push(receiver);
                 supported_type(&Ty::Trait(*interface.clone()), definitions)?;
             }
             Ty::Trait(nominal) => {
-                if definitions
-                    .resolve(nominal.declaration)
-                    .ok()
-                    .and_then(|view| view.last())
-                    .is_none_or(|name| !identifier(name.name))
-                    || nominal.associated_types.keys().any(|id| {
-                        definitions
-                            .resolve(*id)
-                            .ok()
-                            .and_then(|view| view.last())
-                            .is_none_or(|name| !identifier(name.name))
-                    })
+                if !named(nominal.declaration)
+                    || nominal.associated_types.keys().any(|id| !named(*id))
                 {
                     return Err(invalid());
                 }
@@ -754,7 +720,7 @@ fn supported_type(ty: &Ty, definitions: &DefinitionTable) -> Result<(), Declarat
                 pending.extend(nominal.associated_types.values());
             }
             Ty::Struct(nominal) | Ty::NativeObject(nominal) | Ty::Enum(nominal) => {
-                if !nominal.associated_types.is_empty() {
+                if !named(nominal.declaration) || !nominal.associated_types.is_empty() {
                     return Err(invalid());
                 }
                 pending.extend(&nominal.arguments);
@@ -771,15 +737,8 @@ fn supported_constraint(
     supported_type(&Ty::Trait(constraint.clone()), definitions)
 }
 
-fn identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 mod identity;
 mod implementation;
 mod input;
 mod mapping;
+mod source_names;

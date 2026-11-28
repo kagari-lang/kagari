@@ -1,4 +1,6 @@
-use super::{CapturedSource, SourceDatabase, SourceDatabaseError, SourceSnapshot, validate_module};
+use super::{
+    CapturedSource, Document, SourceDatabase, SourceDatabaseError, SourceSnapshot, validate_module,
+};
 use crate::identity::FileId;
 use kagari_common::cancellation::CancellationToken;
 use std::{
@@ -6,97 +8,112 @@ use std::{
     sync::Arc,
 };
 
-/// Only keys carry identity across refreshes. Display aliases address the current bytes.
-#[derive(Debug, Default)]
-pub(super) struct GeneratedDocuments {
-    pub(super) keys: BTreeMap<String, FileId>,
-    displays: BTreeMap<String, FileId>,
-}
-
-impl GeneratedDocuments {
-    pub(super) fn lookup(&self, name: &str) -> Option<FileId> {
-        self.keys
-            .get(name)
-            .or_else(|| self.displays.get(name))
-            .copied()
-    }
-}
-
 impl SourceDatabase {
-    /// Finds a live read-only document by its logical key or current display name.
+    /// Finds a document whose current base belongs to declaration-tree discovery.
     pub fn generated_file_id(&self, name: &str) -> Option<FileId> {
-        self.generated.lookup(&self.source_name(name).ok()?)
+        self.documents
+            .get(&self.source_name(name).ok()?)
+            .filter(|doc| doc.export_base && doc.base.is_some())
+            .map(|doc| doc.id)
     }
 
-    /// Replaces only the generated documents, retaining the editable layers and package environment.
-    /// A stable key retains its file ID; changed text or diagnostic origin gets a new revision.
-    /// Invalid, conflicting, or cancelled batches publish neither files nor lookup aliases.
+    /// Reconciles one complete export with existing documents by normalized source name.
+    /// Discovery supplies the base and module binding, never the editor overlay. Retired
+    /// bases disappear unless an overlay still holds the document. Invalid or cancelled
+    /// batches publish neither a partial module graph nor changed base layers.
     pub fn replace_generated(
         &mut self,
         sources: Vec<CapturedSource>,
         cancel: &CancellationToken,
     ) -> Result<SourceSnapshot, SourceDatabaseError> {
-        cancel
-            .check()
-            .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
+        let check = || {
+            cancel
+                .check()
+                .map_err(|_| SourceDatabaseError::CaptureCancelled)
+        };
+        check()?;
         let revision = self.next_revision();
-        let mut generated = GeneratedDocuments::default();
+        let mut updates = BTreeMap::new();
         let mut files = BTreeMap::new();
-        let mut names = BTreeSet::new();
         let mut modules = BTreeSet::new();
-        for (key, document) in &self.documents {
-            cancel
-                .check()
-                .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
-            names.insert(key.clone());
-            // Whole captures can have diagnostic labels that aren't addressable source names.
-            if let Ok(display) = self.source_name(&document.display_name) {
-                names.insert(display);
-            }
-            modules.insert(document.module.clone());
-            if let Some(file) = self.snapshot.file(document.id) {
-                files.insert(document.id, file.clone());
-            }
-        }
-        let mut changed = sources.len() != self.generated.keys.len();
+        let mut changed = false;
         for source in sources {
-            cancel
-                .check()
-                .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
-            let key = self.source_name(&source.key)?;
-            let display = self.source_name(&source.display_name)?;
-            validate_module(&source.module)?;
+            check()?;
+            let name = self.source_name(&source.key)?;
+            if source.display_name != source.key {
+                let display = self.source_name(&source.display_name)?;
+                if display != name {
+                    return Err(SourceDatabaseError::GeneratedSourceNameMismatch { name, display });
+                }
+            }
+            validate_module(&source.module, &name)?;
             if !modules.insert(source.module.clone()) {
                 return Err(SourceDatabaseError::ModuleAlreadyBound {
                     module: source.module,
                 });
             }
-            if !names.insert(key.clone()) {
-                return Err(SourceDatabaseError::GeneratedKeyConflict { key });
+            let old = self.documents.get(&name);
+            if updates.contains_key(&name)
+                || old.is_some_and(|doc| self.source_name(&doc.display_name).as_ref() != Ok(&name))
+            {
+                return Err(SourceDatabaseError::GeneratedNameConflict { name });
             }
-            if display != key && !names.insert(display.clone()) {
-                return Err(SourceDatabaseError::GeneratedDisplayNameConflict { display });
-            }
-            let id = match self.generated.keys.get(&key) {
-                Some(&id) if self.snapshot.files[&id].module_identity() != &source.module => {
-                    return Err(SourceDatabaseError::GeneratedKeyModuleMismatch { key });
-                }
-                Some(&id) => id,
-                None => FileId::fresh(),
-            };
-            let file = self.captured_file(id, revision, &source);
+            let id = old.map_or_else(FileId::fresh, |doc| doc.id);
+            let text = old
+                .and_then(|doc| doc.overlay.as_deref())
+                .unwrap_or(&source.text);
+            let file = self.captured_file(id, revision, &name, &source.module, text);
             changed |= file.revision() == revision;
             files.insert(id, file);
-            if display != key {
-                generated.displays.insert(display, id);
-            }
-            generated.keys.insert(key, id);
+            updates.insert(name, (id, source));
         }
-        cancel
-            .check()
-            .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
-        if changed {
-            self.generated = generated;
+        for (key, doc) in &self.documents {
+            check()?;
+            if updates.contains_key(key) || (doc.export_base && doc.overlay.is_none()) {
+                continue;
+            }
+            // Captures may use a diagnostic path distinct from their addressable key.
+            if let Ok(name) = self.source_name(&doc.display_name)
+                && updates.contains_key(&name)
+            {
+                return Err(SourceDatabaseError::GeneratedNameConflict { name });
+            }
+            if !modules.insert(doc.module.clone()) {
+                return Err(SourceDatabaseError::ModuleAlreadyBound {
+                    module: doc.module.clone(),
+                });
+            }
+            if let Some(file) = self.snapshot.file(doc.id) {
+                files.insert(doc.id, file.clone());
+            }
+        }
+        check()?;
+        // Commit even if only a base hidden by an overlay has changed.
+        self.documents.retain(|name, doc| {
+            if doc.export_base && !updates.contains_key(name) {
+                doc.base = None;
+                return doc.overlay.is_some();
+            }
+            true
+        });
+        for (name, (id, source)) in updates {
+            let overlay = self
+                .documents
+                .get_mut(&name)
+                .and_then(|doc| doc.overlay.take());
+            self.documents.insert(
+                name.clone(),
+                Document {
+                    id,
+                    module: source.module,
+                    base: Some(source.text),
+                    export_base: true,
+                    overlay,
+                    display_name: name,
+                },
+            );
+        }
+        if changed || files.len() != self.snapshot.files.len() {
             self.snapshot.files = Arc::new(files);
             self.snapshot.revision = revision;
         }

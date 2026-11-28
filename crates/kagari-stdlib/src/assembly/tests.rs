@@ -106,10 +106,7 @@ fn representative(
                 let none = enumeration.variant("None")?;
                 let declaration = preparation.declaration();
                 assert_eq!(none.definitions().id(), declaration.definitions().id());
-                let result = Type::from_semantic(
-                    declaration.records().function.return_type.clone(),
-                    declaration.definitions(),
-                )?;
+                let result = enumeration.apply([Type::i32()])?;
                 on_prepare(preparation)?;
                 Ok(NativeBinding::new(
                     vec![],

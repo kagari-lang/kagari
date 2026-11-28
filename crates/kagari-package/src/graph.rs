@@ -11,7 +11,7 @@ use crate::{
     manifest::PackageManifest,
     workspace::{WorkspaceInputs, WorkspaceLimits},
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_common::{cancellation::CancellationToken, identity::PackageDependency};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -57,6 +57,13 @@ impl ResolvedPackage {
 
     pub fn dependencies(&self) -> &BTreeMap<String, PackageSelection> {
         &self.dependencies
+    }
+
+    /// Direct source bindings for declaration packages in this resolved selection.
+    pub fn package_dependencies(&self) -> impl Iterator<Item = PackageDependency> + '_ {
+        self.dependencies
+            .iter()
+            .map(|(name, selection)| selection.dependency(name))
     }
 
     pub fn manifest(&self) -> &PackageManifest {
@@ -153,6 +160,20 @@ impl ResolvedGraph {
             cancel,
         )
     }
+}
+
+/// Resolves local source packages for editor analysis, without a lock or Host catalog.
+/// Nodes and importer-local edges retain exact selections across disjoint members.
+/// Each member's local closure must still select at most one version per family.
+/// Host requirements remain in the manifests but are not resolved graph edges. The
+/// partial result cannot be passed to strict capture or lockfile construction.
+pub fn resolve_local_sources(
+    input: &impl InputTree,
+    workspace: &WorkspaceInputs,
+    limits: GraphLimits,
+    cancel: &CancellationToken,
+) -> Result<BTreeMap<PackageSelection, ResolvedPackage>, PackageError> {
+    resolve::resolve_local(input, workspace, limits, cancel)
 }
 
 pub(crate) fn validate_edges(

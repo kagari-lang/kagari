@@ -24,8 +24,6 @@ use kagari_source::{
 };
 #[cfg(feature = "source")]
 use smallvec::SmallVec;
-#[cfg(feature = "source")]
-use std::{io, path::PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompilationPhase {
@@ -54,13 +52,6 @@ pub enum EmbeddingError {
     Registration {
         #[source]
         error: RuntimeError,
-    },
-    #[cfg(feature = "source")]
-    #[error("{}: {error}", path.display())]
-    DeclarationCache {
-        path: PathBuf,
-        #[source]
-        error: io::Error,
     },
     #[error("{message}")]
     Source { message: String },
@@ -139,8 +130,6 @@ impl EmbeddingError {
     pub fn code(&self) -> String {
         match self {
             Self::Registration { error } => error.code().to_owned(),
-            #[cfg(feature = "source")]
-            Self::DeclarationCache { .. } => "KG_DECLARATION_CACHE".to_owned(),
             Self::Source { .. } => "KG_SOURCE_INPUT".to_owned(),
             #[cfg(feature = "source")]
             Self::SourceName { .. } | Self::SourceDatabase { .. } | Self::PackageInput { .. } => {

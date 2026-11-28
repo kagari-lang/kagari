@@ -311,7 +311,7 @@ Each logical module has **one declaration input** in a request:
 | Consumer | Inputs | What owns the declaration location? |
 | --- | --- | --- |
 | Compiler / SDK | Captured project source, bundled core/alloc source, scoped `ModuleDecl` registrations (`AnalysisDatabase::set_native_modules`) | Parsed source owns its ranges. A registration lowers directly to HIR and has a declaration identity and documentation, not an AST or physical span. |
-| Editor | Captured project source, the same bundled source, generated `.kgr` documents and the export’s import scopes; **zero registrations** | Ordinary parsing gives each declaration its range in that exact document revision. |
+| Editor | Captured project source, the same bundled source, generated `.kgr` documents and project-configured import scopes; **zero registrations** | Ordinary parsing gives each declaration its range in that exact document revision. |
 
 Bundled modules are supplied once per request; their `kagari-core:///` and
 `kagari-alloc:///` documents need no stdlib installation. A registration and a
@@ -406,7 +406,7 @@ and receive no special borrowing, projection or conversion behavior.
 Publication preserves the caller’s declarations: nominal identities, field types
 and `val`/`var`, trait and impl signatures, bounds, associated outputs, and
 complete Script bodies. A re-export must select the same target in the same
-namespace under the published import scope. If both namespaces would bind in
+namespace under the intended source imports. If both namespaces would bind in
 text but only one was exported, the renderer must not silently widen the API.
 
 A document containing `pub native host type Player;` is enough to type-check a
@@ -452,54 +452,86 @@ it is not evidence of successful checking or executable admission.
 
 ## Engine source presentation
 
-SDK source compilation always lowers registered modules directly. To export them
-for an editor, pass the authored project snapshot to `native_declaration_sources`.
-It returns documents (stable key, logical module, display path and text) plus the
-import selections for that snapshot. The editor can analyze the documents with
-project source and packaged core, without registrations. For example, the editor
-resolves a `Player` parameter to the published `native host type Player;`, not to
-an ordinary native object with the same name. Its type checks need no Rust callback.
+With the SDK `source` feature, call
+`kagari::declaration_export::export_declarations(&packages, output_dir)` with a
+slice of [`DeclarationPackage`](../../crates/kagari-types/src/declaration/package.rs).
+Each package groups a `PackageId`, importer-local `PackageDependency` bindings,
+borrowed scoped `ModuleDecl` records and optional `ModuleTypeCatalog` providers.
+The Host chooses the trigger and destination; no engine, callbacks, or user source
+snapshot are needed.
+Engine construction and ordinary compilation do not export. The
+[runnable SDK example](../../crates/kagari/examples/export_declarations.rs) exports
+`acme-game::api::number` in `initial` mode and shows compilation against a scoped
+registration without exporting in `verify-no-export` mode. From the Kagari repository:
 
-To publish files rather than return only in-memory documents, opt in before sealing the engine:
-
-```rust
-use kagari::engine::KagariEngine;
-use kagari_stdlib::StandardLibrary;
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut builder = KagariEngine::builder()?;
-    let library = StandardLibrary::new(builder.declarations())?;
-    builder.install_all(library.modules()?)?;
-    // Construct application modules against builder.declarations(), then install them.
-    builder.declaration_cache("target/kagari-declarations");
-    let engine = builder.build().map_err(|error| format!("{error:?}"))?;
-    let views = engine.native_declaration_sources(engine.source_snapshot(), &Default::default())
-        .map_err(|error| format!("{error:?}"))?;
-    assert!(!views.documents.is_empty());
-    Ok(())
-}
+```sh
+cargo run -p kagari --example export_declarations -- initial target/declaration-export-demo
+cargo run -p kagari --example export_declarations -- verify-no-export
 ```
 
-Without `declaration_cache`, engine construction does not render declarations;
-only an explicit tooling request does so. With a cache, `build()` publishes the
-source-independent registrations. A tooling request with project source can also
-export registrations that depend on its traits. The renderer uses each importer's
-scope for names and re-exports; it returns an error rather than naming a different
-target or namespace. CLI source commands neither request these documents nor publish files
-for registered declarations.
+Assembly checks signature applications against the selected owner records, not
+just an interned path: if `contracts::Token` is an enum, a struct reference to
+that name is an error even if the rendered spelling would parse. A type-only
+catalog supplies actual nominal and trait records for this check. It contributes
+no exported file, value namespace, impls or runtime binding, and cannot by itself
+prove what an ordinary `pub use` exposes. In mixed source compilation a registered
+signature can instead refer to a source-owned type. Assembly requires a matching
+header from the supplied source: owner, name, type kind and arity must agree.
+For example, changing a source `struct Token` to `native host type Token;` breaks
+a registered struct reference even though its path still exists. Standalone export
+has no project source to supply that proof.
 
-Published display paths are normalized absolute paths under the configured cache:
-`<renderer-version>/<stable-key-hash>/<content-hash>.kgr`. Each document reuses its
-path for unchanged bytes; different owners have distinct paths even for identical
-text. A doc edit changes the path without changing the stable key or overwriting
-an earlier snapshot's file. SDK IO errors identify the path and cause. LSP integrations
-encode published paths as file URIs at their protocol boundary. Analyzer query
-views over a declaration snapshot provide `documentation` and `module_documentation`;
-full-snapshot views provide `documentation_at` and `module_documentation_at`.
-They preserve complete registered Markdown; a physical owning location exists only
-when real source was supplied. Parsing generated documents in an editor gives ranges
-in that text; publishing files does not add ranges or a complete source manifest to
-a structured compilation.
+For a foreign owner the renderer uses the importing package's direct dependency
+name (lexicographically first if several names bind that target), not the target's
+canonical ID or `package_alias`. A bundled owner can use its known alias if that
+name is not taken. An unspellable reference or a re-export whose exact namespace
+bindings cannot be established fails export. The SDK renders and parses the batch
+before writing, but syntax success does not establish that a future project's
+import scopes resolve those names or that executable bindings exist.
+
+### Declaration tree filesystem contract
+
+Use a dedicated directory. The editor defaults to `target/kagari/declarations`
+relative to `Kagari.toml`; the project's [settings](packages.md#editor-declaration-exports)
+can override it with `declarations_dir`. The Host passes the actual output path.
+The shared [`kagari_source::declaration_tree`](../../crates/kagari-source/src/declaration_tree.rs)
+protocol encodes the logical owner in the relative path:
+
+| Logical owner | Relative file |
+| --- | --- |
+| Package `acme-game`, root module | `acme-game.kgr` |
+| Package `acme-game`, module `api` | `acme-game/api.kgr` |
+| Package `acme-game`, module `api::player` | `acme-game/api/player.kgr` |
+| Package `acme/game%api`, module `player` | `acme%2fgame%25api/player.kgr` |
+
+Strip the final `.kgr` suffix and decode the path components: the first is the
+nonempty opaque package ID, and the rest must be Kagari identifiers. For example,
+`acme-game/api-v2.kgr` is invalid because of `api-v2`, not `acme-game`. Explicit
+bindings, captured modules and export paths use the same logical segment check;
+a standalone source filename need not be an identifier. `/` and `%` inside an ID
+are data, not separators or caller-supplied escapes. Components use lowercase
+ASCII letters, digits, `-`, `_` and lowercase percent escapes for other UTF-8
+bytes; Windows device names also escape the first byte. The reader rejects
+noncanonical paths, links and files other than regular UTF-8 `.kgr` documents.
+No root stub, `mod` declaration, index, or scope sidecar is required to discover a
+child export. This is not ordinary [package source discovery](module-loading.md#source-discovery-and-imports).
+
+Give the writer exclusive write access to a **dedicated** destination and its path.
+The writer checks the proposed paths and walks the entire existing tree before
+removing anything. A noncanonical entry, link/reparse point, non-declaration file
+or empty non-root directory rejects the rebuild. Canonically named user `.kgr`
+files are indistinguishable from exports: never point this at a source directory.
+The writer removes inspected files and then empty directories, recreates the root
+and writes the new files there. Omitted owners disappear; an empty batch leaves
+an empty root. No sibling staging, backup, lock, completion marker or rollback.
+Preflight rejection leaves files alone; an I/O failure during rebuild can leave
+an absent or partial tree. Readers can observe intermediate contents.
+
+The editor captures the tree as read-only source at startup and on [rescan](packages.md#editor-declaration-exports).
+It combines those documents with project source and packaged core using project-owned scopes. Navigation uses the parsed range in the
+real exported file. The rendered text remains a presentation of the registration;
+a renderer-assigned URI is not part of the exchange. Export does not add source
+ranges or a complete source manifest to a structured compilation.
 
 Artifact-only and native-only SDK consumers install the same checked registration
 records without a source frontend, generated KGR or declaration binary. User-program
@@ -677,13 +709,12 @@ helper selector, HIR IDs or hidden contract accompanies the generated text.
 Authored core declarations and members own their source ranges and documentation,
 including when reached through an installed `std` re-export. They need no generated
 view. Native registrations own their own prose; structured inputs have no physical
-source range. Standard and application Native views use the same renderer;
-materialized navigation resolves parsed ranges in the exact supplied snapshot.
-Changing a view's URI changes its presentation location, while its registered
-module and callable identities remain unchanged. Native registration does not infer
-a Rust implementation source location or use a URI to grant native authority.
-Other generated views include library-owned types,
-inherent methods and Native trait implementations. `MapIterator.next` instead
+source range. Analyzer query views over a declaration snapshot provide
+`documentation` and `module_documentation`; full-snapshot views provide
+`documentation_at` and `module_documentation_at`. Editor navigation resolves parsed
+ranges from the captured exported file. The physical path is not a Rust
+implementation location and grants no native authority. Other generated views
+include library-owned types, inherent methods and Native trait implementations. `MapIterator.next` instead
 navigates to its ordinary Script implementation in `core::iter`.
 
 For [authored core API docs](../../library/core/), use the trait or type as the
@@ -696,5 +727,5 @@ examples should include their own imports and run without stdlib unless they
 explicitly build on a preceding example or name an optional provider.
 
 The [publication tests](../../crates/kagari/src/engine/tests/registration_sources.rs)
-exercise document identity, importer scopes and cache behavior independently of
+exercise document identity, physical navigation and structured compilation independently of
 [source-free loading](artifacts.md).

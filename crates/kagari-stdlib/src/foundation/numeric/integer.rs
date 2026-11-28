@@ -118,7 +118,7 @@ const METHODS: [(IntegerMethod, &str, &str); 17] = [
 ];
 
 pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
-    let option = enumeration(module, "Option", 1)?;
+    let option = enumeration(module, "Option")?;
     for receiver in INTEGERS {
         let receiver_name = builtin_type_spec(receiver)
             .ok_or_else(|| RuntimeError::module_validation("integer receiver spelling"))?

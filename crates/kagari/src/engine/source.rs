@@ -140,7 +140,7 @@ pub struct ArtifactOptions {
     /// Explicitly export the exact authored source package. Independent of debug/MIR options.
     /// Returns `EmbeddingError::SourcePackage` when the checked closure includes
     /// source-less structured declarations rather than complete supplied documents.
-    /// Publishing generated documents to a declaration cache does not change this.
+    /// Exporting generated declarations for an editor does not change this.
     pub retain_source: bool,
     pub build: ArtifactBuildOptions,
     pub lowering: MirLoweringOptions,

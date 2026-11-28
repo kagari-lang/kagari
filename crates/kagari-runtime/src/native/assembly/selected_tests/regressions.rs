@@ -108,12 +108,11 @@ fn compile_registered(
         let document = declarations
             .render_native_document(&metadata, &Default::default())
             .unwrap();
+        let path = "exports/regression.kgr";
         sources
-            .bind_module(&document.uri, metadata.records().identity.clone())
+            .bind_module(path, metadata.records().identity.clone())
             .unwrap();
-        sources
-            .set(&document.uri, document.text, SourceLayer::Base)
-            .unwrap();
+        sources.set(path, document.text, SourceLayer::Base).unwrap();
         analysis = AnalysisDatabase::default();
         analysis.set_import_environment(declarations.import_environment().clone());
     }
@@ -264,12 +263,11 @@ fn default_selection_agrees_for_registration_and_generated_source() {
         ("generated", &mut offline, Some(document)),
     ] {
         if let Some(document) = document {
+            let path = "exports/pair.kgr";
             client
-                .bind_module(&document.uri, provider.records().identity.clone())
+                .bind_module(path, provider.records().identity.clone())
                 .unwrap();
-            client
-                .set(&document.uri, document.text, SourceLayer::Base)
-                .unwrap();
+            client.set(path, document.text, SourceLayer::Base).unwrap();
             assert!(db.inputs().native_modules().is_empty());
         }
         let root = client

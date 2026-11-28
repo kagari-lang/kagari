@@ -28,6 +28,52 @@ pub(crate) struct DefinitionSelection {
 }
 
 impl NamespaceCatalog {
+    /// The access-checked package route for an exact type reference. Before semantic
+    /// IDs are assigned to source items, compare canonical source targets at the
+    /// defining site. The signature checker still verifies the exact identity/kind.
+    pub(in crate::imports) fn referenced_exposure(
+        &self,
+        importer: ModuleHandle,
+        declaration: DefinitionId,
+        exposure: Option<&DefinitionExposure>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<ModuleHandle>, Cancelled> {
+        let Ok(view) = self.definitions.resolve(declaration) else {
+            return Ok(None);
+        };
+        let owner = self
+            .definitions
+            .module_of(declaration)
+            .expect("resolved definition");
+        let namespace = NameNamespace::Type;
+        let Some(local) = self
+            .lookup_exposure(
+                &LookupContext::new(&owner),
+                &DefinitionExposure::defining(view),
+                namespace,
+                cancel,
+            )?
+            .hit()
+        else {
+            return Ok(None);
+        };
+        if !matches!(local.target, ResolvedTarget::Source(source) if source.unit.module == owner) {
+            return Ok(None);
+        }
+        let selected = self.resolve_definition(
+            &LookupContext::new(&importer),
+            DefinitionLookup {
+                declaration,
+                definitions: &self.definitions,
+                namespace,
+                exposure,
+            },
+            |target| target == &local.target,
+            cancel,
+        )?;
+        Ok(selected.and_then(|s| self.definitions.lookup_module(&s.exposure.module)))
+    }
+
     pub(crate) fn resolve_definition(
         &self,
         ctx: &LookupContext<'_>,

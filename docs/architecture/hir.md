@@ -1057,14 +1057,46 @@ grants a loan across `await`.
 
 ### Editor documents and import scopes
 
-The editor binds generated `.kgr` and user documents to logical modules in a
-`SourceSnapshot`. Packaged core is separate: [`AnalysisInputs::core_modules`](../../crates/kagari-hir/src/analysis/inputs.rs)
+The Host's standalone [SDK exporter](../../crates/kagari/src/declaration_export.rs)
+takes declaration packages rather than a project analysis snapshot. Shared
+[registration assembly](../../crates/kagari-hir/src/native/adoption.rs) adopts
+scoped records and checks signature applications against selected definitions.
+Standalone inputs can include type-only owner catalogs, not complete export
+namespaces. In mixed analysis, [source headers](../../crates/kagari-hir/src/native/source_headers.rs)
+from the request's lowered declarations prove the source owner's name, representation
+and generic arity before lowering a structured application. An associated type must
+belong to the named trait and have the requested arity. These checks do not replace
+visibility, bounds or ordinary type checking.
+The [standalone renderer](../../crates/kagari-hir/src/native/render/export.rs) uses the
+supplied owners and bundled declarations to check the namespaces of `pub use` leaves
+where it has enough evidence. It rejects an unspellable reference or a re-export
+that it cannot express without changing its namespace bindings. Foreign package
+spellings come from the importer's named dependencies, not guessed canonical IDs.
+No resolution sidecar is published; the editor resolves the written imports in
+its own request.
+
+[`kagari_source::declaration_tree`](../../crates/kagari-source/src/declaration_tree.rs)
+recovers each logical owner from its path and captures the file by its normalized
+physical path. Open and discovered copies of the same path share a file record;
+discovery supplies its disk base and module binding, not an editable overlay.
+Even with unchanged bytes, a corrected binding invalidates analysis. Read-only
+buffer policy belongs to the workspace, not to HIR. At startup and on rescan,
+[project settings](../spec/packages.md#editor-declaration-exports) supply the
+applicable aliases to the request. Neither a decoded owner nor a synthetic renderer
+URI grants an alias, and navigation to exported text uses its actual file and parsed
+range. Neither the editor nor its documents need registration IDs.
+
+For disk projects, `EditorWorkspace::analyze_files` groups physical files by owning
+`PackageSelection`. Each group's analysis database has its own definition table and
+receives a projection of the selected closure with canonical module identities.
+Two groups may read the same `FileId`, revision and overlay without sharing semantic
+IDs or the resolution of an import. [Contextual navigation](../spec/packages.md#graph-resolution-and-locking)
+compares physical target spans, not definition IDs from different groups.
+
+Packaged core is separate: [`AnalysisInputs::core_modules`](../../crates/kagari-hir/src/analysis/inputs.rs)
 and [`core_source::packaged_modules`](../../crates/kagari-hir/src/analysis/core_source.rs)
 expose slices of `Arc<SourceFile>`. Source owns declarations, fields, bounds and
-complete Script bodies. Neither the editor nor its documents need registration IDs.
-[`DeclarationSnapshot::render_native_document`](../../crates/kagari-hir/src/native/render/publication.rs)
-checks that an ordinary `pub use` in the solved importer scope represents the intended
-targets in both namespaces. A spelling that would expose an extra name is not published.
+complete Script bodies.
 
 [ImportEnvironment and ModuleScope](../../crates/kagari-hir/src/imports/environment.rs)
 carry package aliases, explicit dependency edges and selected preludes separately
@@ -1074,7 +1106,9 @@ explicit aliases take precedence over dependency-derived package spellings. Infe
 type dependencies use the selected provider's portable module identity: original provider metadata
 may have independent definition scopes, so another provider's type must not be looked up in the
 requesting module's retained table. Common identity, shape and access checks still validate actual
-type uses. Dependencies grant reachability, never private member access. Selected
+type uses. Package aliases make names available; [resolved references](../../crates/kagari-hir/src/imports/participation.rs)
+and explicit module edges establish participation for program and impl checking.
+Dependencies grant reachability, never private member access. Selected
 preludes contribute accessible implicit bindings; multiple selections conflict.
 
 The [orphan rule](../../crates/kagari-types/src/declaration/ownership.rs) uses the
@@ -1097,7 +1131,7 @@ For example, consider the same `api::answer()` call against a hypothetical regis
 | Input path | Work and observable source metadata |
 | --- | --- |
 | Compiler registration | Construct HIR directly from `ModuleDecl` and check the call. The logical module key gives no navigable source range. |
-| Editor document | Parse the generated declaration with user source under its published import scope and check the call. Navigation points to the retained physical document; no executable binding is acquired. |
+| Editor document | Parse the generated declaration with user source under the project's import scopes and check the call. Navigation points to the real exported file at the parsed declaration's range; no executable binding is acquired. |
 
 The parameter/result and call checks are preserved; omitting source metadata is not
 omitting validation. [DeclarationOrigin](../../crates/kagari-hir/src/declarations.rs)

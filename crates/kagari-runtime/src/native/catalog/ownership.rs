@@ -22,6 +22,7 @@ use kagari_types::declaration::{
     NativeDeclaration, TraitDef, TypeDef,
     module::{ImplDecl, ModuleDecl},
     ownership::ReceiverOwners,
+    package::ModuleTypeCatalog,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -80,6 +81,21 @@ impl DeclarationCatalog {
         .map_err(conflict)
     }
 
+    /// Select a real module's type contracts for independent declaration export.
+    /// This does not publish that module or grant visibility to its names.
+    pub fn module_types(&self, owner: &ModuleIdentity) -> Result<ModuleTypeCatalog, RuntimeError> {
+        if !self.contains_module(owner) {
+            return Err(conflict(format!("no selected module owner {owner}")));
+        }
+        ModuleTypeCatalog::select(
+            owner,
+            &self.types,
+            &self.traits,
+            &CancellationToken::default(),
+        )
+        .map_err(conflict)
+    }
+
     /// Resolve a checked trait by its portable declaration identity.
     pub fn trait_reference(&self, declaration: &DefinitionPath) -> Result<TraitRef, RuntimeError> {
         let contract = self
@@ -96,25 +112,46 @@ impl DeclarationCatalog {
         })
     }
 
-    /// Resolve a checked nominal type by its portable declaration identity.
-    /// Enum handles support application and variant lookup before execution. For a
-    /// generic Script struct application, use `ModuleDraft::reference_type` in a recipe.
+    /// Resolve a nominal by its owner's name. Consult declared records, not merely
+    /// interned identities (the latter can include stale or unprovided references).
+    pub fn named_type(&self, owner: &ModuleIdentity, name: &str) -> Result<TypeRef, RuntimeError> {
+        let definitions = self.definitions();
+        let root = definitions
+            .lookup_root(owner)
+            .ok_or_else(|| conflict(format!("unknown type {owner}::{name}")))?;
+        let mut matches = [
+            DefinitionKind::Struct,
+            DefinitionKind::Enum,
+            DefinitionKind::AssociatedType,
+        ]
+        .into_iter()
+        .filter_map(|kind| definitions.lookup_child(root, kind, name, 0))
+        .filter(|id| self.types.get_id(*id).is_some());
+        let id = matches
+            .next()
+            .ok_or_else(|| conflict(format!("unknown type {owner}::{name}")))?;
+        if matches.next().is_some() {
+            return Err(conflict(format!("ambiguous type {owner}::{name}")));
+        }
+        Ok(TypeRef::from_record(
+            id,
+            definitions,
+            self.types.get_id(id).expect("selected type"),
+        ))
+    }
+
+    /// Resolve an already selected exact nominal identity in this catalog.
     pub fn type_reference(&self, declaration: &DefinitionPath) -> Result<TypeRef, RuntimeError> {
         let contract = self
             .types
             .get(declaration)
             .ok_or_else(|| conflict("unknown native type declaration"))?;
-        Ok(TypeRef {
-            id: self
-                .definitions()
-                .lookup(declaration)
-                .expect("catalog identity"),
-            definitions: self.definitions(),
-            declaration: Arc::new(contract.clone()),
-            parameter_names: (0..contract.generic_params.len())
-                .map(|index| format!("T{index}"))
-                .collect(),
-        })
+        let definitions = self.definitions();
+        Ok(TypeRef::from_record(
+            definitions.lookup(declaration).expect("catalog identity"),
+            definitions,
+            contract,
+        ))
     }
 
     /// Reconstruct a native authoring view, including the original verified public seeds.

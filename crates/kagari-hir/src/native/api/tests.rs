@@ -3,7 +3,11 @@ use crate::tests::standard::standard_modules;
 use crate::{
     analysis::{AnalysisDatabase, core_source::packaged_modules},
     hir::origin::NodeOrigin,
-    native::{adoption::adopt, api::preparation::NativeFiles},
+    native::{
+        adoption::adopt,
+        api::preparation::NativeFiles,
+        render::{DeclarationExport, DeclarationSource},
+    },
     tests::native_fixture::{function_module, module},
 };
 use kagari_common::identity::{
@@ -12,20 +16,38 @@ use kagari_common::identity::{
 };
 use kagari_source::source::SourceFile;
 use kagari_types::{
-    declaration::requirement::NativeCallableRequirement,
+    declaration::{package::DeclarationPackage, requirement::NativeCallableRequirement},
     scalar::BuiltinType,
     ty::{GenericBound, NominalTy, Ty},
 };
 use std::sync::Arc;
 
+fn standalone(
+    module: &DefinitionMetadata<ModuleDecl>,
+    cancel: &CancellationToken,
+) -> Result<DeclarationSource, DeclarationError> {
+    let owner = &module.records().identity;
+    DeclarationExport::assemble(
+        &[DeclarationPackage::new(owner.package.clone(), [], [module])],
+        cancel,
+    )?
+    .render(owner, cancel)
+}
+
 fn lower_last(providers: Vec<Arc<DefinitionMetadata<ModuleDecl>>>) -> Arc<LoweredModule> {
     let paths = Arc::new(LibraryPaths::new(&providers, packaged_modules()));
-    NativeFiles::new(providers, paths, "/native", &Default::default())
-        .unwrap()
-        .attach(&Default::default())
-        .unwrap()
-        .pop()
-        .unwrap()
+    NativeFiles::new(
+        providers,
+        paths,
+        Default::default(),
+        "/native",
+        &Default::default(),
+    )
+    .unwrap()
+    .attach(&Default::default())
+    .unwrap()
+    .pop()
+    .unwrap()
 }
 
 #[test]

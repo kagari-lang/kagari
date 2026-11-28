@@ -565,6 +565,7 @@ dependencies = [
  "kagari-common",
  "kagari-contract",
  "kagari-hir",
+ "kagari-package",
  "kagari-source",
  "kagari-stdlib",
  "kagari-syntax",
@@ -839,6 +840,7 @@ dependencies = [
  "kagari-common",
  "serde",
  "thiserror",
+ "toml",
 ]
 
 [[package]]

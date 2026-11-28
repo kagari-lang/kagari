@@ -41,7 +41,7 @@ use kagari_common::{
         ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata, table::DefinitionId,
     },
 };
-use kagari_types::declaration::module::ModuleDecl;
+use kagari_types::declaration::{TypeDefKind, module::ModuleDecl};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -54,6 +54,7 @@ type Recipe = Box<dyn FnOnce(&mut ModuleDraft<'_>) -> NativeResult<()>>;
 pub struct ModuleDefinition {
     identity: ModuleIdentity,
     define: Recipe,
+    headers: Vec<(String, TypeDefKind, usize)>,
 }
 
 impl ModuleDefinition {
@@ -64,9 +65,19 @@ impl ModuleDefinition {
         Self {
             identity,
             define: Box::new(define),
+            headers: vec![],
         }
     }
+
+    /// Publish an owner-sourced nominal header for reciprocal recipes. Sealing requires
+    /// this recipe to supply the matching complete declaration, even for unused headers.
+    pub fn with_type_header(mut self, name: &str, kind: TypeDefKind, arity: usize) -> Self {
+        self.headers.push((name.into(), kind, arity));
+        self
+    }
 }
+
+type TypeHeaders = BTreeMap<ModuleIdentity, BTreeMap<String, (TypeDefKind, usize)>>;
 
 /// An isolated registration batch. External providers are adopted once at creation.
 pub struct ModuleSetBuilder {
@@ -107,9 +118,36 @@ impl ModuleSetBuilder {
     /// validate all semantic records. Adapter factories are not called here.
     pub fn finish(self) -> NativeResult<ModuleAssembly> {
         let mut drafts = Vec::with_capacity(self.definitions.len());
+        let mut headers = TypeHeaders::new();
+        for definition in &self.definitions {
+            let owned = headers.entry(definition.identity.clone()).or_default();
+            for (name, kind, arity) in &definition.headers {
+                if owned.insert(name.clone(), (*kind, *arity)).is_some() {
+                    return Err(conflict(format!(
+                        "duplicate type header {}::{name}",
+                        definition.identity
+                    )));
+                }
+            }
+        }
         for definition in self.definitions {
             let mut state = DraftState::new(definition.identity);
-            (definition.define)(&mut ModuleDraft::new(&self.context, &mut state))?;
+            (definition.define)(&mut ModuleDraft::new(
+                &self.context,
+                &self.providers,
+                &headers,
+                &mut state,
+            ))?;
+            for (name, kind, arity) in definition.headers {
+                if !state.declaration.types.iter().any(|ty| {
+                    ty.name == name && ty.kind == kind && ty.generic_params.len() == arity
+                }) {
+                    return Err(conflict(format!(
+                        "{}::{name}: definition differs from published header",
+                        state.declaration.identity
+                    )));
+                }
+            }
             drafts.push(state);
         }
         let snapshot = seal(&self.context, &self.providers, &mut drafts)?;

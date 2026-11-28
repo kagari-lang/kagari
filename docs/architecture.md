@@ -229,9 +229,10 @@ usable. Retained source and analysis snapshots own their previous scopes and byt
 aliases and opaque selection fingerprints. It carries no filesystem or acquisition
 policy. HIR resolves `crate`, `self` and `super` against structured module identities;
 the root path is empty. Installed native aliases remain separately registered inputs.
-Complete package membership and direct dependency edges determine body checking and
-trait candidates. Module traversal uses a package hub rather than all-to-all member
-edges. Source visibility still controls name lookup independently of closure membership.
+An importer-local alias selects an available package; the binding alone does not
+activate impls. Resolved references and explicit module edges determine the
+participating closure. A package hub includes every member without all-to-all
+edges, so uncalled bodies in participating packages are still checked. Source visibility still controls name lookup independently of closure membership.
 Each request computes its namespaces, types and callable facts from the captured
 inputs at the requested analysis depth. Native provider contracts remain separate
 analysis inputs.
@@ -865,33 +866,30 @@ the impl package's ownership of the trait or an ordered input type, not the inpu
 [AnalysisInputs](../crates/kagari-hir/src/analysis/inputs.rs) retains core, registrations,
 scopes and limits. Reproducing a request also requires its physical source snapshot.
 
-SDK compilation always lowers structured registrations. A tooling host can call
-`engine.native_declaration_sources(project, cancel)` with an authored snapshot to
-render the installed API. It receives generated text, stable document keys, logical
-module identities, display paths and the effective import scopes. An editor can
-parse these documents alongside user source and packaged core with no registrations.
-Documents include traits, types, functions, impls, public re-exports and docs;
-Script definitions retain real bodies, including defaults calling declared Native helpers.
-Native-only and artifact-only consumers install the same records/entries without source rendering
-or parsing.
+SDK compilation always lowers structured registrations. The independent SDK
+[`export_declarations`](../crates/kagari/src/declaration_export.rs) takes declaration
+packages, not an engine or authored project. HIR checks scoped signature references
+against selected owner definitions and renders them using the importing package's
+dependency names. The SDK parses the result. The [source tree protocol](../crates/kagari-source/src/declaration_tree.rs)
+validates paths and existing entries before rebuilding the dedicated directory
+directly. There is no lock, staging tree, rollback or generation marker.
 
-With `builder.declaration_cache(path)`, published documents have normalized
-absolute display paths, for example `target/kagari-declarations/kgr-native-v1/<stable-key-hash>/<content-hash>.kgr`.
-LSP adapters encode those paths as file URIs. Without a cache directory, only an
-explicit tooling request renders documents, with virtual paths. Neither mode gives
-structured compiler inputs physical source locations. `DeclarationOrigin` is canonical; a logical
-`SourceUnit` registration file key is not a physical input. Filesystem IO belongs
-to tooling/host integration, not types, contract, HIR's renderer or generic runtime.
+The analyzer captures the selected directory at startup. Its [LSP watcher](../crates/kagari-analyzer/src/watch.rs)
+rescans on relevant client notifications and registration acknowledgements; manual
+refresh is the fallback. Project configuration supplies importer scopes; the tree
+carries no alias sidecar.
+Discovery reconciles read-only export bases by normalized physical name. A
+successful scan replaces current inputs, even for a partial tree. Old analysis
+snapshots retain their bytes and scopes in memory, not as immutable disk files;
+unsaved user overlays survive. For local package queries the workspace projects those
+physical revisions into each [exact selection's closure](spec/packages.md#graph-resolution-and-locking).
+This preserves canonical module identities without merging distinct dependency edges. See the
+[Host export guide](native-registration.md#analysis-and-declaration-presentation).
 
-Cache identity includes the logical document key, declaration/documentation content and renderer
-version. Distinct owners stay navigable even with identical bytes. For the same owner,
-unchanged content reuses a stable path; changed content receives a new
-snapshot path so existing navigation ranges retain their original text. Publish
-complete files before exposing navigation targets and retain files referenced by
-active snapshots. Generated files are disposable views marked as generated;
-editing them does not modify native signatures or Rust bindings. Both standard
-and application modules use this materialization path. In-memory embedding does
-not require filesystem access, while editor integration supplies navigable files.
+The export does not give structured inputs exact source locations or installation
+authority. `DeclarationOrigin` remains canonical; a logical registration file
+key is not a physical input. Native-only and artifact-only consumers install the
+same records and entries without source rendering or filesystem acquisition.
 
 ### Module-owned authoring and preparation
 
@@ -1020,9 +1018,9 @@ native libraries. Registration and configuration operations mutate the builder;
 | `ModuleAssembly::declarations()` / `into_modules()` | Retain a declaration-only snapshot / consume one-shot native preparation |
 | `builder.install(module) -> NativeResult<()>` | Validate and atomically add one completed module to the builder's registrations |
 | `builder.install_all(modules) -> NativeResult<()>` | Stage a module set and validate its complete dependency closure before publishing, including mutually dependent standard modules |
-| `builder.declaration_cache(path)` (source feature) | Opt into immutable file publication for tooling, without changing compilation inputs |
-| `builder.build() -> Result<KagariEngine, EmbeddingError>` | Check required language bindings and seal registrations; with source enabled, prepare structured analysis and publish source-independent registrations only if requested |
-| `engine.native_declaration_sources(project, cancel)` (source feature) | Export generated documents and effective import selections for the supplied authored project snapshot |
+| `builder.install_packages(&[NativePackage])` | Install callback-backed modules with their importing packages' dependency names; `NativePackage::declarations()` supplies the same names for export |
+| `builder.build() -> Result<KagariEngine, EmbeddingError>` | Check required language bindings and seal registrations; with source enabled, prepare structured analysis without filesystem export |
+| `declaration_export::export_declarations(packages, output_dir)` (source feature) | Publish a complete editor source tree from scoped declarations, independent of the engine |
 
 Use mutable builder operations for registration/configuration. `build` consumes
 the builder. `ModuleBuilder::finish` checks declarations, storage and bindings
