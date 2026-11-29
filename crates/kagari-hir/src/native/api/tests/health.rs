@@ -348,7 +348,7 @@ fn standalone_host_impl_uses_the_importing_packages_selected_name() {
                 (
                     host.package.clone(),
                     PackageScope {
-                        dependencies: [(alias.into(), owner.package.clone())].into(),
+                        dependency_aliases: [(alias.into(), owner.package.clone())].into(),
                         ..Default::default()
                     },
                 ),

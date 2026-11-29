@@ -901,14 +901,14 @@ mod tests {
                 (
                     root.package.clone(),
                     PackageScope {
-                        dependencies: [("rules".into(), dep.package.clone())].into(),
+                        dependency_aliases: [("rules".into(), dep.package.clone())].into(),
                         selection_fingerprint: Some([1; 32].into()),
                     },
                 ),
                 (
                     dep.package.clone(),
                     PackageScope {
-                        dependencies: Default::default(),
+                        dependency_aliases: Default::default(),
                         selection_fingerprint: Some([2; 32].into()),
                     },
                 ),

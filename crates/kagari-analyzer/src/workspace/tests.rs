@@ -43,7 +43,7 @@ fn export(text: &str) -> CapturedSource {
 fn imports(client: &ModuleIdentity, fingerprint_byte: u8) -> ImportEnvironment {
     let scope = ModuleScope {
         packages: PackageScope {
-            dependencies: [("game".into(), PackageId("simulation".into()))].into(),
+            dependency_aliases: [("game".into(), PackageId("simulation".into()))].into(),
             selection_fingerprint: Some([fingerprint_byte; 32].into()),
         },
         ..Default::default()

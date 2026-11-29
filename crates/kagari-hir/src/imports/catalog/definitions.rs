@@ -185,7 +185,7 @@ impl NamespaceCatalog {
             || self.environment.scope(importer).is_some_and(|scope| {
                 scope
                     .packages
-                    .dependencies
+                    .dependency_aliases
                     .values()
                     .any(|package| package == &exposed.package)
             })

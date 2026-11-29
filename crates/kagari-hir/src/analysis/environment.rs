@@ -96,7 +96,7 @@ impl AnalysisDatabase {
         let declared_packages: BTreeSet<_> = declared.keys().map(|id| &id.package).collect();
         for (owner, scope) in &environment.modules {
             cancel.check()?;
-            for (alias, target) in &scope.packages.dependencies {
+            for (alias, target) in &scope.packages.dependency_aliases {
                 if !is_package_alias(alias) {
                     return Err(DeclarationError(format!("invalid package binding {alias}")).into());
                 }
@@ -153,13 +153,13 @@ fn default_scope(
             for owner in &scope.dependencies {
                 if let Some(core) = core_source::resource(owner)
                     && !selected
-                        .dependencies
+                        .dependency_aliases
                         .values()
                         .any(|target| target == &owner.package)
                 {
                     scope
                         .packages
-                        .dependencies
+                        .dependency_aliases
                         .entry(core.package_alias.into())
                         .or_insert_with(|| owner.package.clone());
                 }
@@ -179,7 +179,7 @@ fn default_scope(
             {
                 scope
                     .packages
-                    .dependencies
+                    .dependency_aliases
                     .entry(alias)
                     .or_insert_with(|| owner.package.clone());
             }
@@ -200,7 +200,7 @@ fn default_scope(
         }
         if let Some(previous) = scope
             .packages
-            .dependencies
+            .dependency_aliases
             .insert(alias.clone(), package.clone())
             && &previous != package
         {

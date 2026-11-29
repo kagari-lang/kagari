@@ -134,7 +134,7 @@ impl EditorWorkspace {
         {
             if defaults
                 .packages
-                .dependencies
+                .dependency_aliases
                 .get(alias)
                 .is_some_and(|core| core != &target)
             {
@@ -297,13 +297,13 @@ impl DiskProject {
             let node = &self.graph.nodes[selection];
             let mut scope = self.defaults.clone();
             scope.packages.selection_fingerprint = Some(selection.fingerprint());
-            scope.packages.dependencies.extend(
+            scope.packages.dependency_aliases.extend(
                 node.local
                     .iter()
                     .map(|(alias, target)| (alias.clone(), target.family.package_id()))
                     .filter(|(_, target)| present.contains(target)),
             );
-            scope.packages.dependencies.extend(
+            scope.packages.dependency_aliases.extend(
                 node.exported
                     .iter()
                     .filter(|(_, target)| exports.available.contains(target))
@@ -363,7 +363,7 @@ impl DiskProject {
                 let mut scope = self.defaults.clone();
                 scope
                     .packages
-                    .dependencies
+                    .dependency_aliases
                     .extend(aliases.map(|(alias, target)| (alias.clone(), target.clone())));
                 Some((importer, scope))
             })

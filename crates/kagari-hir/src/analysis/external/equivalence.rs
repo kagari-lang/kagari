@@ -377,7 +377,7 @@ fn structured_and_offline_apis_share_fields_calls_traits_and_diagnostic_rules() 
             identity("api"),
             ModuleScope {
                 packages: PackageScope {
-                    dependencies: [("support".into(), identity("support").package)].into(),
+                    dependency_aliases: [("support".into(), identity("support").package)].into(),
                     ..Default::default()
                 },
                 ..Default::default()

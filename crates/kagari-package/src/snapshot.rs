@@ -86,7 +86,7 @@ impl ProgramInputs {
             scopes.insert(
                 id.clone(),
                 PackageScope {
-                    dependencies: package
+                    dependency_aliases: package
                         .dependencies
                         .iter()
                         .map(|(alias, selection)| selection.dependency(alias))

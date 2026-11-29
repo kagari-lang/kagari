@@ -293,7 +293,7 @@ fn package_visibility_covers_siblings_but_not_other_packages_or_public_reexports
             (
                 PackageId("other".into()),
                 PackageScope {
-                    dependencies: [("pkg".into(), PackageId("pkg".into()))].into(),
+                    dependency_aliases: [("pkg".into(), PackageId("pkg".into()))].into(),
                     ..Default::default()
                 },
             ),
@@ -553,7 +553,7 @@ fn declared_source_aliases_cannot_conflict_with_supplied_package_bindings() {
             (
                 PackageId("app".into()),
                 PackageScope {
-                    dependencies: [("std".into(), PackageId("library".into()))].into(),
+                    dependency_aliases: [("std".into(), PackageId("library".into()))].into(),
                     ..Default::default()
                 },
             ),
@@ -607,7 +607,7 @@ fn declared_source_aliases_cannot_conflict_with_supplied_package_bindings() {
                 .clone(),
             environment::ModuleScope {
                 packages: PackageScope {
-                    dependencies: [("left".into(), PackageId("right".into()))].into(),
+                    dependency_aliases: [("left".into(), PackageId("right".into()))].into(),
                     ..Default::default()
                 },
                 dependencies: ["left", "right"]
@@ -670,7 +670,7 @@ fn importer_scopes_bind_producer_aliases_only_for_selected_packages() {
             identity("bridge"),
             environment::ModuleScope {
                 packages: PackageScope {
-                    dependencies: [("core".into(), target.package.clone())].into(),
+                    dependency_aliases: [("core".into(), target.package.clone())].into(),
                     ..Default::default()
                 },
                 dependencies: [target].into(),
@@ -709,7 +709,7 @@ fn importer_scopes_follow_inline_owners_not_logical_path_prefixes() {
             .unwrap();
         environment::ModuleScope {
             packages: PackageScope {
-                dependencies: [("selected".into(), target.package.clone())].into(),
+                dependency_aliases: [("selected".into(), target.package.clone())].into(),
                 ..Default::default()
             },
             dependencies: [target.clone()].into(),
@@ -756,7 +756,7 @@ fn importer_scopes_follow_inline_owners_not_logical_path_prefixes() {
         };
         assert_eq!(
             graph.catalog.identity(target.unit.module).package,
-            scope.packages.dependencies["selected"]
+            scope.packages.dependency_aliases["selected"]
         );
     }
     let separate = graph
@@ -764,7 +764,12 @@ fn importer_scopes_follow_inline_owners_not_logical_path_prefixes() {
         .environment
         .scope(&identity("producer::separate"))
         .unwrap();
-    assert!(!separate.packages.dependencies.contains_key("selected"));
+    assert!(
+        !separate
+            .packages
+            .dependency_aliases
+            .contains_key("selected")
+    );
     assert!(separate.dependencies.contains(&identity("producer")));
     assert_eq!(separate.preludes, [identity("producer")].into());
 }

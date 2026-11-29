@@ -260,7 +260,7 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
         scopes.modules[authored],
         denied.inputs().import_environment().modules[authored]
     );
-    let generated_aliases = &scopes.modules[&player].packages.dependencies;
+    let generated_aliases = &scopes.modules[&player].packages.dependency_aliases;
     assert_eq!(generated_aliases.get(alias), Some(&health.package));
     assert!(!generated_aliases.contains_key("authored_only"));
     assert!(!scopes.modules.contains_key(&health));
@@ -300,7 +300,7 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
     assert!(
         !empty.inputs().import_environment().modules[authored]
             .packages
-            .dependencies
+            .dependency_aliases
             .contains_key("game")
     );
 
@@ -310,7 +310,9 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
     assert_denied(&refreshed);
     let refreshed_scopes = refreshed.inputs().import_environment();
     assert!(!refreshed_scopes.modules.contains_key(&player));
-    let authored_aliases = &refreshed_scopes.modules[authored].packages.dependencies;
+    let authored_aliases = &refreshed_scopes.modules[authored]
+        .packages
+        .dependency_aliases;
     assert_eq!(authored_aliases.get("game"), Some(&player.package));
     assert!(!authored_aliases.contains_key("rules"));
 }

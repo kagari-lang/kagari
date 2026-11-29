@@ -430,7 +430,7 @@ fn batch_export_replays_single_split_and_dual_namespace_bindings() {
             (
                 PackageId("app".into()),
                 PackageScope {
-                    dependencies: [("items".into(), library.package.clone())].into(),
+                    dependency_aliases: [("items".into(), library.package.clone())].into(),
                     ..Default::default()
                 },
             ),
@@ -1010,7 +1010,7 @@ fn publication_resolves_token_by_importer_and_preserves_both_namespace_slots() {
     };
     let mut sources = SourceDatabase::default();
     let package_scope = |lib: &ModuleIdentity, alt: &ModuleIdentity| PackageScope {
-        dependencies: [
+        dependency_aliases: [
             ("lib".into(), lib.package.clone()),
             ("alt".into(), alt.package.clone()),
         ]
@@ -1160,7 +1160,7 @@ fn publication_resolves_token_by_importer_and_preserves_both_namespace_slots() {
         .replace_captured(
             inputs,
             environment(PackageScope {
-                dependencies: [("left".into(), left.package.clone())].into(),
+                dependency_aliases: [("left".into(), left.package.clone())].into(),
                 ..Default::default()
             }),
             &cancel,

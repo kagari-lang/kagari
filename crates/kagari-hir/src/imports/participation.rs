@@ -89,7 +89,7 @@ pub(super) fn add_references(
         .expect("module scope");
     if scope
         .packages
-        .dependencies
+        .dependency_aliases
         .values()
         .all(|package| linked.contains(package))
     {

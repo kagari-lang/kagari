@@ -624,15 +624,15 @@ impl NamespaceCatalog {
         pending: &mut Vec<ResolvedTarget>,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
-        let dependencies = self
+        let dependency_aliases = self
             .environment
             .scope(self.identity(*ctx.importer))
-            .map(|scope| &scope.packages.dependencies);
+            .map(|scope| &scope.packages.dependency_aliases);
         for (identity, units) in &self.modules {
             cancel.check()?;
             let portable = self.identity(*identity);
             let own = portable.package == self.identity(*ctx.importer).package;
-            let direct = dependencies.is_some_and(|aliases| {
+            let direct = dependency_aliases.is_some_and(|aliases| {
                 aliases.values().any(|package| package == &portable.package)
             });
             let explicit = self.dependency_exposure_root(ctx.importer, identity);

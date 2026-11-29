@@ -170,7 +170,7 @@ impl<'a> ImporterPaths<'a> {
         for (name, target) in self
             .packages
             .into_iter()
-            .flat_map(|scope| &scope.dependencies)
+            .flat_map(|scope| &scope.dependency_aliases)
         {
             cancel.check().map_err(cancelled)?;
             if *target == identity.package
@@ -186,7 +186,7 @@ impl<'a> ImporterPaths<'a> {
             let root = if identity.package == importer.package {
                 "crate"
             } else if let Some(core) = core_source::resource(identity)
-                && !scope.dependencies.contains_key(core.package_alias)
+                && !scope.dependency_aliases.contains_key(core.package_alias)
             {
                 core.package_alias
             } else {
@@ -223,7 +223,7 @@ impl<'a> ImporterPaths<'a> {
         } else if legal_name(fallback, cancel).map_err(cancelled)?
             && !self
                 .packages
-                .is_some_and(|scope| scope.dependencies.contains_key(fallback))
+                .is_some_and(|scope| scope.dependency_aliases.contains_key(fallback))
             && self.scope.is_none_or(|scope| {
                 let targets = package_targets(Some(scope), importer, fallback);
                 targets.len() == 1 && targets.contains(&identity.package)

@@ -31,7 +31,10 @@ impl Display for PackageSelectionFingerprint {
 /// One package's direct import aliases and optional selection identity.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PackageScope {
-    pub dependencies: BTreeMap<String, PackageId>,
+    /// Importer-local alias → canonical target package ID.
+    /// In `Kagari.toml`'s `[dependencies]`, `rules = { package = "combat-rules", … }`
+    /// contributes the key `rules`, not `combat-rules` or a source path.
+    pub dependency_aliases: BTreeMap<String, PackageId>,
     /// Absent when the caller supplies bindings without a resolved source package.
     pub selection_fingerprint: Option<PackageSelectionFingerprint>,
 }
@@ -72,7 +75,7 @@ impl PackageEnvironment {
             if package.0.is_empty() {
                 return Err(PackageEnvironmentError::EmptyPackageIdentity);
             }
-            for (alias, target) in &scope.dependencies {
+            for (alias, target) in &scope.dependency_aliases {
                 edge_count += 1;
                 if edge_count > 16384 {
                     return Err(PackageEnvironmentError::EdgeLimitExceeded);
@@ -111,7 +114,7 @@ impl PackageEnvironment {
                 pending.push((package, true));
                 pending.extend(
                     scopes[package]
-                        .dependencies
+                        .dependency_aliases
                         .values()
                         .map(|target| (target, false)),
                 );
@@ -138,7 +141,7 @@ mod tests {
         let target = PackageId("Self".into());
         for alias in ["Self", "_"] {
             let importer = PackageScope {
-                dependencies: [(alias.into(), target.clone())].into(),
+                dependency_aliases: [(alias.into(), target.clone())].into(),
                 ..Default::default()
             };
             let scopes = [
@@ -160,7 +163,7 @@ mod tests {
         let app = PackageId("app".into());
         let missing = PackageId("missing".into());
         let mut scope = PackageScope {
-            dependencies: [("dep".into(), missing.clone())].into(),
+            dependency_aliases: [("dep".into(), missing.clone())].into(),
             ..Default::default()
         };
         assert_eq!(
@@ -170,7 +173,7 @@ mod tests {
                 target: missing,
             })
         );
-        scope.dependencies.insert("dep".into(), app.clone());
+        scope.dependency_aliases.insert("dep".into(), app.clone());
         assert_eq!(
             PackageEnvironment::new([(app.clone(), scope)].into()),
             Err(PackageEnvironmentError::DependencyCycle { package: app })

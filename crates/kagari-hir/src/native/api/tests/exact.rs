@@ -96,7 +96,7 @@ fn exact_type_applications_check_visibility_arity_kind_and_foreign_scope() {
             registration_identity.clone(),
             ModuleScope {
                 packages: PackageScope {
-                    dependencies: ["Masked", "visible"]
+                    dependency_aliases: ["Masked", "visible"]
                         .map(|alias| (alias.into(), identity(&[]).package))
                         .into(),
                     ..Default::default()

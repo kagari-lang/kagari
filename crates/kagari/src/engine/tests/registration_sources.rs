@@ -279,7 +279,7 @@ fn exported_native_reexport_navigates_to_authored_core() {
     let mut scope = ModuleScope::default();
     scope
         .packages
-        .dependencies
+        .dependency_aliases
         .insert("foundation".into(), target.module.package.clone());
     scope.dependencies.insert(target.module.clone());
     let client = ModuleIdentity::single_file("client");
@@ -287,7 +287,7 @@ fn exported_native_reexport_navigates_to_authored_core() {
     let mut client_scope = ModuleScope::default();
     client_scope
         .packages
-        .dependencies
+        .dependency_aliases
         .insert("sdk".into(), facade.package.clone());
     client_scope
         .dependencies
@@ -432,10 +432,10 @@ fn callback_package_reexports_through_its_own_dependency_name() {
         .unwrap();
     let scope = &checked.import_environment().modules[&shop];
     assert_eq!(
-        scope.packages.dependencies.get("items"),
+        scope.packages.dependency_aliases.get("items"),
         Some(&inventory.package)
     );
-    assert!(!scope.packages.dependencies.contains_key("warehouse"));
+    assert!(!scope.packages.dependency_aliases.contains_key("warehouse"));
     let metadata = checked
         .native_modules()
         .iter()
@@ -474,7 +474,7 @@ fn construction_rejects_invalid_bindings_of_present_importers() {
     let mut invalid = ModuleScope::default();
     invalid
         .packages
-        .dependencies
+        .dependency_aliases
         .insert("Self".into(), owner.package.clone());
     let pending = ModuleScope {
         dependencies: [ModuleIdentity::single_file("rules")].into(),
@@ -510,7 +510,7 @@ fn registered_importers_wait_for_project_preludes_and_deferred_packages() {
     let mut app_scope = ModuleScope::default();
     app_scope
         .packages
-        .dependencies
+        .dependency_aliases
         .insert("selected".into(), support_id.package.clone());
     let support_scope = ModuleScope {
         preludes: [rules.clone()].into(),

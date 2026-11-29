@@ -284,7 +284,7 @@ fn equal_display_and_text_keep_distinct_module_origins_and_inline_coordinates() 
             (
                 root.package.clone(),
                 PackageScope {
-                    dependencies: [
+                    dependency_aliases: [
                         ("a".into(), a.package.clone()),
                         ("b".into(), b.package.clone()),
                     ]

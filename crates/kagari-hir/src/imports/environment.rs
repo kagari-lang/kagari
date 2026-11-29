@@ -34,7 +34,7 @@ pub(crate) fn package_targets(
     importer: &ModuleIdentity,
     name: &str,
 ) -> BTreeSet<PackageId> {
-    if let Some(target) = scope.and_then(|scope| scope.packages.dependencies.get(name)) {
+    if let Some(target) = scope.and_then(|scope| scope.packages.dependency_aliases.get(name)) {
         return [target.clone()].into();
     }
     if name == importer.package.0 {

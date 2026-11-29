@@ -300,7 +300,7 @@ struct PackageEnvironment {
 }
 
 struct PackageScope {
-    dependencies: BTreeMap<String, PackageId>, // Dependency alias -> package identity.
+    dependency_aliases: BTreeMap<String, PackageId>, // Kagari.toml dependency key -> package ID.
     selection_fingerprint: Option<PackageSelectionFingerprint>, // None without a source selection.
 }
 ```

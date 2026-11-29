@@ -32,7 +32,7 @@ pub(super) fn prepare(
             (
                 id.clone(),
                 PackageScope {
-                    dependencies: dependencies.clone(),
+                    dependency_aliases: dependencies.clone(),
                     ..Default::default()
                 },
             )
@@ -114,7 +114,7 @@ fn construction_owners<'a>(
                 .all(|owner| owners.contains(owner))
                 && selected.is_none_or(|scope| {
                     scope
-                        .dependencies
+                        .dependency_aliases
                         .values()
                         .all(|target| packages.contains(target))
                 })

@@ -74,7 +74,7 @@ fn verify_no_export() -> ExampleResult<()> {
     let mut scope = ModuleScope::default();
     scope
         .packages
-        .dependencies
+        .dependency_aliases
         .insert("game".into(), owner.package.clone());
     scope.dependencies.insert(owner);
     builder.import_environment(ImportEnvironment {

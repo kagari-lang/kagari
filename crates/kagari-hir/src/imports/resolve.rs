@@ -458,7 +458,7 @@ fn add_implicit(
     } = context;
     let scope = catalog.environment.scope(module.source.module_identity());
     if let Some(scope) = scope {
-        for (alias, package) in &scope.packages.dependencies {
+        for (alias, package) in &scope.packages.dependency_aliases {
             let Some(name) = LocalName::new(alias) else {
                 continue;
             };

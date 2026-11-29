@@ -151,7 +151,7 @@ mod tests {
                 source.module_identity().clone(),
                 ModuleScope {
                     packages: PackageScope {
-                        dependencies: [("host".into(), PackageId("host".into()))].into(),
+                        dependency_aliases: [("host".into(), PackageId("host".into()))].into(),
                         selection_fingerprint: Some([1; 32].into()),
                     },
                     dependencies: providers
