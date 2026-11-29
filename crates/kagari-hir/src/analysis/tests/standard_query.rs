@@ -4,7 +4,7 @@
 fn foundation_vec(definitions: &DefinitionTable, item: TypeId) -> TypeId {
     TypeId::NativeObject(NominalType {
         declaration: definitions
-            .lookup(&library::type_id("Vec", DefinitionKind::AssociatedType))
+            .lookup(&library::type_id("Vec", DefinitionKind::NativeType))
             .unwrap(),
         arguments: vec![item],
         associated_types: Default::default(),
@@ -96,7 +96,7 @@ mod tests {
             declaration: definitions
                 .lookup(&library::type_id(
                     "CollectionCursor",
-                    DefinitionKind::AssociatedType,
+                    DefinitionKind::NativeType,
                 ))
                 .unwrap(),
             arguments: vec![item_type.clone()],

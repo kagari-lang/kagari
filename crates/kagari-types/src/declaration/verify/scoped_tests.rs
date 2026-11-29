@@ -3,11 +3,16 @@ use crate::{
     declaration::{
         AssociatedTypeDef, FnDecl, NativeDeclaration, Param, TraitDef, TypeDef, TypeDefKind,
         module::{ImplDecl, ModuleDecl},
+        names::{ExportName, NameNamespace},
+        native::{NativeTypeConstructor, language_type},
+        requirement::NativeCallableRequirement,
+        script::ScriptExpr,
         verify::{
             DeclarationValidationError, Parameters, function_valid, scalar_const_valid,
             trait_valid, types_in_scope, validate_native_declarations,
         },
     },
+    range::RangeKind,
     reference::ReferenceAccess,
     scalar::BuiltinType,
     ty::{GenericBound, GenericParam, NominalTy, Ty, substitution::TypeTransformError},
@@ -18,7 +23,7 @@ use kagari_common::identity::{
     map::DefinitionContext,
     mapping::DefinitionMapper,
     scoped::{DefinitionReferences, RemapDefinitions},
-    table::DefinitionTableBuilder,
+    table::{DefinitionId, DefinitionTableBuilder},
 };
 use rstest::rstest;
 use std::{collections::BTreeSet, slice};
@@ -84,14 +89,14 @@ fn scoped_validation_preserves_kind_member_and_host_identity_rules() {
     let host = DefinitionPath {
         module: ModuleIdentity::single_file("game"),
         path: vec![DefinitionPathSegment {
-            kind: DefinitionKind::Struct,
+            kind: DefinitionKind::HostType,
             name: "Entity".into(),
             occurrence: 0,
         }],
     };
     cases.push((Ty::Host(context.intern(&host).unwrap()), true));
     let mut wrong_host = host;
-    wrong_host.path.last_mut().unwrap().kind = DefinitionKind::Function;
+    wrong_host.path.last_mut().unwrap().kind = DefinitionKind::Struct;
     cases.push((Ty::Host(context.intern(&wrong_host).unwrap()), false));
     let mut wrong_nominal = interface();
     wrong_nominal.path.last_mut().unwrap().kind = DefinitionKind::Struct;
@@ -111,6 +116,202 @@ fn scoped_validation_preserves_kind_member_and_host_identity_rules() {
         );
         let foreign = DefinitionTableBuilder::new().unwrap().freeze();
         assert!(!types_in_scope([&ty], &[], &cancel, &foreign));
+    }
+}
+
+fn bare_nominal(declaration: DefinitionId) -> NominalTy {
+    NominalTy {
+        declaration,
+        arguments: vec![],
+        associated_types: Default::default(),
+    }
+}
+
+#[test]
+fn module_script_method_signatures_require_exact_nominal_kinds_without_source() {
+    let context = DefinitionContext::new().unwrap();
+    let external = ModuleIdentity::single_file("external");
+    let root = context.intern_root(&external).unwrap();
+    let definition = |kind, name| context.intern_child(root, kind, name, 0).unwrap();
+    let plain = definition(DefinitionKind::Struct, "Point");
+    let choice = definition(DefinitionKind::Enum, "Choice");
+    let host = definition(DefinitionKind::HostType, "Point");
+    let storage = definition(DefinitionKind::NativeType, "Storage");
+    let interface = definition(DefinitionKind::Trait, "Container");
+    let associated = context
+        .intern_child(interface, DefinitionKind::AssociatedType, "Element", 0)
+        .unwrap();
+    let string = NativeTypeConstructor::String;
+    let range = NativeTypeConstructor::Range(RangeKind::Exclusive);
+    let string_id = context.intern(&string.declaration()).unwrap();
+    let range_id = context.intern(&range.declaration()).unwrap();
+    let integer = Ty::Builtin(BuiltinType::I32);
+    let range_value = Ty::Range(Box::new(integer.clone()), RangeKind::Exclusive);
+    let wrap = |params| Ty::Function {
+        params,
+        result: Box::new(Ty::Builtin(BuiltinType::Unit)),
+    };
+    let mut module = ModuleDecl::new(ModuleIdentity::single_file("provider"));
+    module.exports.extend([
+        (ExportName::new(NameNamespace::Type, "Player"), host),
+        (ExportName::new(NameNamespace::Type, "Buffer"), storage),
+    ]);
+    module.implementations.push(ImplDecl {
+        for_type: integer,
+        generic_params: vec![],
+        bounds: vec![],
+        trait_type: None,
+        methods: vec![FnDecl {
+            host_policy: None,
+            name: "callback".into(),
+            method_policy: Default::default(),
+            implementation: CallableImplementation::Script,
+            generic_params: vec![],
+            bounds: vec![],
+            params: vec![],
+            return_type: wrap(vec![
+                Ty::Struct(bare_nominal(plain)),
+                Ty::Enum(bare_nominal(choice)),
+                Ty::Trait(bare_nominal(interface)),
+                Ty::Host(host),
+                Ty::NativeObject(bare_nominal(storage)),
+                Ty::Builtin(BuiltinType::String),
+                range_value,
+            ]),
+        }],
+    });
+    let table = module.collect_definitions(&context).unwrap();
+    assert_eq!(
+        NativeTypeConstructor::from_definition(string_id, &table),
+        Some(string)
+    );
+    assert_eq!(
+        NativeTypeConstructor::from_definition(range_id, &table),
+        Some(range)
+    );
+    assert!(language_type(
+        string_id,
+        &table,
+        "kagari-alloc",
+        "string",
+        "String"
+    ));
+    // No foreign schema or active source module is necessary to check these references.
+    let owner = module.identity.clone();
+    let receiver_owner = |_: &Ty| Some(owner.clone());
+    module.validate(&receiver_owner, &table).unwrap();
+    for invalid in [
+        Ty::Struct(bare_nominal(host)),
+        Ty::Enum(bare_nominal(plain)),
+        Ty::Trait(bare_nominal(plain)),
+        Ty::Host(plain),
+        Ty::NativeObject(bare_nominal(associated)),
+        Ty::NativeObject(bare_nominal(string_id)),
+        Ty::NativeObject(NominalTy {
+            arguments: vec![Ty::Builtin(BuiltinType::I32)],
+            ..bare_nominal(range_id)
+        }),
+    ] {
+        module.implementations[0].methods[0].return_type = wrap(vec![invalid.clone()]);
+        assert_eq!(
+            module.validate(&receiver_owner, &table).unwrap_err().0,
+            "unsupported type in initial native API",
+            "{invalid:?}"
+        );
+    }
+}
+
+#[test]
+fn structured_extras_validate_nominal_types_in_both_native_and_script_routes() {
+    let context = DefinitionContext::new().unwrap();
+    let identity = ModuleIdentity::single_file("provider");
+    let root = context.intern_root(&identity).unwrap();
+    let native = context
+        .intern_child(root, DefinitionKind::Function, "provide", 0)
+        .unwrap();
+    let script = context
+        .intern_child(root, DefinitionKind::Function, "wrap", 0)
+        .unwrap();
+    let interface = context
+        .intern_child(root, DefinitionKind::Trait, "View", 0)
+        .unwrap();
+    let member = context
+        .intern_child(interface, DefinitionKind::Method, "inspect", 0)
+        .unwrap();
+    let storage = context
+        .intern_child(root, DefinitionKind::NativeType, "Storage", 0)
+        .unwrap();
+    let string = context
+        .intern(&NativeTypeConstructor::String.declaration())
+        .unwrap();
+    let table = context.snapshot();
+    let concrete = Ty::NativeObject(bare_nominal(storage));
+    let invalid = Ty::NativeObject(bare_nominal(string));
+    let function = FnDecl {
+        host_policy: None,
+        name: "provide".into(),
+        method_policy: Default::default(),
+        implementation: CallableImplementation::Native(native),
+        generic_params: vec![],
+        bounds: vec![],
+        params: vec![],
+        return_type: Ty::Trait(bare_nominal(interface)),
+    };
+    let mut declaration = NativeDeclaration {
+        declaration: native,
+        function: function.clone(),
+        path_operation: None,
+        concrete_result: Some(concrete.clone()),
+        callable_requirements: vec![NativeCallableRequirement {
+            receiver: concrete.clone(),
+            interface: bare_nominal(interface),
+            member,
+            arguments: vec![concrete.clone()],
+        }],
+    };
+    let cancel = Default::default();
+    let validate = |item: &NativeDeclaration| {
+        validate_native_declarations(slice::from_ref(item), &identity, &table, &cancel)
+    };
+    assert_eq!(validate(&declaration), Ok(()));
+    declaration.concrete_result = Some(invalid.clone());
+    assert_eq!(
+        validate(&declaration),
+        Err(DeclarationValidationError::Invalid)
+    );
+    declaration.concrete_result = Some(concrete.clone());
+    declaration.callable_requirements[0].arguments[0] = invalid.clone();
+    assert_eq!(
+        validate(&declaration),
+        Err(DeclarationValidationError::Invalid)
+    );
+
+    let mut module = ModuleDecl::new(identity);
+    module.functions.push(FnDecl {
+        name: "wrap".into(),
+        implementation: CallableImplementation::Script,
+        ..function
+    });
+    for (argument, accepted) in [(concrete, true), (invalid, false)] {
+        module.script_bodies.insert(
+            script,
+            ScriptExpr::Call {
+                callee: Box::new(ScriptExpr::Definition(native)),
+                type_arguments: vec![argument],
+                arguments: vec![],
+            },
+        );
+        let checked = module.validate_script_bodies(&table, &cancel);
+        if accepted {
+            checked.unwrap();
+        } else {
+            assert!(
+                checked
+                    .unwrap_err()
+                    .0
+                    .starts_with("invalid structured Script body for wrap:")
+            );
+        }
     }
 }
 

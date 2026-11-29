@@ -74,7 +74,7 @@ fn cold_claim_and_capture_handoff_keep_their_distinct_lifetimes() {
         })
         .unwrap();
     let player = definitions
-        .lookup_child(module, DefinitionKind::Struct, "Player", 0)
+        .lookup_child(module, DefinitionKind::HostType, "Player", 0)
         .unwrap();
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats();

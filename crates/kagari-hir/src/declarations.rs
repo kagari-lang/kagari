@@ -298,11 +298,7 @@ impl Declarations {
             let owner = builder.definition(
                 ResolvedName::NativeType(item.id),
                 root,
-                if item.is_host {
-                    DefinitionKind::Struct
-                } else {
-                    DefinitionKind::AssociatedType
-                },
+                item.definition_kind(),
                 &item.name,
                 item.origin,
                 item.origin.diagnostic_name(item.name_span),
@@ -719,12 +715,11 @@ impl Declarations {
 
     pub(crate) fn native_type(&self, id: NativeTypeId) -> Option<TypeConstructor> {
         let declaration = *self.definition(ResolvedName::NativeType(id))?;
-        Some(TypeConstructor::declaration(
+        TypeConstructor::declaration(
             declaration,
             self.parameters_of(&declaration).len(),
-            self.definitions.resolve(declaration).ok()?.last()?.kind == DefinitionKind::Struct,
             &self.definitions,
-        ))
+        )
     }
 
     /// Borrows the semantic identity assigned to a local implementation block.

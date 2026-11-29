@@ -352,16 +352,31 @@ impl<'a> BodyChecker<'a> {
             self_type: None,
             implementation: None,
         };
-        let qualified = explicit_type.and_then(|id| match &self.lowered.module.type_ref(id).kind {
-            TypeKind::Projection {
+        let qualified = match explicit_type.map(|id| &self.lowered.module.type_ref(id).kind) {
+            Some(TypeKind::Projection {
                 receiver,
                 trait_ref,
                 member,
                 arguments,
-            } if arguments.is_empty() => Some((*receiver, *trait_ref, member.clone())),
+            }) if arguments.is_empty() => Some((*receiver, *trait_ref, member)),
+            Some(TypeKind::Projection { member, .. }) if member.definition().is_some() => {
+                self.diagnostics.push(
+                    Diagnostic::error(DiagnosticKind::InvalidAssociatedConst {
+                        name: member.name().to_owned(),
+                        reason: "associated constants do not take type arguments".into(),
+                    })
+                    .with_span(self.lowered.module.expr(expr).origin.diagnostic_span()),
+                );
+                return Some(TypeId::Error);
+            }
             _ => None,
-        });
-        let (receiver, member, requested) = if let Some((receiver, trait_ref, member)) = qualified {
+        };
+        let (receiver, member, expected_member, requested) = if let Some((
+            receiver,
+            trait_ref,
+            member,
+        )) = qualified
+        {
             let receiver = if matches!(&self.lowered.module.type_ref(receiver).kind, TypeKind::Named(name) if name == "Self")
             {
                 env.self_type.clone().unwrap_or(TypeId::Error)
@@ -381,7 +396,12 @@ impl<'a> BodyChecker<'a> {
                 self.type_table,
                 self.cancel,
             );
-            (receiver, member, Some(interface))
+            (
+                receiver,
+                member.name().to_owned(),
+                member.definition(),
+                Some(interface),
+            )
         } else {
             let (owner, member) = name.rsplit_once("::")?;
             let receiver = if let Some(ty) = explicit_type {
@@ -397,7 +417,7 @@ impl<'a> BodyChecker<'a> {
             } else {
                 ty::resolve_named_type(&self.lowered.module, owner, context).ty
             };
-            (receiver, member.to_owned(), None)
+            (receiver, member.to_owned(), None, None)
         };
         if receiver.is_unresolved() {
             return None;
@@ -494,12 +514,14 @@ impl<'a> BodyChecker<'a> {
         let mut candidates = Vec::new();
         for interface in self.trait_bounds_for(&receiver, env) {
             if requested.as_ref().is_some_and(|requested| !matches!(requested, TypeId::Trait(required) if interface.satisfies(required))) { continue; }
-            let Some(id) = self.declarations.definitions().lookup_child(
-                interface.declaration,
-                DefinitionKind::Const,
-                &member,
-                0,
-            ) else {
+            let Some(id) = expected_member.or_else(|| {
+                self.declarations.definitions().lookup_child(
+                    interface.declaration,
+                    DefinitionKind::Const,
+                    &member,
+                    0,
+                )
+            }) else {
                 continue;
             };
             if let Some(signature) = self
@@ -534,6 +556,21 @@ impl<'a> BodyChecker<'a> {
         None
     }
 
+    fn reject_exact_trait_call(
+        &mut self,
+        callee: ExprId,
+        args: &[ExprId],
+        env: &mut BodyTypeEnv,
+        name: &str,
+    ) -> TypeId {
+        self.infer_call_args(args, env);
+        self.diagnostics.push(
+            Diagnostic::error(DiagnosticKind::UnknownName { name: name.into() })
+                .with_span(self.lowered.module.expr(callee).origin.diagnostic_span()),
+        );
+        TypeId::Error
+    }
+
     pub(super) fn trait_bounds_for(&self, ty: &TypeId, env: &BodyTypeEnv) -> Vec<NominalType> {
         members::interfaces(
             self.declarations.definitions(),
@@ -552,7 +589,10 @@ impl<'a> BodyChecker<'a> {
         env: &mut BodyTypeEnv,
         expected: Option<&TypeId>,
     ) -> Option<TypeId> {
-        let mut site = self.trait_call_site(callee, env)?;
+        let mut site = match self.trait_call_site(callee, env) {
+            Ok(site) => site?,
+            Err(name) => return Some(self.reject_exact_trait_call(callee, args, env, &name)),
+        };
         let contextual = site.receiver.is_none() && matches!(site.receiver_type, TypeId::Trait(_));
         if let TypeId::Trait(interface) = &site.receiver_type
             && contextual
@@ -599,7 +639,11 @@ impl<'a> BodyChecker<'a> {
         }
         // Arrays support every builtin integer index type. Method selection must
         // apply Index to the actual argument, just like bracket expressions.
-        if matches!(receiver_ty, TypeId::Array(_)) && name == "index" && args.len() == 1 {
+        if site.expected_member.is_none()
+            && matches!(receiver_ty, TypeId::Array(_))
+            && name == "index"
+            && args.len() == 1
+        {
             let index_ty = self.infer_expr_type(args[0], env);
             let protocol = Protocol::Index;
             let mut requested = self.aggregates.language_trait(protocol)?;
@@ -613,7 +657,9 @@ impl<'a> BodyChecker<'a> {
         for interface in trait_types {
             if let Some(contract) = self.aggregates.trait_(&interface.declaration) {
                 for method in &contract.methods {
-                    if method.name == *name
+                    if site
+                        .expected_member
+                        .map_or_else(|| method.name == *name, |expected| method.id == expected)
                         && method
                             .params
                             .first()
@@ -627,7 +673,9 @@ impl<'a> BodyChecker<'a> {
             }
         }
         if candidates.is_empty() {
-            return None;
+            return site
+                .expected_member
+                .map(|_| self.reject_exact_trait_call(callee, args, env, name));
         }
         // Applied standard protocols can select a unique RHS implementation.
         // Unrelated same-named traits retain ordinary ambiguity diagnostics.
@@ -670,6 +718,7 @@ impl<'a> BodyChecker<'a> {
             .trait_method(&candidates[0].0)
             .expect("catalog method")
             .clone();
+        let name = &method.name;
         let mut interface = candidates[0].1.clone();
         let proven = if site.interface.is_some() {
             if let Some(applied) =

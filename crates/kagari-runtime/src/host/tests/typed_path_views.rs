@@ -130,7 +130,7 @@ fn nominal(context: &DefinitionContext, name: &str) -> DefinitionId {
         })
         .unwrap();
     context
-        .intern_child(root, DefinitionKind::Struct, name, 0)
+        .intern_child(root, DefinitionKind::HostType, name, 0)
         .unwrap()
 }
 
@@ -145,7 +145,7 @@ fn host_declaration(runtime: &Runtime, ty: TypeId) -> DefinitionId {
         })
         .unwrap();
     definitions
-        .lookup_child(root, DefinitionKind::Struct, name, 0)
+        .lookup_child(root, DefinitionKind::HostType, name, 0)
         .unwrap()
 }
 

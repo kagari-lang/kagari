@@ -1,9 +1,6 @@
-//! Validated structured inputs; lowering-local IDs are allocated fresh per request.
+//! Locally validated structured records; lowering-local IDs are allocated fresh per request.
 use super::attach;
-use crate::{
-    lower::LoweredModule,
-    native::{paths::LibraryPaths, source_headers::SourceHeaders},
-};
+use crate::{lower::LoweredModule, native::paths::LibraryPaths};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, metadata::DefinitionMetadata},
@@ -28,7 +25,6 @@ struct PreparedRegistration {
 pub(crate) struct NativeFiles {
     prepared: Vec<PreparedRegistration>,
     paths: Arc<LibraryPaths>,
-    headers: SourceHeaders,
 }
 
 impl NativeFiles {
@@ -36,7 +32,6 @@ impl NativeFiles {
     pub(crate) fn new(
         modules: Vec<Arc<DefinitionMetadata<ModuleDecl>>>,
         paths: Arc<LibraryPaths>,
-        headers: SourceHeaders,
         source_root: &str,
         cancel: &CancellationToken,
     ) -> Result<Self, DeclarationError> {
@@ -71,11 +66,7 @@ impl NativeFiles {
             prepared.push(PreparedRegistration { metadata, key });
         }
         check_cancel(cancel)?;
-        Ok(Self {
-            prepared,
-            paths,
-            headers,
-        })
+        Ok(Self { prepared, paths })
     }
 
     pub(crate) fn attach(
@@ -100,8 +91,8 @@ impl NativeFiles {
         self.prepared.iter().map(|p| p.metadata.as_ref())
     }
 
-    pub(crate) fn matches_inputs(&self, paths: &LibraryPaths, headers: &SourceHeaders) -> bool {
-        self.paths.as_ref() == paths && &self.headers == headers
+    pub(crate) fn matches_paths(&self, paths: &LibraryPaths) -> bool {
+        self.paths.as_ref() == paths
     }
 }
 

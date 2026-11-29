@@ -480,7 +480,7 @@ mod tests {
                 definitions
                     .intern_root(&ModuleIdentity::single_file("unadmitted-binding"))
                     .unwrap(),
-                DefinitionKind::Struct,
+                DefinitionKind::NativeType,
                 "Uninstalled",
                 0,
             )

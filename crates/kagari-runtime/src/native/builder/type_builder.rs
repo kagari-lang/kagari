@@ -22,7 +22,6 @@ use std::sync::Arc;
 
 pub struct TypeBuilder<'module> {
     module: &'module mut ModuleBuilder,
-    id: DefinitionId,
     name: String,
     parameter_names: Vec<String>,
     parameters: Vec<GenericParam>,
@@ -33,7 +32,10 @@ pub struct TypeBuilder<'module> {
 
 enum Storage {
     Native(NativeStorage),
-    External(HostTypePolicy),
+    External {
+        id: DefinitionId,
+        policy: HostTypePolicy,
+    },
 }
 
 impl ModuleBuilder {
@@ -70,18 +72,16 @@ impl ModuleBuilder {
 }
 
 impl<'module> TypeBuilder<'module> {
-    pub(crate) fn new(module: &'module mut ModuleBuilder, name: String) -> NativeResult<Self> {
-        let id = module.definition(DefinitionKind::AssociatedType, &name)?;
-        Ok(Self {
+    pub(crate) fn new(module: &'module mut ModuleBuilder, name: String) -> Self {
+        Self {
             module,
-            id,
             name,
             parameter_names: vec![],
             parameters: vec![],
             documentation: None,
             storage: None,
             fields: vec![],
-        })
+        }
     }
 
     /// Set full Markdown for the registered native type.
@@ -90,7 +90,7 @@ impl<'module> TypeBuilder<'module> {
     }
 
     pub fn type_parameter(&mut self, name: impl Into<String>) -> NativeResult<ParameterRef> {
-        if matches!(self.storage, Some(Storage::External(_))) {
+        if matches!(self.storage, Some(Storage::External { .. })) {
             return Err(RuntimeError::metadata_conflict(
                 "external identity types cannot have generic parameters",
             ));
@@ -102,7 +102,9 @@ impl<'module> TypeBuilder<'module> {
             ));
         }
         let parameter = GenericParam {
-            owner: self.id,
+            owner: self
+                .module
+                .definition(DefinitionKind::NativeType, &self.name)?,
             position: self.parameters.len(),
         };
         self.parameter_names.push(name);
@@ -130,19 +132,21 @@ impl<'module> TypeBuilder<'module> {
                 "external identity conflicts with storage or type parameters",
             ));
         }
-        self.id = self.module.definition(DefinitionKind::Struct, &self.name)?;
-        self.storage = Some(Storage::External(policy));
+        let id = self
+            .module
+            .definition(DefinitionKind::HostType, &self.name)?;
+        self.storage = Some(Storage::External { id, policy });
         Ok(())
     }
 
     /// Adopt a common field record into this external declaration's scope. The
     /// field supplies declared access only, without a Rust layout/projection.
     pub fn field(&mut self, field: DefinitionMetadata<FieldDef>) -> NativeResult<()> {
-        if !matches!(self.storage, Some(Storage::External(_))) {
+        let Some(Storage::External { id, .. }) = self.storage else {
             return Err(RuntimeError::metadata_conflict(
                 "manual fields require an external identity declaration",
             ));
-        }
+        };
         let field = field
             .import_into(self.module.context(), &CancellationToken::default())
             .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?
@@ -159,7 +163,7 @@ impl<'module> TypeBuilder<'module> {
         }
         self.module
             .context()
-            .intern_child(self.id, DefinitionKind::Field, &field.name, 0)
+            .intern_child(id, DefinitionKind::Field, &field.name, 0)
             .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
         self.fields.push(field);
         Ok(())
@@ -188,12 +192,19 @@ impl<'module> TypeBuilder<'module> {
                 "duplicate native type declaration",
             ));
         }
+        let (kind, id) = match &storage {
+            Storage::Native(storage) => {
+                let kind = TypeDefKind::NativeStorage(storage.layout());
+                (
+                    kind,
+                    self.module.definition(kind.definition_kind(), &self.name)?,
+                )
+            }
+            Storage::External { id, policy } => (TypeDefKind::Host(*policy), *id),
+        };
         let declaration = TypeDef {
             name: self.name,
-            kind: match &storage {
-                Storage::Native(storage) => TypeDefKind::NativeStorage(storage.layout()),
-                Storage::External(policy) => TypeDefKind::Host(*policy),
-            },
+            kind,
             generic_params: self.parameters,
             bounds: vec![],
             fields: self.fields,
@@ -201,7 +212,7 @@ impl<'module> TypeBuilder<'module> {
         };
         if !type_definition_valid(
             &declaration,
-            self.id,
+            id,
             &CancellationToken::default(),
             &self.module.providers.definitions(),
         ) {
@@ -210,17 +221,15 @@ impl<'module> TypeBuilder<'module> {
             ));
         }
         if let Some(text) = self.documentation {
-            self.module.declaration.documentation.insert(self.id, text);
+            self.module.declaration.documentation.insert(id, text);
         }
         if let Storage::Native(storage) = storage {
-            self.module.storage.insert(self.id, storage);
+            self.module.storage.insert(id, storage);
         }
         self.module.declaration.types.push(declaration.clone());
-        self.module
-            .providers
-            .insert_type(self.id, declaration.clone())?;
+        self.module.providers.insert_type(id, declaration.clone())?;
         Ok(TypeRef {
-            id: self.id,
+            id,
             definitions: self.module.providers.definitions(),
             declaration: Arc::new(declaration),
             parameter_names: self.parameter_names,

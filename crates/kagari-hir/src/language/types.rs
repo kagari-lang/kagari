@@ -11,6 +11,7 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
+        DefinitionKind,
         mapping::{DefinitionMapper, DefinitionMappingError},
         scoped::{DefinitionReferences, RemapDefinitions},
         table::{DefinitionId, DefinitionTable},
@@ -49,7 +50,7 @@ pub(crate) fn validate_constructors(
             .expect("collected native declaration");
         let definitions = declarations.definitions();
         let constructor = if item.is_host {
-            // A Host has a Struct identity, but cannot claim a reserved Native constructor's name.
+            // A Host cannot claim a reserved Native constructor's name.
             let view = definitions
                 .resolve(*owner)
                 .map_err(DefinitionMappingError::from)?;
@@ -97,18 +98,20 @@ impl TypeConstructor {
     pub(crate) fn declaration(
         declaration: DefinitionId,
         arity: usize,
-        host: bool,
         definitions: &DefinitionTable,
-    ) -> Self {
-        if host {
-            return Self::Host(declaration);
-        }
-        match NativeTypeConstructor::from_definition(declaration, definitions) {
-            Some(NativeTypeConstructor::String) => Self::String,
-            Some(NativeTypeConstructor::Range(kind)) => Self::Range(kind),
-
-            None => Self::Native { declaration, arity },
-        }
+    ) -> Option<Self> {
+        let kind = definitions.resolve(declaration).ok()?.last()?.kind;
+        Some(match kind {
+            DefinitionKind::HostType => Self::Host(declaration),
+            DefinitionKind::NativeType => {
+                match NativeTypeConstructor::from_definition(declaration, definitions) {
+                    Some(NativeTypeConstructor::String) => Self::String,
+                    Some(NativeTypeConstructor::Range(kind)) => Self::Range(kind),
+                    None => Self::Native { declaration, arity },
+                }
+            }
+            _ => return None,
+        })
     }
 
     pub(crate) fn arity(self) -> usize {

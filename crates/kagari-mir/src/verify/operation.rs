@@ -63,20 +63,30 @@ pub(super) fn verify(
         | Instruction::WriteAggregateField { field, .. } => Some(&field.owner),
         _ => None,
     };
+    let parameters = function
+        .semantic
+        .generic
+        .as_ref()
+        .map_or(&[][..], |body| body.parameters.as_slice());
     if let Some(aggregate) = aggregate
         && (!aggregate.associated_types.is_empty()
             || !types_in_scope(
                 &aggregate.arguments,
-                function
-                    .semantic
-                    .generic
-                    .as_ref()
-                    .map_or(&[], |body| body.parameters.as_slice()),
+                parameters,
                 context.cancel,
                 context.definitions,
             ))
     {
         return Err(context.error(Error::InvalidStructInitializer));
+    }
+    if let Instruction::MakeArray { element, .. } | Instruction::RepeatArray { element, .. } =
+        instruction
+        && !types_in_scope([element], parameters, context.cancel, context.definitions)
+    {
+        context.check_cancel()?;
+        return Err(contract(ContractError::InvalidOperation {
+            reason: "invalid array element type",
+        }));
     }
     match instruction {
         Instruction::MakeFuture {
@@ -490,16 +500,6 @@ pub(super) fn verify(
                 semantic_representation(element),
                 "repeat array element",
             )?;
-            if !element.within_wire_limits()
-                || (!element.is_concrete()
-                    && !function.semantic.generic.as_ref().is_some_and(|body| {
-                        body.types_valid([element], &Default::default(), context.definitions)
-                    }))
-            {
-                return Err(contract(ContractError::InvalidOperation {
-                    reason: "unresolved or oversized array element",
-                }));
-            }
         }
         Instruction::MakeArray {
             dst,
@@ -507,16 +507,6 @@ pub(super) fn verify(
             elements,
         } => {
             context.expect(dst.ty, ValueType::HeapObject, "array destination")?;
-            if !element.within_wire_limits()
-                || (!element.is_concrete()
-                    && !function.semantic.generic.as_ref().is_some_and(|body| {
-                        body.types_valid([element], &Default::default(), context.definitions)
-                    }))
-            {
-                return Err(contract(ContractError::InvalidOperation {
-                    reason: "unresolved or oversized array element",
-                }));
-            }
             for value in elements {
                 context.expect(value.ty, semantic_representation(element), "array element")?;
             }

@@ -696,7 +696,7 @@ fn nested_layout_and_host_path_counts_are_bounded_on_all_artifact_routes() {
     host_path.modules[0]
         .path_declarations
         .push(HostPathDeclaration {
-            root: id(DefinitionKind::Struct),
+            root: id(DefinitionKind::HostType),
             segments: vec![
                 HostPathSegmentDeclaration::Field(field_id);
                 MAX_ARTIFACT_NESTED_RECORDS + 1

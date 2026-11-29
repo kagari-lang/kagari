@@ -47,7 +47,7 @@ fn native_receiver_loan_requires_an_owned_native_operand() {
     };
     let mut call = import(
         &context,
-        Ty::NativeObject(nominal(DefinitionKind::AssociatedType)),
+        Ty::NativeObject(nominal(DefinitionKind::NativeType)),
     );
     call.receiver_access = Some(ReferenceAccess::Mutable);
     let definitions = context.snapshot();
@@ -81,7 +81,7 @@ fn native_manual_host_argument_uses_its_declared_representation() {
         .intern_root(&ModuleIdentity::single_file("manual_host.kgr"))
         .unwrap();
     let host = context
-        .intern_child(root, DefinitionKind::Struct, "Host", 0)
+        .intern_child(root, DefinitionKind::HostType, "Host", 0)
         .unwrap();
     let call = import(&context, Ty::Host(host));
     let definitions = context.snapshot();

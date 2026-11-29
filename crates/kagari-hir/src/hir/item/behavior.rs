@@ -4,7 +4,7 @@ use crate::hir::{
     ids::{ConstId, FunctionId, GenericParamId, ImplId, TraitId, TraitMethodId, TypeRefId},
     origin::NodeOrigin,
 };
-use kagari_common::span::Span;
+use kagari_common::{identity::table::DefinitionId, span::Span};
 use kagari_types::{declaration::conversion::ConversionAdapter, visibility::Visibility};
 
 /// A trait's inline member declarations, generic inputs and parent requirements.
@@ -148,6 +148,8 @@ pub struct AssociatedType {
     pub parameter_bounds: Vec<TraitBound>,
     /// Associated member name.
     pub name: String,
+    /// Trait member targeted by a structured impl output, distinct from this definition's origin.
+    pub expected_member: Option<DefinitionId>,
     /// Synthetic type-syntax handle for the member-name site.
     pub name_ref: TypeRefId,
     /// Assigned type syntax; trait defaults can be retained but are currently rejected.

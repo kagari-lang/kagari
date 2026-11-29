@@ -128,6 +128,9 @@ pub enum DefinitionKind {
     AssociatedType,
     Static,
     TypeAlias,
+    // Append new kinds to preserve the existing Serde discriminants.
+    NativeType,
+    HostType,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -174,6 +177,32 @@ mod tests {
         bincode::DefaultOptions::new()
             .with_fixint_encoding()
             .with_little_endian()
+    }
+
+    #[test]
+    fn definition_kind_wire_tags_preserve_existing_order() {
+        let kinds = [
+            DefinitionKind::Function,
+            DefinitionKind::Const,
+            DefinitionKind::Module,
+            DefinitionKind::Struct,
+            DefinitionKind::Field,
+            DefinitionKind::Enum,
+            DefinitionKind::Trait,
+            DefinitionKind::Impl,
+            DefinitionKind::Method,
+            DefinitionKind::Variant,
+            DefinitionKind::AssociatedType,
+            DefinitionKind::Static,
+            DefinitionKind::TypeAlias,
+            DefinitionKind::NativeType,
+            DefinitionKind::HostType,
+        ];
+        for (tag, kind) in (0u32..).zip(kinds) {
+            let bytes = tag.to_le_bytes();
+            assert_eq!(codec().serialize(&kind).unwrap(), bytes);
+            assert_eq!(codec().deserialize::<DefinitionKind>(&bytes).unwrap(), kind);
+        }
     }
 
     #[test]

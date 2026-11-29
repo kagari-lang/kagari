@@ -37,22 +37,27 @@ pub(super) fn verify_instruction(
     program: Option<&BytecodeProgram>,
     definitions: &DefinitionTable,
 ) -> Result<(), BytecodeVerificationError> {
+    let parameters = function
+        .metadata
+        .semantic
+        .generic
+        .as_ref()
+        .map_or(&[][..], |body| body.parameters.as_slice());
     if let Some(arguments) = instruction.layout_arguments()
-        && !types_in_scope(
-            arguments,
-            function
-                .metadata
-                .semantic
-                .generic
-                .as_ref()
-                .map_or(&[], |body| body.parameters.as_slice()),
-            &Default::default(),
-            definitions,
-        )
+        && !types_in_scope(arguments, parameters, &Default::default(), definitions)
     {
         return Err(BytecodeVerificationError::InvalidOperation {
             function: function.id,
             reason: "aggregate layout argument scope",
+        });
+    }
+    if let BytecodeInstruction::MakeArray { element, .. }
+    | BytecodeInstruction::RepeatArray { element, .. } = instruction
+        && !types_in_scope([element], parameters, &Default::default(), definitions)
+    {
+        return Err(BytecodeVerificationError::InvalidOperation {
+            function: function.id,
+            reason: "invalid array element type",
         });
     }
     match instruction {
@@ -264,22 +269,6 @@ pub(super) fn verify_instruction(
                 semantic_representation(element),
                 "repeat array element",
             )?;
-            if !element.within_wire_limits()
-                || (!element.is_concrete()
-                    && !function
-                        .metadata
-                        .semantic
-                        .generic
-                        .as_ref()
-                        .is_some_and(|body| {
-                            body.types_valid([element], &Default::default(), definitions)
-                        }))
-            {
-                return Err(BytecodeVerificationError::InvalidOperation {
-                    function: function.id,
-                    reason: "unresolved array element",
-                });
-            }
         }
         BytecodeInstruction::MakeArray {
             dst,
@@ -287,22 +276,6 @@ pub(super) fn verify_instruction(
             elements,
         } => {
             expect_register_ty(function, *dst, ValueType::HeapObject, "array dst")?;
-            if !element.within_wire_limits()
-                || (!element.is_concrete()
-                    && !function
-                        .metadata
-                        .semantic
-                        .generic
-                        .as_ref()
-                        .is_some_and(|body| {
-                            body.types_valid([element], &Default::default(), definitions)
-                        }))
-            {
-                return Err(BytecodeVerificationError::InvalidOperation {
-                    function: function.id,
-                    reason: "unresolved or oversized array element",
-                });
-            }
             for value in elements {
                 expect_register_ty(
                     function,

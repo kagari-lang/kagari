@@ -627,7 +627,7 @@ fn type_exports_keep_native_storage_distinct_from_script_structs() {
     let identity = ModuleIdentity::single_file("native.kgr");
     let root = context.intern_root(&identity).unwrap();
     let id = context
-        .intern_child(root, DefinitionKind::AssociatedType, "Object", 0)
+        .intern_child(root, DefinitionKind::NativeType, "Object", 0)
         .unwrap();
     let mut program = BytecodeProgram {
         update_evidence: crate::program::updates::empty(),

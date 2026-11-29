@@ -15,7 +15,7 @@ fn task_declaration(declarations: &Declarations) -> Option<DefinitionId> {
     let definitions = declarations.definitions();
     definitions
         .lookup_root(&identity)
-        .and_then(|root| definitions.lookup_child(root, DefinitionKind::AssociatedType, "Task", 0))
+        .and_then(|root| definitions.lookup_child(root, DefinitionKind::NativeType, "Task", 0))
 }
 
 pub(super) fn future_type(declarations: &Declarations, output: TypeId) -> Option<TypeId> {

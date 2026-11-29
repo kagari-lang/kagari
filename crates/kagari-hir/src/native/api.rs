@@ -166,7 +166,8 @@ pub(crate) fn dependencies(
                         matches!(
                             part.kind,
                             DefinitionKind::Trait
-                                | DefinitionKind::AssociatedType
+                                | DefinitionKind::NativeType
+                                | DefinitionKind::HostType
                                 | DefinitionKind::Enum
                                 | DefinitionKind::Struct
                         )

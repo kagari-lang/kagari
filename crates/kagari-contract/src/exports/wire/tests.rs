@@ -139,7 +139,10 @@ fn type_exports_round_trip_remap_and_encode_canonically() {
         .intern_child(interface, DefinitionKind::AssociatedType, "Z", 0)
         .unwrap();
     let native = context
-        .intern_child(module, DefinitionKind::AssociatedType, "Native", 0)
+        .intern_child(module, DefinitionKind::NativeType, "Native", 0)
+        .unwrap();
+    let host = context
+        .intern_child(module, DefinitionKind::HostType, "Handle", 0)
         .unwrap();
     let function = context
         .intern_child(module, DefinitionKind::Function, "f", 0)
@@ -164,6 +167,9 @@ fn type_exports_round_trip_remap_and_encode_canonically() {
     namespace
         .types
         .insert("Cell".into(), TypeExport::Declaration(cell));
+    namespace
+        .types
+        .insert("Handle".into(), TypeExport::Closed(Ty::Host(host)));
     namespace.types.insert(
         "Open".into(),
         TypeExport::OpenAlias {
@@ -177,7 +183,7 @@ fn type_exports_round_trip_remap_and_encode_canonically() {
     let source = context.snapshot();
     assert_eq!(
         references(&exports),
-        HashSet::from([cell, interface, first, second, native, function])
+        HashSet::from([cell, interface, first, second, native, host, function])
     );
     assert_eq!(exports.function(&root, "again::T"), Some(function));
     exports
@@ -195,7 +201,7 @@ fn type_exports_round_trip_remap_and_encode_canonically() {
 
     let destination = DefinitionContext::new().unwrap();
     // Reverse allocation, including associated binding keys, must not affect bytes.
-    for id in [function, native, second, first, cell, interface] {
+    for id in [function, host, native, second, first, cell, interface] {
         destination
             .intern(&source.resolve(id).unwrap().to_path())
             .unwrap();
@@ -228,7 +234,7 @@ fn type_exports_round_trip_remap_and_encode_canonically() {
     ));
     // The converter owns scope validation; an unchecked identity closure would
     // bypass that contract rather than exercise rejection of a foreign target.
-    for rejected in [cell, interface, first, second, native, function] {
+    for rejected in [cell, interface, first, second, native, host, function] {
         assert_eq!(
             target.resolve(rejected).err(),
             Some(DefinitionTableError::ForeignTable)
@@ -269,6 +275,9 @@ fn type_leaf_validation_precedes_backend_authority() {
     let member = context
         .intern_child(interface, DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
+    let ownerless_member = context
+        .intern_child(module, DefinitionKind::AssociatedType, "Item", 0)
+        .unwrap();
     let function = context
         .intern_child(module, DefinitionKind::Function, "f", 0)
         .unwrap();
@@ -289,6 +298,7 @@ fn type_leaf_validation_precedes_backend_authority() {
         TypeExport::Declaration(duplicate),
         TypeExport::Declaration(nested),
         TypeExport::Declaration(member),
+        TypeExport::Declaration(ownerless_member),
         TypeExport::Declaration(foreign),
         TypeExport::OpenAlias { arity: 0 },
         TypeExport::OpenAlias {
@@ -306,6 +316,7 @@ fn type_leaf_validation_precedes_backend_authority() {
             arguments: vec![],
         }),
         TypeExport::Closed(Ty::Enum(nominal(cell))),
+        TypeExport::Closed(Ty::Host(cell)),
         TypeExport::Closed(Ty::Struct(nominal(foreign))),
         TypeExport::Closed(Ty::Trait(NominalTy {
             declaration: interface,
@@ -337,7 +348,8 @@ fn type_leaf_validation_precedes_backend_authority() {
         DefinitionKind::Struct,
         DefinitionKind::Enum,
         DefinitionKind::Trait,
-        DefinitionKind::AssociatedType,
+        DefinitionKind::NativeType,
+        DefinitionKind::HostType,
     ] {
         let id = context.intern_child(module, kind, "Public", 0).unwrap();
         let table = context.snapshot();

@@ -669,12 +669,7 @@ fn bundled_names(
             Item::Struct(id) => (&module.structs[id.index()].name, DefinitionKind::Struct),
             Item::NativeType(id) => {
                 let item = &module.native_types[id.index()];
-                let kind = if item.is_host {
-                    DefinitionKind::Struct
-                } else {
-                    DefinitionKind::AssociatedType
-                };
-                (&item.name, kind)
+                (&item.name, item.definition_kind())
             }
             Item::Enum(id) => (&module.enums[id.index()].name, DefinitionKind::Enum),
             Item::Trait(id) => (&module.traits[id.index()].name, DefinitionKind::Trait),
@@ -693,7 +688,8 @@ fn bundled_names(
             DefinitionKind::Struct
                 | DefinitionKind::Enum
                 | DefinitionKind::Trait
-                | DefinitionKind::AssociatedType
+                | DefinitionKind::NativeType
+                | DefinitionKind::HostType
         ) || types.insert(name.clone(), kind).is_some()
         {
             other.insert(name.clone());

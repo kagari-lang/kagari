@@ -65,7 +65,7 @@ impl Hosts {
         });
         let owners = modules.each_ref().map(|module| {
             module
-                .definition(DefinitionKind::Struct, "Item", &context.snapshot())
+                .definition(DefinitionKind::HostType, "Item", &context.snapshot())
                 .unwrap()
         });
         let mut fixture = Self {

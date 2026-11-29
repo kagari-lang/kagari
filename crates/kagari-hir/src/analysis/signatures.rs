@@ -28,6 +28,7 @@ use crate::{
         check::{check_bodies_controlled, prepare_body_signatures},
         const_budget::ConstLimits,
         constant_facts::CheckedConstants,
+        script_types::first_invalid_script_type,
     },
 };
 
@@ -36,12 +37,13 @@ use kagari_common::{
     identity::{metadata::DefinitionMetadata, table::DefinitionTable},
 };
 use kagari_source::{
-    diagnostic::Diagnostic,
+    diagnostic::{Diagnostic, Severity},
     identity::{FileId, Revision},
     source::SourceFile,
     source_database::SourceSnapshot,
 };
 use kagari_syntax::ast::module::ModuleSyntax;
+use kagari_types::declaration::module::DeclarationError;
 use std::{collections::BTreeMap, sync::Arc};
 
 #[cfg(test)]
@@ -251,6 +253,48 @@ pub(crate) struct BodyEnvironment {
     pub constants: Option<Arc<CheckedConstants>>,
     /// Aggregate and implementation contracts visible to this file.
     pub aggregates: AggregateCatalog,
+}
+
+impl DeclarationSnapshot {
+    /// Checks one retained registration's signatures and embedded Script type references.
+    pub(crate) fn validate_publication_types(
+        &self,
+        file: &FileDeclarations,
+        cancel: &CancellationToken,
+    ) -> Result<(), AnalysisError> {
+        cancel.check()?;
+        let catalog = TypeCatalog::new(self.files.values().map(|file| &file.declared));
+        let imported = catalog.bindings(file.names(), cancel)?;
+        let checked = file.declared.clone().check_signatures(imported, cancel)?;
+        cancel.check()?;
+        if let Some(error) = checked
+            .record
+            .signatures
+            .diagnostics()
+            .iter()
+            .find(|diagnostic| diagnostic.severity == Severity::Error)
+        {
+            return Err(DeclarationError(format!(
+                "{}: signature check failed: {}",
+                file.source().module_identity(),
+                error.kind
+            ))
+            .into());
+        }
+        if let Some(error) = first_invalid_script_type(
+            &checked.lowered.module,
+            &checked.record.declarations,
+            checked.record.signatures.facts(),
+            cancel,
+        )? {
+            return Err(DeclarationError(format!(
+                "{}: Script body type check failed: {error}",
+                file.source().module_identity()
+            ))
+            .into());
+        }
+        Ok(())
+    }
 }
 
 impl AnalysisDatabase {

@@ -35,7 +35,7 @@ fn program(context: &DefinitionContext) -> (Vec<MirModule>, usize, UpdateEvidenc
             assert_eq!(ty.name, "Future");
             ty.kind = TypeDefKind::NativeStorage(NativeStorageLayout::Future);
             common::edit_definition(context, &mut ty.generic_params[0].owner, |path| {
-                path.path.last_mut().unwrap().kind = DefinitionKind::AssociatedType
+                path.path.last_mut().unwrap().kind = DefinitionKind::NativeType
             });
         }
     }
@@ -49,7 +49,7 @@ fn program(context: &DefinitionContext) -> (Vec<MirModule>, usize, UpdateEvidenc
         panic!("Future parameter");
     };
     common::edit_definition(context, &mut nominal.declaration, |path| {
-        path.path.last_mut().unwrap().kind = DefinitionKind::AssociatedType
+        path.path.last_mut().unwrap().kind = DefinitionKind::NativeType
     });
     let future = Ty::NativeObject(nominal);
     function.semantic.params.insert(0, future.clone());

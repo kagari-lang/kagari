@@ -1,13 +1,14 @@
 //! Import a provider batch once before attaching its records to source lowering.
-#[cfg(test)]
-use crate::analysis::core_source::packaged_modules;
 use crate::{
     collections::{HashMap, HashSet},
     native::source_headers::SourceHeaders,
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata},
+    identity::{
+        DefinitionKind, map::DefinitionContext, mapping::DefinitionMappingError,
+        metadata::DefinitionMetadata, table::DefinitionTable,
+    },
 };
 use kagari_types::declaration::{
     applications::ApplicationValidator,
@@ -19,41 +20,31 @@ use kagari_types::range::RangeKind;
 use std::sync::Arc;
 
 pub(crate) enum AssemblySources<'a> {
-    Project(&'a SourceHeaders),
+    Preview(&'a SourceHeaders),
     Standalone(Vec<&'a ModuleTypeCatalog>),
 }
 
-/// Return one retained prefix containing all provider references and implicit names.
-/// Identity adoption does not grant declaration, binding or source correspondence evidence.
-#[cfg(test)]
+/// Adopt project registrations into one retained prefix with their implicit names.
+/// Adoption establishes scoped identity, not the validity of a selected type application.
 pub(crate) fn adopt(
     providers: &[Arc<DefinitionMetadata<ModuleDecl>>],
     context: &DefinitionContext,
     cancel: &CancellationToken,
 ) -> Result<Vec<Arc<DefinitionMetadata<ModuleDecl>>>, DeclarationError> {
-    cancel
-        .check()
-        .map_err(|_| DeclarationError("native provider adoption cancelled".into()))?;
-    assemble(
-        providers.iter().map(Arc::as_ref),
-        context,
-        AssemblySources::Project(&SourceHeaders::from_documents(packaged_modules(), cancel)?),
-        cancel,
-    )
+    let records = import_records(providers.iter().map(Arc::as_ref), context, cancel)?;
+    checked_records(records, context.snapshot(), cancel)
 }
 
-/// Mixed source analysis resolves absent owners against actual source declarations.
-/// Standalone assembly has no source graph and requires definition evidence here.
-pub(crate) fn assemble<'a>(
+fn import_records<'a>(
     providers: impl IntoIterator<Item = &'a DefinitionMetadata<ModuleDecl>>,
     context: &DefinitionContext,
-    sources: AssemblySources<'a>,
     cancel: &CancellationToken,
-) -> Result<Vec<Arc<DefinitionMetadata<ModuleDecl>>>, DeclarationError> {
-    let invalid = |error| DeclarationError(format!("native provider adoption: {error}"));
+) -> Result<Vec<ModuleDecl>, DeclarationError> {
+    check_cancel(cancel)?;
     let mut identities = HashSet::default();
     let mut records = Vec::new();
     for provider in providers {
+        check_cancel(cancel)?;
         if !identities.insert(&provider.records().identity) {
             return Err(DeclarationError(format!(
                 "duplicate native provider module {}",
@@ -67,9 +58,7 @@ pub(crate) fn assemble<'a>(
         imported.records().collect_definitions(context)?;
         records.push(imported.into_records());
     }
-    cancel
-        .check()
-        .map_err(|_| DeclarationError("native provider adoption cancelled".into()))?;
+    check_cancel(cancel)?;
     if !records.is_empty() {
         for constructor in RangeKind::ALL
             .into_iter()
@@ -81,8 +70,20 @@ pub(crate) fn assemble<'a>(
                 .map_err(|error| invalid(error.into()))?;
         }
     }
+    Ok(records)
+}
+
+/// Preview and standalone export have no project type checker to validate their selected types.
+pub(crate) fn assemble<'a>(
+    providers: impl IntoIterator<Item = &'a DefinitionMetadata<ModuleDecl>>,
+    context: &DefinitionContext,
+    sources: AssemblySources<'a>,
+    cancel: &CancellationToken,
+) -> Result<Vec<Arc<DefinitionMetadata<ModuleDecl>>>, DeclarationError> {
+    let records = import_records(providers, context, cancel)?;
+    let mut identities: HashSet<_> = records.iter().map(|module| &module.identity).collect();
     let (headers, catalogs) = match sources {
-        AssemblySources::Project(headers) => (Some(headers), Vec::new()),
+        AssemblySources::Preview(headers) => (Some(headers), Vec::new()),
         AssemblySources::Standalone(catalogs) => (None, catalogs),
     };
     let mut external = Vec::new();
@@ -165,6 +166,15 @@ pub(crate) fn assemble<'a>(
             ))
         })?;
     }
+    checked_records(records, definitions, cancel)
+}
+
+fn checked_records(
+    records: Vec<ModuleDecl>,
+    definitions: DefinitionTable,
+    cancel: &CancellationToken,
+) -> Result<Vec<Arc<DefinitionMetadata<ModuleDecl>>>, DeclarationError> {
+    check_cancel(cancel)?;
     records
         .into_iter()
         .map(|records| {
@@ -173,6 +183,16 @@ pub(crate) fn assemble<'a>(
                 .map_err(invalid)
         })
         .collect()
+}
+
+fn check_cancel(cancel: &CancellationToken) -> Result<(), DeclarationError> {
+    cancel
+        .check()
+        .map_err(|_| DeclarationError("native provider adoption cancelled".into()))
+}
+
+fn invalid(error: DefinitionMappingError) -> DeclarationError {
+    DeclarationError(format!("native provider adoption: {error}"))
 }
 
 #[cfg(test)]

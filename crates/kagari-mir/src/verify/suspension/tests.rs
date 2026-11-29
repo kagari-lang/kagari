@@ -37,7 +37,7 @@ fn typed_host_local_cannot_hide_path_provenance_at_retention_points() {
         .unwrap();
     let host = Ty::Host(
         definitions
-            .intern_child(root, DefinitionKind::Struct, "Player", 0)
+            .intern_child(root, DefinitionKind::HostType, "Player", 0)
             .unwrap(),
     );
     let core = definitions
@@ -46,7 +46,7 @@ fn typed_host_local_cannot_hide_path_provenance_at_retention_points() {
     let unit = Ty::Builtin(BuiltinType::Unit);
     let future = Ty::NativeObject(NominalTy {
         declaration: definitions
-            .intern_child(core, DefinitionKind::AssociatedType, "Future", 0)
+            .intern_child(core, DefinitionKind::NativeType, "Future", 0)
             .unwrap(),
         arguments: vec![unit.clone()],
         associated_types: Default::default(),

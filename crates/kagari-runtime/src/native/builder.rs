@@ -325,7 +325,7 @@ impl ModuleBuilder {
     }
 
     pub fn define_type(&mut self, name: impl Into<String>) -> NativeResult<TypeBuilder<'_>> {
-        TypeBuilder::new(self, name.into())
+        Ok(TypeBuilder::new(self, name.into()))
     }
 
     /// Declare an ordinary managed enum; no opaque Rust storage is required.

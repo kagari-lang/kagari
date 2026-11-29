@@ -27,7 +27,7 @@ pub(super) fn actor_path_module(
     let mut module = BytecodeModule::default();
     let owner = context.intern_root(&module.identity).unwrap();
     let actor = context
-        .intern_child(owner, DefinitionKind::Struct, "Actor", 0)
+        .intern_child(owner, DefinitionKind::HostType, "Actor", 0)
         .unwrap();
     let field = context
         .intern_child(actor, DefinitionKind::Field, field_name, 0)

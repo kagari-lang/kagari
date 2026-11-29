@@ -217,15 +217,19 @@ pub(super) fn resolve_constraint(
     } else {
         ty::resolve_named_type(&lowered.module, name, context)
     };
-    if applied
-        && let TypeKind::Generic { args, .. } | TypeKind::Definition { args, .. } =
-            &lowered.module.type_ref(reference.ty).kind
+    let mut reported_argument = false;
+    if let TypeKind::Generic { args, bindings, .. } | TypeKind::Definition { args, bindings, .. } =
+        &lowered.module.type_ref(reference.ty).kind
     {
-        for argument in args {
+        for argument in args.iter().chain(bindings.iter().map(|(_, value)| value)) {
+            if cancel.check().is_err() {
+                return;
+            }
             if table
                 .type_ref(*argument)
                 .is_some_and(|resolved| resolved.ty.is_unresolved())
             {
+                reported_argument = true;
                 diagnostics.push(
                     Diagnostic::error(DiagnosticKind::UnknownTypeAnnotation {
                         type_name: ty::display_type(&lowered.module, *argument),
@@ -270,10 +274,12 @@ pub(super) fn resolve_constraint(
         && context
             .declarations
             .trait_path_inaccessible(&lowered.module.type_ref(reference.ty).kind, cancel);
+    let unresolved = resolved.ty.is_unresolved();
     table.insert_type_ref(reference.ty, resolved);
-    let target = target.filter(|_| reason.is_none());
-    table.insert_constraint(reference.ty, target.clone());
-    if target.is_none() {
+    let target = target.filter(|_| reason.is_none() && !unresolved && !reported_argument);
+    let admitted = target.is_some();
+    table.insert_constraint(reference.ty, target);
+    if !admitted && (!reported_argument || reason.is_some() || inaccessible) {
         diagnostics.push(
             Diagnostic::error(if inaccessible {
                 DiagnosticKind::ImportNotPublic { path: name.clone() }

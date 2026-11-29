@@ -36,18 +36,12 @@ fn standalone(
 
 fn lower_last(providers: Vec<Arc<DefinitionMetadata<ModuleDecl>>>) -> Arc<LoweredModule> {
     let paths = Arc::new(LibraryPaths::new(&providers, packaged_modules()));
-    NativeFiles::new(
-        providers,
-        paths,
-        Default::default(),
-        "/native",
-        &Default::default(),
-    )
-    .unwrap()
-    .attach(&Default::default())
-    .unwrap()
-    .pop()
-    .unwrap()
+    NativeFiles::new(providers, paths, "/native", &Default::default())
+        .unwrap()
+        .attach(&Default::default())
+        .unwrap()
+        .pop()
+        .unwrap()
 }
 
 #[test]

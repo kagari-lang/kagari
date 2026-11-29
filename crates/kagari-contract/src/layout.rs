@@ -306,7 +306,7 @@ pub fn validate_enum_layouts(
                 let id = &instance.declaration;
                 let kind = match ty {
                     Ty::Struct(_) => DefinitionKind::Struct,
-                    Ty::NativeObject(_) => DefinitionKind::AssociatedType,
+                    Ty::NativeObject(_) => DefinitionKind::NativeType,
                     Ty::Enum(_) => DefinitionKind::Enum,
                     _ => DefinitionKind::Trait,
                 };

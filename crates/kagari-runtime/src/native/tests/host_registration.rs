@@ -21,7 +21,9 @@ use crate::{
     },
 };
 use kagari_bytecode::{program::verify_program, verifier::BytecodeVerificationError};
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
+use kagari_common::identity::{
+    DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata,
+};
 use kagari_types::{
     declaration::{
         FieldDef, fingerprint,
@@ -389,6 +391,17 @@ fn rejects_duplicate_host_function_symbols() {
 fn registers_host_type_metadata_with_stable_runtime_type_identity() {
     let mut module = ModuleBuilder::new("game", &Default::default()).unwrap();
     let player = player(&mut module, HostReflectionPolicy::Metadata, true);
+    let definitions = player.definitions();
+    let module_id = definitions.parent(player.id()).unwrap().unwrap();
+    assert_eq!(
+        definitions.lookup_child(module_id, DefinitionKind::HostType, "Player", 0),
+        Some(player.id())
+    );
+    assert!(
+        definitions
+            .lookup_child(module_id, DefinitionKind::NativeType, "Player", 0)
+            .is_none()
+    );
     module
         .implement(player.clone(), |group| {
             group.inherent_impl(|methods| {

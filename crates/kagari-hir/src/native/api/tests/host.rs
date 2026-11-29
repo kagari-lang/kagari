@@ -46,7 +46,7 @@ fn host_bounce_checks_the_same_kagari_call_without_a_passing_policy_on_both_rout
     module.collect_definitions(&context).unwrap();
     let definitions = context.snapshot();
     let player = module
-        .definition(DefinitionKind::Struct, "Player", &definitions)
+        .definition(DefinitionKind::HostType, "Player", &definitions)
         .unwrap();
     let inspect = context
         .intern_child(
@@ -125,7 +125,7 @@ fn host_bounce_checks_the_same_kagari_call_without_a_passing_policy_on_both_rout
         let identity = file.definitions().resolve(*id).unwrap();
         assert_eq!(identity.module(), &module.records().identity);
         assert_eq!(identity.last().unwrap().name, "Player");
-        assert_eq!(identity.last().unwrap().kind, DefinitionKind::Struct);
+        assert_eq!(identity.last().unwrap().kind, DefinitionKind::HostType);
         let types = facts.typed.type_table();
         let (site, call) = facts
             .lowered

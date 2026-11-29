@@ -9,8 +9,8 @@ use crate::{
         ownership::owns_inherent_methods,
         requirement::NativeCallableRequirement,
         verify::{
-            Parameters, function_valid, native_bounds_valid, trait_valid, type_definition_valid,
-            types_in_scope, validate_native_declarations,
+            Parameters, function_valid, native_bounds_valid, nominal_view, trait_valid,
+            type_definition_valid, types_in_scope, validate_native_declarations,
         },
     },
     ty::{GenericBound, GenericParam, NominalTy, Ty},
@@ -335,7 +335,7 @@ impl ModuleDecl {
                 || !self.types.iter().any(|ty| {
                     matches!(ty.kind, TypeDefKind::Host(_))
                         && self
-                            .definition(DefinitionKind::Struct, &ty.name, definitions)
+                            .definition(DefinitionKind::HostType, &ty.name, definitions)
                             .ok()
                             == Some(path.root)
                 })
@@ -445,7 +445,8 @@ impl ModuleDecl {
                     DefinitionKind::Trait
                         | DefinitionKind::Struct
                         | DefinitionKind::Enum
-                        | DefinitionKind::AssociatedType
+                        | DefinitionKind::NativeType
+                        | DefinitionKind::HostType
                 )
                 || segments
                     .iter()
@@ -684,8 +685,14 @@ fn supported_type(ty: &Ty, definitions: &DefinitionTable) -> Result<(), Declarat
     };
     let mut pending = vec![ty];
     while let Some(ty) = pending.pop() {
+        if let Some((id, kind)) = ty.nominal_identity()
+            && !nominal_view(definitions, id, kind)
+                .and_then(|view| view.last())
+                .is_some_and(|part| is_identifier(part.name))
+        {
+            return Err(invalid());
+        }
         match ty {
-            Ty::Host(id) if !named(*id) => return Err(invalid()),
             Ty::Builtin(_) | Ty::Parameter { .. } | Ty::SelfType(_) | Ty::Host(_) => {}
             Ty::Array(item) | Ty::Range(item, _) => pending.push(item),
 
@@ -711,16 +718,14 @@ fn supported_type(ty: &Ty, definitions: &DefinitionTable) -> Result<(), Declarat
                 supported_type(&Ty::Trait(*interface.clone()), definitions)?;
             }
             Ty::Trait(nominal) => {
-                if !named(nominal.declaration)
-                    || nominal.associated_types.keys().any(|id| !named(*id))
-                {
+                if nominal.associated_types.keys().any(|id| !named(*id)) {
                     return Err(invalid());
                 }
                 pending.extend(&nominal.arguments);
                 pending.extend(nominal.associated_types.values());
             }
             Ty::Struct(nominal) | Ty::NativeObject(nominal) | Ty::Enum(nominal) => {
-                if !named(nominal.declaration) || !nominal.associated_types.is_empty() {
+                if !nominal.associated_types.is_empty() {
                     return Err(invalid());
                 }
                 pending.extend(&nominal.arguments);

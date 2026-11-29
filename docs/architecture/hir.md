@@ -996,10 +996,16 @@ Both: user source and packaged core -> parse/lower ------+
 `DefinitionId` to HIR-item correspondence during allocation.
 `AnalysisDatabase::set_native_modules` supplies scoped registrations, not files to
 parse. [`NativeFiles`](../../crates/kagari-hir/src/native/api/preparation.rs) retains
-validated, adopted metadata, logical graph keys and effective import paths. Each
-request constructs fresh HIR. Changed registrations or effective paths require new
-preparation; editing a body or changing parser limits alone does not. No prior
-lowering, parse or rendered text belongs to this cache.
+locally validated, adopted metadata, logical graph keys and effective import paths.
+At this input boundary, each portable `Ty` that names a declaration must agree with
+its scoped identity tag. For example, `Ty::NativeObject` requires `DefinitionKind::NativeType`
+(excluding reserved builtin identities), and `Ty::Host` requires `DefinitionKind::HostType`.
+This checks the input's consistency, not whether the current program supplies the target.
+Changed registrations or effective paths require new preparation. Mixed project
+analysis has no `SourceHeaders` pass or source-header cache key. Each request
+constructs fresh HIR; signature and body checking use that request's selected declarations.
+No prior lowering, parse, rendered text or result of checking against project source
+belongs to this cache.
 
 ### Callable and type ownership
 
@@ -1009,20 +1015,27 @@ A required trait member is not a Native stub. Native free functions, receiver me
 and associated functions use ordinary `Function` records and trait/impl ownership;
 parameters, generic binders, bounds and result syntax stay on those records.
 On the structured route, `NativeContract` retains ordered operation requirements,
-an optional concrete result and registered Host policy. Shared checking validates
-category, arity, binder scope, bounds, associated-member ownership and concrete-result
-conformance. A hidden concrete result does not change the declared interface result.
+an optional concrete result and registered Host policy. During signature completion,
+[Native contract checking](../../crates/kagari-hir/src/typeck/native_contracts.rs) checks
+these extra types and obligations from the attached contract, without a second walk of
+raw `ModuleDecl` signatures. A hidden concrete result does not change the declared
+interface result.
 [Checked signatures](../../crates/kagari-hir/src/semantic/signatures.rs) have one Native
 kind; checking a client call needs neither an implementation nor these registration facts.
 Failure origin belongs to the checked canonical `Result::Err` signature, not raw syntax.
 
-Structured `TypeKind::Definition` inputs retain a requested
-[DefinitionExposure](../../crates/kagari-hir/src/hir/ty.rs), and resolution records
-the selected route. For a public re-export `api::Public` of private
-`api::hidden::Secret`, the reference must use an accessible route to that exact
-identity, not bypass privacy by supplying Secret's ID. Without an explicit route,
-resolution may select a unique reachable public exposure. Dependency membership,
-visibility, category, exact arity and bounds still apply in the common checker.
+An [unchecked structured type reference](../../crates/kagari-hir/src/hir/ty.rs) carries
+an exact declaration ID, whose scoped identity already includes its kind; it does not
+carry a separate `expected_kind`. Associated output bindings and projections retain
+exact member IDs. Common typeck resolves the exact target against the current program
+and checks reachability, visibility, arity, bounds and associated member ownership and
+arity. An exact reference never falls back to a same-named declaration or member.
+For a public re-export `api::Public` of private `api::hidden::Secret`, the reference
+must use an accessible route to that exact identity, not bypass privacy by supplying
+`Secret`'s ID. The input may request an explicit `DefinitionExposure`; otherwise
+resolution may select a unique reachable public exposure and record it. Type uses and
+qualified method selections inside embedded Script expressions are checked with the
+containing body, not in signature checking.
 
 [NativeTypeDeclaration](../../crates/kagari-hir/src/hir/item/adt.rs) owns nominal
 interface fields with ordinary `FieldId`, visibility, type and `Var`/`Val` writeability.
@@ -1033,9 +1046,10 @@ field execution remains rejected by executable lowering/admission; existing chec
 Host path routes remain distinct. Declaring a field does not enable a new Runtime route.
 
 Builtin interpretation belongs to the [language/type owner](../../crates/kagari-hir/src/language/types.rs),
-not a mixed registration/storage classification. Exact canonical constructor
-identities select String and Range semantics.
-[Common declaration preparation](../../crates/kagari-hir/src/analysis/declarations.rs)
+not a registration or storage classification. `String` and the Range constructors use
+`DefinitionKind::NativeType` with reserved canonical identities. Portable inputs use
+`Ty::Builtin(BuiltinType::String)` and `Ty::Range`, not a raw `Ty::NativeObject` naming
+one of those identities. [Common declaration preparation](../../crates/kagari-hir/src/analysis/declarations.rs)
 checks constructor visibility, arity, fields, bounds and Host-category conflicts on both routes.
 
 `TypeDefKind::Host` and parsed `native host type Player` both set `is_host`;
@@ -1062,11 +1076,10 @@ takes declaration packages rather than a project analysis snapshot. Shared
 [registration assembly](../../crates/kagari-hir/src/native/adoption.rs) adopts
 scoped records and checks signature applications against selected definitions.
 Standalone inputs can include type-only owner catalogs, not complete export
-namespaces. In mixed analysis, [source headers](../../crates/kagari-hir/src/native/source_headers.rs)
-from the request's lowered declarations prove the source owner's name, representation
-and generic arity before lowering a structured application. An associated type must
-belong to the named trait and have the requested arity. These checks do not replace
-visibility, bounds or ordinary type checking.
+namespaces. An independent [declaration preview](../../crates/kagari-hir/src/native/render.rs)
+uses the same application validator with [headers from its supplied documents](../../crates/kagari-hir/src/native/source_headers.rs).
+These independent routes retain validation of structured applications against their
+supplied declaration evidence. They do not use the mixed project's type checker.
 The [standalone renderer](../../crates/kagari-hir/src/native/render/export.rs) uses the
 supplied owners and bundled declarations to check the namespaces of `pub use` leaves
 where it has enough evidence. It rejects an unspellable reference or a re-export
@@ -1182,6 +1195,7 @@ Ordinary Script defaults follow the same body/call path as other functions:
 ```text
 ModuleDecl.script_bodies or complete source -> Script(BlockId)
 FunctionId -> BlockId -> ordinary expressions and checked ResolvedCall facts
+The identity tags do not change Runtime Host behavior.
 CheckedBodyInput -> ordinary generic instance planning -> executable body/calls
 ```
 
@@ -1220,6 +1234,14 @@ expression, proving closed impl bounds within the executable dependency closure
 without HIR. Native materializations instead apply ordinary Native declaration
 contracts and match installed implementations at linking. Neither path restores a
 dedicated default recipe or forwarding-call table.
+[Snapshot publication](../../crates/kagari-hir/src/native/render/publication.rs) is a
+separate rendering entry that already has a solved project graph. After naming the
+references, it checks the selected registration's signatures and resolves written
+Script type operands (explicit call type arguments and qualified method receivers
+and interfaces). This prevents an invalid type reference from being hidden by a
+spelling that would still parse. It does not infer expression types, select calls,
+or check executable contracts.
+
 
 Executable compilation does not require complete authored source. If any module lacks
 `source_surface()`, the compiler omits the complete source manifest rather than treating

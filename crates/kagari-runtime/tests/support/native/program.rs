@@ -385,7 +385,11 @@ pub fn free_function_program(
         .filter(|ty| matches!(ty.kind, TypeDefKind::Host(_)))
         .map(|ty| TypeDeclaration {
             declaration: module
-                .definition(DefinitionKind::Struct, &ty.name, declarations.definitions())
+                .definition(
+                    ty.kind.definition_kind(),
+                    &ty.name,
+                    declarations.definitions(),
+                )
                 .unwrap(),
             definition: ty.clone(),
         })

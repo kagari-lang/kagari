@@ -6,7 +6,7 @@ use kagari_source::source::SourceFile;
 fn foundation_vec(definitions: &DefinitionTable, item: TypeId) -> TypeId {
     TypeId::NativeObject(NominalType {
         declaration: definitions
-            .lookup(&library::type_id("Vec", DefinitionKind::AssociatedType))
+            .lookup(&library::type_id("Vec", DefinitionKind::NativeType))
             .unwrap(),
         arguments: vec![item],
         associated_types: Default::default(),
@@ -303,7 +303,7 @@ fn constructed() -> Pick<i32> { Pick(7) }
             declaration: analyzed
                 .declarations
                 .definitions()
-                .lookup(&library::type_id("HashMap", DefinitionKind::AssociatedType))
+                .lookup(&library::type_id("HashMap", DefinitionKind::NativeType))
                 .unwrap(),
             arguments: vec![
                 TypeId::Builtin(BuiltinType::String),
@@ -318,7 +318,7 @@ fn constructed() -> Pick<i32> { Pick(7) }
             declaration: analyzed
                 .declarations
                 .definitions()
-                .lookup(&library::type_id("HashSet", DefinitionKind::AssociatedType))
+                .lookup(&library::type_id("HashSet", DefinitionKind::NativeType))
                 .unwrap(),
             arguments: vec![TypeId::Builtin(BuiltinType::String)],
             associated_types: Default::default()

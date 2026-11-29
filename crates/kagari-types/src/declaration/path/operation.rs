@@ -99,8 +99,9 @@ impl NativePathOperation {
             .resolve(module)
             .is_ok_and(|view| view.last().is_none())
             || !table.resolve(self.path.root).is_ok_and(|view| {
-                view.last()
-                    .is_some_and(|part| part.kind == DefinitionKind::Struct && part.occurrence == 0)
+                view.last().is_some_and(|part| {
+                    part.kind == DefinitionKind::HostType && part.occurrence == 0
+                })
             })
         {
             return false;

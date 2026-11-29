@@ -103,13 +103,13 @@ fn native_path_calls_require_only_the_selected_path_and_its_schema_closure() {
     let defs = module.collect_definitions(&context).unwrap();
     let owner = defs.lookup_root(&module.identity).unwrap();
     let player = module
-        .definition(DefinitionKind::Struct, "Player", &defs)
+        .definition(DefinitionKind::HostType, "Player", &defs)
         .unwrap();
     let stats = module
-        .definition(DefinitionKind::Struct, "Stats", &defs)
+        .definition(DefinitionKind::HostType, "Stats", &defs)
         .unwrap();
     let spare = module
-        .definition(DefinitionKind::Struct, "Spare", &defs)
+        .definition(DefinitionKind::HostType, "Spare", &defs)
         .unwrap();
     let read = context
         .intern_child(owner, DefinitionKind::Function, "score", 0)

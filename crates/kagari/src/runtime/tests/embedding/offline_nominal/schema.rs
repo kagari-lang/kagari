@@ -223,7 +223,7 @@ impl NominalSchema {
                     .unwrap();
                 let declaration = module
                     .definitions()
-                    .lookup_child(root, DefinitionKind::Struct, &definition.name, 0)
+                    .lookup_child(root, DefinitionKind::HostType, &definition.name, 0)
                     .unwrap();
                 DefinitionMetadata::checked(
                     module.definitions().clone(),

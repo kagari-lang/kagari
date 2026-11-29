@@ -62,7 +62,7 @@ fn fixture() -> (DefinitionContext, ModuleDecl) {
     let root = context.snapshot().lookup_root(&module.identity).unwrap();
     let player = context
         .snapshot()
-        .lookup_child(root, DefinitionKind::Struct, "Player", 0)
+        .lookup_child(root, DefinitionKind::HostType, "Player", 0)
         .unwrap();
     let heal = context
         .intern_child(root, DefinitionKind::Function, "heal", 0)
@@ -155,7 +155,7 @@ fn host_policy_records_round_trip_and_remap_without_second_signatures() {
         .lookup_child(root, DefinitionKind::Function, "heal", 0)
         .unwrap();
     let player = definitions
-        .lookup_child(root, DefinitionKind::Struct, "Player", 0)
+        .lookup_child(root, DefinitionKind::HostType, "Player", 0)
         .unwrap();
     let encoding = definitions.encode([heal, player]).unwrap();
     let type_record = TypeDefRecord::encode(&module.types[0], &encoding, &cancel).unwrap();
@@ -195,7 +195,7 @@ fn explicit_call_contract_uses_segment_order_and_checks_the_writable_leaf() {
     let (context, mut module) = fixture();
     let definitions = context.snapshot();
     let player = module
-        .definition(DefinitionKind::Struct, "Player", &definitions)
+        .definition(DefinitionKind::HostType, "Player", &definitions)
         .unwrap();
     let heal = module
         .definition(DefinitionKind::Function, "heal", &definitions)
@@ -321,7 +321,7 @@ fn whole_path_write_traverses_only_a_readable_object_val() {
     let (context, module) = fixture();
     let table = context.snapshot();
     let player = module
-        .definition(DefinitionKind::Struct, "Player", &table)
+        .definition(DefinitionKind::HostType, "Player", &table)
         .unwrap();
     let mut schema = TypeDeclaration {
         declaration: player,

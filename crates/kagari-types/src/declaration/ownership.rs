@@ -1,6 +1,9 @@
 //! Intrinsic defining modules and explicit native constructor bindings.
 use crate::{
-    declaration::{TypeDef, TypeDefKind, module::DeclarationError, native::NativeTypeConstructor},
+    declaration::{
+        TypeDef, TypeDefKind, module::DeclarationError, native::NativeTypeConstructor,
+        verify::nominal_view,
+    },
     scalar::BuiltinType,
     ty::Ty,
 };
@@ -118,22 +121,10 @@ fn receiver_owner(
     definitions: &DefinitionTable,
     constructor_owner: impl FnOnce(NativeTypeConstructor) -> Option<ModuleIdentity>,
 ) -> Option<ModuleIdentity> {
+    if let Some((id, kind)) = ty.nominal_identity() {
+        return nominal_view(definitions, id, kind).map(|view| view.module().clone());
+    }
     let constructor = match ty {
-        Ty::Host(declaration) => {
-            return definitions
-                .resolve(*declaration)
-                .ok()
-                .map(|view| view.module().clone());
-        }
-        Ty::NativeObject(nominal)
-        | Ty::Struct(nominal)
-        | Ty::Enum(nominal)
-        | Ty::Trait(nominal) => {
-            return definitions
-                .resolve(nominal.declaration)
-                .ok()
-                .map(|view| view.module().clone());
-        }
         Ty::Builtin(BuiltinType::Char) => {
             return Some(ModuleIdentity {
                 package: PackageId("kagari-core".into()),
@@ -180,7 +171,7 @@ mod tests {
             )),
             generic_params: vec![GenericParam {
                 owner: context
-                    .intern_child(root, DefinitionKind::AssociatedType, "Range", 0)
+                    .intern_child(root, DefinitionKind::NativeType, "Range", 0)
                     .unwrap(),
                 position: 0,
             }],
@@ -237,8 +228,16 @@ mod tests {
         });
         let owners = ReceiverOwners::default();
         let retained = context.snapshot();
-        assert_eq!(owners.owner(&receiver, &retained), Some(module));
+        assert_eq!(owners.owner(&receiver, &retained), Some(module.clone()));
         assert_eq!(owners.owner(&receiver, &before), None);
+        assert_eq!(owners.owner(&Ty::Host(id), &retained), None);
+        let host = context
+            .intern_child(root, DefinitionKind::HostType, "Value", 0)
+            .unwrap();
+        assert_eq!(
+            owners.owner(&Ty::Host(host), &context.snapshot()),
+            Some(module)
+        );
         let foreign = DefinitionContext::new().unwrap();
         let path = retained.resolve(id).unwrap().to_path();
         let foreign_id = foreign.intern(&path).unwrap();

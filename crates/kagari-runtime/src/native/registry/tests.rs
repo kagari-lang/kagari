@@ -42,7 +42,8 @@ fn authored_future_rejects_a_competing_owner_and_wrong_storage_contract() {
     let mut ty = duplicate.define_type("Future").unwrap();
     ty.type_parameter("Output").unwrap();
     ty.native_storage(NativeStorage::future()).unwrap();
-    ty.finish().unwrap();
+    let ty = ty.finish().unwrap();
+    assert_eq!(ty.definitions().lookup(&path), Some(ty.id()));
     let error = duplicate
         .finish()
         .unwrap()

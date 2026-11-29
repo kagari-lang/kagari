@@ -38,7 +38,7 @@ fn program(context: &DefinitionContext) -> BytecodeProgram {
     let owner = ModuleDecl::new(ModuleIdentity::single_file("await-contract"));
     let root = context.intern_root(&owner.identity).unwrap();
     let id = context
-        .intern_child(root, DefinitionKind::AssociatedType, "Future", 0)
+        .intern_child(root, DefinitionKind::NativeType, "Future", 0)
         .unwrap();
     let output = Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)));
     let future = Ty::NativeObject(NominalTy {
@@ -144,7 +144,7 @@ fn loop_program(context: &DefinitionContext) -> BytecodeProgram {
     let module = &mut program.modules[0];
     let root = context.intern_root(&module.identity).unwrap();
     let host = context
-        .intern_child(root, DefinitionKind::Struct, "HostRoot", 0)
+        .intern_child(root, DefinitionKind::HostType, "HostRoot", 0)
         .unwrap();
     let definition = TypeDef {
         name: "HostRoot".into(),

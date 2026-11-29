@@ -37,7 +37,7 @@ fn registration(hp_mutable: bool) -> Arc<DefinitionMetadata<ModuleDecl>> {
     });
     let root = context.intern_root(&module.identity).unwrap();
     let stats = context
-        .intern_child(root, DefinitionKind::Struct, "Stats", 0)
+        .intern_child(root, DefinitionKind::HostType, "Stats", 0)
         .unwrap();
     let field = |name: &str, ty, mutable, visibility| FieldDef {
         name: name.into(),
@@ -92,7 +92,7 @@ fn registration(hp_mutable: bool) -> Arc<DefinitionMetadata<ModuleDecl>> {
     // The same hp declaration is reached through one read-only adapter and
     // one route with no adapter. Neither supplies the Kagari field contract.
     let player = definitions
-        .lookup_child(root, DefinitionKind::Struct, "Player", 0)
+        .lookup_child(root, DefinitionKind::HostType, "Player", 0)
         .unwrap();
     let segment = |owner, name| {
         HostPathSegmentDeclaration::Field(
@@ -314,7 +314,7 @@ fn nested_host_fields_select_the_declaration_on_both_routes() {
             let module = definitions.lookup_root(&owner).unwrap();
             let host = |name| {
                 definitions
-                    .lookup_child(module, DefinitionKind::Struct, name, 0)
+                    .lookup_child(module, DefinitionKind::HostType, name, 0)
                     .unwrap()
             };
             let player = host("Player");

@@ -25,7 +25,7 @@ use crate::{
             module::{Import, ImportLeaf, ModuleDecl, UseDecl as HirUseDecl},
             storage::{ConstItem, ConstOwner, StaticItem},
         },
-        ty::TypeKind,
+        ty::{TypeKind, TypeMember},
         writeability::Writeability,
     },
     lower::context::{self, Lowerer, syntax_span, token_span},
@@ -371,6 +371,7 @@ impl Lowerer {
                 .map(|clause| self.lower_where_clause(&clause))
                 .unwrap_or_default(),
             name,
+            expected_member: None,
             name_ref,
             ty: item.ty().map(|ty| self.lower_type(&ty)),
             bounds: item
@@ -642,7 +643,7 @@ impl Lowerer {
             TypeKind::Generic {
                 name,
                 args: smallvec::smallvec![tuple],
-                bindings: vec![("Output".into(), output)],
+                bindings: vec![(TypeMember::Named("Output".into()), output)],
                 positional_after_binding: false,
                 callable_syntax: true,
             }

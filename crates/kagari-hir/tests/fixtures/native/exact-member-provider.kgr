@@ -1,0 +1,13 @@
+pub trait Primary {
+    type Item;
+}
+
+pub trait Other {
+    type Item;
+}
+
+pub struct Token {}
+
+pub trait Project<T> {
+    type Item;
+}

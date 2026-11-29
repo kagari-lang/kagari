@@ -534,13 +534,6 @@ pub(super) fn verify(
                             element,
                             elements,
                         } => {
-                            if !element.is_concrete()
-                                && semantic.generic.as_ref().is_none_or(|body| {
-                                    !body.types_valid([element], &Default::default(), definitions)
-                                })
-                            {
-                                return Err(invalid());
-                            }
                             if elements.iter().all(|register| get(*register).is_some()) {
                                 for register in elements {
                                     if !flows(&get(*register).unwrap(), element) {

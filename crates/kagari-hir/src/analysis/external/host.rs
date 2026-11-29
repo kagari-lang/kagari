@@ -75,7 +75,7 @@ fn provider() -> Arc<DefinitionMetadata<ModuleDecl>> {
     });
     let definitions = module.collect_definitions(&context).unwrap();
     let root = module
-        .definition(DefinitionKind::Struct, "Player", &definitions)
+        .definition(DefinitionKind::HostType, "Player", &definitions)
         .unwrap();
     for (name, access) in [
         ("hp", PathAccess::ReadWrite),

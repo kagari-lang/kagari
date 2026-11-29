@@ -32,6 +32,7 @@ use kagari_types::{
         TypeDef, TypeDefKind,
         host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
         module::ModuleDecl,
+        native::NativeStorageLayout,
     },
     scalar::BuiltinType,
     ty::Ty,
@@ -59,12 +60,13 @@ fn compiled() -> VerifiedMirProgram {
         pub mod api { pub fn tick() -> i32 { 4 } }
         pub use crate::hidden::calculate as damage;
         pub use crate::hidden::{User as Model, Packet, Marker, Alias, IntCell, Erased};
-        pub use host::api::Token;
+        pub use host::api::{Token, Payload};
         pub type Count = i32;
         pub type Pair = (i32, bool);
         pub type Message = hidden::Packet<i32>;
         pub type Interface = hidden::Marker;
         pub type Handle = Token;
+        pub type Value = Payload;
         pub use crate as again;
         pub fn api() -> bool { true }
         pub fn generic<T>(value: T) -> T { value }
@@ -90,6 +92,14 @@ fn compiled() -> VerifiedMirProgram {
             reflection: HostReflectionPolicy::Hidden,
             path_access: PathAccess::None,
         }),
+        generic_params: vec![],
+        bounds: vec![],
+        fields: vec![],
+        variants: vec![],
+    });
+    native.types.push(TypeDef {
+        name: "Payload".into(),
+        kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
         generic_params: vec![],
         bounds: vec![],
         fields: vec![],
@@ -160,12 +170,31 @@ fn assert_type_exports(namespace: &ExportNamespace, definitions: &DefinitionTabl
     };
     assert_eq!(*marker, interface.declaration);
     let TypeExport::Declaration(token) = &namespace.types["Token"] else {
-        panic!("unused opaque declaration")
+        panic!("unused Host declaration")
     };
     assert_eq!(
         namespace.types["Handle"],
         TypeExport::Closed(Ty::Host(*token))
     );
+    let TypeExport::Declaration(payload) = &namespace.types["Payload"] else {
+        panic!("unused Native declaration")
+    };
+    let TypeExport::Closed(Ty::NativeObject(value)) = &namespace.types["Value"] else {
+        panic!("closed Native alias")
+    };
+    assert_eq!(*payload, value.declaration);
+    assert!(value.arguments.is_empty());
+    for (id, name, kind) in [
+        (*token, "Token", DefinitionKind::HostType),
+        (*payload, "Payload", DefinitionKind::NativeType),
+    ] {
+        let view = definitions.resolve(id).unwrap();
+        assert_eq!(view.module().package.0, "host");
+        assert_eq!(view.module().path, ["api"]);
+        assert_eq!(view.segments().count(), 1);
+        let part = view.last().unwrap();
+        assert_eq!((part.kind, part.name, part.occurrence), (kind, name, 0));
+    }
     assert_eq!(
         namespace.types["Count"],
         TypeExport::Closed(Ty::Builtin(BuiltinType::I32))

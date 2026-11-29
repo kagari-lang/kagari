@@ -52,7 +52,7 @@ fn production_semantic_projection_retains_unprepared_task_owners() {
     }
     let option = standard.enumeration("Option").unwrap();
     let future = standard.catalog().future_type().unwrap();
-    let future_path = identity::type_id("Future", DefinitionKind::AssociatedType);
+    let future_path = identity::type_id("Future", DefinitionKind::NativeType);
     assert_eq!(future.definitions().lookup(&future_path), Some(future.id()));
     for (facade, name, target, owner) in [
         (
@@ -120,6 +120,11 @@ fn production_semantic_projection_retains_unprepared_task_owners() {
             .unwrap();
         assert_eq!(ty.kind, TypeDefKind::NativeStorage(layout));
         assert_eq!(ty.generic_params.len(), arity);
+        let id = task
+            .records()
+            .definition(DefinitionKind::NativeType, name, definitions)
+            .unwrap();
+        assert!(ty.generic_params.iter().all(|param| param.owner == id));
         assert!(ty.bounds.is_empty());
         assert!(ty.fields.is_empty());
         assert!(ty.variants.is_empty());
@@ -218,7 +223,7 @@ fn production_semantic_projection_retains_unprepared_task_owners() {
                 assert_eq!(
                     task_result.declaration,
                     task.records()
-                        .definition(DefinitionKind::AssociatedType, "Task", definitions)
+                        .definition(DefinitionKind::NativeType, "Task", definitions)
                         .unwrap()
                 );
                 assert_eq!(task_result.arguments, [output.as_type()]);

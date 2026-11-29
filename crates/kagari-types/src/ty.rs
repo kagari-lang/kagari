@@ -13,7 +13,10 @@ pub mod substitution;
 pub mod wire;
 
 use crate::{range::RangeKind, scalar::BuiltinType, ty::substitution::TypeSubstitution};
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionId};
+use kagari_common::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, table::DefinitionId},
+};
 use std::collections::BTreeMap;
 
 /// Semantic types preserve nominal identity and container arguments.
@@ -71,6 +74,17 @@ pub enum Ty {
 }
 
 impl Ty {
+    pub(crate) fn nominal_identity(&self) -> Option<(DefinitionId, DefinitionKind)> {
+        Some(match self {
+            Self::Struct(nominal) => (nominal.declaration, DefinitionKind::Struct),
+            Self::Enum(nominal) => (nominal.declaration, DefinitionKind::Enum),
+            Self::Trait(nominal) => (nominal.declaration, DefinitionKind::Trait),
+            Self::Host(id) => (*id, DefinitionKind::HostType),
+            Self::NativeObject(nominal) => (nominal.declaration, DefinitionKind::NativeType),
+            _ => return None,
+        })
+    }
+
     pub fn contains_projection(&self) -> bool {
         self.any_component(|ty| matches!(ty, Self::Projection { .. }))
     }

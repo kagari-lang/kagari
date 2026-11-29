@@ -79,7 +79,7 @@ pub(super) const FACADES: &[Facade] = &[
             "Cold asynchronous operations. Creation captures inputs without starting work; first await drives the operation once. Aliases share that single-drive state.",
             "fn retain(value: std::future::Future<i32>) -> core::future::Future<i32> { value }",
         ),
-        exports: &[(DefinitionKind::AssociatedType, &["Future"])],
+        exports: &[(DefinitionKind::NativeType, &["Future"])],
     },
     Facade {
         path: "hash",
@@ -129,7 +129,7 @@ pub(super) const FACADES: &[Facade] = &[
             "Immutable UTF-8 strings and standard text operations.",
             "fn clean(text: String) -> String { text.trim() }",
         ),
-        exports: &[(DefinitionKind::AssociatedType, &["String"])],
+        exports: &[(DefinitionKind::NativeType, &["String"])],
     },
     Facade {
         path: "ops",
@@ -162,7 +162,7 @@ pub(super) const FACADES: &[Facade] = &[
             ),
             (DefinitionKind::Enum, &["Bound", "ControlFlow"]),
             (
-                DefinitionKind::AssociatedType,
+                DefinitionKind::NativeType,
                 &[
                     "Range",
                     "RangeInclusive",

@@ -64,7 +64,7 @@ impl Fixture {
         let root = definitions.lookup_root(&identity).unwrap();
         let lookup = |kind, name| definitions.lookup_child(root, kind, name, 0).unwrap();
         let box_id = lookup(DefinitionKind::Struct, "Box");
-        let native = lookup(DefinitionKind::AssociatedType, "Native");
+        let native = lookup(DefinitionKind::NativeType, "Native");
         let read = lookup(DefinitionKind::Trait, "Read");
         let good = lookup(DefinitionKind::Struct, "Good");
         let member = definitions

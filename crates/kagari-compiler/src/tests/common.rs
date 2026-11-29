@@ -84,7 +84,7 @@ pub fn standard_vec_binding(name: &str) -> DefinitionPath {
                 return false;
             };
             if definitions.resolve(receiver.declaration).unwrap().to_path()
-                != library::type_id("Vec", DefinitionKind::AssociatedType)
+                != library::type_id("Vec", DefinitionKind::NativeType)
                 || receiver.arguments != [parameter.as_type()]
                 || !receiver.associated_types.is_empty()
             {

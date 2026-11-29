@@ -1,27 +1,25 @@
-//! Source declaration evidence for checking structured applications before HIR erases their representation.
+//! Source declaration evidence for independent registration previews.
 use crate::lower::{LoweredModule, lower_module_controlled, supplied_module_syntax};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity,
-        metadata::DefinitionMetadata,
         table::{DefinitionId, DefinitionTable},
     },
 };
 use kagari_source::source::SourceFile;
 use kagari_syntax::parser::parse;
 use kagari_types::declaration::{
-    applications::SourceTypeKind,
-    module::{DeclarationError, ModuleDecl},
+    applications::SourceTypeKind, module::DeclarationError, native::NativeTypeConstructor,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub(crate) struct SourceHeaders {
     modules: BTreeMap<ModuleIdentity, BTreeMap<String, Option<Header>>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 struct Header {
     kind: SourceTypeKind,
     arity: usize,
@@ -29,25 +27,6 @@ struct Header {
 }
 
 impl SourceHeaders {
-    /// An unreferenced source module cannot affect the cached registration checks.
-    pub(crate) fn collect<'a>(
-        modules: impl Iterator<Item = &'a LoweredModule>,
-        providers: &[Arc<DefinitionMetadata<ModuleDecl>>],
-        cancel: &CancellationToken,
-    ) -> Result<Self, DeclarationError> {
-        let mut headers = Self::default();
-        for module in modules {
-            let owner = module.source.module_identity();
-            if providers
-                .iter()
-                .any(|p| p.definitions().lookup_root(owner).is_some())
-            {
-                headers.add(module, cancel)?;
-            }
-        }
-        Ok(headers)
-    }
-
     pub(crate) fn from_documents(
         core: &[Arc<SourceFile>],
         cancel: &CancellationToken,
@@ -171,9 +150,16 @@ impl SourceHeaders {
                 && parts.next().is_none();
         }
         let expected = match kind {
-            SourceTypeKind::Struct | SourceTypeKind::Host => DefinitionKind::Struct,
+            SourceTypeKind::Struct => DefinitionKind::Struct,
+            SourceTypeKind::Host => DefinitionKind::HostType,
             SourceTypeKind::Enum => DefinitionKind::Enum,
-            SourceTypeKind::NativeStorage => DefinitionKind::AssociatedType,
+            SourceTypeKind::NativeStorage => {
+                // The preview must not turn a raw NativeObject into String or a range.
+                if NativeTypeConstructor::from_definition(id, definitions).is_some() {
+                    return false;
+                }
+                DefinitionKind::NativeType
+            }
             SourceTypeKind::Trait => DefinitionKind::Trait,
             SourceTypeKind::AssociatedType(_) => unreachable!(),
         };

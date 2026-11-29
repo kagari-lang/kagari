@@ -18,6 +18,7 @@ use kagari_common::identity::{
     metadata::DefinitionMetadata, scoped::DefinitionReferences,
 };
 use kagari_contract::{
+    contracts::ContractError,
     exports::wire::ProgramExportsRecord,
     layout::{EnumLayout, EnumVariantLayout},
     numeric::NumericConversion,
@@ -26,7 +27,10 @@ use kagari_contract::{
     types::{ConcreteFunctionIdentity, PublicItem},
 };
 use kagari_types::{
-    declaration::{TypeDeclaration, TypeDef, TypeDefKind, VariantDef},
+    declaration::{
+        TypeDeclaration, TypeDef, TypeDefKind, VariantDef,
+        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+    },
     range::RangeKind,
     scalar::BuiltinType,
     ty::{GenericParam, Ty},
@@ -497,6 +501,69 @@ fn codec_rejects_forged_control_flow_instead_of_accepting_serialized_proof() {
             ProgramErrorKind::Verification(ref error)
                 if error.kind == MirVerificationErrorKind::InvalidBlock(BlockId::new(999)))
     ));
+}
+
+#[test]
+fn source_free_array_elements_require_exact_host_identity() {
+    let context = DefinitionContext::new().unwrap();
+    let cancel = Default::default();
+    let mut module = module(&context, "array-element");
+    let root = context.intern_root(&module.identity).unwrap();
+    let host = context
+        .intern_child(root, DefinitionKind::HostType, "Player", 0)
+        .unwrap();
+    let structure = context
+        .intern_child(root, DefinitionKind::Struct, "Player", 0)
+        .unwrap();
+    let definition = TypeDef {
+        name: "Player".into(),
+        kind: TypeDefKind::Host(HostTypePolicy {
+            ownership: HostTypeOwnership::Opaque,
+            reflection: HostReflectionPolicy::Hidden,
+            path_access: PathAccess::None,
+        }),
+        generic_params: vec![],
+        bounds: vec![],
+        fields: vec![],
+        variants: vec![],
+    };
+    module.external_types.push(TypeDeclaration {
+        declaration: host,
+        definition: definition.clone(),
+    });
+    module.abi.public_items.push(PublicItem::Type(definition));
+    // No element values or destination semantic facts can independently reject the operand.
+    let array = |declaration| Instruction::MakeArray {
+        dst: MirValue {
+            temp: TempId::new(0),
+            ty: ValueType::HeapObject,
+        },
+        element: Ty::Host(declaration),
+        elements: Default::default(),
+    };
+    let function = &mut module.functions[0];
+    function.temps.push(MirTemp {
+        ty: ValueType::HeapObject,
+    });
+    function.effects = array(host).effects();
+    function.blocks[0].instructions.push(array(host));
+    function.blocks[0]
+        .instruction_spans
+        .push(Default::default());
+    function.blocks[0].instruction_scopes.push(0);
+    decode_program(&forged(&context, std::slice::from_ref(&module)), &cancel).unwrap();
+
+    module.functions[0].blocks[0].instructions[0] = array(structure);
+    let Err(error) = decode_program(&forged(&context, &[module]), &cancel) else {
+        panic!("wrong-kind element was admitted");
+    };
+    assert!(
+        matches!(&error, MirCodecError::Verification(error) if matches!(&error.kind,
+            ProgramErrorKind::Verification(error) if error.instruction == Some(0) && error.kind ==
+                MirVerificationErrorKind::Contract(ContractError::InvalidOperation { reason: "invalid array element type" })
+        )),
+        "{error:?}"
+    );
 }
 
 #[test]

@@ -14,8 +14,13 @@ use kagari_mir::instruction::Constant;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     callable::CallableImplementation,
-    declaration::{TypeDefKind, native::NativeStorageLayout, verify::validate_native_declarations},
+    declaration::{
+        TypeDefKind,
+        native::{NativeStorageLayout, NativeTypeConstructor},
+        verify::validate_native_declarations,
+    },
     language::{Protocol, binding, schema::CoreEnum},
+    range::RangeKind,
     scalar::IntegerType,
     ty::{NominalTy, Ty, inheritance::trait_closure},
 };
@@ -102,8 +107,27 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
 
+    let language_types = [
+        ("String", TypeDefKind::Native(NativeTypeConstructor::String)),
+        (
+            "Range",
+            TypeDefKind::Native(NativeTypeConstructor::Range(RangeKind::Exclusive)),
+        ),
+        (
+            "Future",
+            TypeDefKind::NativeStorage(NativeStorageLayout::Future),
+        ),
+        (
+            "Task",
+            TypeDefKind::NativeStorage(NativeStorageLayout::Task),
+        ),
+        (
+            "TaskScope",
+            TypeDefKind::NativeStorage(NativeStorageLayout::TaskScope),
+        ),
+    ];
+    let mut seen_language_types = language_types.map(|_| false);
     let mut seen_result = false;
-    let mut seen_future = false;
     let mut seen_spawn_error = false;
     let mut seen_char_error = false;
     for declared in snapshot.declaration_snapshot().files() {
@@ -134,11 +158,7 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
             .filter(|item| {
                 matches!(item, PublicItem::Type(ty) if matches!(
                     ty.kind,
-                    TypeDefKind::Native(_)
-                        | TypeDefKind::Enum
-                        | TypeDefKind::NativeStorage(
-                            NativeStorageLayout::Opaque | NativeStorageLayout::Future
-                        )
+                    TypeDefKind::Native(_) | TypeDefKind::Enum | TypeDefKind::NativeStorage(_)
                 ))
             })
             .collect();
@@ -154,6 +174,27 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
                 unreachable!()
             };
             assert!(ty.fields.is_empty());
+            if let Some((index, (_, expected))) = language_types
+                .iter()
+                .enumerate()
+                .find(|(_, (name, _))| *name == ty.name)
+            {
+                assert_eq!(
+                    ty.kind, *expected,
+                    "executable representation of {}",
+                    ty.name
+                );
+                let definitions = analyzed.definitions();
+                let module = definitions
+                    .lookup_root(declared.source().module_identity())
+                    .unwrap();
+                assert!(
+                    definitions
+                        .lookup_child(module, DefinitionKind::NativeType, &ty.name, 0)
+                        .is_some()
+                );
+                seen_language_types[index] = true;
+            }
             match ty.kind {
                 TypeDefKind::Enum if ty.name == "Result" => {
                     assert_eq!(ty.name, "Result");
@@ -175,7 +216,6 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
                     assert_eq!(ty.name, "Future");
                     assert_eq!(ty.generic_params.len(), 1);
                     assert!(ty.variants.is_empty());
-                    seen_future = true;
                 }
                 TypeDefKind::Enum if ty.name == "SpawnError" => {
                     assert!(ty.generic_params.is_empty());
@@ -204,7 +244,10 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
         }
     }
 
-    assert!(seen_result && seen_future && seen_spawn_error && seen_char_error);
+    for ((name, _), seen) in language_types.into_iter().zip(seen_language_types) {
+        assert!(seen, "missing language type {name}");
+    }
+    assert!(seen_result && seen_spawn_error && seen_char_error);
 }
 
 #[test]

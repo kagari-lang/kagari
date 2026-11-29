@@ -48,7 +48,7 @@ fn native_receivers_require_installed_impls_and_exact_host_access() {
     let item = TypeId::Builtin(BuiltinType::I32);
     let mutable = TypeId::NativeObject(NominalType {
         declaration: definitions
-            .lookup(&library::type_id("Vec", DefinitionKind::AssociatedType))
+            .lookup(&library::type_id("Vec", DefinitionKind::NativeType))
             .unwrap(),
         arguments: vec![item.clone()],
         associated_types: Default::default(),
@@ -105,7 +105,7 @@ fn native_receivers_require_installed_impls_and_exact_host_access() {
                 declaration: definitions
                     .lookup(&library::type_id(
                         "CollectionCursor",
-                        DefinitionKind::AssociatedType
+                        DefinitionKind::NativeType
                     ))
                     .unwrap(),
                 arguments: vec![item],
@@ -119,7 +119,7 @@ fn native_receivers_require_installed_impls_and_exact_host_access() {
     let key = TypeId::Builtin(BuiltinType::F64);
     let target = TypeId::NativeObject(NominalType {
         declaration: definitions
-            .lookup(&library::type_id("HashMap", DefinitionKind::AssociatedType))
+            .lookup(&library::type_id("HashMap", DefinitionKind::NativeType))
             .unwrap(),
         arguments: vec![key.clone(), TypeId::Builtin(BuiltinType::I32)],
         associated_types: Default::default(),

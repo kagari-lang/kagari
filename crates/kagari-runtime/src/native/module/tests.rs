@@ -1,6 +1,6 @@
 use crate::{
     Runtime,
-    error::RuntimeErrorKind,
+    error::{RuntimeError, RuntimeErrorKind},
     host::{
         HostCallContext, HostError, HostObjectId, HostPathAdapter, HostSchemaEpoch,
         PreparedHostPathWrite,
@@ -23,7 +23,7 @@ use kagari_common::identity::{DefinitionKind, metadata::DefinitionMetadata};
 use kagari_types::{
     declaration::path::{HostPathDeclaration, HostPathSegmentDeclaration},
     declaration::{
-        FieldDef,
+        FieldDef, TypeDef, TypeDefKind,
         host::{
             HostCallPolicy, HostFieldPolicy, HostPassingStyle, HostReflectionPolicy,
             HostTypeOwnership, HostTypePolicy, PathAccess,
@@ -206,6 +206,89 @@ fn independently_scoped_catalogs_match_complete_contracts_after_import() {
     let mut rejected = merged.clone();
     assert!(rejected.merge(&incompatible).is_err());
     assert_catalog_eq(&rejected, &merged);
+}
+
+#[test]
+fn independently_scoped_providers_cannot_reuse_a_type_namespace_name() {
+    let providers = DeclarationCatalog::default();
+    let struct_provider = || {
+        let mut module = ModuleBuilder::new("test::namespace", &providers).unwrap();
+        module.declaration.types.push(TypeDef {
+            name: "Token".into(),
+            kind: TypeDefKind::Struct,
+            generic_params: vec![],
+            bounds: vec![],
+            fields: vec![],
+            variants: vec![],
+        });
+        module.finish().unwrap()
+    };
+    let host_provider = |name| {
+        let mut module = ModuleBuilder::new("test::namespace", &providers).unwrap();
+        let mut ty = module.define_type(name).unwrap();
+        ty.external(HostTypePolicy {
+            ownership: HostTypeOwnership::HostRoot,
+            reflection: HostReflectionPolicy::Metadata,
+            path_access: PathAccess::ReadOnly,
+        })
+        .unwrap();
+        ty.finish().unwrap();
+        module.finish().unwrap()
+    };
+    let structure = struct_provider();
+    let matching_structure = struct_provider();
+    let host = host_provider("Token");
+    let other_host = host_provider("Handle");
+    let owner = &structure.declaration().identity;
+
+    let catalog =
+        DeclarationCatalog::from_modules(&[&structure, &matching_structure, &other_host]).unwrap();
+    assert_eq!(catalog.types.len(), 2);
+    for (name, kind) in [
+        ("Token", DefinitionKind::Struct),
+        ("Handle", DefinitionKind::HostType),
+    ] {
+        let ty = catalog.named_type(owner, name).unwrap();
+        let definition = ty.definitions().resolve(ty.id()).unwrap();
+        assert_eq!(definition.last().unwrap().kind, kind);
+    }
+
+    let mut trait_provider = ModuleBuilder::new("test::namespace", &providers).unwrap();
+    trait_provider
+        .define_trait("Token")
+        .unwrap()
+        .finish()
+        .unwrap();
+    let interface = trait_provider.finish().unwrap();
+    let mut runtime = Runtime::default();
+    let before = runtime.native_entries.catalog.clone();
+    let expected = RuntimeError::metadata_conflict(
+        "conflicting type namespace declarations for test::namespace::Token",
+    );
+    for conflicting in [&host, &interface] {
+        assert_eq!(
+            DeclarationCatalog::from_modules(&[&structure, conflicting]).unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            NativeModule::install_all(&[conflicting.clone(), structure.clone()], &mut runtime)
+                .unwrap_err(),
+            expected
+        );
+        assert_catalog_eq(&runtime.native_entries.catalog, &before);
+        assert!(!runtime.native_entries.catalog.contains_module(owner));
+        let types = runtime.types();
+        assert!(types.get_by_name("test::namespace::Token").is_none());
+    }
+
+    NativeModule::install_all(&[structure, other_host], &mut runtime).unwrap();
+    assert_catalog_eq(&runtime.native_entries.catalog, &catalog);
+    assert!(
+        runtime
+            .types()
+            .get_by_name("test::namespace::Handle")
+            .is_some()
+    );
 }
 
 #[test]

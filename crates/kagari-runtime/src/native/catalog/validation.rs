@@ -74,15 +74,15 @@ impl DeclarationCatalog {
         let owner_view = definitions.resolve(owner).map_err(conflict)?;
         let exists = match owner_view.last().map(|part| part.kind) {
             Some(DefinitionKind::Trait) => self.traits.get_id(target).is_some(),
-            Some(
-                DefinitionKind::Struct | DefinitionKind::Enum | DefinitionKind::AssociatedType,
-            ) => self.types.get_id(owner).is_some_and(|ty| {
-                owner == target
-                    || target_view.last().is_some_and(|member| {
-                        ty.variants
-                            .iter()
-                            .any(|variant| variant.name == member.name)
-                    })
+            Some(kind) => self.types.get_id(owner).is_some_and(|ty| {
+                ty.kind.definition_kind() == kind
+                    && (owner == target
+                        || kind == DefinitionKind::Enum
+                            && target_view.last().is_some_and(|member| {
+                                ty.variants
+                                    .iter()
+                                    .any(|variant| variant.name == member.name)
+                            }))
             }),
             _ => false,
         };

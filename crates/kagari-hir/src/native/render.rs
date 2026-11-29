@@ -115,7 +115,7 @@ pub fn declaration_source_with_core(
             .filter(|p| p.records().identity != module.records().identity)
             .chain([module]),
         &context,
-        AssemblySources::Project(&SourceHeaders::from_documents(core, cancel)?),
+        AssemblySources::Preview(&SourceHeaders::from_documents(core, cancel)?),
         cancel,
     )?;
     let paths = LibraryPaths::new(providers, core);

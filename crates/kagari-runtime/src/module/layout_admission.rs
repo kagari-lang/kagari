@@ -293,7 +293,7 @@ mod tests {
             .unwrap();
         let native_declaration = native_owner
             .definitions()
-            .lookup_child(native_root, DefinitionKind::AssociatedType, "Payload", 0)
+            .lookup_child(native_root, DefinitionKind::NativeType, "Payload", 0)
             .unwrap();
         let code = installation_layouts();
         let left_program = load_bytecode(&mut runtime, "same", code.clone()).unwrap();

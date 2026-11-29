@@ -14,7 +14,7 @@ use {
     kagari_types::{
         declaration::{FieldDef, TypeDefKind, VariantDef},
         scalar::BuiltinType,
-        ty::{GenericParam, Ty},
+        ty::{GenericParam, NominalTy, Ty},
     },
 };
 
@@ -55,6 +55,7 @@ fn native_type_templates_validate_arity_owner_and_physical_shape() {
     for kind in constructors {
         let context = DefinitionContext::new().unwrap();
         let (module, ty) = declaration(&context, kind);
+        assert_eq!(kind.declaration().path[0].kind, DefinitionKind::NativeType);
         let valid = |ty: TypeDef| {
             verify::validate(
                 &[PublicItem::Type(ty)],
@@ -148,10 +149,21 @@ fn result_layouts_validate_payloads_and_reporting_facts() {
     let context = DefinitionContext::new().unwrap();
     let owner = context.intern(&path).unwrap();
     let parameters = [0, 1].map(|position| GenericParam { owner, position });
-    let arguments = [
-        Ty::Builtin(BuiltinType::I32),
-        Ty::Builtin(BuiltinType::String),
-    ];
+    let root = context.intern_root(&module).unwrap();
+    let payload = context
+        .intern_child(root, DefinitionKind::NativeType, "Payload", 0)
+        .unwrap();
+    let wrong_kind = context
+        .intern_child(root, DefinitionKind::HostType, "Payload", 0)
+        .unwrap();
+    let native_payload = |declaration| {
+        Ty::NativeObject(NominalTy {
+            declaration,
+            arguments: vec![],
+            associated_types: Default::default(),
+        })
+    };
+    let arguments = [native_payload(payload), Ty::Builtin(BuiltinType::String)];
     let declaration = TypeDef {
         name: "Result".into(),
         kind: TypeDefKind::Enum,
@@ -221,6 +233,17 @@ fn result_layouts_validate_payloads_and_reporting_facts() {
         validate_enum_layouts(std::slice::from_ref(layout), &[], &cancel, &table).is_ok()
     };
     assert!(matches(&layout) && valid(&layout));
+    let mut wrong = layout.clone();
+    wrong.arguments[0] = native_payload(wrong_kind);
+    wrong.variants[0].payload[0] = wrong.arguments[0].clone();
+    assert!(
+        matches(&wrong),
+        "payload still agrees with the enum template"
+    );
+    assert!(
+        !valid(&wrong),
+        "NativeObject must not use a Host declaration"
+    );
     assert!(!valid(&lookalike));
     lookalike.variants[1].reports_failure = false;
     assert!(valid(&lookalike));

@@ -80,7 +80,7 @@ pub(crate) fn public_types() -> Vec<(ModuleIdentity, DefinitionKind, String)> {
     types.extend(["Task", "TaskScope"].into_iter().map(|name| {
         (
             namespaces::type_owner(name),
-            DefinitionKind::AssociatedType,
+            DefinitionKind::NativeType,
             name.into(),
         )
     }));

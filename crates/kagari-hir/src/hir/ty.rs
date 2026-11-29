@@ -4,6 +4,7 @@ use kagari_common::identity::{
     ModuleIdentity,
     table::{DefinitionId, DefinitionView},
 };
+
 use smallvec::SmallVec;
 
 use crate::hir::{ids::TypeRefId, origin::NodeOrigin};
@@ -56,6 +57,32 @@ pub struct TypeData {
     pub kind: TypeKind,
 }
 
+/// A member selected inside an already resolved owner. An exact reference never falls back to spelling.
+#[derive(Debug, Clone)]
+pub enum TypeMember {
+    Named(String),
+    Definition {
+        declaration: DefinitionId,
+        /// Diagnostic spelling, not lookup authority.
+        name: String,
+    },
+}
+
+impl TypeMember {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Named(name) | Self::Definition { name, .. } => name,
+        }
+    }
+
+    pub fn definition(&self) -> Option<DefinitionId> {
+        match self {
+            Self::Named(_) => None,
+            Self::Definition { declaration, .. } => Some(*declaration),
+        }
+    }
+}
+
 /// Source spelling or an exact structured declaration, with unchecked child applications.
 /// Exact references skip spelling selection, not visibility, eligibility, arity or bounds.
 ///
@@ -66,8 +93,8 @@ pub struct TypeData {
 /// | --- | --- |
 /// | `i32`, `m::Point`, `T::Item` | `Named("i32")`, `Named("m::Point")`, `Named("T::Item")` |
 /// | `Pair<i32, String>` | `Generic { name: "Pair", args: [i32_type, string_type], bindings: [], positional_after_binding: false, callable_syntax: false }` |
-/// | `Reader<i32, Item = String>` | `Generic { name: "Reader", args: [i32_type], bindings: [("Item", string_type)], positional_after_binding: false, callable_syntax: false }` |
-/// | `<T as Reader>::Item` | `Projection { arguments: [], receiver: T_type, trait_ref: reader_type, member: "Item" }` |
+/// | `Reader<i32, Item = String>` | `Generic { name: "Reader", args: [i32_type], bindings: [(Named("Item"), string_type)], positional_after_binding: false, callable_syntax: false }` |
+/// | `<T as Reader>::Item` | `Projection { arguments: [], receiver: T_type, trait_ref: reader_type, member: Named("Item") }` |
 /// | `<T as Family>::Item<i32>` | Same Projection, with `arguments: [i32_type]` and trait_ref for Family |
 /// | `(i32, String)` / `()` | `Tuple([i32_type, string_type])` / `Tuple([])` |
 /// | `[i32]` | `Array(i32_type)`; no stored length |
@@ -80,7 +107,7 @@ pub struct TypeData {
 ///
 /// In trait-bound syntax, `Fn(i32, String) -> bool` is normalized by trait-ref
 /// lowering to `Generic { name: "Fn", args: [tuple_type],
-/// bindings: [("Output", bool_type)], positional_after_binding: false,
+/// bindings: [(Named("Output"), bool_type)], positional_after_binding: false,
 /// callable_syntax: true }`, with `tuple_type = Tuple([i32_type, string_type])`.
 /// This is distinct from lowercase `fn(...) -> ...`, which uses Function.
 /// Grouped `(i32)` points directly to the inner type; inference `_` is a Named
@@ -91,13 +118,14 @@ pub enum TypeKind {
     /// the shared checker must establish accessibility, kind, arity and bounds.
     /// `name` is diagnostic text, never the route or binding authority.
     Definition {
+        /// Exact identity, including the declaration category.
         declaration: DefinitionId,
         name: String,
         /// Explicit unchecked exposure, or `None` to select a unique accessible
         /// public exposure from the actual catalog when the defining route is private.
         exposure: Option<DefinitionExposure>,
         args: TypeBuffer,
-        bindings: Vec<(String, TypeRefId)>,
+        bindings: Vec<(TypeMember, TypeRefId)>,
     },
     /// A bare type path such as `i32` or `m::Point`, or a recovery placeholder.
     Named(String),
@@ -107,8 +135,8 @@ pub enum TypeKind {
         name: String,
         /// Positional type arguments in source order.
         args: TypeBuffer,
-        /// Named associated-type constraints such as `Output = i32`.
-        bindings: Vec<(String, TypeRefId)>,
+        /// Associated-type constraints such as `Output = i32`.
+        bindings: Vec<(TypeMember, TypeRefId)>,
         /// Records invalid argument ordering so semantic diagnostics can report it.
         positional_after_binding: bool,
         /// Marks callable-trait syntax rather than ordinary angle-bracket syntax.
@@ -122,8 +150,8 @@ pub enum TypeKind {
         receiver: TypeRefId,
         /// Trait qualification expressed as type syntax.
         trait_ref: TypeRefId,
-        /// Associated member name.
-        member: String,
+        /// Associated member spelling or exact identity.
+        member: TypeMember,
     },
     /// Tuple element type IDs; an empty sequence represents unit syntax.
     Tuple(TypeBuffer),

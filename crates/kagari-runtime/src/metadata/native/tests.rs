@@ -20,12 +20,9 @@ use kagari_types::{
     ty::{NominalTy, Ty},
     visibility::Visibility,
 };
+use std::sync::Arc;
 
-fn declarations(dto_as_external: bool) -> DeclarationCatalog {
-    declarations_in("example", dto_as_external)
-}
-
-fn declarations_in(package: &str, dto_as_external: bool) -> DeclarationCatalog {
+fn declarations_in(package: &str) -> DeclarationCatalog {
     let context = DefinitionContext::new().unwrap();
     let mut module = ModuleDecl::new(ModuleIdentity {
         package: PackageId(package.into()),
@@ -51,14 +48,10 @@ fn declarations_in(package: &str, dto_as_external: bool) -> DeclarationCatalog {
         });
     }
     module.collect_definitions(&context).unwrap();
-    let id = |name| {
-        module
-            .definition(DefinitionKind::Struct, name, &context.snapshot())
-            .unwrap()
-    };
-    let player = id("Player");
-    let stats = id("Stats");
-    let reward = id("Reward");
+    let id = |kind, name| module.definition(kind, name, &context.snapshot()).unwrap();
+    let player = id(DefinitionKind::HostType, "Player");
+    let stats = id(DefinitionKind::HostType, "Stats");
+    let reward = id(DefinitionKind::Struct, "Reward");
     for (name, ty, visibility, mutable, access) in [
         (
             "parent",
@@ -76,15 +69,11 @@ fn declarations_in(package: &str, dto_as_external: bool) -> DeclarationCatalog {
         ),
         (
             "reward",
-            if dto_as_external {
-                Ty::Host(reward)
-            } else {
-                Ty::Struct(NominalTy {
-                    declaration: reward,
-                    arguments: vec![],
-                    associated_types: Default::default(),
-                })
-            },
+            Ty::Struct(NominalTy {
+                declaration: reward,
+                arguments: vec![],
+                associated_types: Default::default(),
+            }),
             Visibility::Public,
             false,
             PathAccess::ReadOnly,
@@ -121,7 +110,7 @@ fn declarations_in(package: &str, dto_as_external: bool) -> DeclarationCatalog {
 
 #[test]
 fn prepared_external_metadata_preserves_schema_ownership_and_runtime_isolation() {
-    let catalog = declarations(false);
+    let catalog = declarations_in("example");
     let registry = TypeRegistry::default();
     let existing = registry
         .register(TypeRegistration::new(
@@ -148,7 +137,7 @@ fn prepared_external_metadata_preserves_schema_ownership_and_runtime_isolation()
     assert!(reward.methods.is_empty() && reward.traits.is_empty());
     assert_eq!(first.get(stats.fields[0].ty).unwrap().name, "i32");
     let other = MetadataSnapshot::default()
-        .prepare(&declarations_in("other", false))
+        .prepare(&declarations_in("other"))
         .unwrap()
         .runtime_registry();
     let other_stats = other.get_by_name("other::roots::Stats").unwrap();
@@ -173,7 +162,19 @@ fn prepared_external_metadata_preserves_schema_ownership_and_runtime_isolation()
 fn rejected_external_metadata_preparation_publishes_no_partial_rows() {
     let registry = TypeRegistry::default();
     let before = registry.len();
-    assert!(registry.snapshot().prepare(&declarations(true)).is_err());
+    let catalog = declarations_in("example");
+    let mut incomplete = catalog.clone();
+    Arc::make_mut(&mut incomplete.types).retain_ids(|_, ty| ty.name != "Reward");
+    assert!(
+        registry
+            .snapshot()
+            .prepare(&incomplete)
+            .is_err_and(|error| {
+                error
+                    .to_string()
+                    .contains("nominal metadata target is not installed")
+            })
+    );
     assert_eq!(registry.len(), before);
     let collision = registry
         .register(TypeRegistration::new(
@@ -181,20 +182,16 @@ fn rejected_external_metadata_preparation_publishes_no_partial_rows() {
             TypeKind::Primitive,
         ))
         .unwrap();
-    assert!(registry.snapshot().prepare(&declarations(false)).is_err());
+    assert!(registry.snapshot().prepare(&catalog).is_err());
     assert_eq!(registry.len(), before + 1);
     assert_eq!(registry.get(collision).unwrap().kind, TypeKind::Primitive);
     assert!(registry.get_by_name("example::roots::Player").is_none());
-    assert!(
-        MetadataSnapshot::default()
-            .prepare(&declarations(false))
-            .is_ok()
-    );
+    assert!(MetadataSnapshot::default().prepare(&catalog).is_ok());
 }
 
 #[test]
 fn external_members_require_explicit_impl_and_keep_installed_slots_stable() {
-    let catalog = declarations(false);
+    let catalog = declarations_in("example");
     let context = catalog.types.context().clone();
     let mut module = ModuleDecl::new(ModuleIdentity {
         package: PackageId("example".into()),
@@ -202,7 +199,7 @@ fn external_members_require_explicit_impl_and_keep_installed_slots_stable() {
     });
     module.types.extend(catalog.types.values().cloned());
     let player = module
-        .definition(DefinitionKind::Struct, "Player", &context.snapshot())
+        .definition(DefinitionKind::HostType, "Player", &context.snapshot())
         .unwrap();
     module.traits.push(TraitDef {
         name: "HasHp".into(),

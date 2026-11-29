@@ -32,7 +32,7 @@ fn declaration(module: &str, name: &str) -> DefinitionPath {
 
 /// The type constructed by async functions and blocks, regardless of imports.
 pub fn future_declaration() -> DefinitionPath {
-    core_type("future", "Future", DefinitionKind::AssociatedType)
+    core_type("future", "Future", DefinitionKind::NativeType)
 }
 
 fn applied(table: &DefinitionTable, module: &str, name: &str, arguments: Vec<Ty>) -> Option<Ty> {

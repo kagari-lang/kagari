@@ -94,7 +94,7 @@ fn schema(module: &NativeModule) -> TypeDeclaration {
     TypeDeclaration {
         declaration: module
             .declaration()
-            .definition(DefinitionKind::Struct, "Player", module.definitions())
+            .definition(DefinitionKind::HostType, "Player", module.definitions())
             .unwrap(),
         definition: module.declaration().types[0].clone(),
     }
@@ -823,11 +823,11 @@ fn paths_reject_types_without_portable_contracts_before_publication() {
         .intern_root(&declaration.records().identity)
         .unwrap();
     let missing: DefinitionId = context
-        .intern_child(root, DefinitionKind::Struct, "Unregistered", 0)
+        .intern_child(root, DefinitionKind::HostType, "Unregistered", 0)
         .unwrap();
     let mut declaration = declaration.into_records();
     let player = declaration
-        .definition(DefinitionKind::Struct, "Player", &context.snapshot())
+        .definition(DefinitionKind::HostType, "Player", &context.snapshot())
         .unwrap();
     declaration.paths.push(HostPathDeclaration {
         root: player,

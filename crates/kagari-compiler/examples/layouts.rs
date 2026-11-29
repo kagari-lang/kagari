@@ -42,7 +42,7 @@ fn main() {
     let context = DefinitionContext::new().unwrap();
     let storage_root = context.intern_root(&storage.identity).unwrap();
     let samples = context
-        .intern_child(storage_root, DefinitionKind::AssociatedType, "Samples", 0)
+        .intern_child(storage_root, DefinitionKind::NativeType, "Samples", 0)
         .unwrap();
     storage.types.push(TypeDef {
         name: "Samples".into(),

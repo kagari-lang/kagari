@@ -105,7 +105,11 @@ fn register_vm_host_path_runtime(access: PathAccess) -> (Runtime, Arc<Mutex<i32>
     let declaration = module.to_declaration();
     let player = declaration
         .records()
-        .definition(DefinitionKind::Struct, "Player", declaration.definitions())
+        .definition(
+            DefinitionKind::HostType,
+            "Player",
+            declaration.definitions(),
+        )
         .unwrap();
     let field = declaration
         .definitions()

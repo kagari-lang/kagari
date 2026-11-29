@@ -157,6 +157,23 @@ pub(super) fn prepare(
         }
         let mut names = HashSet::default();
         for member in &item.associated_types {
+            let target = declarations.definitions().lookup_child(
+                interface.declaration,
+                DefinitionKind::AssociatedType,
+                &member.name,
+                0,
+            );
+            let is_declared = declared.contains(&member.name);
+            if member
+                .expected_member
+                .is_some_and(|expected| !is_declared || target != Some(expected))
+            {
+                diagnostics.push(error(
+                    member,
+                    "definition does not target an associated type declared by this trait",
+                ));
+                continue;
+            }
             let DeclarationId::Definition(member_id) = declarations
                 .associated_type(member.name_ref)
                 .expect("collected associated type")
@@ -179,8 +196,7 @@ pub(super) fn prepare(
                     ),
                 );
             }
-            if !declared.contains(&member.name) || !member.bounds.is_empty() || member.ty.is_none()
-            {
+            if !is_declared || !member.bounds.is_empty() || member.ty.is_none() {
                 diagnostics.push(
                     Diagnostic::error(DiagnosticKind::InvalidAssociatedType {
                         name: member.name.clone(),
@@ -206,6 +222,9 @@ pub(super) fn prepare(
                     member,
                     "generic parameter count differs from the trait declaration",
                 ));
+                if member.expected_member.is_some() {
+                    continue;
+                }
             }
             let mut parameter_names = HashSet::default();
             for parameter in &member.generic_params {
@@ -250,12 +269,7 @@ pub(super) fn prepare(
                     );
                 }
                 if member.generic_params.is_empty() {
-                    if let Some(target) = declarations.definitions().lookup_child(
-                        interface.declaration,
-                        DefinitionKind::AssociatedType,
-                        &member.name,
-                        0,
-                    ) {
+                    if let Some(target) = target {
                         interface.associated_types.insert(target, value);
                     }
                 } else {
@@ -623,6 +637,9 @@ pub(super) fn qualified_projection(
     cancel: &CancellationToken,
 ) -> TypeId {
     let (member, arguments) = member;
+    let unresolved_inputs = receiver.is_unresolved()
+        || interface.is_unresolved()
+        || arguments.iter().any(TypeId::is_unresolved);
     let TypeId::Trait(mut interface) = interface else {
         return TypeId::Error;
     };
@@ -639,6 +656,16 @@ pub(super) fn qualified_projection(
     ) else {
         return TypeId::Error;
     };
+    // Keep unresolved inputs visible to the caller. An implementation whose
+    // output ignores one of them must not make this projection look valid.
+    if unresolved_inputs {
+        return TypeId::Projection {
+            receiver: Box::new(receiver),
+            interface: Box::new(interface),
+            member: id,
+            arguments,
+        };
+    }
     if let TypeId::Generic(parameter) = &receiver {
         // A qualified projection must be justified by a bound on its receiver.
         let Some(param) =
@@ -671,7 +698,13 @@ pub(super) fn qualified_projection(
                     table,
                     cancel,
                 ) {
-                    if parent.satisfies(&interface) {
+                    if parent.satisfies(&interface)
+                        && !parent
+                            .arguments
+                            .iter()
+                            .chain(parent.associated_types.values())
+                            .any(TypeId::is_unresolved)
+                    {
                         justified = Some(parent);
                     }
                 }
@@ -724,6 +757,9 @@ pub(super) fn qualified_projection(
             };
             let implemented = resolve_type_in(module, reference.ty, impl_context, table, cancel);
             let pattern = resolve_type_in(module, target, impl_context, table, cancel);
+            if implemented.is_unresolved() || pattern.is_unresolved() {
+                continue;
+            }
             let TypeId::Trait(implemented) = implemented else {
                 continue;
             };
@@ -741,11 +777,13 @@ pub(super) fn qualified_projection(
             else {
                 continue;
             };
-            let Some(member_definition) = item
-                .associated_types
-                .iter()
-                .find(|value| value.name == member)
-            else {
+            // This path can read outputs before `prepare` has checked the impl.
+            let Some(member_definition) = item.associated_types.iter().find(|value| {
+                value.name == member
+                    && value.expected_member.is_none_or(|expected| {
+                        expected == id && value.generic_params.len() == arguments.len()
+                    })
+            }) else {
                 continue;
             };
             let Some(value) = member_definition.ty else {

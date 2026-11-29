@@ -30,7 +30,7 @@ fn fixture(builder: &mut DefinitionTableBuilder) -> Vec<Ty> {
         .intern_path(&associated_type_id(&owner_path, "Iter"))
         .unwrap();
     let host = builder
-        .intern_path(&path(DefinitionKind::Struct, "Host"))
+        .intern_path(&path(DefinitionKind::HostType, "Host"))
         .unwrap();
     let function = builder
         .intern_path(&path(DefinitionKind::Function, "run"))
@@ -47,8 +47,11 @@ fn fixture(builder: &mut DefinitionTableBuilder) -> Vec<Ty> {
         ]
         .into(),
     };
-    let mut plain = nominal.clone();
-    plain.associated_types.clear();
+    let mut plain = |kind, name| NominalTy {
+        declaration: builder.intern_path(&path(kind, name)).unwrap(),
+        arguments: vec![Ty::Parameter { owner, position: 0 }],
+        associated_types: Default::default(),
+    };
     vec![
         Ty::Trait(nominal.clone()),
         Ty::Projection {
@@ -58,9 +61,9 @@ fn fixture(builder: &mut DefinitionTableBuilder) -> Vec<Ty> {
             member: item,
         },
         Ty::Host(host),
-        Ty::Struct(plain.clone()),
-        Ty::Enum(plain.clone()),
-        Ty::NativeObject(plain),
+        Ty::Struct(plain(DefinitionKind::Struct, "Schema")),
+        Ty::Enum(plain(DefinitionKind::Enum, "State")),
+        Ty::NativeObject(plain(DefinitionKind::NativeType, "Storage")),
         Ty::Tuple(vec![Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)))]),
         Ty::Function {
             params: vec![Ty::Parameter {
@@ -175,7 +178,7 @@ fn canonical_bytes_ignore_process_scopes_insertion_order_and_unrelated_definitio
 fn foreign_handles_and_out_of_range_wire_references_fail_before_adoption() {
     let mut source = DefinitionTableBuilder::new().unwrap();
     let host = source
-        .intern_path(&path(DefinitionKind::Struct, "Host"))
+        .intern_path(&path(DefinitionKind::HostType, "Host"))
         .unwrap();
     let types = vec![Ty::Host(host)];
     let other = DefinitionTableBuilder::new().unwrap();

@@ -94,7 +94,7 @@ fn registration() -> Arc<DefinitionMetadata<ModuleDecl>> {
         .intern_child(support, DefinitionKind::Trait, "Read", 0)
         .unwrap();
     let counter = context
-        .intern_child(root, DefinitionKind::AssociatedType, "Counter", 0)
+        .intern_child(root, DefinitionKind::NativeType, "Counter", 0)
         .unwrap();
     let receiver = Ty::NativeObject(nominal(counter));
     let mut module = ModuleDecl::new(identity("api"));
@@ -259,7 +259,7 @@ pub(super) fn constructor_registration() -> Arc<DefinitionMetadata<ModuleDecl>> 
         let identity = kagari_stdlib::namespaces::module(package, path);
         let owner = context.intern_root(&identity).unwrap();
         let target = context
-            .intern_child(owner, DefinitionKind::AssociatedType, name, 0)
+            .intern_child(owner, DefinitionKind::NativeType, name, 0)
             .unwrap();
         module.dependencies.insert(identity);
         module

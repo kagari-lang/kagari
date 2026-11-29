@@ -6,7 +6,7 @@ use crate::hir::{
     origin::NodeOrigin,
     writeability::Writeability,
 };
-use kagari_common::span::Span;
+use kagari_common::{identity::DefinitionKind, span::Span};
 use kagari_types::{declaration::VariantShape, visibility::Visibility};
 
 /// A Native nominal interface, independent of its installed storage representation.
@@ -54,6 +54,16 @@ pub struct NativeTypeDeclaration {
     /// Fields in declaration order, using the same interface rules as struct fields.
     /// These records describe no Rust offsets or runtime access adapters.
     pub fields: Vec<Field>,
+}
+
+impl NativeTypeDeclaration {
+    pub(crate) fn definition_kind(&self) -> DefinitionKind {
+        if self.is_host {
+            DefinitionKind::HostType
+        } else {
+            DefinitionKind::NativeType
+        }
+    }
 }
 
 /// A nominal struct declaration with inline field records, not a runtime object.

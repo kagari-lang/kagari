@@ -617,7 +617,7 @@ mod tests {
         module.collect_definitions(&context).unwrap();
         let id = |name| {
             module
-                .definition(DefinitionKind::Struct, name, &context.snapshot())
+                .definition(DefinitionKind::HostType, name, &context.snapshot())
                 .unwrap()
         };
         let player = id("Player");
@@ -665,11 +665,12 @@ mod tests {
         let declaration = catalog.declarations.values().next().unwrap();
         let closure = catalog.dependency_closure([], [declaration], []).unwrap();
         for name in ["Player", "Stats"] {
-            let (id, schema) = catalog
-                .types
-                .entries()
-                .find(|(_, schema)| schema.name == name)
-                .unwrap();
+            let id = catalog
+                .named_type(&metadata.records().identity, name)
+                .unwrap()
+                .id();
+            let schema = catalog.types.get_id(id).unwrap();
+            assert_eq!(catalog.checked_export_owner(id).unwrap(), id);
             assert_eq!(closure.catalog.types.get_id(id), Some(schema));
         }
         assert!(

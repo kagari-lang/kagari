@@ -537,12 +537,12 @@ fn packaged_range_impl_proves_a_native_result_without_installing_source_as_nativ
         .apply([Type::i32()])
         .unwrap();
     let range = seed
-        .type_reference(&path(
-            &ops,
-            DefinitionKind::AssociatedType,
-            "RangeInclusive",
-        ))
+        .type_reference(&path(&ops, DefinitionKind::NativeType, "RangeInclusive"))
         .unwrap();
+    assert_eq!(
+        seed.named_type(&ops, "RangeInclusive").unwrap().id(),
+        range.id()
+    );
     let importer = code.program().modules[code.program().root.index()]
         .identity
         .clone();
@@ -646,7 +646,7 @@ fn verified_host_schema_is_not_an_authored_nominal_contract() {
     let context = DefinitionContext::new().unwrap();
     let owner = ModuleIdentity::single_file("external");
     let declaration = context
-        .intern(&path(&owner, DefinitionKind::Struct, "External"))
+        .intern(&path(&owner, DefinitionKind::HostType, "External"))
         .unwrap();
     let definition = TypeDef {
         name: "External".into(),

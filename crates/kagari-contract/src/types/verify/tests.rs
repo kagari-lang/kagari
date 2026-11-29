@@ -27,7 +27,7 @@ fn owner(
 fn frontend_native_fields_do_not_authorize_executable_schemas() {
     let context = DefinitionContext::new().unwrap();
     let module = ModuleIdentity::single_file("native-fields.kgr");
-    let declaration = owner(&context, &module, DefinitionKind::AssociatedType, "Object");
+    let declaration = owner(&context, &module, DefinitionKind::NativeType, "Object");
     context
         .intern_child(declaration, DefinitionKind::Field, "value", 0)
         .unwrap();

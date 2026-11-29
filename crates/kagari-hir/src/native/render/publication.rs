@@ -1,4 +1,4 @@
-//! Publish only source spellings verified against this request's solved import graph.
+//! Verify source spellings and types against this request's solved declarations.
 use super::{DeclarationSource, export::ExportPaths, render_module};
 use crate::{
     analysis::{
@@ -150,8 +150,10 @@ impl DeclarationSnapshot {
     /// bound to the registration's identity with [`Self::import_environment`] when
     /// analyzed as source. Pass an entry from [`Self::native_modules`].
     /// Returns an error if the registration is absent, a reference cannot name its
-    /// accessible target, or `pub use` cannot express the registered namespaces. Cancellation
-    /// returns [`AnalysisError::Cancelled`] without returning a partial document.
+    /// accessible target, `pub use` cannot express the registered namespaces, or the
+    /// registration's signatures or embedded Script type references fail to check. This does
+    /// not infer expression types or check executable contracts. Cancellation returns
+    /// [`AnalysisError::Cancelled`] without a partial document.
     pub fn render_native_document(
         &self,
         metadata: &DefinitionMetadata<ModuleDecl>,
@@ -175,11 +177,12 @@ impl DeclarationSnapshot {
             .scope(importer)
             .ok_or_else(|| DeclarationError(format!("missing import scope for {importer}")))?;
         let exports = self.publication_exports(metadata, cancel)?;
+        let file = self.registration_file(importer)?;
         let rendered = render_module(
             metadata,
             ReferencePaths::Publication {
                 snapshot: self,
-                file: self.registration_file(importer)?,
+                file,
                 paths: ImporterPaths::effective(importer, scope),
             },
             &exports,
@@ -188,7 +191,9 @@ impl DeclarationSnapshot {
         // The registration validator and renderer use DeclarationError. Keep
         // cancellation distinct from invalid input at the public analysis boundary.
         cancel.check()?;
-        Ok(rendered?)
+        let rendered = rendered?;
+        self.validate_publication_types(file, cancel)?;
+        Ok(rendered)
     }
 
     fn registration_file(

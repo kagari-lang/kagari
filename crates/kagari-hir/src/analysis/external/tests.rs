@@ -9,6 +9,7 @@ use crate::{
     compile_input::program::{AdmissionError, CheckedCompilation},
     hir::{item::function::FunctionImplementation, writeability::Writeability},
     imports::environment::{ImportEnvironment, ModuleScope},
+    native::render::declaration_source,
     semantic::signatures::FunctionImplementation as CheckedImplementation,
     types::TypeId,
 };
@@ -23,11 +24,13 @@ use kagari_source::{
 };
 use kagari_types::{
     declaration::{
-        FieldDef, TypeDef, TypeDefKind, module::ModuleDecl, native::NativeStorageLayout,
+        FieldDef, TypeDef, TypeDefKind,
+        module::ModuleDecl,
+        native::{NativeStorageLayout, NativeTypeConstructor},
     },
     range::RangeKind,
     scalar::BuiltinType,
-    ty::GenericParam,
+    ty::{GenericParam, NominalTy, Ty},
     visibility::Visibility,
 };
 use std::sync::Arc;
@@ -259,7 +262,25 @@ fn both_routes_recognize_reserved_constructors_without_spelling_or_runtime_autho
     assert_clean(&snapshot);
     let mut direct = AnalysisDatabase::new("/project").unwrap();
     let mut providers = standard_modules();
-    providers.push(super::equivalence::constructor_registration());
+    let registration = super::equivalence::constructor_registration();
+    let (definitions, mut invalid) = registration.as_ref().clone().into_parts();
+    let string = definitions
+        .lookup(&NativeTypeConstructor::String.declaration())
+        .unwrap();
+    invalid
+        .functions
+        .iter_mut()
+        .find(|function| function.name == "text")
+        .unwrap()
+        .return_type = Ty::NativeObject(NominalTy {
+        declaration: string,
+        arguments: vec![],
+        associated_types: Default::default(),
+    });
+    let invalid = DefinitionMetadata::checked(definitions, invalid, &Default::default()).unwrap();
+    let error = declaration_source(&invalid, &providers).unwrap_err();
+    assert!(error.0.contains("signature does not match"), "{error}");
+    providers.push(registration);
     direct.set_native_modules(providers);
     let direct_snapshot = direct
         .snapshot(
@@ -349,7 +370,7 @@ fn both_routes_recognize_reserved_constructors_without_spelling_or_runtime_autho
         .unwrap();
     assert_eq!(
         Some(returned.declaration),
-        definitions.lookup_child(root, DefinitionKind::AssociatedType, "String", 0)
+        definitions.lookup_child(root, DefinitionKind::NativeType, "String", 0)
     );
 }
 
@@ -449,7 +470,7 @@ fn reference_named_registration(identity: ModuleIdentity) -> Arc<DefinitionMetad
     module.package_alias = Some("core".into());
     for (name, arity) in [("Ref", 1), ("RefMut", 2)] {
         let owner = context
-            .intern_child(root, DefinitionKind::AssociatedType, name, 0)
+            .intern_child(root, DefinitionKind::NativeType, name, 0)
             .unwrap();
         let generic_params = (0..arity)
             .map(|position| GenericParam { owner, position })

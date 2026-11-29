@@ -31,6 +31,33 @@ impl DefinitionReferences for LoweredModule {
             if let TypeKind::Definition { declaration, .. } = &ty.kind {
                 visit(declaration)?;
             }
+            match &ty.kind {
+                TypeKind::Definition { bindings, .. } | TypeKind::Generic { bindings, .. } => {
+                    for (member, _) in bindings {
+                        check_cancel(cancel)?;
+                        if let Some(id) = member.definition() {
+                            visit(&id)?;
+                        }
+                    }
+                }
+                TypeKind::Projection { member, .. } => {
+                    if let Some(id) = member.definition() {
+                        visit(&id)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        for member in self
+            .module
+            .impls
+            .iter()
+            .flat_map(|item| &item.associated_types)
+        {
+            check_cancel(cancel)?;
+            if let Some(id) = member.expected_member {
+                visit(&id)?;
+            }
         }
         for function in &self.module.functions {
             if let FunctionImplementation::Native(contract) = &function.implementation {

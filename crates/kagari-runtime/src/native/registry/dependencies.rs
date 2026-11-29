@@ -740,7 +740,7 @@ mod tests {
         declaration.types.push(definition.clone());
         declaration.collect_definitions(&context).unwrap();
         let id = declaration
-            .definition(DefinitionKind::Struct, "Player", &context.snapshot())
+            .definition(DefinitionKind::HostType, "Player", &context.snapshot())
             .unwrap();
         let program = ProgramFixture {
             root: ModuleRef::new(0),

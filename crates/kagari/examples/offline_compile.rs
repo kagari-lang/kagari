@@ -57,8 +57,8 @@ fn declarations() -> Result<DefinitionMetadata<ModuleDecl>, Box<dyn Error>> {
         path: vec![],
     });
     let root = definitions.intern_root(&module.identity)?;
-    let player = definitions.intern_child(root, DefinitionKind::Struct, "Player", 0)?;
-    let child = definitions.intern_child(root, DefinitionKind::Struct, "Child", 0)?;
+    let player = definitions.intern_child(root, DefinitionKind::HostType, "Player", 0)?;
+    let child = definitions.intern_child(root, DefinitionKind::HostType, "Child", 0)?;
     let score = definitions.intern_child(player, DefinitionKind::Field, "score", 0)?;
     let scores = definitions.intern_child(player, DefinitionKind::Field, "scores", 0)?;
     let child_score = definitions.intern_child(child, DefinitionKind::Field, "score", 0)?;
@@ -276,7 +276,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let definitions = DefinitionContext::new()?;
     let offline = offline.import_into(&definitions, &Default::default())?;
     let module = offline.records();
-    let player = module.definition(DefinitionKind::Struct, "Player", offline.definitions())?;
+    let player = module.definition(DefinitionKind::HostType, "Player", offline.definitions())?;
     let expected_player = offline.definitions().resolve(player)?.to_path();
     let schemas = module
         .types
@@ -284,7 +284,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .map(|definition| TypeDeclaration {
             declaration: module
                 .definition(
-                    DefinitionKind::Struct,
+                    DefinitionKind::HostType,
                     &definition.name,
                     offline.definitions(),
                 )

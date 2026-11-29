@@ -5,7 +5,7 @@ use crate::declaration::TypeDef;
 use crate::range::RangeKind;
 use kagari_common::identity::{
     DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, PackageId,
-    table::{DefinitionId, DefinitionTable},
+    table::{DefinitionId, DefinitionTable, DefinitionView},
 };
 use serde::{Deserialize, Serialize};
 
@@ -54,9 +54,7 @@ pub fn language_type(
             && view.module().path == [module]
             && view.segments().count() == 1
             && view.last().is_some_and(|part| {
-                part.kind == DefinitionKind::AssociatedType
-                    && part.name == name
-                    && part.occurrence == 0
+                part.kind == DefinitionKind::NativeType && part.name == name && part.occurrence == 0
             })
     })
 }
@@ -83,9 +81,12 @@ impl NativeTypeConstructor {
 
     /// Language constructors have fixed declaration owners, independent of registration.
     pub fn from_definition(id: DefinitionId, definitions: &DefinitionTable) -> Option<Self> {
-        let view = definitions.resolve(id).ok()?;
+        Self::from_view(definitions.resolve(id).ok()?)
+    }
+
+    pub(super) fn from_view(view: DefinitionView<'_>) -> Option<Self> {
         let part = view.last()?;
-        if part.kind != DefinitionKind::AssociatedType
+        if part.kind != DefinitionKind::NativeType
             || part.occurrence != 0
             || view.segments().count() != 1
         {
@@ -119,7 +120,7 @@ impl NativeTypeConstructor {
     }
 
     pub fn declaration_kind(self) -> DefinitionKind {
-        DefinitionKind::AssociatedType
+        DefinitionKind::NativeType
     }
 
     pub fn shape_valid(self, declaration: &TypeDef) -> bool {

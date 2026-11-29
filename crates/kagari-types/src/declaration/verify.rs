@@ -15,7 +15,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity,
-        table::{DefinitionId, DefinitionTable},
+        table::{DefinitionId, DefinitionTable, DefinitionView},
     },
 };
 use std::{
@@ -553,6 +553,19 @@ pub fn types_in_scope<'a>(
         .all(|ty| ty.within_wire_limits() && type_valid(ty, &parameters, None, cancel, table))
 }
 
+/// Resolve an exact nominal reference without requiring its declaration record.
+pub(super) fn nominal_view(
+    table: &DefinitionTable,
+    id: DefinitionId,
+    kind: DefinitionKind,
+) -> Option<DefinitionView<'_>> {
+    let view = table.resolve(id).ok()?;
+    // Language constructors have canonical non-nominal Ty forms, not NativeObject.
+    (view.last()?.kind == kind
+        && (kind != DefinitionKind::NativeType || NativeTypeConstructor::from_view(view).is_none()))
+    .then_some(view)
+}
+
 pub fn type_valid<S: BuildHasher>(
     ty: &Ty,
     params: &HashSet<(DefinitionId, usize), S>,
@@ -571,18 +584,23 @@ pub fn type_valid<S: BuildHasher>(
                 })
             })
     };
-    let nominal_valid = |id: &DefinitionId, kind| {
-        table.resolve(*id).is_ok_and(|view| {
+    let nominal_valid = |id, kind| {
+        nominal_view(table, id, kind).is_some_and(|view| {
             !view.module().package.0.is_empty()
                 && !view.module().path.iter().any(String::is_empty)
-                && view
-                    .last()
-                    .is_some_and(|part| part.kind == kind && !part.name.is_empty())
+                && view.last().is_some_and(|part| !part.name.is_empty())
+                && (kind != DefinitionKind::HostType
+                    || !view.segments().any(|part| part.name.is_empty()))
         })
     };
     let mut pending = vec![ty];
     while let Some(ty) = pending.pop() {
         if cancel.check().is_err() {
+            return false;
+        }
+        if let Some((id, kind)) = ty.nominal_identity()
+            && !nominal_valid(id, kind)
+        {
             return false;
         }
         match ty {
@@ -596,7 +614,7 @@ pub fn type_valid<S: BuildHasher>(
                     return false;
                 }
                 if !associated(member, &interface.declaration)
-                    || !nominal_valid(&interface.declaration, DefinitionKind::Trait)
+                    || !nominal_valid(interface.declaration, DefinitionKind::Trait)
                 {
                     return false;
                 }
@@ -620,19 +638,7 @@ pub fn type_valid<S: BuildHasher>(
                     return false;
                 }
             }
-            Ty::Builtin(_) => {}
-            Ty::Host(id) => {
-                if !table.resolve(*id).is_ok_and(|view| {
-                    !view.module().package.0.is_empty()
-                        && !view.module().path.iter().any(String::is_empty)
-                        && !view.segments().any(|part| part.name.is_empty())
-                        && view
-                            .last()
-                            .is_some_and(|part| part.kind == DefinitionKind::Struct)
-                }) {
-                    return false;
-                }
-            }
+            Ty::Builtin(_) | Ty::Host(_) => {}
             Ty::Tuple(types) => pending.extend(types),
             Ty::Function { params, result } => {
                 pending.extend(params);
@@ -660,15 +666,7 @@ pub fn type_valid<S: BuildHasher>(
             | Ty::Enum(nominal)
             | Ty::Trait(nominal) => {
                 pending.extend(&nominal.arguments);
-                if !matches!(
-                    table
-                        .resolve(nominal.declaration)
-                        .ok()
-                        .and_then(|view| view.last())
-                        .map(|part| part.kind),
-                    Some(DefinitionKind::Trait)
-                ) && !nominal.associated_types.is_empty()
-                {
+                if !matches!(ty, Ty::Trait(_)) && !nominal.associated_types.is_empty() {
                     return false;
                 }
                 for (member, value) in &nominal.associated_types {
@@ -678,18 +676,6 @@ pub fn type_valid<S: BuildHasher>(
                     pending.push(value);
                 }
             }
-        }
-        let nominal = match ty {
-            Ty::Struct(n) => Some((n, DefinitionKind::Struct)),
-            Ty::NativeObject(n) => Some((n, DefinitionKind::AssociatedType)),
-            Ty::Enum(n) => Some((n, DefinitionKind::Enum)),
-            Ty::Trait(n) => Some((n, DefinitionKind::Trait)),
-            _ => None,
-        };
-        if let Some((nominal, kind)) = nominal
-            && !nominal_valid(&nominal.declaration, kind)
-        {
-            return false;
         }
     }
     true

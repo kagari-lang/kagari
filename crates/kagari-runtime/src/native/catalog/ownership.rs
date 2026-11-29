@@ -26,6 +26,13 @@ use kagari_types::declaration::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
+const NOMINAL_KINDS: [DefinitionKind; 4] = [
+    DefinitionKind::Struct,
+    DefinitionKind::Enum,
+    DefinitionKind::NativeType,
+    DefinitionKind::HostType,
+];
+
 fn conflict(cause: impl ToString) -> RuntimeError {
     RuntimeError::metadata_conflict(cause.to_string())
 }
@@ -119,14 +126,10 @@ impl DeclarationCatalog {
         let root = definitions
             .lookup_root(owner)
             .ok_or_else(|| conflict(format!("unknown type {owner}::{name}")))?;
-        let mut matches = [
-            DefinitionKind::Struct,
-            DefinitionKind::Enum,
-            DefinitionKind::AssociatedType,
-        ]
-        .into_iter()
-        .filter_map(|kind| definitions.lookup_child(root, kind, name, 0))
-        .filter(|id| self.types.get_id(*id).is_some());
+        let mut matches = NOMINAL_KINDS
+            .into_iter()
+            .filter_map(|kind| definitions.lookup_child(root, kind, name, 0))
+            .filter(|id| self.types.get_id(*id).is_some());
         let id = matches
             .next()
             .ok_or_else(|| conflict(format!("unknown type {owner}::{name}")))?;
@@ -310,6 +313,7 @@ impl DeclarationCatalog {
     pub(crate) fn merge(&mut self, other: &Self) -> Result<(), RuntimeError> {
         self.check_authored_origins(other)?;
         other.check_authored_origins(self)?;
+        self.check_type_namespace(other)?;
         if self
             .implementations
             .union_len(&other.implementations)
@@ -363,6 +367,39 @@ impl DeclarationCatalog {
         if !other.authored.is_empty() {
             Arc::make_mut(&mut self.authored)
                 .extend(other.authored.iter().map(|(k, v)| (k.clone(), *v)));
+        }
+        Ok(())
+    }
+
+    // Exact contracts may be shared by providers, but different kinds cannot
+    // claim the same type name. Interned references alone do not occupy names.
+    fn check_type_namespace(&self, other: &Self) -> Result<(), RuntimeError> {
+        if (self.types.is_empty() && self.traits.is_empty())
+            || (other.types.is_empty() && other.traits.is_empty())
+        {
+            return Ok(());
+        }
+        let existing = self.definitions();
+        let incoming = other.definitions();
+        for id in other.types.ids().chain(other.traits.ids()) {
+            let view = incoming.resolve(id).map_err(conflict)?;
+            let owner = view.module();
+            let Some(root) = existing.lookup_root(owner) else {
+                continue;
+            };
+            let segment = view.last().expect("type namespace entry has a name");
+            let collision = NOMINAL_KINDS
+                .into_iter()
+                .chain([DefinitionKind::Trait])
+                .filter(|kind| *kind != segment.kind)
+                .filter_map(|kind| existing.lookup_child(root, kind, segment.name, 0))
+                .any(|id| self.types.get_id(id).is_some() || self.traits.get_id(id).is_some());
+            if collision {
+                return Err(conflict(format!(
+                    "conflicting type namespace declarations for {owner}::{}",
+                    segment.name
+                )));
+            }
         }
         Ok(())
     }

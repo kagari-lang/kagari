@@ -512,7 +512,7 @@ fn nominal_equality_overrides_disable_defaults_and_require_owned_explicit_prereq
     let context = proof_context();
     let cancel = CancellationToken::default();
     let receiver = Ty::NativeObject(nominal(
-        id(&context, DefinitionKind::AssociatedType, "Key"),
+        id(&context, DefinitionKind::NativeType, "Key"),
         vec![],
     ));
     let partial = table(
@@ -770,7 +770,7 @@ fn recursive_growth_is_bounded_and_host_candidates_participate_in_uniqueness() {
         catalog.holds(&marker, &scalar(), &[], &cancel),
         Err(TypeTransformError::LimitExceeded)
     );
-    let host = id(&context, DefinitionKind::Struct, "proof_host");
+    let host = id(&context, DefinitionKind::HostType, "proof_host");
     let member = context
         .intern_child(
             marker.declaration,

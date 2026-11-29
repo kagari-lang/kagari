@@ -157,7 +157,11 @@ fn index_and_virtual_path_fingerprints_follow_resolved_contracts() {
     assert_eq!(records.paths.len(), 4);
     let schema = TypeDeclaration {
         declaration: records
-            .definition(DefinitionKind::Struct, "Player", declaration.definitions())
+            .definition(
+                DefinitionKind::HostType,
+                "Player",
+                declaration.definitions(),
+            )
             .unwrap(),
         definition: records.types[0].clone(),
     };
@@ -601,7 +605,7 @@ fn installed_host_paths_are_available() {
     );
     let declaration = owner.declaration();
     let player = declaration
-        .definition(DefinitionKind::Struct, "Player", owner.definitions())
+        .definition(DefinitionKind::HostType, "Player", owner.definitions())
         .unwrap();
     let hp = owner
         .definitions()

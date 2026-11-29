@@ -11,12 +11,7 @@ use crate::{
     declare_analysis,
     imports::{ModuleGraph, SourceUnit},
     lower::LoweredModule,
-    native::{
-        adoption::{self, AssemblySources},
-        api::preparation::NativeFiles,
-        paths::LibraryPaths,
-        source_headers::SourceHeaders,
-    },
+    native::{adoption, api::preparation::NativeFiles, paths::LibraryPaths},
     resolver::resolved::DeclarationNames,
 };
 
@@ -190,16 +185,8 @@ impl AnalysisDatabase {
             &source,
             cancel,
         )?;
-        let headers = SourceHeaders::collect(
-            lowered_files
-                .values()
-                .chain(project.values())
-                .map(|file| file.lowered.as_ref()),
-            &self.native_modules,
-            cancel,
-        );
         cancel.check()?;
-        let headers = headers?;
+
         let paths = Arc::new(
             LibraryPaths::new(&self.native_modules, &self.core).with_importers(
                 &self.native_modules,
@@ -211,7 +198,7 @@ impl AnalysisDatabase {
         if self
             .native_files
             .get()
-            .is_some_and(|files| !files.matches_inputs(&paths, &headers))
+            .is_some_and(|files| !files.matches_paths(&paths))
         {
             self.native_files.take();
         }
@@ -222,16 +209,10 @@ impl AnalysisDatabase {
                 attached?
             }
             None => {
-                let modules = adoption::assemble(
-                    self.native_modules.iter().map(Arc::as_ref),
-                    &self.definitions,
-                    AssemblySources::Project(&headers),
-                    cancel,
-                );
+                let modules = adoption::adopt(&self.native_modules, &self.definitions, cancel);
                 cancel.check()?;
                 let modules = modules?;
-                let prepared =
-                    NativeFiles::new(modules, paths.clone(), headers, &self.source_root, cancel);
+                let prepared = NativeFiles::new(modules, paths.clone(), &self.source_root, cancel);
                 cancel.check()?;
                 let prepared = prepared?;
                 let attached = prepared.attach(cancel);

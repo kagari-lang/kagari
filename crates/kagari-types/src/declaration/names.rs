@@ -17,7 +17,8 @@ impl NameNamespace {
             DefinitionKind::Struct
             | DefinitionKind::Enum
             | DefinitionKind::Trait
-            | DefinitionKind::AssociatedType => Some(Self::Type),
+            | DefinitionKind::NativeType
+            | DefinitionKind::HostType => Some(Self::Type),
             DefinitionKind::Function
             | DefinitionKind::Const
             | DefinitionKind::Static

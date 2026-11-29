@@ -1,13 +1,18 @@
 //! A qualified forwarding call must keep its trait and enclosing binders on both input routes.
 use crate::{
     analysis::{AnalysisDatabase, error::AnalysisError},
+    hir::expr::ExprKind,
+    resolver::resolved::ResolvedName,
     typeck::table::CallTarget,
     types::{GenericParameterType, TypeId},
 };
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
+    DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
 };
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use kagari_source::{
+    diagnostic::DiagnosticKind,
+    source_database::{SourceDatabase, SourceLayer},
+};
 use kagari_types::{
     callable::CallableImplementation,
     declaration::{
@@ -15,6 +20,7 @@ use kagari_types::{
         module::{ImplDecl, ModuleDecl},
         script::ScriptExpr,
     },
+    scalar::BuiltinType,
     ty::{GenericBound, GenericParam, NominalTy, Ty},
 };
 use std::{slice, sync::Arc};
@@ -250,6 +256,239 @@ fn qualified_script_callee_matches_rendered_offline_semantics() {
         let signature = call.signature.as_ref().unwrap();
         assert_eq!(signature.params, [s, m]);
         assert_eq!(signature.return_type, d);
+    }
+}
+
+#[test]
+fn script_type_argument_checks_the_current_source_representation_in_the_body() {
+    let cancel = Default::default();
+    let context = DefinitionContext::new().unwrap();
+    let (_, mut module) = registration()
+        .import_into(&context, &cancel)
+        .unwrap()
+        .into_parts();
+    let source_owner = ModuleIdentity {
+        package: PackageId("forwarding_types".into()),
+        path: vec![],
+    };
+    let root = context.intern_root(&source_owner).unwrap();
+    let point = context
+        .intern_child(root, DefinitionKind::Struct, "Point", 0)
+        .unwrap();
+    module.dependencies.insert(source_owner.clone());
+    // The extra binder is explicit at the call, but independent of the forwarding signature.
+    let parameters = &mut module.traits[0].methods[0].generic_params;
+    parameters.push(GenericParam {
+        owner: parameters[0].owner,
+        position: 1,
+    });
+    let ScriptExpr::Call { type_arguments, .. } = module.script_bodies.values_mut().next().unwrap()
+    else {
+        unreachable!()
+    };
+    type_arguments.push(Ty::Struct(NominalTy {
+        declaration: point,
+        arguments: vec![],
+        associated_types: Default::default(),
+    }));
+    let definitions = module.collect_definitions(&context).unwrap();
+    let mut sources = SourceDatabase::default();
+    sources
+        .bind_module("types.kgr", source_owner.clone())
+        .unwrap();
+    let source = sources
+        .set(
+            "types.kgr",
+            include_str!("../../../../tests/fixtures/native/embedded-script.kgr").into(),
+            SourceLayer::Base,
+        )
+        .unwrap();
+    let mut db = AnalysisDatabase::default();
+    let owner = module.identity.clone();
+    let metadata = Arc::new(DefinitionMetadata::checked(definitions, module, &cancel).unwrap());
+    db.set_native_modules(vec![metadata.clone()]);
+    let mut original_point = None;
+    for replacement in [
+        None,
+        Some("pub struct Point<U> {}"),
+        Some("pub native host type Point;"),
+    ] {
+        if let Some(text) = replacement {
+            sources
+                .set("types.kgr", text.into(), SourceLayer::Overlay)
+                .unwrap();
+        }
+        let snapshot = db.snapshot(sources.snapshot(), &cancel).unwrap();
+        let declarations = snapshot.declaration_snapshot();
+        let provider = declarations.file(source).unwrap();
+        if let Some(point) = provider.lowered().module.structs.first() {
+            let id = provider
+                .declarations()
+                .definition(ResolvedName::Struct(point.id));
+            assert_eq!(
+                point.generic_params.len(),
+                usize::from(replacement.is_some())
+            );
+            if replacement.is_none() {
+                original_point = Some(*id.unwrap());
+            }
+            assert_eq!(id, original_point.as_ref());
+        } else {
+            assert_eq!(replacement, Some("pub native host type Point;"));
+        }
+        let publication = declarations.render_native_document(&metadata, &cancel);
+        match replacement {
+            None => {
+                let document = publication.unwrap();
+                assert!(document.text.contains("Point>"), "{}", document.text);
+            }
+            Some("pub native host type Point;") => assert!(matches!(
+                publication,
+                Err(AnalysisError::NativeApi(error)) if error.0.contains("no accessible source spelling")
+            )),
+            Some(_) => assert!(
+                matches!(&publication, Err(AnalysisError::NativeApi(error))
+                    if error.0.contains("Script body type check failed")
+                        && error.0.contains("unknown type annotation `forwarding_types::Point`")),
+                "{publication:?}"
+            ),
+        }
+        let diagnostics = snapshot.file(source).unwrap().result().diagnostics();
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let file = snapshot
+            .files()
+            .find(|file| file.source().module_identity() == &owner)
+            .unwrap();
+        let diagnostics = file.signatures().diagnostics();
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+        let facts = file.result().facts();
+        let hir = &facts.lowered.module;
+        let method = hir.impls[0].methods[0].function;
+        let tail = hir
+            .block(
+                hir.functions[method.index()]
+                    .implementation
+                    .script_body()
+                    .unwrap(),
+            )
+            .tail_expr
+            .unwrap();
+        let ExprKind::Call {
+            type_args: Some(args),
+            ..
+        } = &hir.expr(tail).kind
+        else {
+            panic!("expected explicit forwarding arguments");
+        };
+        let table = facts.typed.type_table();
+        let checked = &table.type_ref(args[1]).unwrap().ty;
+        let diagnostics = file.result().diagnostics();
+        if replacement.is_some() {
+            assert_eq!(checked, &TypeId::Error);
+            assert!(
+                diagnostics.iter().any(|diagnostic| matches!(
+                    &diagnostic.kind,
+                    DiagnosticKind::UnknownTypeAnnotation { type_name }
+                        if type_name == "forwarding_types::Point"
+                )),
+                "{diagnostics:?}"
+            );
+        } else {
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            assert!(matches!(checked, TypeId::Struct(nominal)
+                if Some(nominal.declaration) == original_point && nominal.arguments.is_empty()));
+            assert_eq!(
+                table.call_resolution(tail).unwrap().type_arguments.get(1),
+                Some(checked)
+            );
+        }
+    }
+}
+
+#[test]
+fn publication_checks_both_qualifiers_of_a_script_trait_method() {
+    let cancel = Default::default();
+    let context = DefinitionContext::new().unwrap();
+    let mut module = ModuleDecl::new(ModuleIdentity::single_file("qualified.kgr"));
+    let provider = ModuleIdentity {
+        package: PackageId("qualified_types".into()),
+        path: vec![],
+    };
+    let root = context.intern_root(&provider).unwrap();
+    let child = |owner, kind, name| context.intern_child(owner, kind, name, 0).unwrap();
+    let token = child(root, DefinitionKind::Struct, "Token");
+    let reader = child(root, DefinitionKind::Trait, "Reader");
+    let read = child(reader, DefinitionKind::Method, "read");
+    let probe = child(
+        context.intern_root(&module.identity).unwrap(),
+        DefinitionKind::Function,
+        "probe",
+    );
+    let bare = |declaration| NominalTy {
+        declaration,
+        arguments: vec![],
+        associated_types: Default::default(),
+    };
+    module.dependencies.insert(provider.clone());
+    module.functions.push(FnDecl {
+        name: "probe".into(),
+        generic_params: vec![],
+        bounds: vec![],
+        implementation: CallableImplementation::Script,
+        method_policy: Default::default(),
+        host_policy: None,
+        params: vec![],
+        return_type: Ty::Builtin(BuiltinType::I32),
+    });
+    module.script_bodies.insert(
+        probe,
+        ScriptExpr::Call {
+            callee: Box::new(ScriptExpr::TraitMethod {
+                receiver: Ty::Struct(bare(token)),
+                interface: bare(reader),
+                member: read,
+            }),
+            type_arguments: vec![],
+            arguments: vec![],
+        },
+    );
+    let definitions = module.collect_definitions(&context).unwrap();
+    let metadata = Arc::new(DefinitionMetadata::checked(definitions, module, &cancel).unwrap());
+    let mut db = AnalysisDatabase::default();
+    db.set_native_modules(vec![metadata.clone()]);
+    let mut sources = SourceDatabase::default();
+    let path = "qualified-script-provider.kgr";
+    sources.bind_module(path, provider).unwrap();
+    let source = include_str!("../../../../tests/fixtures/native/qualified-script-provider.kgr");
+    let id = sources.set(path, source.into(), SourceLayer::Base).unwrap();
+    // No implementation is supplied: publication checks the written types, not call selection.
+    for invalid in [None, Some("Token"), Some("Reader")] {
+        if let Some(name) = invalid {
+            assert_eq!(
+                sources
+                    .set(
+                        path,
+                        source.replacen(name, &format!("{name}<U>"), 1),
+                        SourceLayer::Overlay,
+                    )
+                    .unwrap(),
+                id
+            );
+        }
+        let declarations = db.declarations(sources.snapshot(), &cancel).unwrap();
+        let publication = declarations.render_native_document(&metadata, &cancel);
+        if let Some(invalid) = invalid {
+            assert!(
+                matches!(&publication, Err(AnalysisError::NativeApi(error))
+                    if error.0.contains("Script body type check failed")
+                        && error.0.ends_with(&format!("unknown type annotation `qualified_types::{invalid}`"))),
+                "{publication:?}"
+            );
+        } else {
+            let document = publication.unwrap();
+            assert!(document.text.contains("::read()"), "{}", document.text);
+        }
     }
 }
 

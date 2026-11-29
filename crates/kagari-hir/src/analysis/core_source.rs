@@ -262,7 +262,7 @@ mod tests {
             definition(
                 file.definitions(),
                 &facts.lowered,
-                DefinitionKind::AssociatedType,
+                DefinitionKind::NativeType,
                 "Future",
             )
         );

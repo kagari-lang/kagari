@@ -545,7 +545,7 @@ fn failed_generic_inference_retains_known_members_inside_each_type_argument() {
                         .definitions()
                         .lookup(&kagari_stdlib::identity::type_id(
                             "HashMap",
-                            kagari_common::identity::DefinitionKind::AssociatedType
+                            kagari_common::identity::DefinitionKind::NativeType
                         ))
                         .unwrap(),
                     arguments: vec![TypeId::Error, TypeId::Error],

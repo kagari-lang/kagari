@@ -7,7 +7,7 @@ use crate::{
     hir::{
         ids::{BodyOwner, GenericParamId, HirOwner, ImplId, TraitId, TypeRefId},
         item::Module,
-        ty::{DefinitionExposure, TypeKind},
+        ty::{DefinitionExposure, TypeKind, TypeMember},
     },
     imports::types::aliases::CanonicalAlias,
     language::types::TypeConstructor,
@@ -217,12 +217,12 @@ fn resolve_reference(
     context: TypeContext<'_>,
     cancel: &CancellationToken,
 ) -> ResolvedTypeRef {
-    let Some((exact, exposure)) = exact else {
+    let Some((declaration, exposure)) = exact else {
         return resolve_named_reference(module, name, context, false);
     };
     let selected = context
         .declarations
-        .resolve_definition_exposure(exact, NameNamespace::Type, exposure, cancel)
+        .resolve_definition_exposure(declaration, NameNamespace::Type, exposure, cancel)
         .ok()
         .flatten();
     let mut selected_exposure = None;
@@ -240,6 +240,25 @@ fn resolve_reference(
         ty: ty.unwrap_or(TypeId::Error),
         target,
         exposure: selected_exposure,
+    }
+}
+
+fn associated_member<'a>(
+    definitions: &'a DefinitionTable,
+    owner: DefinitionId,
+    member: &'a TypeMember,
+) -> Option<(DefinitionId, &'a str)> {
+    match member {
+        TypeMember::Named(name) => definitions
+            .lookup_child(owner, DefinitionKind::AssociatedType, name, 0)
+            .map(|id| (id, name.as_str())),
+        TypeMember::Definition { declaration, .. } => {
+            let part = definitions.resolve(*declaration).ok()?.last()?;
+            (part.kind == DefinitionKind::AssociatedType
+                && part.occurrence == 0
+                && definitions.parent(*declaration) == Ok(Some(owner)))
+            .then_some((*declaration, part.name))
+        }
     }
 }
 
@@ -441,9 +460,9 @@ fn resolve_type_bounded(
                 .collect::<Vec<_>>();
             let resolved_bindings = bindings
                 .iter()
-                .map(|(name, ty)| {
+                .map(|(member, ty)| {
                     (
-                        name.clone(),
+                        member,
                         resolve_type_argument(module, *ty, context, table, cancel, budget),
                     )
                 })
@@ -498,29 +517,22 @@ fn resolve_type_bounded(
                                     ) == Some(Protocol::Fn)) =>
                         {
                             nominal.arguments = args;
-                            let members = associated::members(
-                                module,
-                                context.declarations,
-                                &nominal.declaration,
-                            );
                             let mut valid = true;
-                            for (name, value) in resolved_bindings {
-                                let Some(id) = context.declarations.definitions().lookup_child(
+                            for (member, value) in resolved_bindings {
+                                let Some((id, name)) = associated_member(
+                                    context.declarations.definitions(),
                                     nominal.declaration,
-                                    DefinitionKind::AssociatedType,
-                                    &name,
-                                    0,
+                                    member,
                                 ) else {
                                     valid = false;
                                     continue;
                                 };
-                                valid &= members.contains(&name)
-                                    && associated::member_arity(
-                                        module,
-                                        context.declarations,
-                                        &nominal.declaration,
-                                        &name,
-                                    ) == Some(0)
+                                valid &= associated::member_arity(
+                                    module,
+                                    context.declarations,
+                                    &nominal.declaration,
+                                    name,
+                                ) == Some(0)
                                     && nominal.associated_types.insert(id, value).is_none();
                             }
                             if valid {
@@ -547,28 +559,31 @@ fn resolve_type_bounded(
                 .iter()
                 .map(|arg| resolve_type_argument(module, *arg, context, table, cancel, budget))
                 .collect();
-            let member_id = match &interface {
-                TypeId::Trait(interface) => context.declarations.definitions().lookup_child(
+            let selected = match &interface {
+                TypeId::Trait(interface) => associated_member(
+                    context.declarations.definitions(),
                     interface.declaration,
-                    DefinitionKind::AssociatedType,
                     member,
-                    0,
                 ),
                 _ => None,
             };
-            let resolved = associated::qualified_projection(
-                module,
-                receiver,
-                interface,
-                (member, arguments),
-                context,
-                table,
-                cancel,
-            );
-            if resolved != TypeId::Error {
-                target = member_id.map(ResolvedTypeTarget::AssociatedType);
+            if let Some((id, name)) = selected {
+                let resolved = associated::qualified_projection(
+                    module,
+                    receiver,
+                    interface,
+                    (name, arguments),
+                    context,
+                    table,
+                    cancel,
+                );
+                if resolved != TypeId::Error {
+                    target = Some(ResolvedTypeTarget::AssociatedType(id));
+                }
+                resolved
+            } else {
+                TypeId::Error
             }
-            resolved
         }
         TypeKind::Tuple(elements) => {
             if elements.is_empty() {
@@ -689,9 +704,9 @@ pub(super) fn display_type(module: &Module, ty: TypeRefId) -> String {
                 .map(|arg| display_type(module, *arg))
                 .collect::<Vec<_>>();
             arguments.extend(
-                bindings
-                    .iter()
-                    .map(|(name, ty)| format!("{name} = {}", display_type(module, *ty))),
+                bindings.iter().map(|(member, ty)| {
+                    format!("{} = {}", member.name(), display_type(module, *ty))
+                }),
             );
             if arguments.is_empty() {
                 name.clone()
@@ -709,11 +724,9 @@ pub(super) fn display_type(module: &Module, ty: TypeRefId) -> String {
             let inner = args
                 .iter()
                 .map(|arg| display_type(module, *arg))
-                .chain(
-                    bindings
-                        .iter()
-                        .map(|(name, ty)| format!("{name} = {}", display_type(module, *ty))),
-                )
+                .chain(bindings.iter().map(|(member, ty)| {
+                    format!("{} = {}", member.name(), display_type(module, *ty))
+                }))
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("{name}<{inner}>")
@@ -737,9 +750,10 @@ pub(super) fn display_type(module: &Module, ty: TypeRefId) -> String {
                 )
             };
             format!(
-                "<{} as {}>::{member}{suffix}",
+                "<{} as {}>::{}{suffix}",
                 display_type(module, *receiver),
-                display_type(module, *trait_ref)
+                display_type(module, *trait_ref),
+                member.name()
             )
         }
         TypeKind::Tuple(elements) => {

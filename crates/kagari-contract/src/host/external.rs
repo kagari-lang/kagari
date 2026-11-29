@@ -6,10 +6,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::table::{DefinitionId, DefinitionTable},
 };
 use kagari_types::declaration::{TypeDeclaration, TypeDef, TypeDefKind};
 use std::{collections::BTreeSet, slice};
@@ -29,16 +26,16 @@ pub fn validate(
         let view = definitions
             .resolve(ty.declaration)
             .map_err(|_| LayoutValidationError::Invalid)?;
+        let kind = ty.definition.kind.definition_kind();
         if !ids.insert(ty.declaration)
             || !matches!(ty.definition.kind, TypeDefKind::Host(_))
             || !view.last().is_some_and(|part| {
-                part.kind == DefinitionKind::Struct
-                    && part.name == ty.definition.name
-                    && part.occurrence == 0
+                part.kind == kind && part.name == ty.definition.name && part.occurrence == 0
             })
-            || definitions.lookup_root(view.module()).and_then(|root| {
-                definitions.lookup_child(root, DefinitionKind::Struct, &ty.definition.name, 0)
-            }) != Some(ty.declaration)
+            || definitions
+                .lookup_root(view.module())
+                .and_then(|root| definitions.lookup_child(root, kind, &ty.definition.name, 0))
+                != Some(ty.declaration)
         {
             return Err(LayoutValidationError::Invalid);
         }

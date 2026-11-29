@@ -320,6 +320,21 @@ There is no source-plus-metadata sidecar route. Both kinds of input enter the
 same module graph, resolver and type checker. A scoped definition ID still
 requires a reachable, accessible declaration of the right kind and arity.
 
+In mixed project analysis, preparation remaps registration identities and validates
+records locally, without a `SourceHeaders` pass. At this input boundary, a portable
+`Ty` that names a declaration must agree with the referenced identity's kind tag.
+In particular, `Ty::NativeObject` requires `DefinitionKind::NativeType`, and `Ty::Host`
+requires `DefinitionKind::HostType`. The kind is part of the identity, so unchecked
+HIR does not need a separate expected category.
+
+Local validation does not prove that the target exists in the current program. Common
+type checking resolves the exact declaration and checks reachability, access, arity,
+bounds and exact associated members. For example, replacing `pub struct Token {}` with
+`pub native host type Token;` does not satisfy a well-formed registered reference to
+the struct: the path is the same but the identity is different. A missing or invalid
+signature target yields a recoverable signature diagnostic, not an adoption error.
+Type uses inside embedded Script expressions are checked with the containing body.
+
 ### Explicit Native syntax and fields
 
 The [ordinary grammar](syntax.md#native-declarations) and common static rules admit
@@ -360,7 +375,13 @@ and ordinary impl/trait rules still apply. `native type Name;` is fieldless;
 generic types and bounds. A type is not an alias merely because it ends in `;`.
 An external Host handle is published as `native host type Name`, with the same
 field syntax but no type parameters. Registration and parsing preserve the Host
-category through imports, signatures and field results.
+category through imports, signatures and field results. The distinct identity tag
+changes neither runtime Host behavior nor installation requirements.
+
+Builtin `String` and Range constructors also use `DefinitionKind::NativeType`, but
+have reserved canonical identities. Their portable forms are
+`Ty::Builtin(BuiltinType::String)` and `Ty::Range`, respectively. A raw
+`Ty::NativeObject` that names any of these reserved identities is invalid.
 
 Function implementation kinds are **Required**, **Script** and **Native**.
 `Read.read` is Required; `Read.answer` is a complete Script default; the impl's
@@ -422,9 +443,10 @@ Rust storage, Host schemas and paths, receiver loans, call policies, the ordered
 operations invoked by a Native body and its concrete interface result are not
 annotations on an editor document. Registered callable requirements name the
 receiver, applied trait, member and method arguments; slot order and duplicates
-matter. A generic bound alone does not select such an operation. The checker
-validates supplied requirements and concrete results against visible declarations,
-binders, bounds and associated outputs, including obligations on `Self`.
+matter. A generic bound alone does not select such an operation. During signature
+completion, Native contract checking uses the requirements and concrete result attached
+to the lowered callable and checks them against visible declarations, binders, bounds
+and associated outputs, including obligations on `Self`.
 An editor sees the callable’s declared Kagari signature, not a proof about the
 unavailable Rust body. [Executable contracts](#checked-executable-contracts)
 are validated independently.
@@ -473,17 +495,14 @@ cargo run -p kagari --example export_declarations -- initial examples/package-wo
 cargo run -p kagari --example export_declarations -- verify-no-export
 ```
 
-Assembly checks signature applications against the selected owner records, not
-just an interned path: if `contracts::Token` is an enum, a struct reference to
+Standalone assembly checks structured applications against the selected owner records,
+not just an interned path: if `contracts::Token` is an enum, a struct reference to
 that name is an error even if the rendered spelling would parse. A type-only
 catalog supplies actual nominal and trait records for this check. It contributes
 no exported file, value namespace, impls or runtime binding, and cannot by itself
-prove what an ordinary `pub use` exposes. In mixed source compilation a registered
-signature can instead refer to a source-owned type. Assembly requires a matching
-header from the supplied source: owner, name, type kind and arity must agree.
-For example, changing a source `struct Token` to `native host type Token;` breaks
-a registered struct reference even though its path still exists. Standalone export
-has no project source to supply that proof.
+prove what an ordinary `pub use` exposes. An independent declaration preview uses
+headers from its supplied documents as source declaration evidence. Neither route
+uses the mixed project's signature or body analysis.
 
 For a foreign owner the renderer uses the importing package's direct dependency
 name (lexicographically first if several names bind that target), not the target's

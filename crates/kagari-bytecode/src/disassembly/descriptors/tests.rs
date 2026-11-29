@@ -544,7 +544,7 @@ fn paths_show_retained_facts_without_rebuilding_declarations() {
     let mut owner = module("host");
     let mut builder = DefinitionTableBuilder::new().unwrap();
     let root = builder.intern_root(&owner.identity).unwrap();
-    let player = child(&mut builder, root, DefinitionKind::Struct, "Player");
+    let player = child(&mut builder, root, DefinitionKind::HostType, "Player");
     let field = child(&mut builder, player, DefinitionKind::Field, "values");
     let array = Ty::Array(Box::new(integer()));
     owner.external_types.push(TypeDeclaration {

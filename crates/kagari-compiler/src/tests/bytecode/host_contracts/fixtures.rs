@@ -99,7 +99,7 @@ pub(super) fn readable_sources_with(
     });
     let definitions = provider.collect_definitions(context).unwrap();
     let counter = provider
-        .definition(DefinitionKind::Struct, "Counter", &definitions)
+        .definition(DefinitionKind::HostType, "Counter", &definitions)
         .unwrap();
     let owner = definitions.lookup_root(&provider.identity).unwrap();
     let argument = if host_argument {

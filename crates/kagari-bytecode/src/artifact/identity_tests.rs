@@ -6,11 +6,15 @@ use crate::{
         wire::instruction::BytecodeInstructionRecord,
     },
     instruction::{BytecodeInstruction, Slot},
-    module::BytecodeModule,
-    program::{BytecodeProgram, ModuleRef, verified::VerifiedBytecodeProgram},
+    module::{
+        BytecodeFunction, BytecodeModule, FunctionMetadata, FunctionRecord, InstructionOrigin,
+        RootSlotLayout,
+    },
+    program::{BytecodeProgram, ModuleRef, updates, verified::VerifiedBytecodeProgram},
     verifier::BytecodeVerificationError,
 };
 use bincode::{DefaultOptions, Options};
+use kagari_abi::representation::ValueType;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
@@ -19,11 +23,16 @@ use kagari_common::{
     },
 };
 use kagari_contract::{
+    effects::EffectSet,
+    ids::FunctionRef,
     layout::{StructFieldLayout, StructLayout},
     types::{PublicItem, TraitContract},
 };
 use kagari_types::{
-    declaration::{FieldDef, TraitDef, TypeDeclaration, TypeDef, TypeDefKind},
+    declaration::{
+        FieldDef, TraitDef, TypeDeclaration, TypeDef, TypeDefKind,
+        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+    },
     range::RangeKind,
     scalar::BuiltinType,
     ty::{GenericBound, GenericParam, NominalTy, Ty},
@@ -315,6 +324,115 @@ fn consuming_artifact_verification_rejects_changed_code_and_envelope() {
 }
 
 #[test]
+fn source_free_array_elements_require_exact_host_identity() {
+    let context = DefinitionContext::new().unwrap();
+    let cancel = CancellationToken::default();
+    let identity = ModuleIdentity::single_file("array-element");
+    let root = context.intern_root(&identity).unwrap();
+    let host = context
+        .intern_child(root, DefinitionKind::HostType, "Player", 0)
+        .unwrap();
+    let structure = context
+        .intern_child(root, DefinitionKind::Struct, "Player", 0)
+        .unwrap();
+    let definition = TypeDef {
+        name: "Player".into(),
+        kind: TypeDefKind::Host(HostTypePolicy {
+            ownership: HostTypeOwnership::Opaque,
+            reflection: HostReflectionPolicy::Hidden,
+            path_access: PathAccess::None,
+        }),
+        generic_params: vec![],
+        bounds: vec![],
+        fields: vec![],
+        variants: vec![],
+    };
+    // No element values or destination semantic facts can independently reject the operand.
+    let array = |declaration| BytecodeInstruction::MakeArray {
+        dst: Slot::new(0),
+        element: Ty::Host(declaration),
+        elements: vec![],
+    };
+    let id = FunctionRef::new(0);
+    let effects = EffectSet::allocation();
+    let program = updates::fixtures::certify(
+        BytecodeProgram {
+            update_evidence: updates::empty(),
+            exports: Default::default(),
+            root: ModuleRef::new(0),
+            modules: vec![BytecodeModule {
+                identity,
+                types: vec![ValueType::Unit, ValueType::HeapObject],
+                external_types: vec![TypeDeclaration {
+                    declaration: host,
+                    definition: definition.clone(),
+                }],
+                public_items: vec![PublicItem::Type(definition)],
+                function_table: vec![FunctionRecord {
+                    id,
+                    identity: None,
+                    name: "make".into(),
+                    params: vec![],
+                    return_type: ValueType::Unit,
+                    effects,
+                }],
+                functions: vec![BytecodeFunction {
+                    id,
+                    name: "make".into(),
+                    slot_count: 1,
+                    metadata: FunctionMetadata {
+                        return_type: ValueType::Unit,
+                        slots: vec![ValueType::HeapObject],
+                        roots: RootSlotLayout::from_types(&[ValueType::HeapObject]),
+                        origins: (0..2)
+                            .map(|instruction| InstructionOrigin {
+                                instruction,
+                                span: Default::default(),
+                                line: None,
+                                column: None,
+                            })
+                            .collect(),
+                        effects,
+                        ..Default::default()
+                    },
+                    instructions: vec![array(host), BytecodeInstruction::Return(None)],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        },
+        &context,
+    );
+    let mut artifact =
+        KbcArtifact::from_program(program, Default::default(), &context, &cancel).unwrap();
+    let definitions = context.snapshot();
+    let decode = |artifact: &KbcArtifact| {
+        let bytes = artifact.to_bytes(&definitions).unwrap();
+        let destination = DefinitionContext::new().unwrap();
+        KbcArtifact::from_bytes(&bytes)
+            .unwrap()
+            .import_into(&destination, &cancel)
+            .unwrap()
+            .into_records()
+            .into_verified(&Default::default(), &destination, &cancel)
+    };
+    decode(&artifact).unwrap();
+
+    artifact.program.modules[0].functions[0].instructions[0] = array(structure);
+    artifact.program = updates::fixtures::certify(artifact.program, &context);
+    artifact.header.content_hash = artifact.compute_content_hash(&definitions).unwrap();
+    let Err(error) = decode(&artifact) else {
+        panic!("wrong-kind element was admitted");
+    };
+    assert!(
+        matches!(error, ArtifactValidationError::Bytecode(BytecodeVerificationError::InvalidOperation {
+        function, reason: "invalid array element type",
+    }) if function == id),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn bytecode_seal_rejects_in_memory_resource_exhaustion() {
     let context = DefinitionContext::new().unwrap();
     let oversized = BytecodeProgram {
@@ -434,7 +552,7 @@ fn artifact_preserves_portable_virtual_path_declarations() {
     };
     let owner = context.intern_root(&identity).unwrap();
     let root = context
-        .intern_child(owner, DefinitionKind::Struct, "Player", 0)
+        .intern_child(owner, DefinitionKind::HostType, "Player", 0)
         .unwrap();
     let path = HostPathDeclaration {
         root,

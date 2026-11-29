@@ -226,7 +226,7 @@ fn native_storage_applications_require_the_actual_owner_and_declared_arity() {
     let module = ModuleIdentity::single_file("contracts.kgr");
     let root = context.intern_root(&module).unwrap();
     let id = context
-        .intern_child(root, DefinitionKind::AssociatedType, "Buffer", 0)
+        .intern_child(root, DefinitionKind::NativeType, "Buffer", 0)
         .unwrap();
     let record = TypeDef {
         name: "Buffer".into(),
@@ -276,7 +276,7 @@ fn native_storage_applications_require_the_actual_owner_and_declared_arity() {
     );
     instance.associated_types.clear();
     instance.declaration = context
-        .intern_child(root, DefinitionKind::AssociatedType, "Buffer", 1)
+        .intern_child(root, DefinitionKind::NativeType, "Buffer", 1)
         .unwrap();
     assert_eq!(
         check.validate_type(&Ty::NativeObject(instance)),

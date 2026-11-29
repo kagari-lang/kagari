@@ -114,26 +114,43 @@ fn generic_projection_preserves_owner_receiver_interface_member_and_arguments() 
 fn nominal_categories_and_host_identity_remain_explicit() {
     let mut definitions = DefinitionTableBuilder::new().unwrap();
     let root = definitions.intern_root(&module()).unwrap();
-    let declaration = child(&mut definitions, root, DefinitionKind::Struct, "Item");
-    let nominal = NominalTy {
-        declaration,
+    let mut nominal = |kind| NominalTy {
+        declaration: child(&mut definitions, root, kind, "Item"),
         arguments: vec![],
         associated_types: BTreeMap::new(),
     };
+    let cases = [
+        (
+            Ty::Struct(nominal(DefinitionKind::Struct)),
+            "struct game::model::Item",
+        ),
+        (
+            Ty::NativeObject(nominal(DefinitionKind::NativeType)),
+            "native_object game::model::Item",
+        ),
+        (
+            Ty::Enum(nominal(DefinitionKind::Enum)),
+            "enum game::model::Item",
+        ),
+        (
+            Ty::Trait(nominal(DefinitionKind::Trait)),
+            "trait game::model::Item",
+        ),
+        (
+            Ty::Host(child(
+                &mut definitions,
+                root,
+                DefinitionKind::HostType,
+                "Item",
+            )),
+            "host game::model::Item",
+        ),
+    ];
     let table = definitions.freeze();
     let display = DisplayContext {
         definitions: &table,
     };
-    for (ty, expected) in [
-        (Ty::Struct(nominal.clone()), "struct game::model::Item"),
-        (
-            Ty::NativeObject(nominal.clone()),
-            "native_object game::model::Item",
-        ),
-        (Ty::Enum(nominal.clone()), "enum game::model::Item"),
-        (Ty::Trait(nominal), "trait game::model::Item"),
-        (Ty::Host(declaration), "host game::model::Item"),
-    ] {
+    for (ty, expected) in cases {
         assert_eq!(display.ty(&ty), expected);
     }
 }

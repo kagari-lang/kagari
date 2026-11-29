@@ -465,7 +465,7 @@ fn immutable_configuration_contracts_are_portable_and_reject_shared_objects() {
         .lookup_root(&configuration.records().identity)
         .unwrap();
     let object = context
-        .intern_child(root, DefinitionKind::Struct, "Object", 0)
+        .intern_child(root, DefinitionKind::HostType, "Object", 0)
         .unwrap();
     let option_of = |argument| {
         Ty::Enum(NominalTy {

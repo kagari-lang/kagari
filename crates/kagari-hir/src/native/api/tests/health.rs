@@ -39,7 +39,7 @@ fn player(
     let context = DefinitionContext::new().unwrap();
     let root = context.intern_root(provider).unwrap();
     let player = context
-        .intern_child(root, DefinitionKind::Struct, "Player", 0)
+        .intern_child(root, DefinitionKind::HostType, "Player", 0)
         .unwrap();
     let implementation = context
         .intern_child(root, DefinitionKind::Impl, "", 0)

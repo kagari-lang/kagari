@@ -77,10 +77,10 @@ fn declarations() -> DefinitionMetadata<ModuleDecl> {
     });
     let root = context.intern_root(&module.identity).unwrap();
     let player = context
-        .intern_child(root, DefinitionKind::Struct, "Player", 0)
+        .intern_child(root, DefinitionKind::HostType, "Player", 0)
         .unwrap();
     let team = context
-        .intern_child(root, DefinitionKind::Struct, "Team", 0)
+        .intern_child(root, DefinitionKind::HostType, "Team", 0)
         .unwrap();
     module.types = vec![
         TypeDef {
@@ -323,7 +323,11 @@ fn offline_members_generate_runtime_metadata_and_resolve_mutual_references() {
     let module = bound(declaration.clone(), add_score_policy()).unwrap();
     let player_id = declaration
         .records()
-        .definition(DefinitionKind::Struct, "Player", declaration.definitions())
+        .definition(
+            DefinitionKind::HostType,
+            "Player",
+            declaration.definitions(),
+        )
         .unwrap();
     let modules = providers(module);
     let mut runtime = install(&modules);
@@ -455,7 +459,7 @@ fn type_contract_changes_reject_artifacts_before_publication_but_documentation_d
     let (definitions, mut documented) = original.into_parts();
     let root = definitions.lookup_root(&documented.identity).unwrap();
     let player = documented
-        .definition(DefinitionKind::Struct, "Player", &definitions)
+        .definition(DefinitionKind::HostType, "Player", &definitions)
         .unwrap();
     let field = definitions
         .lookup_child(player, DefinitionKind::Field, "team", 0)

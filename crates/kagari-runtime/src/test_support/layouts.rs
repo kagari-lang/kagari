@@ -70,7 +70,7 @@ pub fn host_values(runtime: &mut Runtime, object_id: u64) -> (RootedValue, Roote
     let declared = module.to_declaration();
     let owner = declared
         .records()
-        .definition(DefinitionKind::Struct, "Player", declared.definitions())
+        .definition(DefinitionKind::HostType, "Player", declared.definitions())
         .unwrap();
     let field = declared
         .definitions()

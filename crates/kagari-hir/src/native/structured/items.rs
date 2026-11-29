@@ -15,7 +15,7 @@ use crate::hir::{
         module::{Import, ImportLeaf},
     },
     origin::NodeOrigin,
-    ty::TypeKind,
+    ty::{TypeKind, TypeMember},
     writeability::Writeability,
 };
 use kagari_common::{
@@ -88,6 +88,7 @@ impl StructuredLowerer<'_> {
                     },
                     name_span: None,
                     name,
+                    expected_member: None,
                     name_ref,
                     generic_params: self.generics(&member.generic_params)?,
                     parameter_bounds: self.bounds(&member.parameter_bounds)?,
@@ -168,6 +169,7 @@ impl StructuredLowerer<'_> {
                         origin: NodeOrigin::Structured { declaration: owner },
                         name_span: None,
                         name,
+                        expected_member: Some(*member),
                         name_ref,
                         ty: Some(self.ty(value)?),
                         generic_params: vec![],
@@ -508,7 +510,10 @@ impl StructuredLowerer<'_> {
                 let projection = self.alloc_type(TypeKind::Projection {
                     receiver,
                     trait_ref,
-                    member: name.clone(),
+                    member: TypeMember::Definition {
+                        declaration: *member,
+                        name: name.clone(),
+                    },
                     arguments: Default::default(),
                 });
                 ExprKind::Name {

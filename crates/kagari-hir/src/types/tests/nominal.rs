@@ -210,7 +210,7 @@ fn semantic_type_predicates_walk_deep_constructed_types_without_recursion() {
     let mut resolved = TypeId::Builtin(BuiltinType::I32);
     let mut unresolved = TypeId::Error;
     let mut comparable = TypeId::Builtin(BuiltinType::I32);
-    let mut incomparable = TypeId::Host(definition(&context, "host.kgr", DefinitionKind::Struct));
+    let mut incomparable = TypeId::Host(definition(&context, "host.kgr", DefinitionKind::HostType));
     for _ in 0..10_000 {
         resolved = TypeId::Array(Box::new(resolved));
         unresolved = TypeId::Array(Box::new(unresolved));

@@ -5,7 +5,7 @@ use crate::{
     hir::{
         ids::{GenericParamId, TypeRefId},
         item::behavior::{GenericParam, TraitBound, TraitRef},
-        ty::{TypeBuffer, TypeKind},
+        ty::{TypeBuffer, TypeKind, TypeMember},
     },
 };
 use kagari_common::{
@@ -219,7 +219,7 @@ impl StructuredLowerer<'_> {
             .collect::<Result<TypeBuffer, _>>()?;
         let bindings = outputs
             .iter()
-            .map(|(id, ty)| Ok((self.name(*id)?, self.ty(ty)?)))
+            .map(|(id, ty)| Ok((self.exact_member(*id)?, self.ty(ty)?)))
             .collect::<Result<_, DeclarationError>>()?;
         Ok(self.alloc_type(TypeKind::Definition {
             declaration,
@@ -230,6 +230,13 @@ impl StructuredLowerer<'_> {
             args,
             bindings,
         }))
+    }
+
+    fn exact_member(&self, declaration: DefinitionId) -> Result<TypeMember, DeclarationError> {
+        Ok(TypeMember::Definition {
+            declaration,
+            name: self.name(declaration)?,
+        })
     }
 
     pub(super) fn nominal(&mut self, nominal: &NominalTy) -> Result<TypeRefId, DeclarationError> {
@@ -316,7 +323,7 @@ impl StructuredLowerer<'_> {
             } => TypeKind::Projection {
                 receiver: self.ty(receiver)?,
                 trait_ref: self.nominal(interface)?,
-                member: self.name(*member)?,
+                member: self.exact_member(*member)?,
                 arguments: arguments
                     .iter()
                     .map(|ty| self.ty(ty))

@@ -155,7 +155,7 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
     });
     module.collect_definitions(&context).unwrap();
     let player = module
-        .definition(DefinitionKind::Struct, "Player", &context.snapshot())
+        .definition(DefinitionKind::HostType, "Player", &context.snapshot())
         .unwrap();
     let hp = context
         .snapshot()

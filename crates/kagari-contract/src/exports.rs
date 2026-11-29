@@ -135,7 +135,8 @@ impl ProgramExports {
                                 DefinitionKind::Struct
                                     | DefinitionKind::Enum
                                     | DefinitionKind::Trait
-                                    | DefinitionKind::AssociatedType
+                                    | DefinitionKind::NativeType
+                                    | DefinitionKind::HostType
                             )
                         {
                             return Err(invalid);

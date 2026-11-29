@@ -140,12 +140,12 @@ pub(super) fn collect(seed: &DeclarationCatalog) -> NativeResult<ModuleAssembly>
         ));
     }
     for (name, kind) in [
-        ("String", DefinitionKind::AssociatedType),
+        ("String", DefinitionKind::NativeType),
         ("Option", DefinitionKind::Enum),
         ("Result", DefinitionKind::Enum),
-        ("Future", DefinitionKind::AssociatedType),
-        ("Task", DefinitionKind::AssociatedType),
-        ("TaskScope", DefinitionKind::AssociatedType),
+        ("Future", DefinitionKind::NativeType),
+        ("Task", DefinitionKind::NativeType),
+        ("TaskScope", DefinitionKind::NativeType),
         ("SpawnError", DefinitionKind::Enum),
     ] {
         prelude.exports.push((

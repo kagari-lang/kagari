@@ -186,7 +186,7 @@ fn list_hidden_cursor_preserves_requirements_and_concrete_result() {
     let fixture = Fixture::new();
     let list = identity(&fixture.ids, DefinitionKind::Trait, "List");
     let ord = identity(&fixture.ids, DefinitionKind::Trait, "Ord");
-    let vec = identity(&fixture.ids, DefinitionKind::AssociatedType, "Vec");
+    let vec = identity(&fixture.ids, DefinitionKind::NativeType, "Vec");
     let method_id = child(&fixture.ids, list, DefinitionKind::Method, "sorted_by_key");
     let template = identity(&fixture.ids, DefinitionKind::Function, "list_sorted_by_key");
     let receiver = Ty::SelfType(list);
@@ -317,7 +317,7 @@ fn paired_iterables_keep_distinct_receivers_items_and_cursors() {
             DefinitionKind::Method,
             paired,
         );
-        let adapter = identity(&fixture.ids, DefinitionKind::AssociatedType, "Adapter");
+        let adapter = identity(&fixture.ids, DefinitionKind::NativeType, "Adapter");
         let left = Ty::SelfType(fixture.iterable);
         let item = fixture.projection(&left, fixture.item);
         let right = parameter(method_id, 0);

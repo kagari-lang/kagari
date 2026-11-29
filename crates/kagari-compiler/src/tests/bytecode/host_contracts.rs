@@ -642,7 +642,7 @@ fn program_rejects_conflicting_host_types_before_linking() {
     let owner = context.snapshot().lookup_root(&provider.identity).unwrap();
     let declaration = context
         .snapshot()
-        .lookup_child(owner, DefinitionKind::Struct, "Counter", 0)
+        .lookup_child(owner, DefinitionKind::HostType, "Counter", 0)
         .unwrap();
     let root = program.root.index();
     program.modules[root].external_types.push(TypeDeclaration {

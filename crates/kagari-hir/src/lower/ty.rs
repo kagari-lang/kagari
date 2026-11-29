@@ -11,7 +11,10 @@ use kagari_syntax::ast::{
 use smallvec::SmallVec;
 
 use crate::{
-    hir::{ids::TypeRefId, ty::TypeKind},
+    hir::{
+        ids::TypeRefId,
+        ty::{TypeKind, TypeMember},
+    },
     lower::context::{Lowerer, syntax_span},
 };
 
@@ -101,17 +104,19 @@ impl Lowerer {
                 .trait_ref()
                 .map(|reference| self.lower_trait_ref(&reference).ty)
                 .unwrap_or_else(|| self.synthetic_named_type("<missing>")),
-            member: qualified
-                .member()
-                .and_then(|name| name.text())
-                .unwrap_or_default(),
+            member: TypeMember::Named(
+                qualified
+                    .member()
+                    .and_then(|name| name.text())
+                    .unwrap_or_default(),
+            ),
         }
     }
 
     pub(crate) fn lower_associated_bindings(
         &mut self,
         list: &Ast<'_, GenericArgList>,
-    ) -> Vec<(String, TypeRefId)> {
+    ) -> Vec<(TypeMember, TypeRefId)> {
         list.bindings()
             .map(|binding| {
                 let name = binding.name_text().unwrap_or_default();
@@ -119,7 +124,7 @@ impl Lowerer {
                     .ty()
                     .map(|ty| self.lower_type(&ty))
                     .unwrap_or_else(|| self.synthetic_named_type("<missing>"));
-                (name, ty)
+                (TypeMember::Named(name), ty)
             })
             .collect()
     }

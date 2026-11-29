@@ -1333,6 +1333,54 @@ The [package rules](spec/packages.md#checking-and-host-entries) distinguish depe
 
 The [cross-process acceptance](../scripts/test_declaration_export.py) checks real-file definition ranges after the exporter exits, later callers without re-export, unsaved edits during removal/recreation, fresh-reader behavior after pre-write rejection and compilation without an export tree. On Windows, Zed 1.30.2 also discovered the first export beneath an initially absent, Git-ignored target directory, including when ancestors were created in steps. Deleting and recreating the output updated diagnostics without restarting Zed or changing client settings. Local checks cover the affected contracts, structure, formatting and workspace all-targets Clippy; full workspace tests and exhaustive platform/backend combinations remain CI-only.
 
+**Mixed-source registration checking: dedicated identities implemented.**
+Use dedicated `DefinitionKind::NativeType` and `DefinitionKind::HostType` tags. Project
+preparation remaps registration identities and validates portable `Ty` forms against
+those tags without a `SourceHeaders` pass or source-header cache key. Builtin `String`
+and Range use reserved canonical `NativeType` identities and reject raw `Ty::NativeObject`
+references to them. Unchecked HIR retains exact IDs, not a separate `expected_kind`.
+[Common typeck](architecture/hir.md#native-declaration-inputs-and-origins)
+resolves exact targets in the current program and checks arity, access, bounds and
+exact associated members. A failed signature application is recoverable; declaration
+queries can still return names, but a reachable signature error blocks executable
+admission. Native-only evidence is checked from attached contracts; Script body type
+uses are checked with their bodies. Standalone export and independent preview retain
+application validation using owner catalogs and supplied headers, respectively.
+Snapshot publication checks the selected registration's signatures and embedded Script type
+operands with the common type resolver, without selecting calls or inferring expression types.
+Unresolved trait application arguments do not enter bound facts or authorize projection
+reduction. Runtime catalog merges check type-namespace names separately from exact identities
+and reject collisions before installation. Host lifetime and access rules are unchanged.
+MIR and bytecode verify exact array element type identities even without a semantic fact for
+the destination.
+
+Regenerated `crates/kagari-hir/tests/support/core.kbc` with `cargo run -p kagari-compiler
+--example export_core_fixture -- crates/kagari-hir/tests/support/core.kbc`. Format and
+runtime ABI version identifiers are unchanged. Local regressions sampled source kind and
+arity edits with an unchanged registration, exact member selection, preview and export,
+Host compiler ABI, source-free loading and array operands. Structure, formatting,
+workspace all-target Clippy and diff checks passed. Full workspace tests and exhaustive
+platform/backend combinations remain CI-only.
+
+The following selected failures reproduce on archived `b80c9cd8c`, before the identity
+change. Reproduce with `cargo test -p <package> --lib <test>`:
+
+- `kagari-types` / `trait_members_require_the_retained_scope_and_exact_parent` is rejected
+  by the package orphan rule before reaching member validation.
+- `kagari-runtime` / `case_5_trait_provenance` accepts a cleared source trait-reference
+  list at bytecode verification; executable trait provenance owns this gap.
+- `kagari-stdlib` / `nested_signature_types_must_be_bound_before_program_publication`
+  fails on the final load with `source trait references differ from their installed module
+  contracts`; installed trait-contract comparison owns this failure.
+- `kagari-hir` / `bare_receiver_cannot_override_standard_formatting` receives the orphan
+  diagnostic `uncovered impl parameter before the first local type` instead of the expected
+  formatting-override diagnostic.
+- Runtime `native::` sampling finds three additional existing orphan-rule failures:
+  `canonical_member_docs_inherit_in_both_orders_without_overwriting_explicit_prose`,
+  `script_interface_admission_is_installation_scoped_across_conversion_and_reload`, and
+  `shared_native_interfaces_keep_nested_script_trait_provenance`. The last two also
+  report `make_shared` returning `i32` instead of `Shared<i32>`.
+
 Broader filters reconfirmed unrelated failures on clean `cce3143b7`: the analyzer's
 `inferred_foreign_fields_invalidate_through_unchanged_function_facades` (cross-snapshot
 lowering IDs differ), Runtime's

@@ -74,7 +74,7 @@ pub struct ConstDef {
 }
 
 /// A shared type schema retained with its nominal identity across dependencies.
-/// For an external `game::Player`, the ID names that Struct declaration while
+/// For an external `game::Player`, the ID names that Host declaration while
 /// `definition` owns its fields/access policy. This carries no Rust layout or proof.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeDeclaration {
@@ -107,10 +107,10 @@ impl TypeDefKind {
     /// Nominal identity belongs to the declaration kind, independent of its producer.
     pub fn definition_kind(self) -> DefinitionKind {
         match self {
-            Self::Struct | Self::Host(_) => DefinitionKind::Struct,
+            Self::Struct => DefinitionKind::Struct,
             Self::Enum => DefinitionKind::Enum,
-            Self::Native(constructor) => constructor.declaration_kind(),
-            Self::NativeStorage(_) => DefinitionKind::AssociatedType,
+            Self::Native(_) | Self::NativeStorage(_) => DefinitionKind::NativeType,
+            Self::Host(_) => DefinitionKind::HostType,
         }
     }
 }
