@@ -1381,6 +1381,8 @@ change. Reproduce with `cargo test -p <package> --lib <test>`:
   `shared_native_interfaces_keep_nested_script_trait_provenance`. The last two also
   report `make_shared` returning `i32` instead of `Shared<i32>`.
 
+**Proposed, not implemented:** [declaration error ownership](native-model-design.md#proposed-declaration-error-ownership) separates record validation, provider assembly, rendering and Runtime default lowering. Review the proposed types and SDK error mapping before implementation.
+
 Broader filters reconfirmed unrelated failures on clean `cce3143b7`: the analyzer's
 `inferred_foreign_fields_invalidate_through_unchanged_function_facades` (cross-snapshot
 lowering IDs differ), Runtime's

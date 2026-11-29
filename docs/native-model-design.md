@@ -805,6 +805,95 @@ its new disk base on close, and fresh-reader behavior after a batch rejected bef
 under an ignored `target` and refreshed after the export directory was deleted and recreated,
 without manual refresh. This result is specific to that client and platform.
 
+### Proposed: declaration error ownership
+
+**Status: design for review, not the current API.** A caller should be able to distinguish a bad
+registration, an inconsistent selection of providers, an unspellable reference, cancellation and
+an I/O failure without reading English text. This concerns the declaration paths through Types,
+HIR, Runtime registration and the SDK. It does not change the language, package selection, ABI,
+export layout or ordinary script diagnostics.
+
+Today [`DeclarationError(pub String)`](../crates/kagari-types/src/declaration/module.rs) serves
+all of those crates. For example, [`DeclarationPackage::bindings`](../crates/kagari-types/src/declaration/package.rs)
+reports a repeated dependency name and a self-dependency with the same message. Conversely, one
+failure from HIR becomes `Debug` text during [engine construction](../crates/kagari/src/engine/declarations.rs)
+and `Display` text during [source analysis](../crates/kagari/src/engine/source.rs). Changing the
+derive on the string wrapper would fix neither problem.
+
+#### Types to define and keep
+
+Assign an error to the operation that can establish the failure. The following are proposed Rust
+names and payloads. The variant examples specify meaningful distinctions, not one variant per
+existing sentence.
+
+| Owner / decision | Returned by | What it owns or wraps |
+| --- | --- | --- |
+| **Types: replace** the tuple struct with `declaration::error::DeclarationError` | `ModuleDecl` validation and identity collection, package bindings, catalog selection | Facts about the supplied records: e.g. `DuplicateDependencyName { package, name }`, `SelfDependency { package, name }`, invalid alias/empty target, module owned by the wrong package, invalid declaration name, missing Script body, or incompatible impl contract. Keep names as data, not as messages. Wrap the existing identity, validation and type-transform errors where those checks supply the cause. |
+| **HIR: add `DeclarationAssemblyError`** | [Provider assembly](../crates/kagari-hir/src/native/adoption.rs) and `DeclarationExport::assemble` | A batch or selection is required to see the failure: duplicate package/module providers or `SelectedSignature { module, source: TypeTransformError }`. Wrap `DeclarationError` for invalid input records or package bindings; do not reclassify them as selection mismatches. Compilation and standalone export use the same assembly cause. |
+| **HIR: extend `AnalysisError`** | Analysis input preparation, importer setup, attachment of structured records to HIR | Replace the `NativeApi(DeclarationError)` catch-all with typed causes: assembly, direct record validation, source acquisition and HIR-specific failures such as competing source/registered owners or conflicting package bindings. Keep existing identity/import/invalid-range cases. No separate preparation-wide error is needed just to relay them. |
+| **HIR: add `DeclarationRenderError`** | [Standalone, preview and snapshot renderers](../crates/kagari-hir/src/native/render.rs) | Failure to express a reference or re-export: e.g. `MissingDependencyName { target: PackageId }`, ambiguous bindings or a namespace collision with the conflicting name and namespace. Retain scoped identity/record errors if rendering discovers them. A preview that first assembles providers can return `Assembly(DeclarationAssemblyError)`; rendering an already assembled export must not run assembly again. |
+| **Runtime: add `DefaultLoweringError`** | [`lower_default`](../crates/kagari-runtime/src/native/builder/default_lowering.rs) | Wrong template kind, duplicate receiver/parameter lift or unsupported lift argument; wrap scoped identity and `TypeTransformError` for substitution, normalization and limits. Do not return a HIR error or call these failures invalid module declarations. |
+| **SDK: extend existing errors; no new umbrella type** | Project/directory export, engine construction and analysis | Keep `DeclarationExportError::{Project, Assembly, Render, Syntax, Directory}`. Change the `Assembly` payload to the HIR assembly error and `Render` to `{ module, source: DeclarationRenderError }`. `Project` keeps `PackageError`, `Syntax` keeps the generated module and parser diagnostic, `Directory` keeps `DeclarationTreeError`. Add a source-feature-gated `EmbeddingError::Analysis(AnalysisError)` for non-cancelled query failures on both engine routes. |
+
+**Reuse leaf errors.** `DefinitionTableError`, `DefinitionMappingError`, `ModuleIdentityError`,
+`SourceDatabaseError`, `TypeTransformError` and `DeclarationValidationError` stay with their
+owners; implement `Display`/`Error` and expose nested causes there where necessary. If a validator
+only knows `Invalid` or `LimitExceeded`, propagate that fact. For example, the current application
+validator does not always return the offending type. Assembly knows the importing module; it
+must not invent an expected kind or attach a bare analysis-local ID to identify the culprit.
+Do not add a workspace-wide error, `Other(String)`, or a crate wrapper for a pure pass-through.
+
+#### Where errors change meaning
+
+Consider `shop::get() -> items::Token`, where `items` names the `inventory` package:
+
+- Register `items` twice: `bindings()` returns `DuplicateDependencyName { package: shop, name: items }`.
+  Export reports `Assembly` with that declaration error as its cause, before writing anything.
+- Supply a signature inconsistent with the selected `inventory` catalog: `assemble` reports
+  `SelectedSignature` for `shop` on both routes. Supply a valid catalog but no name for the
+  foreign package instead: standalone assembly may succeed; `render` reports the missing name,
+  and the SDK adds the module being rendered. Neither case is a filesystem failure.
+- Deny a write to `shop/api.kgr`: the SDK returns `Directory`, retaining the operation, physical
+  path and underlying I/O error. No changes to publication or rollback behavior follow from this design.
+
+Use the standard Rust [`Error::source`](https://doc.rust-lang.org/std/error/trait.Error.html#method.source)
+chain. Use `#[from]` for an unambiguous conversion without extra context, `#[source]` when the
+caller adds a module or operation, and a manual `From`/match when the category must change.
+Give each field to the layer that knows it; do not require a caller to walk `source()` and
+downcast just to distinguish public export stages.
+
+- **Cancellation is control flow.** Normalize `Cancelled` from mapping, validation, transforms
+  and source capture at the cancellable boundary: HIR queries return `AnalysisError::Cancelled`,
+  the SDK returns `EmbeddingError::Cancelled`, and Runtime reports cancellation rather than a
+  metadata conflict. Keep non-cancellation causes intact. The standalone SDK exporter still has
+  no public cancellation token.
+- **Registration is not execution.** At the existing Runtime registration boundary, preserve
+  declaration and default-lowering causes as concrete `ErrorReason` payloads instead of passing
+  them through the text-only `conflict` helper. For non-cancelled failures currently classified
+  as `MetadataConflict`, retain that kind and code. Keep `RuntimeError`'s clone/equality, source
+  chain and retained-size accounting; do not replace its reason with `Box<dyn Error>`.
+- **Diagnostics are not infrastructure errors.** Script checking still produces diagnostics
+  with codes and source ranges. If engine construction rejects diagnostics in registered Script
+  bodies, carry those records and their origin rather than printing a debug list. Preserve the
+  existing outer SDK code where that boundary promises it (`KG_SOURCE_INPUT` for non-cancelled
+  declaration input failures); do not turn user script errors into registration variants.
+
+#### Migration and acceptance
+
+1. Replace the Types error at its owner. Split checks that currently merge different reasons
+   (especially package bindings); preserve existing checks, order of rejection and scoped identity
+   validation. Do not leave string constructors or forwarding aliases for downstream callers.
+2. Migrate HIR assembly/analysis/render and Runtime default lowering at their own boundaries,
+   including consumers that currently stringify the result. Wire the SDK export stages and use
+   one HIR-to-SDK mapping for engine construction and analysis. This changes Rust error APIs,
+   not artifact versions. Do not expand the migration to unrelated compiler or execution errors.
+3. Strengthen existing tests at the layer with the evidence: match the duplicate alias and its
+   package; distinguish selection from missing spelling; check that the same HIR cause reaches
+   both engine routes. Exercise cancellation and a non-cancelled lowering failure, including
+   the public kind/source at registration. Keep one process-level assertion that a user can
+   identify the offending module/path; do not use `Debug` equality or English substring checks
+   as substitutes for typed assertions in Rust. Verify the source-disabled SDK still builds.
+
 ### Production versus installation
 
 In the proposed private-product design (not the current publication API):
