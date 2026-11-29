@@ -700,8 +700,10 @@ for the operand's checked carrier, not a hardcoded Option/Result branch.
 
 ## Tooling
 
-Generated `.kgr` is a read-only projection for navigation, completion, signatures
-and documentation. Generic binders use `T` for one parameter and `T1, T2, ...`
+Generated `.kgr` is a source projection for navigation, completion, signatures
+and documentation. The editor analyzes the current buffer even if it differs from
+what the Host exported; re-exporting can replace the disk file but does not replace
+an open editor buffer. Generic binders use `T` for one parameter and `T1, T2, ...`
 for multiple parameters. Method-local binders use `M` / `M1, M2, ...` when an
 enclosing generic binder already uses `T`, avoiding shadowing. Declarations,
 bounds and bodies share this spelling; semantic binder positions remain zero-based.

@@ -3,7 +3,7 @@
 mod local;
 
 use self::local::LocalGraph;
-use super::{ContextAnalysis, EditorWorkspace, ExportScopes};
+use super::{ContextAnalysis, EditorWorkspace};
 use kagari_common::{cancellation::CancellationToken, identity::PackageId};
 use kagari_hir::{
     analysis::{AnalysisDatabase, AnalysisSnapshot, core_source::packaged_modules},
@@ -43,6 +43,11 @@ pub(super) struct DiskProject {
 
     declaration_imports: BTreeMap<PackageId, BTreeMap<String, PackageId>>,
     defaults: ModuleScope,
+}
+
+struct ExportScopes {
+    imports: ImportEnvironment,
+    available: BTreeSet<PackageId>,
 }
 
 impl EditorWorkspace {
@@ -191,10 +196,11 @@ impl EditorWorkspace {
         let Some(project) = &self.disk_project else {
             return Ok(false);
         };
-        let (generated, scopes) = project.capture_exports(required)?;
+        let generated = project.load_exports(required)?;
         let previous = self.sources.snapshot().revision();
         let installed = self
-            .replace_generated(generated, scopes, cancel)
+            .sources
+            .replace_generated(generated, cancel)
             .map_err(display_error)?;
         Ok(previous != installed.revision())
     }
@@ -204,21 +210,23 @@ impl DiskProject {
     pub(super) fn analyze_all(
         &self,
         analysis: &mut AnalysisDatabase,
-        physical: &SourceSnapshot,
-        exports: &ExportScopes,
+        sources: &SourceDatabase,
         cancel: &CancellationToken,
     ) -> Result<AnalysisSnapshot, String> {
-        let (source, imports) =
-            self.project_inputs(physical, exports, self.graph.nodes.keys().collect(), cancel)?;
+        let exports = self.export_scopes(sources);
+        let (source, imports) = self.project_inputs(
+            &sources.snapshot(),
+            &exports,
+            self.graph.nodes.keys().collect(),
+            cancel,
+        )?;
         analysis.set_import_environment(imports);
         analysis.snapshot(source, cancel).map_err(display_error)
     }
 
     pub(super) fn analyze_files(
         &mut self,
-        root: &str,
-        physical: &SourceSnapshot,
-        exports: &ExportScopes,
+        sources: &SourceDatabase,
         files: impl IntoIterator<Item = FileId>,
         cancel: &CancellationToken,
     ) -> Result<Vec<ContextAnalysis>, String> {
@@ -232,6 +240,8 @@ impl DiskProject {
                 groups.entry(None).or_default().insert(file);
             }
         }
+        let physical = sources.snapshot();
+        let exports = self.export_scopes(sources);
         groups
             .into_iter()
             .map(|(owner, files)| {
@@ -239,11 +249,12 @@ impl DiskProject {
                     Some(owner) => self.graph.closure(owner, cancel)?,
                     None => BTreeSet::new(),
                 };
-                let (source, imports) = self.project_inputs(physical, exports, closure, cancel)?;
+                let (source, imports) =
+                    self.project_inputs(&physical, &exports, closure, cancel)?;
                 let analysis = match self.contexts.entry(owner.clone()) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {
-                        entry.insert(AnalysisDatabase::new(root).map_err(display_error)?)
+                        entry.insert(AnalysisDatabase::new(sources.root()).map_err(display_error)?)
                     }
                 };
                 analysis.set_import_environment(imports);
@@ -309,20 +320,6 @@ impl DiskProject {
         Ok((source, imports))
     }
 
-    /// Capture declarations and their import scopes together without changing the workspace.
-    pub(super) fn capture_exports(
-        &self,
-        required: bool,
-    ) -> Result<(Vec<CapturedSource>, ExportScopes), String> {
-        let generated = self.load_exports(required)?;
-        let available = generated
-            .iter()
-            .map(|source| source.module.package.clone())
-            .collect();
-        let imports = self.export_imports(&generated, &available);
-        Ok((generated, ExportScopes { imports, available }))
-    }
-
     fn load_exports(&self, required: bool) -> Result<Vec<CapturedSource>, String> {
         let generated = load(&self.directory, required).map_err(display_error)?;
         let core_packages: BTreeSet<_> = packaged_modules()
@@ -347,13 +344,13 @@ impl DiskProject {
         Ok(generated)
     }
 
-    fn export_imports(
-        &self,
-        generated: &[CapturedSource],
-        available: &BTreeSet<PackageId>,
-    ) -> ImportEnvironment {
-        // This table grants aliases only within the captured declaration tree. Neither
-        // an absent owner nor a target visible only to project sources activates an entry.
+    fn export_scopes(&self, sources: &SourceDatabase) -> ExportScopes {
+        // Use effective documents: an open overlay can outlive a removed export base.
+        let available: BTreeSet<_> = sources
+            .export_files()
+            .map(|source| source.module_identity().package.clone())
+            .collect();
+        // An absent export owner or a project-only dependency does not activate an alias.
         let generated_scopes: BTreeMap<_, _> = available
             .iter()
             .filter_map(|importer| {
@@ -372,14 +369,18 @@ impl DiskProject {
                 Some((importer, scope))
             })
             .collect();
-        let modules = generated
-            .iter()
+        let modules = sources
+            .export_files()
             .filter_map(|source| {
-                let scope = generated_scopes.get(&source.module.package)?;
-                Some((source.module.clone(), scope.clone()))
+                let module = source.module_identity();
+                let scope = generated_scopes.get(&module.package)?;
+                Some((module.clone(), scope.clone()))
             })
             .collect();
-        ImportEnvironment { modules }
+        ExportScopes {
+            imports: ImportEnvironment { modules },
+            available,
+        }
     }
 }
 

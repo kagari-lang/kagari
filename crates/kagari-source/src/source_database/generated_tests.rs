@@ -43,7 +43,7 @@ fn generated_refresh_preserves_editor_layers_and_retained_locations() {
             &cancel,
         )
         .unwrap();
-    let id = db.generated_file_id(name).unwrap();
+    let id = db.file_id(name).unwrap();
     let old_file = retained.file(id).unwrap();
     let old_span = old_file.span(Span::new(0, 3)).unwrap();
 
@@ -62,7 +62,7 @@ fn generated_refresh_preserves_editor_layers_and_retained_locations() {
     assert_eq!(db.file_id(uri), Some(id));
     assert_eq!(db.file_id("mem://gone"), None);
     assert_eq!(current.files().count(), 2);
-    assert_eq!(db.generated_file_id("user.kgr"), None);
+
     assert!(Arc::ptr_eq(
         current.file(user).unwrap(),
         retained.file(user).unwrap()
@@ -85,18 +85,18 @@ fn generated_refresh_preserves_editor_layers_and_retained_locations() {
     let next = db
         .replace_generated(vec![generated(moved, "host", "updated")], &cancel)
         .unwrap();
-    let moved_id = db.generated_file_id(moved).unwrap();
+    let moved_id = db.file_id(moved).unwrap();
     assert_ne!(moved_id, id);
     assert!(next.file(id).is_none());
     assert_eq!(db.file_id(uri), None);
     assert_eq!(current.file(id).unwrap().name(), name);
 
-    // A whole capture replaces all layers and can make a formerly generated file editable.
+    // A whole capture replaces all layers and takes ownership of the base.
     let whole = db
         .replace_captured(vec![generated(moved, "host", "updated")], packages, &cancel)
         .unwrap();
     assert!(whole.file(user).is_none());
-    assert_eq!(db.generated_file_id(moved), None);
+    assert!(db.export_files().next().is_none());
     assert_eq!(db.file_id(moved), Some(moved_id));
     assert_eq!(
         db.set(moved, "editable".into(), SourceLayer::Overlay)
@@ -133,7 +133,7 @@ fn discovery_updates_the_base_and_binding_under_an_existing_overlay() {
     db.set(name, "last draft".into(), SourceLayer::Overlay)
         .unwrap();
     let retired = db.replace_generated(vec![], &cancel).unwrap();
-    assert_eq!(db.generated_file_id(name), None);
+    assert_eq!(db.export_files().next().map(SourceFile::id), Some(id));
     assert_eq!(retired.file(id).unwrap().text(), "last draft");
     db.close_overlay(name).unwrap();
     assert_eq!(db.file_id(name), None);
@@ -153,11 +153,8 @@ fn generated_refresh_rejects_conflicting_or_cancelled_batches() {
     let first = || generated("cache/first.kgr", "host", "first");
     let old = db.replace_generated(vec![first()], &cancel).unwrap();
     let name = "/project/cache/first.kgr";
-    let id = db.generated_file_id(name).unwrap();
-    assert_eq!(
-        db.generated_file_id("file:///project/cache/%66irst.kgr"),
-        Some(id)
-    );
+    let id = db.file_id(name).unwrap();
+    assert_eq!(db.file_id("file:///project/cache/%66irst.kgr"), Some(id));
     assert!(matches!(
         db.bind_module("other", first().module),
         Err(SourceDatabaseError::ModuleAlreadyBound { module }) if module == first().module
@@ -210,7 +207,7 @@ fn generated_refresh_rejects_conflicting_or_cancelled_batches() {
         Err(SourceDatabaseError::CaptureCancelled)
     ));
     assert_eq!(db.file_id("cache/next.kgr"), None);
-    assert_eq!(db.generated_file_id(name), Some(id));
+    assert_eq!(db.file_id(name), Some(id));
     assert_eq!(db.snapshot().revision(), old.revision());
     assert!(Arc::ptr_eq(
         db.snapshot().file(id).unwrap(),

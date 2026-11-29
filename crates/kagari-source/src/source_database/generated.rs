@@ -1,7 +1,7 @@
 use super::{
     CapturedSource, Document, SourceDatabase, SourceDatabaseError, SourceSnapshot, validate_module,
 };
-use crate::identity::FileId;
+use crate::{identity::FileId, source::SourceFile};
 use kagari_common::cancellation::CancellationToken;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -9,12 +9,13 @@ use std::{
 };
 
 impl SourceDatabase {
-    /// Finds a document whose current base belongs to declaration-tree discovery.
-    pub fn generated_file_id(&self, name: &str) -> Option<FileId> {
+    /// Current declaration-tree sources, including open overlays whose export base was removed.
+    /// The files have the same effective text and identity as in the current snapshot.
+    pub fn export_files(&self) -> impl Iterator<Item = &SourceFile> {
         self.documents
-            .get(&self.source_name(name).ok()?)
-            .filter(|doc| doc.export_base && doc.base.is_some())
-            .map(|doc| doc.id)
+            .values()
+            .filter(|doc| doc.export_base)
+            .filter_map(|doc| self.snapshot.file(doc.id).map(Arc::as_ref))
     }
 
     /// Reconciles one complete export with existing documents by normalized source name.

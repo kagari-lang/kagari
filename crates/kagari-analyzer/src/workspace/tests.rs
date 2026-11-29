@@ -4,10 +4,11 @@ use kagari_common::{
     identity::{ModuleIdentity, PackageId},
     span::Span,
 };
-use kagari_hir::imports::environment::ModuleScope;
+use kagari_hir::imports::environment::{ImportEnvironment, ModuleScope};
 use kagari_source::{
     declaration_tree::{DEFAULT_DIRECTORY, publish},
     package::PackageScope,
+    source_database::CapturedSource,
 };
 use std::{
     env, fs,
@@ -61,15 +62,12 @@ fn unsaved_buffer_navigates_to_each_snapshots_own_export_then_close_restores_dis
     let first = export(NUMBER);
     let first_imports = imports(&client, "first");
     workspace
-        .replace_generated(
-            vec![first],
-            ExportScopes {
-                imports: first_imports.clone(),
-                ..Default::default()
-            },
-            &cancel,
-        )
+        .sources
+        .replace_generated(vec![first], &cancel)
         .unwrap();
+    workspace
+        .analysis
+        .set_import_environment(first_imports.clone());
     let user = workspace
         .open(USER_PATH, DISK.replace("score()", "draft()"))
         .unwrap();
@@ -79,24 +77,14 @@ fn unsaved_buffer_navigates_to_each_snapshots_own_export_then_close_restores_dis
     let second = export(&format!("{ADDED}{NUMBER}"));
     let second_imports = imports(&client, "second");
 
-    // Losing the paired scopes on a failed delivery would break `game::api` lookup.
-    let cancelled = CancellationToken::default();
-    cancelled.cancel();
-    assert!(matches!(
-        workspace.replace_generated(vec![], ExportScopes::default(), &cancelled),
-        Err(SourceDatabaseError::CaptureCancelled)
-    ));
     let old = workspace.analyze(&cancel).unwrap();
     workspace
-        .replace_generated(
-            vec![second],
-            ExportScopes {
-                imports: second_imports.clone(),
-                ..Default::default()
-            },
-            &cancel,
-        )
+        .sources
+        .replace_generated(vec![second], &cancel)
         .unwrap();
+    workspace
+        .analysis
+        .set_import_environment(second_imports.clone());
     let new = workspace.analyze(&cancel).unwrap();
     workspace.close(USER_PATH).unwrap();
     assert_eq!(
@@ -159,7 +147,7 @@ impl Drop for TestProject {
 }
 
 #[test]
-fn explicit_project_refresh_failure_preserves_read_only_sources_and_dirty_overlay() {
+fn explicit_project_refresh_failure_preserves_inputs_and_retired_exports_keep_open_overlays() {
     let root = TestProject::new();
     fs::write(
         root.0.join("Kagari.toml"),
@@ -214,14 +202,19 @@ fn explicit_project_refresh_failure_preserves_read_only_sources_and_dirty_overla
     );
 
     publish(&directory, Vec::new()).unwrap();
-    assert!(workspace.refresh_declarations(&cancel).unwrap());
-    assert_eq!(workspace.sources().file_id(&name), None);
-    assert!(
-        workspace
-            .change(&name, "edited export".into())
-            .unwrap_err()
-            .contains("read-only")
-    );
+    assert!(!workspace.refresh_declarations(&cancel).unwrap());
+    let draft = format!("{ADDED}{NUMBER}");
+    workspace.change(&name, draft.clone()).unwrap();
+    let retained_overlay = workspace.analyze(&cancel).unwrap();
+    let target = retained_overlay
+        .queries()
+        .definition_at(file, offset)
+        .unwrap()
+        .source_location()
+        .unwrap();
+    assert_eq!(target.file, location.file);
+    assert_eq!(target.range.start, location.range.start + ADDED.len());
+    assert_eq!(retained_overlay.source(target.file).unwrap().text(), draft);
     workspace.close(&name).unwrap();
     assert_eq!(workspace.sources().file_id(&name), None);
     let refreshed = workspace.analyze(&cancel).unwrap();
@@ -241,7 +234,7 @@ fn explicit_project_refresh_failure_preserves_read_only_sources_and_dirty_overla
 }
 
 #[test]
-fn opening_before_the_watcher_validates_the_export_and_retains_context_snapshots() {
+fn discovery_binds_an_open_overlay_and_refresh_keeps_it_until_close() {
     let root = TestProject::new();
     fs::write(root.0.join("Kagari.toml"), PROJECT_MANIFEST).unwrap();
     fs::write(root.0.join("main.kgr"), DISK).unwrap();
@@ -260,7 +253,7 @@ fn opening_before_the_watcher_validates_the_export_and_retains_context_snapshots
     let invalid_name = invalid.to_str().unwrap();
     assert!(
         workspace
-            .open(invalid_name, NUMBER.into())
+            .refresh_watched_declarations(&cancel)
             .unwrap_err()
             .contains("noncanonical")
     );
@@ -271,41 +264,15 @@ fn opening_before_the_watcher_validates_the_export_and_retains_context_snapshots
     let name = directory.join("simulation/api.kgr");
     let name = name.to_str().unwrap();
     assert!(!workspace.contains_declaration_path(&format!("{DEFAULT_DIRECTORY}-sibling/api.kgr")));
-    assert!(
-        workspace
-            .open(name, NUMBER.into())
-            .unwrap_err()
-            .contains("not in the declaration tree")
-    );
-    assert_eq!(workspace.sources().file_id(name), None);
-
-    publish(&directory, vec![(provider_module(), NUMBER.into())]).unwrap();
-    assert!(
-        workspace
-            .open(name, "edited".into())
-            .unwrap_err()
-            .contains("read-only")
-    );
-    // A rejected didOpen must not consume the change a pending watcher will report.
-    assert_eq!(workspace.sources().snapshot().revision(), before);
-    assert_eq!(workspace.sources().file_id(name), None);
+    publish(&directory, vec![(provider_module(), ADDED.into())]).unwrap();
     let opened = workspace.open(name, NUMBER.into()).unwrap();
-    assert!(!workspace.is_editable_buffer(name));
-    assert!(
-        workspace
-            .change(name, "edited".into())
-            .unwrap_err()
-            .contains("read-only")
-    );
+    assert!(workspace.refresh_watched_declarations(&cancel).unwrap());
+    assert_eq!(workspace.sources().file_id(name), Some(opened));
     let first = workspace.analyze_files([user], &cancel).unwrap();
     let old = ContextAnalysis::common_definition(&first, user, offset).unwrap();
     assert_eq!(old.file, opened);
-    workspace.close(name).unwrap();
-
-    // didOpen can also beat the watcher when the same physical file was rewritten.
     let updated = format!("{ADDED}{NUMBER}");
-    fs::write(name, &updated).unwrap();
-    assert_eq!(workspace.open(name, updated.clone()).unwrap(), opened);
+    workspace.change(name, updated.clone()).unwrap();
     let current = workspace.analyze_files([user], &cancel).unwrap();
     let new = ContextAnalysis::common_definition(&current, user, offset).unwrap();
     assert_eq!(new.file, opened);
@@ -315,16 +282,9 @@ fn opening_before_the_watcher_validates_the_export_and_retains_context_snapshots
     assert_eq!(file.text(), updated);
     assert_eq!(first[0].snapshot.source(opened).unwrap().text(), NUMBER);
     assert!(missing.source(opened).is_none());
+    let disk = format!("{ADDED}// refreshed on disk\n");
+    fs::write(name, &disk).unwrap();
     assert!(!workspace.refresh_watched_declarations(&cancel).unwrap());
-
-    workspace.close(name).unwrap();
-    fs::write(name, ADDED).unwrap();
-    assert!(
-        workspace
-            .open(name, "edited".into())
-            .unwrap_err()
-            .contains("read-only")
-    );
     assert_eq!(
         workspace
             .sources()
@@ -334,7 +294,11 @@ fn opening_before_the_watcher_validates_the_export_and_retains_context_snapshots
             .revision(),
         new.revision
     );
-    assert!(workspace.refresh_watched_declarations(&cancel).unwrap());
+    workspace.close(name).unwrap();
+    assert_eq!(
+        workspace.sources().snapshot().file(opened).unwrap().text(),
+        disk
+    );
     let after_watch = workspace.analyze_files([user], &cancel).unwrap();
     assert!(
         after_watch[0]

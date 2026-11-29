@@ -14,13 +14,11 @@ struct OpenDocument {
     uri: Uri,
     language_id: String,
     version: i32,
-    editable: bool,
 }
 
 pub(crate) struct Documents {
     workspace: EditorWorkspace,
 
-    // An open generated document may outlive its source in the current snapshot.
     open: BTreeMap<String, OpenDocument>,
 }
 
@@ -79,12 +77,7 @@ impl Documents {
         let open: Vec<_> = self
             .open
             .iter()
-            .filter_map(|(name, doc)| {
-                if !doc.editable {
-                    return None;
-                }
-                Some((doc, self.workspace.sources().file_id(name)?))
-            })
+            .filter_map(|(name, doc)| Some((doc, self.workspace.sources().file_id(name)?)))
             .collect();
         if open.is_empty() {
             return Ok(Vec::new());
@@ -123,14 +116,13 @@ impl Documents {
             ));
         }
         self.workspace.open(&name, item.text)?;
-        let editable = self.workspace.is_editable_buffer(&name);
+
         self.open.insert(
             name,
             OpenDocument {
                 uri: item.uri,
                 language_id: item.language_id,
                 version: item.version,
-                editable,
             },
         );
         Ok(())
@@ -172,7 +164,7 @@ impl Documents {
         }
         self.workspace.close(&name)?;
         let document = self.open.remove(&name).expect("open document");
-        Ok((self.is_project() && document.editable).then(|| {
+        Ok(self.is_project().then(|| {
             Notification::new(
                 PublishDiagnostics::METHOD.into(),
                 PublishDiagnosticsParams::new(document.uri, Vec::new(), None),
@@ -374,7 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn generated_file_uris_share_one_read_only_view() {
+    fn export_file_uris_share_one_editable_buffer() {
         const NAME: &str = "c:/project/declarations/api.kgr";
         const URI: &str = "file:///c:/project/declarations/api.kgr";
         const EQUIVALENT_URI: &str = "file:///C:/project/declarations/%61pi.kgr";
@@ -389,27 +381,42 @@ mod tests {
             .replace_generated(vec![generated], &Default::default())
             .unwrap();
         let mut docs = Documents::new(EditorWorkspace::new(sources).unwrap());
-        assert!(
-            docs.open(open(URI, 1, "different bytes"))
-                .unwrap_err()
-                .contains("read-only")
+        let file = docs.workspace.sources().file_id(NAME).unwrap();
+        docs.open(open(URI, 1, "// editor text")).unwrap();
+        assert_eq!(
+            docs.workspace
+                .sources()
+                .snapshot()
+                .file(file)
+                .unwrap()
+                .text(),
+            "// editor text"
         );
-        docs.open(open(URI, 1, "// published")).unwrap();
-        assert!(!docs.open[NAME].editable);
         assert!(
             docs.open(open(EQUIVALENT_URI, 1, "// published"))
                 .unwrap_err()
                 .contains("already open")
         );
-        assert!(
-            docs.change(change(EQUIVALENT_URI, 2, vec![full("not an overlay")]))
-                .unwrap_err()
-                .contains("read-only")
+        docs.change(change(EQUIVALENT_URI, 2, vec![full("// updated overlay")]))
+            .unwrap();
+        assert_eq!(
+            docs.workspace
+                .sources()
+                .snapshot()
+                .file(file)
+                .unwrap()
+                .text(),
+            "// updated overlay"
         );
         docs.close(close(EQUIVALENT_URI)).unwrap();
         assert_eq!(
-            docs.workspace.sources().snapshot().revision(),
-            snapshot.revision()
+            docs.workspace
+                .sources()
+                .snapshot()
+                .file(file)
+                .unwrap()
+                .text(),
+            snapshot.file(file).unwrap().text()
         );
     }
 

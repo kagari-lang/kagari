@@ -768,11 +768,13 @@ collisions and paths escaping the export root. No root stub or `mod` declaration
 discover child exports. This convention is for generated documents, not a change to ordinary
 [source package discovery](spec/packages.md#manifests).
 
-**Editor loading.** Scan at startup and capture exported files as read-only sources using their
-real paths for navigation. If a new or changed export opens before its watch event, validate the
-tree first and accept only the captured text, without an editable overlay. A missing default
-directory means no Host input; an explicitly selected directory must exist at startup. The filename establishes only
-ownership: it does not grant visibility, an alias or an implicit import. The project supplies its
+**Editor loading.** Scan at startup and capture exported sources using their real paths
+for navigation. Opening and editing use the ordinary editor overlay, not a disk-text
+comparison. If an editor opens a new file before discovery, the scan binds its canonical
+module without replacing the buffer or changing its `FileId`. A missing default directory
+means no Host input; an explicitly selected directory must exist at startup. The filename
+establishes only ownership: it does not grant visibility, an alias or an implicit import.
+The project supplies its
 import environment and HIR resolves written names across user, core and exported modules together.
 `[dependencies]` binds project aliases; an optional `[declaration_imports."<package>"]`
 table supplies aliases specifically for a generated importer package. Adding a user
@@ -793,8 +795,11 @@ files in that directory are disposable. An I/O error after removal may leave par
 **Refresh means eventual convergence, not an atomic generation.** The workspace's watched
 rescan accepts transient absence (even of a configured directory) or a partial tree. A later
 scan after writes settle restores final navigation and diagnostics without a completion marker.
-A rejected scan leaves the previous inputs intact. Editable overlays and retained snapshots'
-bytes and scopes are independent of the mutable files. The [stdio watcher](../crates/kagari-analyzer/src/watch.rs)
+A rejected scan leaves the previous inputs intact. Rescans update only the export-owned
+base; an open buffer remains the active source even if that base disappears. Closing
+reveals the latest disk base or removes the source if its export was retired. Import
+bindings follow the effective sources, and retained snapshots keep their own bytes and scopes.
+The [stdio watcher](../crates/kagari-analyzer/src/watch.rs)
 registers for the exact first missing parent, then the export root and its descendants once the
 parents exist. Each acknowledged registration triggers a rescan; only then can the old watch
 retire. Clients with dynamic registration refresh automatically; others can request
@@ -803,8 +808,8 @@ retire. Clients with dynamic registration refresh automatically; others can requ
 The [process acceptance](../scripts/test_declaration_export.py) exercises a Host's
 `game::api::number` declaration with an exporter that exits before a separate
 analyzer starts. Its client advertises watch support, waits for registration and sends file events for directory
-removal/recreation; it checks navigation, dirty overlays and fresh-reader behavior after a batch
-rejected before writing. Separately, live **Zed 1.30.2 on Windows** picked up the first export
+removal/recreation. It checks navigation and diagnostics for an edited export, revealing
+its new disk base on close, and fresh-reader behavior after a batch rejected before writing. Separately, live **Zed 1.30.2 on Windows** picked up the first export
 under an ignored `target` and refreshed after the export directory was deleted and recreated,
 without manual refresh. This result is specific to that client and platform.
 

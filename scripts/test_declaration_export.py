@@ -418,6 +418,28 @@ def check_lifecycle(exporter, analyzer_exe, project, timeout):
         expect_clean(client, (root, 1), (extra, 2))
         expect_definition(client.definition(root, text, NUMBER), api, "\n" + api_text, "number")
 
+        # The editor's bytes win even for an exported file. Diagnostics use its
+        # editor version, and a disk rescan changes only the hidden base.
+        api_draft = "\n\n" + api_text
+        client.open(api, api_draft)
+        expect_clean(client, (root, 1), (extra, 2), (api, 1))
+        draft_with_error = api_draft + "\npub fn broken() -> i32 { true }\n"
+        client.change(api, draft_with_error, 2)
+        root_diagnostics, extra_diagnostics, api_diagnostics = client.diagnostics(
+            (root, 1), (extra, 2), (api, 2)
+        )
+        require(not root_diagnostics and not extra_diagnostics,
+                "an unrelated error in the export changed its callers' diagnostics")
+        require(any(item.get("severity") == 1 and "i32" in item["message"]
+                    for item in api_diagnostics),
+                f"expected the draft's return type error, got {api_diagnostics}")
+        api.write_bytes(first[API])
+        client.watched(api, CHANGED)
+        expect_definition(client.definition(root, text, NUMBER), api, draft_with_error, "number")
+        client.notify("textDocument/didClose", {"textDocument": {"uri": api.as_uri()}})
+        expect_clean(client, (root, 1), (extra, 2), (api, None))
+        expect_definition(client.definition(root, text, NUMBER), api, api_text, "number")
+
         # Deliver only the directory event on each side of the missing-tree interval.
         shutil.rmtree(output)
         client.watched(output, DELETED)

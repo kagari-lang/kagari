@@ -879,10 +879,12 @@ The analyzer captures the selected directory at startup. Its [LSP watcher](../cr
 rescans on relevant client notifications and registration acknowledgements; manual
 refresh is the fallback. Project configuration supplies importer scopes; the tree
 carries no alias sidecar.
-Discovery reconciles read-only export bases by normalized physical name. A
-successful scan replaces current inputs, even for a partial tree. Old analysis
-snapshots retain their bytes and scopes in memory, not as immutable disk files;
-unsaved user overlays survive. For local package queries the workspace projects those
+Discovery reconciles export bases by normalized physical name. A successful scan
+replaces those bases, even for a partial tree. Exported files use the ordinary editor
+overlay: edits are analyzed immediately; a rescan updates the disk base underneath,
+and closing reveals the latest base or removes a retired file. An open overlay retains
+its discovered module and import bindings even if its disk base disappears. Old
+analysis snapshots retain their bytes and scopes in memory, not as immutable disk files. For local package queries the workspace projects those
 physical revisions into each [exact selection's closure](spec/packages.md#graph-resolution-and-locking).
 This preserves canonical module identities without merging distinct dependency edges. See the
 [Host export guide](native-registration.md#analysis-and-declaration-presentation).

@@ -79,8 +79,7 @@ pub enum SourceDatabaseError {
 #[derive(Debug, Clone, Copy)]
 pub enum SourceLayer {
     Base,
-    /// A disk base under the export directory, retired when absent from the next scan.
-    ExportBase,
+
     Overlay,
 }
 
@@ -89,6 +88,7 @@ struct Document {
     id: FileId,
     module: ModuleIdentity,
     base: Option<String>,
+    // Declaration discovery owns this base; an overlay may outlive its removal.
     export_base: bool,
     overlay: Option<String>,
     display_name: String,
@@ -356,9 +356,9 @@ impl SourceDatabase {
                 display_name: name.clone(),
             });
         match layer {
-            SourceLayer::Base | SourceLayer::ExportBase => {
+            SourceLayer::Base => {
                 document.base = Some(text);
-                document.export_base = matches!(layer, SourceLayer::ExportBase);
+                document.export_base = false;
             }
             SourceLayer::Overlay => document.overlay = Some(text),
         }

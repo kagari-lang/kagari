@@ -2,46 +2,28 @@
 
 use self::disk_project::DiskProject;
 use crate::AnalyzerQueries;
-use kagari_common::{cancellation::CancellationToken, identity::PackageId};
-use kagari_hir::{
-    analysis::{AnalysisDatabase, AnalysisSnapshot},
-    imports::environment::ImportEnvironment,
-};
+use kagari_common::cancellation::CancellationToken;
+use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot};
 use kagari_package::identity::PackageSelection;
 
 use kagari_source::{
     identity::{FileId, FileSpan},
-    source_database::{
-        CapturedSource, SourceDatabase, SourceDatabaseError, SourceLayer, SourceSnapshot,
-    },
+    source_database::{SourceDatabase, SourceDatabaseError, SourceLayer},
 };
-use std::{
-    collections::{BTreeSet, HashMap},
-    fs,
-    io::ErrorKind,
-    path::Path,
-};
+use std::{collections::BTreeSet, fs, io::ErrorKind, path::Path};
 
 mod disk_project;
 
 #[cfg(test)]
 mod tests;
 
-/// Owns the editable project and the import selections for its current Host export.
+/// Owns the live documents of a project and their analysis contexts.
 /// Analysis uses bundled core and ordinary source only; there is no registration input.
 pub struct EditorWorkspace {
     sources: SourceDatabase,
     analysis: AnalysisDatabase,
     disk_project: Option<DiskProject>,
-    exports: ExportScopes,
-    // A generated source name can retire while its buffer is still open.
-    buffers: HashMap<String, BufferKind>,
-}
-
-#[derive(Default)]
-struct ExportScopes {
-    imports: ImportEnvironment,
-    available: BTreeSet<PackageId>,
+    buffers: BTreeSet<String>,
 }
 
 /// Analysis of the requested physical files in one exact importing package context.
@@ -72,12 +54,6 @@ impl ContextAnalysis {
     }
 }
 
-#[derive(Clone, Copy)]
-enum BufferKind {
-    Editable,
-    Generated,
-}
-
 impl EditorWorkspace {
     /// Takes ownership of the project's base documents, module bindings and package environment.
     pub fn new(sources: SourceDatabase) -> Result<Self, SourceDatabaseError> {
@@ -86,8 +62,7 @@ impl EditorWorkspace {
             sources,
             analysis,
             disk_project: None,
-            exports: ExportScopes::default(),
-            buffers: HashMap::new(),
+            buffers: BTreeSet::new(),
         })
     }
 
@@ -112,80 +87,23 @@ impl EditorWorkspace {
             .is_ok_and(|name| Path::new(&name).starts_with(directory))
     }
 
-    /// Opens a user overlay, capturing the local disk base if the project has not supplied one.
-    /// A generated view must match validated declaration text and never owns an overlay.
-    /// A new path or changed text under the export directory triggers the same scan as a watcher.
+    /// Opens an editor overlay, capturing the local disk base if the project has not supplied one.
+    /// Declaration discovery runs separately and never replaces the overlay.
     pub fn open(&mut self, name: &str, text: String) -> Result<FileId, String> {
         let name = self
             .sources
             .source_name(name)
             .map_err(|error| error.to_string())?;
-        if self.buffers.contains_key(&name) {
+        if self.buffers.contains(&name) {
             return Err(format!("document already open: {name}"));
         }
-        let (id, kind) = if let Some(id) = self.generated_view(&name, &text)? {
-            (id, BufferKind::Generated)
-        } else {
-            self.capture_missing_base(&name)?;
-            (
-                self.sources
-                    .set(&name, text, SourceLayer::Overlay)
-                    .map_err(|error| error.to_string())?,
-                BufferKind::Editable,
-            )
-        };
-        self.buffers.insert(name, kind);
+        self.capture_missing_base(&name)?;
+        let id = self
+            .sources
+            .set(&name, text, SourceLayer::Overlay)
+            .map_err(|error| error.to_string())?;
+        self.buffers.insert(name);
         Ok(id)
-    }
-
-    fn generated_view(&mut self, name: &str, text: &str) -> Result<Option<FileId>, String> {
-        const MISMATCH: &str = "open text differs from read-only generated source";
-        let installed = self.sources.generated_file_id(name);
-        if let Some(id) = installed
-            && self
-                .sources
-                .snapshot()
-                .file(id)
-                .is_some_and(|file| file.text() == text)
-        {
-            return Ok(Some(id));
-        }
-        let Some(project) = self
-            .disk_project
-            .as_ref()
-            .filter(|_| self.contains_declaration_path(name))
-        else {
-            return if installed.is_some() {
-                Err(MISMATCH.into())
-            } else {
-                Ok(None)
-            };
-        };
-
-        // Rejected opens do not trigger diagnostics. Leave the whole batch for the
-        // watcher unless this view matches a normalized physical key and its bytes.
-        let (documents, scopes) = project.capture_exports(false)?;
-        let document = documents
-            .iter()
-            .find(|doc| doc.key == name)
-            .ok_or_else(|| format!("{name}: not in the declaration tree"))?;
-        if document.text != text {
-            return Err(MISMATCH.into());
-        }
-        self.replace_generated(documents, scopes, &CancellationToken::default())
-            .map_err(|err| err.to_string())?;
-        Ok(Some(
-            self.sources
-                .generated_file_id(name)
-                .expect("installed declaration"),
-        ))
-    }
-
-    /// Whether an open view accepts changes, independent of later rescans or removal.
-    pub fn is_editable_buffer(&self, name: &str) -> bool {
-        self.sources
-            .source_name(name)
-            .is_ok_and(|name| matches!(self.buffers.get(&name), Some(BufferKind::Editable)))
     }
 
     fn capture_missing_base(&mut self, name: &str) -> Result<(), String> {
@@ -210,65 +128,46 @@ impl EditorWorkspace {
         }
     }
 
-    /// Replaces the full text of an open, editable document. An open generated view
-    /// remains read-only even after its name disappears from the live export.
+    /// Replaces the full text of an open document.
     pub fn change(&mut self, name: &str, text: String) -> Result<(), String> {
         let name = self
             .sources
             .source_name(name)
             .map_err(|error| error.to_string())?;
-        match self.buffers.get(&name) {
-            Some(BufferKind::Editable) => self
-                .sources
-                .set(&name, text, SourceLayer::Overlay)
-                .map(|_| ())
-                .map_err(|error| error.to_string()),
-            Some(BufferKind::Generated) => Err("generated source is read-only".into()),
-            None => Err("document is not open".into()),
+        if !self.buffers.contains(&name) {
+            return Err("document is not open".into());
         }
+        self.sources
+            .set(&name, text, SourceLayer::Overlay)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
     }
 
-    /// Closes a view. User buffers reveal their base (or disappear); generated views
-    /// own no overlay, so closing one never changes the current export.
+    /// Closes a view, revealing its current base or removing a document with no base.
     pub fn close(&mut self, name: &str) -> Result<(), String> {
         let name = self
             .sources
             .source_name(name)
             .map_err(|error| error.to_string())?;
-        if let BufferKind::Editable = self.buffers.get(&name).ok_or("document is not open")? {
-            self.sources
-                .close_overlay(&name)
-                .map_err(|error| error.to_string())?;
+        if !self.buffers.contains(&name) {
+            return Err("document is not open".into());
         }
+        self.sources
+            .close_overlay(&name)
+            .map_err(|error| error.to_string())?;
         self.buffers.remove(&name);
         Ok(())
-    }
-
-    /// Installs one complete export and its matching import selections.
-    /// Invalid or cancelled source replacement leaves both the sources and selections unchanged.
-    fn replace_generated(
-        &mut self,
-        documents: Vec<CapturedSource>,
-        exports: ExportScopes,
-        cancel: &CancellationToken,
-    ) -> Result<SourceSnapshot, SourceDatabaseError> {
-        let snapshot = self.sources.replace_generated(documents, cancel)?;
-        self.exports = exports;
-        Ok(snapshot)
     }
 
     /// Checks the entire workspace only if it has one consistent set of bindings.
     /// Use `analyze_files` for navigation and diagnostics across independent selections.
     /// The returned result retains both across subsequent edits, closes and Host refreshes.
     pub fn analyze(&mut self, cancel: &CancellationToken) -> Result<AnalysisSnapshot, String> {
-        let physical = self.sources.snapshot();
         if let Some(project) = &self.disk_project {
-            return project.analyze_all(&mut self.analysis, &physical, &self.exports, cancel);
+            return project.analyze_all(&mut self.analysis, &self.sources, cancel);
         }
         self.analysis
-            .set_import_environment(self.exports.imports.clone());
-        self.analysis
-            .snapshot(physical, cancel)
+            .snapshot(self.sources.snapshot(), cancel)
             .map_err(|error| error.to_string())
     }
 
@@ -280,13 +179,7 @@ impl EditorWorkspace {
         cancel: &CancellationToken,
     ) -> Result<Vec<ContextAnalysis>, String> {
         if let Some(project) = &mut self.disk_project {
-            return project.analyze_files(
-                self.sources.root(),
-                &self.sources.snapshot(),
-                &self.exports,
-                files,
-                cancel,
-            );
+            return project.analyze_files(&self.sources, files, cancel);
         }
         Ok(vec![ContextAnalysis {
             selection: None,
