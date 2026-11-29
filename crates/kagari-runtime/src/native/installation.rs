@@ -1,9 +1,14 @@
 //! Reusable registration preparation, independent of any script runtime.
+
+pub mod source;
+
 use crate::{
     Runtime, RuntimeConfig,
     host::{HostRegistry, installation::PreparedHostTypes},
     native::{binding::NativeResult, module::NativeModule, registry::NativeRegistry},
 };
+use kagari_common::identity::metadata::DefinitionMetadata;
+use kagari_types::declaration::executable::ExecutableModule;
 use std::sync::Arc;
 
 /// A closed native module set checked by the transactional installer.
@@ -23,6 +28,7 @@ pub struct NativeInstallation {
 struct PreparedInstallation {
     registry: NativeRegistry,
     host_types: PreparedHostTypes,
+    executable_modules: Arc<[DefinitionMetadata<ExecutableModule>]>,
 }
 
 impl NativeInstallation {
@@ -36,8 +42,15 @@ impl NativeInstallation {
             prepared: Arc::new(PreparedInstallation {
                 registry,
                 host_types,
+                executable_modules: Arc::default(),
             }),
         })
+    }
+
+    /// Callback-free evidence for checked source providers, sorted by module identity.
+    /// Structured Native modules supply their declaration metadata independently.
+    pub fn executable_modules(&self) -> &Arc<[DefinitionMetadata<ExecutableModule>]> {
+        &self.prepared.executable_modules
     }
 
     /// Create an independent runtime. Later registrations affect only that runtime;

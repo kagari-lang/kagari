@@ -1,0 +1,2 @@
+#[meta(origin = "sdk")]
+pub native fn number(value: i32) -> i32;

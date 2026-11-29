@@ -1,35 +1,137 @@
 # Authoring native library modules
 
-Native registrations are explicit Kagari contracts with checked Rust implementations.
-They do not infer the script API from Rust signatures. This guide covers the runtime
-[authoring API](../crates/kagari-runtime/src/native/assembly.rs); the
-[declaration specification](spec/standard-declarations.md) defines the preserved
-contracts and [architecture](architecture.md#unified-library-registration) defines
-ownership. SDK analysis lowers registrations directly, even when a host publishes
-generated `.kgr` for tooling. Those files are not compiler inputs or another
-signature authority.
+Native registrations pair explicit Kagari contracts with checked Rust implementations.
+They do not infer the script API from Rust signatures. Use authored `.kgr` with the
+source-enabled SDK, or keep using the structured runtime
+[authoring API](../crates/kagari-runtime/src/native/assembly.rs). The
+[declaration specification](spec/standard-declarations.md) defines the contracts;
+[architecture](architecture.md#unified-library-registration) defines ownership.
 
 ## Choose the authoring boundary
 
-- **`ModuleBuilder`** builds a module against explicit, already available providers.
-  Keep using it for ordinary application bindings, typed host types/paths and
-  independently authored declarations. `ModuleBuilder::from_declaration` remains
-  the checked adoption API; it is not deprecated. See the
-  [scalar registration example](spec/standard-declarations.md#explicit-registration).
+- **[Authored source providers](#authored-source-providers)** keep signatures and
+  documentation in `.kgr` and bind Rust implementations to local `native fn`
+  declarations. No module-builder handles or duplicate Rust-authored signatures
+  are needed.
+- **`ModuleBuilder`** builds a structured module against explicit, already available
+  providers. Keep using it for existing application bindings, typed Host types and
+  paths. `ModuleBuilder::from_declaration` still adopts independently authored
+  structured declarations. See the
+  [structured registration example](spec/standard-declarations.md#immediate-module-builders).
 - **`ModuleDefinition` + `ModuleSetBuilder`** author an interdependent batch. Each
   definition supplies one canonical `ModuleIdentity` and an owned `FnOnce` recipe.
   A `ModuleDraft` collects declarations and implementation associations under that
   owner. Use this path for same-batch references and for obtaining checked
   declarations without preparing native adapters.
 
-Both routes reuse native signature/implementation lowering and catalog/module
-validation, and produce ordinary `NativeModule` values for `install_all`. Neither
-creates or installs a runtime. A prepared module does not prove that its external
-providers are installed in the destination engine: installation checks the actual
-closed batch again. Supply the engine builder's `declarations()` as the provider
-catalog when composing application libraries with that engine.
+The two structured routes still produce `NativeModule` values for `install` or
+`install_all`, or for grouping into a `NativePackage` for `install_packages`. A prepared module does not prove that its
+external providers are installed in the destination engine: installation checks the
+actual closed batch again. Use `builder.declarations()` as the structured authoring
+catalog. An engine builder accepts either one authored provider batch or structured
+registrations, not both. This includes the optional structured stdlib bundle.
+
+## Authored source providers
+
+With the SDK `source` feature, create a
+[`kagari::declaration_export::ModuleDecl`](../crates/kagari/src/declaration_export.rs)
+with `ModuleDecl::from_source(owner, text)`. It stores an exact `.kgr` document and its
+canonical `ModuleIdentity`; it is not the structured `kagari_types` record of the
+same name. Use [`NativeBindings`](../crates/kagari/src/engine/source_bindings.rs)
+to associate Rust callbacks with that document:
+
+```rust
+use kagari::{
+    declaration_export::ModuleDecl,
+    engine::{
+        KagariEngine,
+        source_bindings::{NativeBindings, NativeTarget},
+    },
+};
+use kagari_common::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, PackageId},
+};
+use kagari_runtime::native::typed::NativeContext;
+use kagari_source::package::{PackageEnvironment, PackageScope};
+use std::{error::Error, slice};
+
+fn engine_with_numbers() -> Result<KagariEngine, Box<dyn Error>> {
+    let package = PackageId("acme-numbers".into());
+    let document = ModuleDecl::from_source(
+        ModuleIdentity {
+            package: package.clone(),
+            path: vec![],
+        },
+        "pub native fn number(value: i32) -> i32;\n",
+    )?;
+    let packages = PackageEnvironment::new([(package, PackageScope::default())].into())?;
+    let mut bindings = NativeBindings::new(&document);
+    bindings.bind(
+        NativeTarget::Function { name: "number" },
+        |_: &mut NativeContext<'_>, (value,): (i32,)| Ok(value.saturating_add(1)),
+    )?;
+    let mut builder = KagariEngine::builder()?;
+    builder.install_source_providers(
+        slice::from_ref(&document),
+        packages,
+        vec![bindings],
+        Default::default(), // no Host schemas or paths
+        &CancellationToken::default(),
+    )?;
+    Ok(builder.build()?)
+}
+```
+
+[`install_source_providers`](../crates/kagari/src/engine/source_providers.rs) takes
+all the provider documents and their explicit `PackageEnvironment`. Include a scope
+for every document's package, even one with no dependencies. For a manifest-free
+caller, pass `compile_snapshot` a snapshot with both the matching provider scope and
+an importer-local edge such as `numbers` → `acme-numbers`. The SDK can then add the
+pinned provider document, so `numbers::number(41)` resolves and returns `42` when
+run. Installing a provider alone does not create the alias. See the
+[caller snapshot example](../crates/kagari/src/engine/tests/authored_providers.rs).
+
+For a manifest project, acquire complete `ProgramInputs` and call
+`install_package_providers(&inputs, bindings, host, &cancel)` instead. Build each
+binding's `ModuleDecl` from the selected physical document's exact owner and text.
+Then `engine.compile_package(&inputs, &cancel)` can use that capture or another
+project capture that selects the same provider scopes and bytes. Even a whitespace
+change requires a matching new installation. Strict compilation never consults an
+editor export or fills in missing provider documents; see the
+[package capture rules](spec/packages.md#authored-native-provider-captures).
+
+Choose a `NativeTarget` by local declaration, not by an import alias, identity
+handle or impl-list index:
+
+- `Function { name }` selects a top-level `native fn`.
+- `TraitDefault { trait_name, method }` selects a trait's own `native fn` default.
+  Bind it once at the trait; do not bind impls that inherit it.
+- `ImplMethod { header, method }` selects an explicit Native override or inherent
+  method. Give the full written `impl` header through any `where` clause, without
+  attributes or `{`. Matching ignores trivia, not token boundaries.
+
+Use `bind` for an ordinary adapter, or `bind_contract` with a `PendingBinding`
+when the implementation needs a factory or extra Host facts. The configurator
+receives `&DefinitionMetadata<FnDecl>` for the checked target and a
+`&DeclarationCatalog`, and returns `NativeResult<DefinitionMetadata<NativeCallableContract>>`.
+That contract can add call policy, receiver access, a path operation, ordered
+callable requirements or a concrete result. It does not supply
+another Kagari signature. Pass separate schemas and path adapters in
+[`HostRegistrations`](../crates/kagari-runtime/src/native/installation/source.rs)
+from `kagari_runtime::native::installation::source`. Installation checks the full
+batch before running pending factories. Missing, duplicate or mismatched targets
+reject without publishing a partial installation. A retry needs fresh binding sets.
+
+`engine.native_installation()` borrows the prepared Rust installation. Clone it to
+keep it after dropping the engine, then use `installation.runtime(config)` to load
+the compiled program in an independent runtime without acquiring any source.
+Sessions reuse preparation, not heaps or loaded programs. Loading still checks that
+the runtime has the matching contracts and bindings.
 
 ## Collection, sealing and preparation
+
+The following steps describe structured module assembly.
 
 1. `ModuleSetBuilder::new(&providers)` imports the external provider catalog once
    into one shared definition context. `add` records recipes, rejecting duplicate
@@ -299,9 +401,11 @@ the trait method is Script and its complete ordinary call expression is retained
 special HIR forwarding-call table. Do not author a second helper lowerer.
 `TraitOverride::requires`, `produces` and `documentation` attach
 implementation-specific facts/prose without redefining the trait signature.
-The real impl/member binders are substituted before existing proofs run. Omitting a
-method inherits its default. An explicit implementation with the applied signature
-wins; a mismatched signature rejects, whether the declaration came from text or Rust.
+That structured Script-helper route does not change authored `native fn` defaults:
+those remain Native even when preparation uses a private template. Omitting a
+method inherits its default; a signature-compatible explicit implementation wins
+with its own body, and with its own binding if it is Native. The real impl/member binders are substituted before
+existing proofs run.
 
 [Trait impl ownership](../crates/kagari-types/src/declaration/ownership.rs) is package-based.
 A package can implement its own trait. For a foreign trait, scan the receiver then
@@ -406,23 +510,22 @@ member ranges belong to the authored `.kgr` declaration, even through a `std`
 re-export. Do not register it again or generate a replacement view. For additional
 inputs the choices are:
 
-- `AnalysisDatabase::set_native_modules`: owned `ModuleDecl` records lower directly
+- `AnalysisDatabase::set_native_modules`: scoped structured records lower directly
   into common HIR, then undergo ordinary resolution and checking. Declaration-to-HIR
   identity correspondence is constructed with the nodes, not recovered from text.
-- For an editor, bind the generated `.kgr` documents to their published module
-  identities alongside user files in `SourceSnapshot`. Supply the effective import
-  environment. HIR checks the declared API as ordinary source, with no registration
-  IDs, Rust callbacks or Host path descriptors. Core remains a separate set of
-  packaged source documents in both requests.
+- Authored provider documents enter compiler analysis as ordinary source. For editor
+  analysis, exported copies are bound to their published identities alongside user
+  files in `SourceSnapshot`. HIR checks both under their supplied import scopes;
+  exported documents carry no registration IDs, callbacks or Host path descriptors.
 
-An external Host handle renders as `pub native host type Player;` or, for example,
-`pub native host type Player { pub var hp: i32 }`. Both forms preserve the handle
-category, not its storage or a borrow policy. Ordinary opaque Native storage renders
-as `pub native type Player;` even if its Rust adapter takes a loan. `host` remains
-an identifier elsewhere. A source-only editor can check `player.hp`; compiling with
-the generated Host declaration as the owner fails with `MissingHostSchema`, even
-for the fieldless form. Supply the owning registration instead of its text; then
-the field operation still needs the matching path described above.
+An external Host handle is declared as `pub native host type Player;` or, for example,
+`pub native host type Player { pub var hp: i32 }`. Both forms describe the handle
+category, not its storage or a borrow policy. `pub native type Player;` is ordinary
+opaque Native storage, even if a Rust adapter takes a loan. `host` remains an
+identifier elsewhere. A source-only editor can check `player.hp`; executable
+admission still needs a matching Host schema, even for the fieldless form. Supply
+it through `HostRegistrations` for an authored provider, or use the owning
+structured registration instead of its text. Field access needs a matching path.
 
 Under the [declaration-input contract](spec/standard-declarations.md#declaration-analysis-inputs),
 ordinary Script definitions and defaults must remain complete, including embedded source: signatures or placeholder
@@ -450,33 +553,19 @@ current scopes, and scope changes reset the environment fingerprint. Runtime
 `NativeBinding` values and Rust storage/access adapters remain valid
 implementation-side objects, never HIR authority.
 
-Source-enabled engines check scoped registrations structurally, with or without
-an export. Registered docs and identities do not require a physical owning source.
-To publish declarations where the project's editor will find them, call
-`kagari::declaration_export::export_project_declarations(&packages, manifest_path)`.
-Pass the path to `Kagari.toml`, not its parent directory. Group
-references to scoped module records by owning package; a sealed assembly exposes
-its records via `declarations().modules()` without preparing adapters. For each
-group use `DeclarationPackage::new(id, dependencies, modules)` from
-`kagari_types::declaration::package`. Supply the importer's direct names as
-`kagari_common::identity::PackageDependency { name, target }` (or reuse
-`ResolvedPackage::package_dependencies()`). If a signature needs a type owner
-that should not emit a file, add `catalog.module_types(&owner)?` to **that owner's**
-package's `type_providers`. It checks the reference, not the editor's name scope.
-The exporter needs no engine, running Host, callbacks or project snapshot.
-
-If the modules already carry callbacks, group them in a
-[`NativePackage`](../crates/kagari-runtime/src/native/module.rs) with the same `id`
-and `dependencies`. Pass the packages to `builder.install_packages(&packages)`;
-for export, take each package's `declarations()` view. For example, if `shop`
-re-exports `items::api::Token`, both routes use `shop`'s binding for `items`,
-not the provider's own alias. The export view does not invoke or publish callbacks.
+To publish a complete authored `&[ModuleDecl]` where the project's editor will
+find it, call `kagari::declaration_export::export_project_declarations(&modules, manifest_path)`.
+Pass the path to `Kagari.toml`, not its parent directory. The exporter checks
+syntax and layout, then copies the exact text; it does not render structured
+registrations, rewrite import names, resolve dependencies or prepare bindings.
+`NativePackage` and its declaration view remain part of structured registration,
+not inputs to disk export.
 
 The exporter and the language server resolve the same directory relative to the
 manifest: top-level `declarations_dir`, or `target/kagari/declarations` if the key
 is absent. A missing or invalid manifest is an error, not a request for the
 default. Export does not resolve the project graph or read project sources. Use
-`export_declarations(&packages, output_dir)` when you want to choose a directory
+`export_declarations(&modules, output_dir)` when you want to choose a directory
 without a manifest. In either case, use a dedicated directory and a single writer:
 export replaces the complete set in place, and a write error does not roll back.
 
@@ -484,7 +573,8 @@ export replaces the complete set in place, and a write error does not roll back.
 script compilation do not export files. Make the source-enabled SDK and your shared
 declarations crate available to the Host's build script as build dependencies.
 For a `Kagari.toml` next to the Host crate's `Cargo.toml`, the build script can use
-this pattern (`host_api::declaration_packages` represents your declaration provider):
+this pattern (`host_api::declarations` represents your shared function returning
+`Vec<kagari::declaration_export::ModuleDecl>`):
 
 ```rust
 use kagari::declaration_export::export_project_declarations;
@@ -494,8 +584,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let crate_dir = env::var_os("CARGO_MANIFEST_DIR").ok_or("missing CARGO_MANIFEST_DIR")?;
     let manifest = PathBuf::from(crate_dir).join("Kagari.toml");
     println!("cargo:rerun-if-changed={}", manifest.display());
-    let packages = host_api::declaration_packages()?;
-    export_project_declarations(&packages, manifest)?;
+    let modules = host_api::declarations()?;
+    export_project_declarations(&modules, manifest)?;
     Ok(())
 }
 ```
@@ -506,18 +596,18 @@ directives, Cargo no longer scans the whole package for input changes. Emit
 `rerun-if-changed` for each additional file the script reads to produce declarations
 and `rerun-if-env-changed` for external environment variables that affect them.
 Cargo tracks the build script and its Rust build dependencies separately. Track
-inputs, not the generated tree: an unchanged `cargo build` need not run the script
+inputs, not the exported tree: an unchanged `cargo build` need not run the script
 or recreate deleted output. Use an explicit export task for on-demand regeneration.
 
 The [SDK example](../crates/kagari/examples/export_declarations.rs) takes an export
 mode followed by an optional manifest path (default: `Kagari.toml` in the working
 directory). `initial` exports `acme-game::api::number`; `verify-no-export` takes no
-path and compiles against the same declaration without exporting. With a project dependency
-`game = { package = "acme-game", host = "acme-game" }`, the editor resolves
-`game::api::number()` and navigates to `acme-game/api.kgr` under the export directory.
-If generated `shop` refers to `inventory` through `items`, give `shop` that
-dependency name at export and configure `[declaration_imports."shop"]` with
-`items = "inventory"` for the editor. Neither the directory name nor the target
+path and separately demonstrates compilation using the legacy structured API. With
+`game = { package = "acme-game", host = "acme-game" }` in the project manifest,
+the editor resolves `game::api::number()` and navigates to `acme-game/api.kgr`.
+If the exported `shop` document uses `items::api::Token` from `inventory`, configure
+`[declaration_imports."shop"]` with `items = "inventory"` for the editor. The
+exporter takes no alias table, and neither the directory name nor the target
 package grants the alias. Editors with dynamic watched-file registration pick up
 the first export and later rebuilds automatically; otherwise request
 `kagari/refreshDeclarations`. See [editor configuration](spec/packages.md#editor-declaration-exports)
@@ -586,9 +676,9 @@ static-initializer bindings, executable verification and retained demands; unkno
 native reentry does not impose a global body freeze. Callback roots, scoped borrows,
 reentry and cancellation checks still apply. See [publication contracts](spec/module-activation.md).
 
-Assembly methods currently take no caller cancellation token. They are synchronous
-collection/preparation operations, not cancellable script sessions; factory Rust
-work is not automatically preempted. At execution time cancellation remains
+Structured assembly methods take no caller cancellation token. Authored provider
+installation accepts a token for cooperative checks, but factory Rust work is not
+automatically preempted. At execution time cancellation remains
 cooperative: long callback loops must use `NativeCall::poll()` and keep existing
 native helpers' polling, rooting and cleanup behavior. Cancellation/traps retain
 completed script and host effects; neither registration nor cancellation promises

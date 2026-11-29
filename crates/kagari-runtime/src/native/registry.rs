@@ -93,6 +93,8 @@ pub(crate) struct NativeRegistry {
     declaration_bindings: DefinitionMap<DefinitionId>,
     pub(crate) storage: DefinitionMap<NativeStorage>,
     pub(crate) catalog: DeclarationCatalog,
+    // Source shapes support subsequent installation validation but are never providers.
+    pub(super) source_validation: Option<DeclarationCatalog>,
     scripts: DefinitionMap<scripts::InstalledScript>,
     authored_requirements: BTreeMap<ModuleIdentity, DeclarationCatalog>,
     pub(crate) path_bindings: DefinitionMap<Vec<HostPathAdapter>>,
@@ -124,6 +126,7 @@ impl Default for NativeRegistry {
             storage,
             required_source_traits: DefinitionMap::new(context.clone()),
             pinned_source_traits: DefinitionMap::new(context.clone()),
+            source_validation: None,
             path_bindings: DefinitionMap::new(context),
             catalog,
         }
@@ -135,7 +138,7 @@ impl Default for NativeRegistry {
 /// A new pass starts empty, so no authority crosses publication or recipients.
 #[derive(Default)]
 pub(crate) struct DependencyValidation {
-    catalogs: HashSet<(usize, usize, usize, usize)>,
+    catalogs: HashSet<(usize, usize, usize, usize, bool)>,
 }
 
 impl DependencyValidation {
@@ -144,15 +147,17 @@ impl DependencyValidation {
         required: &DeclarationCatalog,
         program: &VerifiedProgram,
         admission: &DefinitionAdmission,
+        checked_source: bool,
     ) -> NativeResult<()> {
         let key = (
             Arc::as_ptr(&required.types) as usize,
             Arc::as_ptr(&required.traits) as usize,
             Arc::as_ptr(&required.declarations) as usize,
             Arc::as_ptr(&required.implementations) as usize,
+            checked_source,
         );
         if !self.catalogs.contains(&key) {
-            dependencies::validate(required, program, admission)?;
+            dependencies::validate(required, program, admission, checked_source)?;
             self.catalogs.insert(key);
         }
         Ok(())
@@ -416,7 +421,13 @@ impl NativeRegistry {
                     .ok_or_else(|| {
                         RuntimeError::module_validation("native binding is not installed")
                     })?;
-                validated.validate(&entry.required_catalog, program, admission)?;
+                let checked_source = self.source_validation.as_ref().is_some_and(|catalog| {
+                    entry
+                        .declarations
+                        .iter()
+                        .any(|decl| catalog.declarations.get_id(decl.declaration).is_some())
+                });
+                validated.validate(&entry.required_catalog, program, admission, checked_source)?;
                 let registered = admission.runtime(declaration, &CancellationToken::default())?;
                 if !entry
                     .declarations

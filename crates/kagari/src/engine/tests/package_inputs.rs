@@ -41,10 +41,7 @@ use std::{
 
 fn files(base: i32) -> Vec<(&'static str, String)> {
     vec![
-        (
-            "Kagari.toml",
-            "[workspace]\nnamespace = 'tests/package-sdk'\nmembers = ['app', 'other']".into(),
-        ),
+        ("Kagari.toml", "[workspace]\nmembers = ['app', 'other']".into()),
         (
             "app/Kagari.toml",
             "[package]\nname = 'app'\nversion = '1.0.0'\n[dependencies]\nrules = { path = '../rules' }".into(),
@@ -79,13 +76,19 @@ fn capture(input: &impl InputTree, member: &str) -> ProgramInputs {
         .clone()
 }
 
-fn virtual_inputs(base: i32) -> VirtualSources {
+fn virtual_inputs(
+    files: Vec<(&str, String)>,
+    source_id: &str,
+    cancel: &CancellationToken,
+) -> VirtualSources {
     VirtualSources::new(
-        files(base)
+        files
             .into_iter()
             .map(|(name, text)| (name.into(), Arc::from(text))),
-        &Default::default(),
+        cancel,
     )
+    .unwrap()
+    .with_source_id(source_id)
     .unwrap()
 }
 
@@ -137,24 +140,38 @@ fn captured_packages_share_the_sdk_pipeline_and_select_current_calls() {
         },
         ..Default::default()
     };
-    let project = ProjectInputs::load(&disk, "app", &locked, &Default::default()).unwrap();
+    let cancel = CancellationToken::default();
+    let locked_project = ProjectInputs::load(&disk, "app", &locked, &cancel).unwrap();
+    let disk_inputs = &locked_project.programs()["app"];
+    assert_eq!(
+        project.programs()["app"].fingerprint(),
+        disk_inputs.fingerprint()
+    );
+
+    // Identical files acquired from distinct origins are not the same package.
+    let sources = |files| virtual_inputs(files, "tests/package-sdk", &cancel);
+    let project =
+        ProjectInputs::load(&sources(files(42)), "app", &Default::default(), &cancel).unwrap();
     let inputs = &project.programs()["app"];
-    let memory = capture(&virtual_inputs(42), "app");
-    assert_eq!(inputs.root(), memory.root());
-    assert_eq!(inputs.fingerprint(), memory.fingerprint());
+    assert_ne!(disk_inputs.root().family, inputs.root().family);
+    assert_ne!(disk_inputs.fingerprint(), inputs.fingerprint());
     let engine = KagariEngine::with_native_modules(
         Default::default(),
         standard_library().modules().unwrap(),
     )
     .unwrap();
-    let cancel = CancellationToken::default();
+    let disk_checked = engine.compile_package(disk_inputs, &cancel).unwrap();
+    assert_eq!(
+        disk_checked.module_identity().package,
+        disk_inputs.root().family.package_id()
+    );
     let initial = PackageBuildSet::capture(&engine, &project, &cancel).unwrap();
     let original = engine.compile_package(inputs, &cancel).unwrap();
     let fingerprint = engine.package_fingerprint(inputs, &cancel).unwrap();
     assert_eq!(original.package_fingerprint(), Some(fingerprint.as_str()));
-    assert_eq!(
-        fingerprint,
-        engine.package_fingerprint(&memory, &cancel).unwrap()
+    assert_ne!(
+        original.package_fingerprint(),
+        disk_checked.package_fingerprint()
     );
     assert!(original.module_identity().path.is_empty());
     assert_eq!(
@@ -179,13 +196,13 @@ fn captured_packages_share_the_sdk_pipeline_and_select_current_calls() {
     let cancelled = CancellationToken::default();
     cancelled.cancel();
     assert!(matches!(
-        engine.compile_package(&memory, &cancelled),
+        engine.compile_package(inputs, &cancelled),
         Err(EmbeddingError::Cancelled)
     ));
     assert_eq!(engine.source_snapshot().revision(), snapshot.revision());
 
     let changed_project =
-        ProjectInputs::load(&virtual_inputs(43), "app", &Default::default(), &cancel).unwrap();
+        ProjectInputs::load(&sources(files(43)), "app", &Default::default(), &cancel).unwrap();
     let next = PackageBuildSet::capture(&engine, &changed_project, &cancel).unwrap();
     let changes = next.changes_since(&initial);
     assert!(changes.removed.is_empty());
@@ -209,13 +226,7 @@ fn captured_packages_share_the_sdk_pipeline_and_select_current_calls() {
         .1;
     assert_eq!(rules.matches("const BASE: i32 = 42;").count(), 1);
     *rules = rules.replace("const BASE: i32 = 42;", "const BASE: i32 = 43;");
-    let constant_input = VirtualSources::new(
-        constant_files
-            .into_iter()
-            .map(|(name, text)| (name.into(), Arc::from(text))),
-        &cancel,
-    )
-    .unwrap();
+    let constant_input = sources(constant_files);
     let constant_project =
         ProjectInputs::load(&constant_input, "app", &Default::default(), &cancel).unwrap();
     let constant_set = PackageBuildSet::capture(&engine, &constant_project, &cancel).unwrap();
@@ -230,7 +241,7 @@ fn captured_packages_share_the_sdk_pipeline_and_select_current_calls() {
         )
         .unwrap();
     // Workspace membership does not check or expose another root's source bodies.
-    let invalid = capture(&virtual_inputs(43), "other");
+    let invalid = capture(&sources(files(43)), "other");
     assert!(matches!(
         engine.compile_package(&invalid, &cancel),
         Err(EmbeddingError::Diagnostics { .. })
@@ -314,13 +325,7 @@ fn captured_packages_share_the_sdk_pipeline_and_select_current_calls() {
         .1;
     assert_eq!(rules.matches("{ BASE + 1 }").count(), 1);
     *rules = rules.replace("{ BASE + 1 }", "{ BASE + 2 }");
-    let generic_input = VirtualSources::new(
-        generic_files
-            .into_iter()
-            .map(|(name, text)| (name.into(), Arc::from(text))),
-        &cancel,
-    )
-    .unwrap();
+    let generic_input = sources(generic_files);
     let generic_project =
         ProjectInputs::load(&generic_input, "app", &Default::default(), &cancel).unwrap();
     let generic_set = PackageBuildSet::capture(&engine, &generic_project, &cancel).unwrap();
@@ -397,10 +402,17 @@ fn detached_emission_checks_the_captured_installation_pin_even_without_trait_use
     const CHANGED: &str = "pub trait Probe { fn extra(self) -> i32 { 1 } }";
     let cancel = CancellationToken::default();
     let package = |text: &str| {
-        let files = VirtualSources::new([
-            ("Kagari.toml".into(), Arc::from("[package]\nname = 'contracts'\nnamespace = 'tests/pins'\nversion = '1.0.0'")),
-            ("src/lib.kgr".into(), Arc::from(text)),
-        ], &cancel).unwrap();
+        let files = virtual_inputs(
+            vec![
+                (
+                    "Kagari.toml",
+                    "[package]\nname = 'contracts'\nversion = '1.0.0'".into(),
+                ),
+                ("src/lib.kgr", text.into()),
+            ],
+            "tests/pins",
+            &cancel,
+        );
         capture(&files, "")
     };
     let authorized = package(ORIGINAL);
@@ -470,9 +482,11 @@ fn detached_emission_checks_the_captured_installation_pin_even_without_trait_use
         path
     );
     // The same installation must not pull an unselected importer into the executable.
-    session.set_import_environment(ImportEnvironment {
-        modules: [(path.module.clone(), Default::default())].into(),
-    });
+    session
+        .set_import_environment(ImportEnvironment {
+            modules: [(path.module.clone(), Default::default())].into(),
+        })
+        .unwrap();
     let owner_only = session.compile_package(&authorized, &cancel).unwrap();
     let artifact = session
         .emit_artifact(&owner_only, Default::default())
@@ -508,14 +522,10 @@ fn selected_root_changes_follow_transitive_inputs_and_provider_contracts() {
         standard_library().modules().unwrap(),
     )
     .unwrap();
-    let capture = |files: Vec<(&str, String)>| {
-        let input = VirtualSources::new(
-            files
-                .into_iter()
-                .map(|(name, text)| (name.into(), Arc::from(text))),
-            &Default::default(),
-        )
-        .unwrap();
+    let cancel = CancellationToken::default();
+    let sources = |files| virtual_inputs(files, "tests/package-build-set", &cancel);
+    let capture = |files| {
+        let input = sources(files);
         let project = ProjectInputs::load(
             &input,
             "",
@@ -523,10 +533,10 @@ fn selected_root_changes_follow_transitive_inputs_and_provider_contracts() {
                 selection: MemberSelection::Workspace,
                 ..Default::default()
             },
-            &Default::default(),
+            &cancel,
         )
         .unwrap();
-        PackageBuildSet::capture(&engine, &project, &Default::default()).unwrap()
+        PackageBuildSet::capture(&engine, &project, &cancel).unwrap()
     };
     let initial = capture(files(42));
     let same = capture(files(42));
@@ -589,13 +599,8 @@ fn selected_root_changes_follow_transitive_inputs_and_provider_contracts() {
     assert!(changes.removed.is_empty());
     let cancelled = CancellationToken::default();
     cancelled.cancel();
-    let project = ProjectInputs::load(
-        &virtual_inputs(42),
-        "app",
-        &Default::default(),
-        &Default::default(),
-    )
-    .unwrap();
+    let project =
+        ProjectInputs::load(&sources(files(42)), "app", &Default::default(), &cancel).unwrap();
     assert!(matches!(
         PackageBuildSet::capture(&engine, &project, &cancelled),
         Err(EmbeddingError::Cancelled)

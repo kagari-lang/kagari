@@ -1,0 +1,6 @@
+use provider::{Explicit, Read};
+
+fn main() -> i32 {
+    val value = Explicit {};
+    10 * value.read() + value.raw()
+}

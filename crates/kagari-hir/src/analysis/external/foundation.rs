@@ -8,17 +8,18 @@ use crate::{
         core_source::{change_core, packaged_modules},
         declarations::DeclarationSnapshot,
     },
-    compile_input::program::CheckedCompilation,
+    compile_input::program::{AdmissionError, CheckedCompilation},
     resolver::resolved::ResolvedName,
     typeck::table::CallTarget,
     types::{TypeId, semantic::lower_type},
 };
-use kagari_common::identity::DefinitionKind;
+use kagari_common::identity::{DefinitionKind, metadata::DefinitionMetadata};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{CapturedSource, SourceDatabase, SourceLayer},
 };
 use kagari_types::{
+    declaration::{TypeDefKind, executable::ExecutableModule},
     language::{Protocol, role::LangRole},
     ty::identity::PortableTypes,
 };
@@ -103,7 +104,7 @@ fn actual_foundation_exports_admit_roles_arithmetic_iteration_and_conversion_wit
         )
         .unwrap();
     let mut direct = AnalysisDatabase::new("/project").unwrap();
-    direct.set_native_modules(providers);
+    direct.set_native_modules(providers.clone());
     let direct = direct
         .snapshot(files.snapshot(), &Default::default())
         .unwrap();
@@ -359,6 +360,44 @@ fn actual_foundation_exports_admit_roles_arithmetic_iteration_and_conversion_wit
     offline.replace_core_fixture(incomplete);
     let rejected = offline.snapshot(sources, &Default::default()).unwrap();
     assert!(rejected.files().flat_map(|file| file.result().diagnostics()).any(|diagnostic| matches!(&diagnostic.kind, kagari_source::diagnostic::DiagnosticKind::InvalidLanguageRole { role, reason } if role == "add" && reason.contains("missing required"))));
-    let program = snapshot.check_program(root, &Default::default()).unwrap();
-    CheckedCompilation::from_program(&program, &Default::default()).unwrap();
+    let cancel = Default::default();
+    let program = snapshot.check_program(root, &cancel).unwrap();
+    assert!(matches!(
+        CheckedCompilation::from_program(&program, &cancel),
+        Err(AdmissionError::MissingNativeEvidence(_))
+    ));
+    let definitions = program.root().definitions();
+    let evidence: Vec<_> = providers
+        .iter()
+        .filter_map(|provider| {
+            let module = provider.records();
+            let owner = definitions.lookup_module(&module.identity)?;
+            program.dependencies(&owner)?;
+            assert!(module.paths.is_empty());
+            assert!(
+                module
+                    .types
+                    .iter()
+                    .all(|ty| !matches!(ty.kind, TypeDefKind::Host(_)))
+            );
+            let native_declarations = module.native_declarations(provider.definitions()).unwrap();
+            let evidence = DefinitionMetadata::checked(
+                provider.definitions().clone(),
+                ExecutableModule {
+                    identity: module.identity.clone(),
+                    native_declarations,
+                    host_schemas: vec![],
+                    host_paths: vec![],
+                },
+                &cancel,
+            )
+            .unwrap();
+            Some((owner, evidence))
+        })
+        .collect();
+    let evidence: Vec<_> = evidence
+        .iter()
+        .map(|(owner, records)| (*owner, records))
+        .collect();
+    CheckedCompilation::from_program_with_provider_evidence(&program, &evidence, &cancel).unwrap();
 }

@@ -20,23 +20,24 @@ publication equally for source-built and source-free programs.
 identity. A package root has `path: []`; `mod combat` extends it to `["combat"]`.
 Physical source origins and file revisions are separate diagnostic inputs. Runtime
 handles and epochs identify an installation/generation, not another source field
-inside `ModuleIdentity`. [Package identity](packages.md#portable-identity) defines
-relocation-stable families and exact selections. Host loading returns an installed
+inside `ModuleIdentity`. [Package identity](packages.md#package-identity) defines
+source-derived families and exact selections. Host loading returns an installed
 `Program`; public `Module` navigation is a live logical namespace capability, not
 source acquisition or a physical executable slot. The [embedding specification](embedding-api.md#installed-programs-and-public-paths)
 owns that API, and the [activation specification](module-activation.md#live-installations-and-call-selection)
 owns its lifecycle and call selection.
 
 An approved filesystem directory or virtual source tree supplies package inputs.
-The root manifest supplies a namespace, or the host supplies one; if both do, they
-must agree. The manifest and caller's dependency catalog define available source
-packages. Installed native APIs are explicit engine inputs. A root cannot grant
-native registration privileges through its name or source contents.
+Filesystem packages use their canonical manifest paths as origins; a host supplies
+source IDs for its virtual projects and exact host packages. The manifest and caller's
+dependency catalog define available source packages. Installed native APIs are explicit
+engine inputs. A root cannot grant native registration privileges through its name
+or source contents.
 
 Single-file embedding needs no manifest and synthesizes a distinct unnamed root
 whose package identity derives from the normalized source name. Hosts requiring
-identity across file moves can supply explicit module bindings. General package
-identity comes from the portable namespace/locator, not an absolute checkout path.
+identity across file moves can supply explicit module bindings. Moving a filesystem
+package changes its compiled identity, not its workspace-relative lock locator.
 
 ## Source Discovery and Imports
 

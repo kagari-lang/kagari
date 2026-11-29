@@ -4,12 +4,13 @@ use crate::{
     host::HostPackage,
     identity::{PackageSelection, SourceRevision},
     input::InputTree,
-    lock::{Lockfile, ResolutionOptions},
+    lock::{LockedSelection, Lockfile, ResolutionOptions},
     manifest::{DependencyRequirement, DependencySource},
     path,
     workspace::{WorkspaceInputs, WorkspacePackage},
 };
 use kagari_common::cancellation::CancellationToken;
+use semver::Version;
 use std::{collections::BTreeMap, sync::Arc};
 
 pub(super) fn resolve(
@@ -31,20 +32,21 @@ pub(super) fn resolve(
     let mut host_selections = BTreeMap::new();
     for package in hosts.values() {
         cancel.check()?;
-        if let Some(existing) = host_selections.insert(package.selection.clone(), package.clone())
-            && existing.fingerprint != package.fingerprint
-        {
-            return Err(PackageError::input(
-                package.selection.family.name(),
-                "host revision supplied with different content",
-            ));
-        }
-        if let Some(locked) = previous.and_then(|lock| lock.package(&package.selection))
+        let selection = LockedSelection::from_host(package);
+        if let Some(locked) = previous.and_then(|lock| lock.package(&selection))
             && locked.host_content.as_deref() != Some(&package.fingerprint)
         {
             return Err(PackageError::input(
                 package.selection.family.name(),
                 "host revision content differs from lock",
+            ));
+        }
+        if let Some(existing) = host_selections.insert(selection, package.clone())
+            && existing.fingerprint != package.fingerprint
+        {
+            return Err(PackageError::input(
+                package.selection.family.name(),
+                "host revision supplied with different content",
             ));
         }
     }
@@ -59,7 +61,9 @@ pub(super) fn resolve(
         limits,
         cancel,
     )?;
-    Lockfile::from_graph(&graph).check_policy(previous, options)?;
+    if options.locked {
+        Lockfile::from_graph(&graph).check_policy(previous, options)?;
+    }
     cancel.check()?;
     Ok(graph)
 }
@@ -107,6 +111,13 @@ fn resolve_graph(
                 "package graph exceeds limit",
             ));
         }
+        let importer = if let Some(hosts) = &resolver.hosts {
+            let locked = LockedSelection::from_package(&package, &workspace.directory);
+            locked.validate_locator()?;
+            hosts.previous.map(|_| locked)
+        } else {
+            None
+        };
         for (alias, requirement) in &package.manifest.dependencies {
             edge_count += 1;
             if edge_count > limits.max_edges.min(16384) {
@@ -115,7 +126,8 @@ fn resolve_graph(
                     "dependency graph exceeds edge limit",
                 ));
             }
-            let Some(dependency) = resolver.dependency(&selection, alias, requirement)? else {
+            let Some(dependency) = resolver.dependency(importer.as_ref(), alias, requirement)?
+            else {
                 continue;
             };
             package
@@ -131,7 +143,11 @@ fn resolve_graph(
         pending.remove(&selection);
         packages.insert(selection, package);
     }
-    let graph = ResolvedGraph { packages, members };
+    let graph = ResolvedGraph {
+        workspace_directory: workspace.directory.clone(),
+        packages,
+        members,
+    };
     graph.validate_cycles(cancel)?;
     for root in graph.members.values() {
         graph.closure(root, cancel)?;
@@ -142,7 +158,7 @@ fn resolve_graph(
 
 struct HostInputs<'a> {
     preferred: &'a BTreeMap<String, Arc<HostPackage>>,
-    selections: BTreeMap<PackageSelection, Arc<HostPackage>>,
+    selections: BTreeMap<LockedSelection, Arc<HostPackage>>,
     previous: Option<&'a Lockfile>,
 }
 
@@ -157,7 +173,7 @@ struct Resolver<'a, T> {
 impl<T: InputTree> Resolver<'_, T> {
     fn dependency(
         &mut self,
-        importer: &PackageSelection,
+        importer: Option<&LockedSelection>,
         alias: &str,
         requirement: &DependencyRequirement,
     ) -> Result<Option<ResolvedPackage>, PackageError> {
@@ -168,7 +184,6 @@ impl<T: InputTree> Resolver<'_, T> {
                     let workspace = WorkspaceInputs::load(
                         self.input,
                         directory,
-                        None,
                         self.limits.workspace,
                         Default::default(),
                         self.cancel,
@@ -191,10 +206,15 @@ impl<T: InputTree> Resolver<'_, T> {
                     )
                 })?;
                 let mut package = preferred.clone();
-                if let Some(edge) = hosts.previous.and_then(|lock| lock.edge(importer, alias))
+                if let Some(importer) = importer
+                    && let Some(edge) = hosts.previous.and_then(|lock| lock.edge(importer, alias))
                     && edge.host_key.as_deref() == Some(key)
-                    && edge.package.family == preferred.selection.family
-                    && matches_requirement(requirement, &edge.package)
+                    && edge.package.matches_host_family(preferred)
+                    && matches_requirement(
+                        requirement,
+                        preferred.selection.family.name(),
+                        &edge.package.version,
+                    )
                 {
                     package = hosts
                         .selections
@@ -215,7 +235,11 @@ impl<T: InputTree> Resolver<'_, T> {
                 }
             }
         };
-        if !matches_requirement(requirement, &package.selection) {
+        if !matches_requirement(
+            requirement,
+            package.selection.family.name(),
+            &package.selection.version,
+        ) {
             return Err(PackageError::input(
                 &requirement.origin,
                 format!(
@@ -244,12 +268,12 @@ fn local(directory: &str, package: &WorkspacePackage) -> ResolvedPackage {
     }
 }
 
-fn matches_requirement(requirement: &DependencyRequirement, selection: &PackageSelection) -> bool {
-    requirement.package == selection.family.name()
+fn matches_requirement(requirement: &DependencyRequirement, name: &str, version: &Version) -> bool {
+    requirement.package == name
         && requirement
             .version
             .as_ref()
-            .is_none_or(|version| version.matches(&selection.version))
+            .is_none_or(|range| range.matches(version))
 }
 
 fn enqueue(

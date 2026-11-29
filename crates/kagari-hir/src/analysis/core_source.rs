@@ -39,7 +39,7 @@ pub(super) fn identity(name: &str) -> ModuleIdentity {
     )
 }
 
-/// Returns the shared authored core documents. Import scopes supply aliases and edges.
+/// Returns the shared authored core documents. The import graph supplies aliases and edges.
 ///
 /// A fresh database already contains these modules. To prepare a seed, take a snapshot
 /// with no physical sources and call `check_program` with the desired core source ID.
@@ -348,6 +348,18 @@ mod tests {
         let checked = core.check_program(cmp.id(), &cancel).unwrap();
         assert!(core.inputs().native_modules().is_empty());
         assert_eq!(core.files().count(), MODULES.len());
+        let graph = core.declaration_snapshot().module_graph();
+        let module = |name| {
+            graph
+                .catalog
+                .definitions()
+                .lookup_module(&identity(name))
+                .unwrap()
+        };
+        let future = graph.node(&module("future")).unwrap();
+        assert!(!future.dependencies().contains(&module("string")));
+        let fmt = graph.node(&module("fmt")).unwrap();
+        assert!(fmt.dependencies().contains(&module("string")));
 
         let point = Arc::new(SourceFile::new(
             "/client/cmp.kgr",

@@ -175,6 +175,24 @@ impl NativeBinding {
         }
     }
 
+    pub(crate) fn path_operation(declaration: &FnDecl) -> NativeResult<Self> {
+        let policy = declaration.host_policy.clone().ok_or_else(|| {
+            RuntimeError::metadata_conflict(
+                "native path operation requires an explicit Host policy",
+            )
+        })?;
+        Ok(Self {
+            arguments: vec![Codec::Value; declaration.params.len()].into(),
+            result: Codec::Value,
+            host_policy: Some(policy),
+            entry: BindingEntry::PathOperation,
+            converted_result: true,
+            receiver_access: None,
+            requirement_owner: None,
+            prepare_mapping: None,
+        })
+    }
+
     pub(crate) fn check_policies(&self, declaration: &FnDecl) -> NativeResult<()> {
         if self.host_policy.is_none() && requires_host_policy(declaration) {
             return Err(RuntimeError::metadata_conflict(

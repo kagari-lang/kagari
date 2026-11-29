@@ -1,13 +1,15 @@
 //! Complete authored methods keep Rust implementation ownership outside metadata.
 use crate::native::{
     adapter::NativeAdapter,
+    assembly::conflict,
     binding::{NativeBinding, NativeResult},
     catalog::DeclarationCatalog,
     declarations::{FunctionBuilder, MethodDecl},
-    types::Type,
+    types::{Type, same_definition},
 };
-use kagari_common::identity::metadata::DefinitionMetadata;
+use kagari_common::identity::{metadata::DefinitionMetadata, table::DefinitionId};
 use kagari_types::{
+    callable::Signature,
     declaration::{FnDecl, NativeDeclaration, host::HostCallPolicy},
     reference::ReferenceAccess,
 };
@@ -32,7 +34,7 @@ type Configure = Box<dyn FnOnce(&mut FunctionBuilder<'_>) -> NativeResult<()>>;
 /// retained. Defaults reject explicit owners other than their authored method or
 /// sealed template, comparing complete scoped identities.
 ///
-/// Factories run only when `ModuleAssembly::into_modules` consumes the assembly.
+/// Factories run only when a module assembly or checked source batch is prepared.
 pub struct SealedPreparation<'a> {
     declaration: &'a DefinitionMetadata<NativeDeclaration>,
     catalog: &'a DeclarationCatalog,
@@ -70,6 +72,15 @@ enum PendingPreparation {
 }
 
 impl PendingBinding {
+    /// Use the existing Host path service for a sealed Native path operation.
+    /// The declaration must include a matching operation and Host policy, and
+    /// its path must be installed with a separate storage adapter.
+    pub fn path_operation() -> Self {
+        Self::implementation_with_send(|preparation| {
+            NativeBinding::path_operation(&preparation.declaration().records().function)
+        })
+    }
+
     pub fn implementation<M, R>(adapter: impl NativeAdapter<M, R> + 'static) -> Self {
         Self(PendingPreparation::Local(Box::new(
             move |declaration, preparation| adapter.prepare(declaration, preparation.catalog()),
@@ -112,9 +123,38 @@ impl PendingBinding {
         )))
     }
 
-    /// Preserve transferability while preparing against an authored signature and
-    /// applying the same sealed-contract checks to either closure category.
-    pub(crate) fn with_signature(
+    /// The adapter sees the authored receiver and binders; the implementation
+    /// must also be usable as the sealed private template.
+    pub(crate) fn for_default(
+        self,
+        method: DefinitionId,
+        authored: FnDecl,
+        template: DefinitionId,
+        signature: Signature,
+    ) -> Self {
+        self.with_signature(authored.clone(), move |mut binding, preparation| {
+            binding.check_policies(&authored)?;
+            let target = preparation.declaration();
+            let definitions = target.definitions();
+            if target.records().declaration != template {
+                return Err(conflict(
+                    "default preparation target differs from its sealed template",
+                ));
+            }
+            match &binding.requirement_owner {
+                None => binding.requirement_owner = Some((method, definitions.clone())),
+                Some((owner, scope))
+                    if same_definition(*owner, scope, method, definitions)
+                        || same_definition(*owner, scope, template, definitions) => {}
+                Some(_) => return Err(conflict("foreign native default requirement owner")),
+            }
+            binding.check(&signature, definitions)?;
+            Ok(binding)
+        })
+    }
+
+    // Preserve transferability across the authored-signature check.
+    fn with_signature(
         self,
         signature: FnDecl,
         check: impl FnOnce(NativeBinding, &SealedPreparation<'_>) -> NativeResult<NativeBinding>

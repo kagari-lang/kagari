@@ -1,6 +1,7 @@
 //! Callback-free installation evidence retained for emission, never a frontend input.
 use crate::{
     CompileResult,
+    engine::source_providers::SourceProviders,
     error::{CompilationPhase, EmbeddingError},
 };
 use bincode::{serialize, serialize_into};
@@ -17,17 +18,27 @@ use kagari_hir::compile_input::program::CheckedCompilation;
 use kagari_mir::program::VerifiedMirProgram;
 use kagari_runtime::native::module::NativeModule;
 use kagari_types::declaration::{TraitDef, wire::declarations::TraitDefRecord};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 #[derive(Debug, Default)]
 pub(super) struct InstallationPins {
     by_importer: BTreeMap<ModuleIdentity, BTreeMap<DefinitionPath, Vec<u8>>>,
     fingerprint: [u8; 32],
+    pub(super) source: Option<Arc<SourceProviders>>,
 }
 
 impl InstallationPins {
-    pub(super) fn capture(modules: &[NativeModule]) -> CompileResult<Self> {
-        let mut pins = Self::default();
+    pub(super) fn with_source_providers(
+        modules: &[NativeModule],
+        source: Option<Arc<SourceProviders>>,
+    ) -> CompileResult<Self> {
+        let mut pins = Self {
+            source,
+            ..Self::default()
+        };
         let cancel = CancellationToken::default();
         for module in modules {
             for path in module.required_source_traits() {

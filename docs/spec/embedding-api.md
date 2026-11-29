@@ -1,10 +1,10 @@
 # Kagari Embedding API Specification
 
-Engine construction starts with no Native providers. `builder`, `new` and `default`
-do not install a standard library. Hosts explicitly install their chosen modules
-through `builder.install_all(...)` or `with_native_modules(config, modules)`;
-the latter installs exactly the supplied batch. Hosts that need the bundled
-library depend on `kagari-stdlib`. With the source feature, `builder.declarations()`
+Engine construction starts with no optional Native providers. `builder`, `new`
+and `default` do not install a standard library. Hosts install an
+[authored provider batch](#authored-source-providers) or use the existing structured
+registration APIs. Hosts that need the bundled library depend on `kagari-stdlib`.
+With the source feature, `builder.declarations()`
 already includes verified contracts from [packaged core](../../library/core/),
 not Rust bindings. Compose `StandardLibrary::new(builder.declarations())?` and
 install `library.modules()?`. A frontend-free host needing that bundle can use
@@ -57,28 +57,29 @@ MIR options. Export derives metadata from the exact seal, while editable/importe
 artifacts remain untrusted and independently validated. Caller cancellation is
 carried by lowering options through source checking and preparation admission.
 
-SDK compilation always consumes scoped Native registrations structurally, regardless
-of whether they are exported for tooling. `Compilation` retains immutable compilation
-inputs independently of an optional complete source package. Ordinary compilation and
-artifact export work without that package; `ArtifactOptions::retain_source = true`
+SDK compilation consumes legacy Native registrations structurally and authored
+providers as captured source. Neither path reads the editor export tree.
+`Compilation` retains immutable compilation inputs independently of an optional
+complete source package. Ordinary compilation and artifact export work without
+that package; `ArtifactOptions::retain_source = true`
 instead requires a complete compiler-captured manifest and returns
 `EmbeddingError::SourcePackage { error: SourcePackageError::MissingManifest }` when
 absent. Publishing navigation documents does not supply the missing manifest. Whole-file
 updates can still use the retained compilation inputs.
 
-[Declaration inputs](standard-declarations.md#declaration-analysis-inputs) use common
-binding-free HIR facts and static checks, whether lowered directly from registration or parsed from source.
-The editor supplies generated `.kgr` in the source snapshot with its import scopes,
-not as an attachment to a registration. Native means externally implemented, not installed. A checked
-complete program can enter compilation without Rust entries; supported-operation
-checks still apply, and loading/linking independently rejects missing demanded
-implementations, duplicate/conflicting bindings and contract mismatches. Runtime's
-real `NativeBinding` values remain local installation data, never HIR authority.
+[Declaration inputs](standard-declarations.md#declaration-analysis-inputs) share
+binding-free HIR facts and static checks, whether lowered from structured records
+or parsed from source. Native means externally implemented, not installed. An
+authored Native callable needs independent executable evidence at compiler admission;
+the compiler does not consume Rust callbacks. Loading/linking independently rejects
+missing demanded implementations, conflicting bindings and contract mismatches.
+`NativeBinding` values remain runtime installation data, never HIR authority.
 
 [AnalysisInputs](../../crates/kagari-hir/src/analysis/inputs.rs) retains explicit
 [import scopes](../../crates/kagari-hir/src/imports/environment.rs) alongside declaration
 inputs for independent replay. It retains core documents and scoped registrations;
-project and generated documents belong to the separate `SourceSnapshot`.
+project, authored provider and editor export documents belong to their respective
+`SourceSnapshot`s.
 `AnalysisDatabase::set_import_environment` replaces
 package alias, dependency and prelude selections for subsequent requests and resets
 the provider/settings fingerprint. An old snapshot keeps its original selections.
@@ -100,32 +101,71 @@ resource checks, identity adoption and executable graph validation; interruption
 returns `ProgramPreparationError::Cancelled` without a prepared program.
 Loading still validates the receiving runtime's installed bindings before publication.
 
+## Authored source providers
+
+With the `source` feature, [`KagariEngineBuilder`](../../crates/kagari/src/engine/source_providers.rs)
+provides two ways to acquire source before preparing Rust bindings:
+
+| Method | Source and import scopes |
+| --- | --- |
+| `install_source_providers(declarations, packages, bindings, host, cancel)` | The authored `&[ModuleDecl]` plus an explicit `PackageEnvironment`, with a scope for every document's package including dependency leaves. Uses no manifest. |
+| `install_package_providers(inputs, bindings, host, cancel)` | A complete `&ProgramInputs` closure, with exact package selections, importer-local aliases and captured physical documents. Uses no declaration export. |
+
+Both consume a `Vec<NativeBindings<'_>>` and separate `HostRegistrations`; use
+`HostRegistrations::default()` when no Host schemas or paths are needed. Each
+binding set borrows a `kagari::declaration_export::ModuleDecl` matching the
+selected physical module owner and exact text. A matching signature alone is
+insufficient. [`NativeTarget`](../../crates/kagari/src/engine/source_bindings.rs)
+selects a local free function, a trait's Native default, or an explicitly Native
+impl member by the written impl header and member name. The checked declaration
+supplies the signature; no declaration-builder handles are needed. `bind` records
+an adapter. `bind_contract` defers configuration of additional Host facts and
+preparation of its `PendingBinding` until the checked signature is available.
+The full batch's contracts are validated before any pending factory runs.
+Every local Native callable needs one binding; an inherited Native default uses
+the trait's binding, not an additional registration.
+
+Callers select providers through their own package graph, not a global name
+created by installation. For a manifest-free `compile_snapshot`, the SDK can add
+missing selected documents only from a batch installed by `install_source_providers`.
+Strict `compile_package` never injects or replaces source. Selected provider packages
+must have the same scopes (including selection fingerprints and dependency aliases)
+and the same physical module membership and bytes as the prepared capture. See
+[package capture rules](packages.md#authored-native-provider-captures).
+
+The builder accepts one authored provider batch, with no structured registrations
+or module import overrides. Existing `install`, `install_all`, `install_packages`
+and `with_native_modules` remain available for structured callers on their own
+builder path. `install_packages` retains the importer's structured dependency
+names; those names do not select implementations. See the
+[registration guide](../native-registration.md#authored-source-providers) for an example.
+
+[`KagariEngine::native_installation()`](../../crates/kagari/src/engine.rs) returns
+`&NativeInstallation`, exposing the sealed runtime contracts and Rust bindings. An owned clone can outlive the engine, and
+`installation.runtime(config)` creates a separate runtime without a source session
+or repeated adapter preparation. Clones share callbacks and captured Rust state,
+not heaps or loaded modules; program loading still checks the receiving installation.
+
 ## Declaration export
 
-With the `source` feature, `kagari::declaration_export` offers two destinations
-for the same `packages: &[DeclarationPackage<'_>]`:
+With the `source` feature, [`kagari::declaration_export`](../../crates/kagari/src/declaration_export.rs)
+offers two destinations for the same authored `modules: &[ModuleDecl]`. The
+`ModuleDecl` here is a canonical `ModuleIdentity` and the exact document text
+provided to `ModuleDecl::from_source`, not a structured `kagari_types` record.
 
-- `export_project_declarations(&packages, manifest_path)` reads `Kagari.toml` and
+- `export_project_declarations(&modules, manifest_path)` reads `Kagari.toml` and
   resolves the directory exactly as the language server does. A missing or invalid
   manifest is an error; no project graph or project source is needed.
-- `export_declarations(&packages, output_dir)` writes directly to the supplied
-  directory without consulting a manifest and returns `Result<(), DeclarationExportError>`.
+- `export_declarations(&modules, output_dir)` uses the supplied directory without
+  consulting a manifest. Both functions return `Result<(), DeclarationExportError>`.
 
-Each package groups its scoped
-module records with the importer's `PackageDependency { name, target }` bindings
-and optional type-only owner catalogs. Assembly checks signature applications
-against selected definitions before rendering; type-only providers emit no files.
-The SDK parses the complete rendered batch before rebuilding the dedicated directory.
-The Host chooses when to export; engine construction and compilation never publish declarations. The exporter takes no
-project snapshot, engine or callbacks.
-
-For callback-backed modules, `KagariEngineBuilder::install_packages(&[NativePackage])`
-installs the modules and retains each importer's dependency names for structured
-analysis. `NativePackage::declarations()` projects the same module records and
-`PackageDependency` bindings into the export input, without passing callbacks to
-the renderer. A binding supplies a source spelling, not an impl-selection edge.
-See the [runnable SDK example](../../crates/kagari/examples/export_declarations.rs)
-and the [declaration export contract](standard-declarations.md#engine-source-presentation).
+The exporter syntax-checks the complete batch and validates owners and tree layout
+before rebuilding the dedicated directory with the original bytes. It takes no
+engine, callbacks or dependency table and performs no name resolution, type checking
+or executable validation. The Host chooses when to export; engine construction
+and compilation never publish declarations. See the
+[runnable SDK example](../../crates/kagari/examples/export_declarations.rs) and the
+[declaration export contract](standard-declarations.md#engine-source-presentation).
 
 The editor loads only the project's dedicated declaration directory. Its default
 is `target/kagari/declarations` relative to `Kagari.toml`; `declarations_dir` can
@@ -146,8 +186,8 @@ A new analysis request computes the stages it needs from its supplied source
 snapshot and current analysis settings, even when the source is unchanged. It
 does not consult earlier source parses, lowerings or checked facts. Native
 registration preparation can retain validated metadata, but no presentation parse
-or prior HIR. A generated document is parsed as part of the editor’s request. Reading a retained analysis through
-`.queries()` is not a new analysis request. See the
+or prior HIR. Exported documents are parsed as part of the editor's request.
+Reading a retained analysis through `.queries()` is not a new analysis request. See the
 [HIR query contract](../architecture/hir.md#query-work-reuse-and-publication).
 
 An engine owns a source database and an analysis database. `load_source` reads
@@ -813,7 +853,8 @@ for scoped calls with registered roots and typed paths.
 
 ## Typed native registration
 
-`ModuleBuilder::define_function` authors a `FunctionDecl` with explicit parameter
+The adapters below also serve [authored source providers](#authored-source-providers).
+In structured registration, `ModuleBuilder::define_function` authors a `FunctionDecl` with explicit parameter
 names, semantic types, return type and Markdown documentation. `bind` attaches a
 raw/primitive binding, a flat call-context entry or an owned typed callback such as
 `|cx: &mut NativeContext<'_>, (text,): (String,)| -> NativeResult<Vec<String>>`.

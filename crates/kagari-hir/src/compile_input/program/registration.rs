@@ -13,7 +13,7 @@ use kagari_common::{
 use kagari_types::{
     callable::CallableImplementation,
     declaration::{
-        TypeDeclaration, TypeDefKind,
+        NativeDeclaration, TypeDeclaration, TypeDefKind,
         module::ModuleDecl,
         path::{HostPathDeclaration, NativePathOperation},
     },
@@ -22,6 +22,7 @@ use kagari_types::{
 
 #[derive(Default)]
 pub(super) struct ExecutionRegistration {
+    pub(super) source_natives: HashMap<DefinitionId, NativeDeclaration>,
     pub(super) host_schemas: Vec<TypeDeclaration>,
     pub(super) host_paths: Vec<HostPathDeclaration>,
     pub(super) receiver_loans: HashMap<DefinitionId, ReferenceAccess>,
@@ -30,14 +31,11 @@ pub(super) struct ExecutionRegistration {
 
 impl ExecutionRegistration {
     pub(super) fn project(
-        provider: Option<&DefinitionMetadata<ModuleDecl>>,
+        provider: &DefinitionMetadata<ModuleDecl>,
         target: &DefinitionTable,
         cancel: &CancellationToken,
     ) -> Result<Self, AdmissionError> {
         let mut result = Self::default();
-        let Some(provider) = provider else {
-            return Ok(result);
-        };
         let source = provider.definitions();
         let mut resolve = |id: &DefinitionId| {
             target

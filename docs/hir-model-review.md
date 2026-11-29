@@ -144,6 +144,11 @@ source-free input, scoped identities, checked admission and snapshot retention.
 This is not authorization to redesign storage, introduce a pipeline framework or change semantics.
 
 
+### Proposed: a single input contract before import solving
+
+The [HIR import input design](hir-import-input-design.md) owns this proposal, including the
+field-by-field migration, preparation sequence and acceptance criteria.
+
 ### Language protocol shapes and member selection (deferred)
 
 For `for x in xs`, two pieces of code must agree on what `next` means:

@@ -1,5 +1,6 @@
 use crate::{
     error::PackageError,
+    identity::PackageFamily,
     input::InputTree,
     manifest::{MANIFEST_NAME, MAX_MANIFEST_BYTES, Manifest},
     modules::{SourceInput, SourceText},
@@ -77,6 +78,14 @@ pub struct FilesystemSources {
 }
 
 impl InputTree for FilesystemSources {
+    fn package_family(
+        &self,
+        manifest_key: &str,
+        name: &str,
+    ) -> Result<PackageFamily, PackageError> {
+        PackageFamily::filesystem(manifest_key, name)
+    }
+
     fn directories(
         &self,
         directory: &str,
@@ -173,6 +182,9 @@ impl SourceInput for FilesystemSources {
             return Ok(None);
         };
         let origin = canonical.display().to_string();
+        let key = canonical
+            .to_str()
+            .ok_or_else(|| PackageError::input(&origin, "non-UTF-8 canonical source path"))?;
         let io_error = |error: io::Error| PackageError::input(&origin, error.to_string());
         let mut file = File::open(&canonical).map_err(io_error)?;
         let metadata = file.metadata().map_err(io_error)?;
@@ -199,7 +211,7 @@ impl SourceInput for FilesystemSources {
             .map_err(|error| PackageError::input(&origin, error.to_string()))?;
         cancel.check()?;
         Ok(Some(SourceText {
-            key: origin.clone(),
+            key: key.into(),
             origin,
             text: Arc::from(text),
         }))

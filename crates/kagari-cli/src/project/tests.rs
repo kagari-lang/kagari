@@ -26,7 +26,7 @@ fn fixture() -> PathBuf {
     for (name, text) in [
         (
             "Kagari.toml",
-            "[workspace]\nnamespace = 'tests/cli'\nmembers = ['app', 'tool']\ndefault-members = ['app']",
+            "[workspace]\nmembers = ['app', 'tool']\ndefault-members = ['app']",
         ),
         (
             "app/Kagari.toml",
@@ -168,9 +168,11 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
         previous,
         "edited source run still emits no artifact"
     );
+    // A narrower approved input root does not change the lock's workspace-relative locators.
     run_from(
         ProjectAction::Build,
         ProjectArgs {
+            input_root: Some(directory.clone()),
             locked: true,
             offline: true,
             ..Default::default()

@@ -48,6 +48,14 @@ impl NativeRegistry {
                 contracts.insert(id, tr.clone())?;
             }
         }
+        if let Some(source) = &self.source_validation {
+            if self.catalog.overlaps_module_owners(source) {
+                return Err(RuntimeError::metadata_conflict(
+                    "conflicting checked source and structured Native owners",
+                ));
+            }
+            contracts.merge(source)?;
+        }
         Ok(contracts)
     }
 }

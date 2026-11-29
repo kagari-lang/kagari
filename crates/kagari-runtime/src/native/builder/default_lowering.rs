@@ -75,6 +75,10 @@ impl LoweredDefault {
     }
 }
 
+pub(crate) fn default_template_name(owner: &str, method: &str) -> String {
+    format!("__default_{}_{}_{}", owner.len(), owner, method)
+}
+
 /// Collect the assumptions inherited by an ordinary trait default.
 ///
 /// `owner` names `declaration` in the caller's definition table. Its receiver bound

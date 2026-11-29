@@ -83,15 +83,9 @@ pub(super) fn add_references(
         .map(|m| &catalog.identity(*m).package)
         .chain(iter::once(&module.source.module_identity().package))
         .collect();
-    let scope = catalog
-        .environment
-        .scope(module.source.module_identity())
-        .expect("module scope");
-    if scope
-        .packages
-        .dependency_aliases
-        .values()
-        .all(|package| linked.contains(package))
+    if catalog
+        .package_aliases(importer)
+        .all(|(_, package)| linked.contains(package))
     {
         return Ok(());
     }

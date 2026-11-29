@@ -29,13 +29,15 @@ FIXTURES = REPO / "crates/kagari/tests/fixtures/declaration_export"
 DEFAULT_OUTPUT = Path("target/kagari/declarations")
 PACKAGE_ROOT = "acme-game.kgr"
 API = "acme-game/api.kgr"
+AUTHORED_API = "// Authored API: 雪\r\n\r\npub native fn number() -> i32;\r\n".encode("utf-8")
+AUTHORED_ROOT = b"pub native fn retained() -> i32;\n"
+SYNTAX_ERROR = ("invalid declaration syntax", "acme-game::api")
 NUMBER = "game::api::number"
 WATCH_METHOD = "workspace/didChangeWatchedFiles"
 CREATED, CHANGED, DELETED = 1, 2, 3  # LSP FileChangeType, not WatchKind flags.
 MANIFEST = """\
 [package]
 name = "declaration-client"
-namespace = "tests/editor"
 version = "1.0.0"
 root = "src/lib.kgr"
 
@@ -391,10 +393,14 @@ def check_lifecycle(exporter, analyzer_exe, project, timeout):
                 "failed export fell back to the working directory")
 
     manifest = Path(project.name) / "Kagari.toml"
+    run_export(exporter, project.parent, timeout, "invalid-syntax", manifest, expected_error=SYNTAX_ERROR)
+    require(not output.exists() and not (project / DEFAULT_OUTPUT).exists(),
+            "invalid syntax created an export tree")
     run_export(exporter, project.parent, timeout, "initial", manifest)
     require(not (project / DEFAULT_OUTPUT).exists(), "configured export also wrote to the default tree")
     first = published_files(output)
-    require(first.keys() == {PACKAGE_ROOT, API}, f"wrong initial export files: {list(first)}")
+    require(first == {PACKAGE_ROOT: AUTHORED_ROOT, API: AUTHORED_API},
+            f"export did not preserve the authored files and bytes: {first}")
     api_text = first[API].decode("utf-8")
 
     with analyzer(analyzer_exe, project, timeout, output, relative_patterns=False) as client:
@@ -469,11 +475,12 @@ def check_lifecycle(exporter, analyzer_exe, project, timeout):
 
     # Equal bytes alone would not detect deletion and rewriting of the old file.
     before = retained.stat()
-    run_export(exporter, project.parent, timeout, "invalid", manifest, expected_error=("duplicate", "acme-game"))
-    after = retained.stat()
-    require(published_files(output) == last, "failed export changed the last published set")
-    require(os.path.samestat(before, after) and before.st_mtime_ns == after.st_mtime_ns,
-            "duplicate export replaced or rewrote the retained file")
+    for mode, error in (("invalid", ("duplicate", "acme-game::api")), ("invalid-syntax", SYNTAX_ERROR)):
+        run_export(exporter, project.parent, timeout, mode, manifest, expected_error=error)
+        require(published_files(output) == last, f"{mode} changed the last published set")
+        after = retained.stat()
+        require(os.path.samestat(before, after) and before.st_mtime_ns == after.st_mtime_ns,
+                f"{mode} replaced or rewrote the retained file")
     with analyzer(analyzer_exe, project, timeout) as fresh:
         fresh.open(root, text)
         expect_missing_number(fresh.diagnostics((root, 1))[0], text)
@@ -484,7 +491,7 @@ def check_lifecycle(exporter, analyzer_exe, project, timeout):
             fresh.definition(extra, saved, "game::retained"),
             retained, last[PACKAGE_ROOT].decode("utf-8"), "retained",
         )
-    print("PASS: watched file changes, directory recreation, dirty navigation, and duplicate rejection")
+    print("PASS: exact bytes, watched changes, dirty navigation, and pre-write duplicate/syntax rejection")
 
 
 def check_rootless(exporter, analyzer_exe, project, timeout):
@@ -544,8 +551,8 @@ def main():
         compile_project = scratch / "compile"
         compile_project.mkdir()
         run_export(exporter, compile_project, args.timeout, "verify-no-export")
-        require(not list(compile_project.iterdir()), "structured compilation created files")
-        print("PASS: structured registration compiled with no declaration export")
+        require(not list(compile_project.iterdir()), "authored provider compilation created files")
+        print("PASS: authored provider compiled and executed with no declaration export")
         check_lifecycle(exporter, analyzer_exe, scratch / "lifecycle", args.timeout)
         check_rootless(exporter, analyzer_exe, scratch / "rootless", args.timeout)
 

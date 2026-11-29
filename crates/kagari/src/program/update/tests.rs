@@ -127,11 +127,11 @@ fn complete_package_batch_adds_modules_and_preserves_state_and_failed_baseline()
     let cancel = CancellationToken::default();
     let root = "static var COUNT: i32 = 0; pub fn bump() -> i32 { COUNT += 1; COUNT } pub fn answer() -> i32 { rules::value() }";
     let sources = VirtualSources::new([
-        ("Kagari.toml".into(), Arc::from("[package]\nname = 'app'\nnamespace = 'tests/source-batches'\nversion = '1.0.0'\n[dependencies]\nrules = { path = 'rules' }")),
+        ("Kagari.toml".into(), Arc::from("[package]\nname = 'app'\nversion = '1.0.0'\n[dependencies]\nrules = { path = 'rules' }")),
         ("src/lib.kgr".into(), Arc::from(root)),
-        ("rules/Kagari.toml".into(), Arc::from("[package]\nname = 'rules'\nnamespace = 'tests/source-rules'\nversion = '1.0.0'")),
+        ("rules/Kagari.toml".into(), Arc::from("[package]\nname = 'rules'\nversion = '1.0.0'")),
         ("rules/src/lib.kgr".into(), Arc::from("pub fn value() -> i32 { 40 }")),
-    ], &cancel).unwrap();
+    ], &cancel).unwrap().with_source_id("tests/source-batches").unwrap();
     let project = ProjectInputs::load(&sources, "", &Default::default(), &cancel).unwrap();
     let engine = engine();
     let input = project.programs().values().next().unwrap();

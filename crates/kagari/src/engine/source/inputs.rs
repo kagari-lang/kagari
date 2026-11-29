@@ -264,6 +264,9 @@ impl CheckedInputs {
         let documents = capture_documents(self.documents(cancel)?, cancel)?;
         let source =
             sources.replace_captured(documents, self.sources.packages().clone(), cancel)?;
+        if let Some(providers) = &self.pins.source {
+            providers.validate(&source, cancel)?;
+        }
         let mut database = self.environment.database()?;
         let snapshot = database.snapshot(source, cancel).map_err(analysis_error)?;
         let root = snapshot
@@ -826,11 +829,11 @@ mod tests {
     fn package_candidates_keep_aliases_mappings_and_acquisition_provenance() {
         let cancel = CancellationToken::default();
         let sources = VirtualSources::new([
-            ("Kagari.toml".into(), Arc::from("[package]\nname = 'app'\nnamespace = 'tests/capsule'\nversion = '1.0.0'\n[dependencies]\nrules = { path = 'rules' }")),
+            ("Kagari.toml".into(), Arc::from("[package]\nname = 'app'\nversion = '1.0.0'\n[dependencies]\nrules = { path = 'rules' }")),
             ("src/lib.kgr".into(), Arc::from("pub fn answer() -> i32 { rules::value() }")),
-            ("rules/Kagari.toml".into(), Arc::from("[package]\nname = 'rules'\nnamespace = 'tests/capsule-rules'\nversion = '1.0.0'")),
+            ("rules/Kagari.toml".into(), Arc::from("[package]\nname = 'rules'\nversion = '1.0.0'")),
             ("rules/src/lib.kgr".into(), Arc::from("pub fn value() -> i32 { 42 }")),
-        ], &cancel).unwrap();
+        ], &cancel).unwrap().with_source_id("tests/capsule").unwrap();
         let project = ProjectInputs::load(&sources, "", &Default::default(), &cancel).unwrap();
         let package = project.programs().values().next().unwrap();
         let engine = KagariEngine::with_native_modules(

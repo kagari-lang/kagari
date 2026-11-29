@@ -1,0 +1,57 @@
+mod api {
+    pub native host type Player {
+        pub val hp: i32,
+    }
+    pub native fn read_hp(player: Player) -> i32;
+    pub trait Read {
+        fn baseline(self) -> i32;
+
+        native fn sample(self) -> i32;
+    }
+    pub struct Override {}
+    impl Read for Override {
+        fn baseline(self) -> i32 {
+            2
+        }
+
+        native fn sample(self) -> i32;
+    }
+    impl Override {
+        pub native fn raw(self) -> i32;
+    }
+    pub native fn produce<T: Read>(value: T) -> Read;
+}
+
+use self::api::{Override, Player, Read, produce, read_hp};
+
+struct Local {}
+
+impl Read for Local {
+    fn baseline(self) -> i32 {
+        1
+    }
+}
+
+pub fn defaulted() -> i32 {
+    Local {}.sample()
+}
+
+pub fn overridden() -> i32 {
+    Override {}.sample()
+}
+
+pub fn inherent() -> i32 {
+    Override {}.raw()
+}
+
+pub fn adapted() -> Read {
+    produce(Local {})
+}
+
+pub fn via_field(value: Player) -> i32 {
+    value.hp
+}
+
+pub fn via_callable(value: Player) -> i32 {
+    read_hp(value)
+}

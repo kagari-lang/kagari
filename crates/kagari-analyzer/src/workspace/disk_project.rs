@@ -5,10 +5,7 @@ mod local;
 use self::local::LocalGraph;
 use super::{ContextAnalysis, EditorWorkspace};
 use kagari_common::{cancellation::CancellationToken, identity::PackageId};
-use kagari_hir::{
-    analysis::{AnalysisDatabase, AnalysisSnapshot, core_source::packaged_modules},
-    imports::environment::{ImportEnvironment, ModuleScope},
-};
+use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot, core_source::packaged_modules};
 use kagari_package::{
     filesystem::{FilesystemSources, read_declaration_project},
     graph::{GraphLimits, resolve_local_sources},
@@ -19,7 +16,7 @@ use kagari_package::{
 use kagari_source::{
     declaration_tree::load,
     identity::FileId,
-    source::SourceFile,
+    package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
 use std::{
@@ -28,7 +25,6 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 /// The declaration directory and manifest-owned scopes selected at initialization.
@@ -40,14 +36,7 @@ pub(super) struct DiskProject {
     // Definition tables and inline IDs are scoped to the importing selection;
     // edits and export rescans retain them, a new disk graph starts fresh.
     contexts: BTreeMap<Option<PackageSelection>, AnalysisDatabase>,
-
     declaration_imports: BTreeMap<PackageId, BTreeMap<String, PackageId>>,
-    defaults: ModuleScope,
-}
-
-struct ExportScopes {
-    imports: ImportEnvironment,
-    available: BTreeSet<PackageId>,
 }
 
 impl EditorWorkspace {
@@ -77,7 +66,6 @@ impl EditorWorkspace {
         let project = WorkspaceInputs::load(
             &input,
             &directory,
-            None,
             limits.workspace,
             Default::default(),
             cancel,
@@ -111,47 +99,12 @@ impl EditorWorkspace {
             .collect();
 
         let mut workspace = Self::new(sources).map_err(display_error)?;
-        let defaults = core_scope(&mut workspace, cancel)?;
-        for (alias, target) in graph
-            .nodes
-            .values()
-            .flat_map(|node| {
-                node.local
-                    .iter()
-                    .map(|(alias, target)| (alias, target.family.package_id()))
-                    .chain(
-                        node.exported
-                            .iter()
-                            .map(|(alias, target)| (alias, target.clone())),
-                    )
-            })
-            .chain(
-                declaration_imports
-                    .values()
-                    .flatten()
-                    .map(|(alias, target)| (alias, target.clone())),
-            )
-        {
-            if defaults
-                .packages
-                .dependency_aliases
-                .get(alias)
-                .is_some_and(|core| core != &target)
-            {
-                return Err(format!(
-                    "{}: dependency alias {alias} conflicts with bundled core",
-                    manifest_path.display()
-                ));
-            }
-        }
         workspace.disk_project = Some(DiskProject {
             directory: export_directory,
             required,
             graph,
             contexts: BTreeMap::new(),
-
             declaration_imports,
-            defaults,
         });
         workspace.refresh_declarations(cancel)?;
         Ok(workspace)
@@ -213,14 +166,12 @@ impl DiskProject {
         sources: &SourceDatabase,
         cancel: &CancellationToken,
     ) -> Result<AnalysisSnapshot, String> {
-        let exports = self.export_scopes(sources);
-        let (source, imports) = self.project_inputs(
+        let source = self.project_inputs(
             &sources.snapshot(),
-            &exports,
+            &self.effective_exports(sources),
             self.graph.nodes.keys().collect(),
             cancel,
         )?;
-        analysis.set_import_environment(imports);
         analysis.snapshot(source, cancel).map_err(display_error)
     }
 
@@ -241,7 +192,7 @@ impl DiskProject {
             }
         }
         let physical = sources.snapshot();
-        let exports = self.export_scopes(sources);
+        let exports = self.effective_exports(sources);
         groups
             .into_iter()
             .map(|(owner, files)| {
@@ -249,15 +200,13 @@ impl DiskProject {
                     Some(owner) => self.graph.closure(owner, cancel)?,
                     None => BTreeSet::new(),
                 };
-                let (source, imports) =
-                    self.project_inputs(&physical, &exports, closure, cancel)?;
+                let source = self.project_inputs(&physical, &exports, closure, cancel)?;
                 let analysis = match self.contexts.entry(owner.clone()) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {
                         entry.insert(AnalysisDatabase::new(sources.root()).map_err(display_error)?)
                     }
                 };
-                analysis.set_import_environment(imports);
                 let snapshot = analysis.snapshot(source, cancel).map_err(display_error)?;
                 Ok(ContextAnalysis {
                     selection: owner,
@@ -271,12 +220,13 @@ impl DiskProject {
     fn project_inputs(
         &self,
         physical: &SourceSnapshot,
-        exports: &ExportScopes,
+        exports: &BTreeSet<PackageId>,
         selections: BTreeSet<&PackageSelection>,
         cancel: &CancellationToken,
-    ) -> Result<(SourceSnapshot, ImportEnvironment), String> {
+    ) -> Result<SourceSnapshot, String> {
         let bindings = self.graph.bindings(&selections)?;
-        let source = physical
+        let packages = self.project_packages(exports, selections, cancel)?;
+        physical
             .project_modules(
                 |file| {
                     if self.graph.owners.contains_key(&file.id()) {
@@ -285,38 +235,59 @@ impl DiskProject {
                         Some(file.module_identity().clone())
                     }
                 },
+                packages,
                 cancel,
             )
-            .map_err(display_error)?;
-        let present: BTreeSet<_> = source
-            .files()
-            .map(|file| &file.module_identity().package)
-            .collect();
-        let mut imports = exports.imports.clone();
-        for selection in selections {
-            let node = &self.graph.nodes[selection];
-            let mut scope = self.defaults.clone();
-            scope.packages.selection_fingerprint = Some(selection.fingerprint());
-            scope.packages.dependency_aliases.extend(
-                node.local
-                    .iter()
-                    .map(|(alias, target)| (alias.clone(), target.family.package_id()))
-                    .filter(|(_, target)| present.contains(target)),
-            );
-            scope.packages.dependency_aliases.extend(
-                node.exported
-                    .iter()
-                    .filter(|(_, target)| exports.available.contains(target))
-                    .map(|(alias, target)| (alias.clone(), target.clone())),
-            );
-            imports.modules.extend(
-                node.files
-                    .iter()
-                    .filter(|(id, _)| source.file(**id).is_some())
-                    .map(|(_, module)| (module.clone(), scope.clone())),
+            .map_err(display_error)
+    }
+
+    fn project_packages(
+        &self,
+        exports: &BTreeSet<PackageId>,
+        selections: BTreeSet<&PackageSelection>,
+        cancel: &CancellationToken,
+    ) -> Result<PackageEnvironment, String> {
+        let available_exports = |aliases: &BTreeMap<String, PackageId>| {
+            aliases
+                .iter()
+                .filter(|(_, target)| exports.contains(target))
+                .map(|(alias, target)| (alias.clone(), target.clone()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let mut scopes = BTreeMap::new();
+        for importer in exports {
+            cancel.check().map_err(|_| "project analysis cancelled")?;
+            let dependency_aliases = self
+                .declaration_imports
+                .get(importer)
+                .map_or_else(BTreeMap::new, available_exports);
+            scopes.insert(
+                importer.clone(),
+                PackageScope {
+                    dependency_aliases,
+                    selection_fingerprint: None,
+                },
             );
         }
-        Ok((source, imports))
+        for selection in selections {
+            cancel.check().map_err(|_| "project analysis cancelled")?;
+            let node = &self.graph.nodes[selection];
+            let mut dependency_aliases = available_exports(&node.exported);
+            // Selection, not the presence of a root file, determines local edges.
+            dependency_aliases.extend(
+                node.local
+                    .iter()
+                    .map(|(alias, target)| (alias.clone(), target.family.package_id())),
+            );
+            scopes.insert(
+                selection.family.package_id(),
+                PackageScope {
+                    dependency_aliases,
+                    selection_fingerprint: Some(selection.fingerprint()),
+                },
+            );
+        }
+        PackageEnvironment::from_projection(scopes).map_err(display_error)
     }
 
     fn load_exports(&self, required: bool) -> Result<Vec<CapturedSource>, String> {
@@ -343,59 +314,15 @@ impl DiskProject {
         Ok(generated)
     }
 
-    fn export_scopes(&self, sources: &SourceDatabase) -> ExportScopes {
-        // Use effective documents: an open overlay can outlive a removed export base.
-        let available: BTreeSet<_> = sources
+    fn effective_exports(&self, sources: &SourceDatabase) -> BTreeSet<PackageId> {
+        // An open overlay can outlive a removed export base. Local bindings take
+        // precedence if a physical file is already owned by the selected source graph.
+        sources
             .export_files()
+            .filter(|source| !self.graph.owners.contains_key(&source.id()))
             .map(|source| source.module_identity().package.clone())
-            .collect();
-        // An absent export owner or a project-only dependency does not activate an alias.
-        let generated_scopes: BTreeMap<_, _> = available
-            .iter()
-            .filter_map(|importer| {
-                let mut aliases = self
-                    .declaration_imports
-                    .get(importer)?
-                    .iter()
-                    .filter(|(_, target)| available.contains(target))
-                    .peekable();
-                aliases.peek()?;
-                let mut scope = self.defaults.clone();
-                scope
-                    .packages
-                    .dependency_aliases
-                    .extend(aliases.map(|(alias, target)| (alias.clone(), target.clone())));
-                Some((importer, scope))
-            })
-            .collect();
-        let modules = sources
-            .export_files()
-            .filter_map(|source| {
-                let module = source.module_identity();
-                let scope = generated_scopes.get(&module.package)?;
-                Some((module.clone(), scope.clone()))
-            })
-            .collect();
-        ExportScopes {
-            imports: ImportEnvironment { modules },
-            available,
-        }
+            .collect()
     }
-}
-
-fn core_scope(
-    workspace: &mut EditorWorkspace,
-    cancel: &CancellationToken,
-) -> Result<ModuleScope, String> {
-    // The normal HIR defaults include authored core aliases and explicit edges.
-    // Obtain them from an empty authored input rather than duplicate core policy.
-    let source = Arc::new(SourceFile::new("untitled:kagari-project-imports", ""));
-    let module = source.module_identity().clone();
-    let declaration = workspace
-        .analysis
-        .declarations(SourceSnapshot::single_file(source), cancel)
-        .map_err(display_error)?;
-    Ok(declaration.import_environment().modules[&module].clone())
 }
 
 fn path_text(path: &Path) -> Result<&str, String> {

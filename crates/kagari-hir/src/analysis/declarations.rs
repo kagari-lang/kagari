@@ -11,7 +11,6 @@ use crate::{
     declare_analysis,
     imports::{ModuleGraph, SourceUnit},
     lower::LoweredModule,
-    native::{adoption, api::preparation::NativeFiles, paths::LibraryPaths},
     resolver::resolved::DeclarationNames,
 };
 
@@ -187,68 +186,7 @@ impl AnalysisDatabase {
         )?;
         cancel.check()?;
 
-        let paths = Arc::new(
-            LibraryPaths::new(&self.native_modules, &self.core).with_importers(
-                &self.native_modules,
-                &self.import_environment,
-                source.packages(),
-                &self.native_packages,
-            ),
-        );
-        if self
-            .native_files
-            .get()
-            .is_some_and(|files| !files.matches_paths(&paths))
-        {
-            self.native_files.take();
-        }
-        let native_files = match self.native_files.get() {
-            Some(files) => {
-                let attached = files.attach(cancel);
-                cancel.check()?;
-                attached?
-            }
-            None => {
-                let modules = adoption::adopt(&self.native_modules, &self.definitions, cancel);
-                cancel.check()?;
-                let modules = modules?;
-                let prepared = NativeFiles::new(modules, paths.clone(), &self.source_root, cancel);
-                cancel.check()?;
-                let prepared = prepared?;
-                let attached = prepared.attach(cancel);
-                cancel.check()?;
-                let attached = attached?;
-                self.native_files
-                    .set(prepared)
-                    .expect("single native analysis owner");
-                attached
-            }
-        };
-        for lowered in native_files {
-            if lowered_files.values().any(|file| {
-                file.lowered.source.module_identity() == lowered.source.module_identity()
-            }) {
-                return Err(DeclarationError(
-                    "bundled module conflicts with registered provider".into(),
-                )
-                .into());
-            }
-            if lowered_files
-                .insert(
-                    lowered.source.id(),
-                    PreparedSource {
-                        parsed: ParsedModule::structured(),
-                        lowered,
-                    },
-                )
-                .is_some()
-            {
-                return Err(DeclarationError(
-                    "bundled file conflicts with registered provider".into(),
-                )
-                .into());
-            }
-        }
+        let legacy = self.prepare_legacy_inputs(&mut lowered_files, source.packages(), cancel)?;
 
         // Competing library owners are input errors; two project files claiming one
         // module must both reach the import solver so it can diagnose ambiguity.
@@ -271,20 +209,43 @@ impl AnalysisDatabase {
         let limits = self.import_solver_limits;
         #[cfg(not(test))]
         let limits = None;
-        let environment = self.import_scopes(
-            lowered_files.values().map(|file| file.lowered.as_ref()),
-            source.packages(),
-            &paths,
-            cancel,
-        )?;
-        let graph = Arc::new(ModuleGraph::build_with_environment(
-            lowered_files.values().map(|file| file.lowered.as_ref()),
-            &self.definitions,
-            source.packages(),
-            &environment,
-            cancel,
-            limits,
-        )?);
+        let modules = lowered_files.values().map(|file| file.lowered.as_ref());
+        let graph = if let Some(paths) = &legacy {
+            let environment =
+                self.legacy_import_scopes(modules.clone(), source.packages(), paths, cancel)?;
+            ModuleGraph::build_with_environment(
+                modules,
+                &self.definitions,
+                source.packages(),
+                &environment,
+                cancel,
+                limits,
+            )?
+        } else {
+            ModuleGraph::build_with_limits(
+                modules,
+                &self.definitions,
+                source.packages(),
+                &self.core,
+                cancel,
+                limits,
+            )?
+        };
+        let snapshot =
+            self.finish_declarations(source.revision(), lowered_files, Arc::new(graph), cancel)?;
+        if !self.native_modules.is_empty() {
+            snapshot.validate_registered_exports(cancel)?;
+        }
+        Ok(snapshot)
+    }
+
+    fn finish_declarations(
+        &self,
+        revision: Revision,
+        lowered_files: BTreeMap<FileId, PreparedSource>,
+        graph: Arc<ModuleGraph>,
+        cancel: &CancellationToken,
+    ) -> Result<DeclarationSnapshot, AnalysisError> {
         let mut files = BTreeMap::new();
         for (id, PreparedSource { parsed, lowered }) in lowered_files {
             cancel.check()?;
@@ -316,13 +277,11 @@ impl AnalysisDatabase {
             files.insert(id, file);
         }
         cancel.check()?;
-        let snapshot = DeclarationSnapshot {
+        Ok(DeclarationSnapshot {
             native_modules: self.native_modules.clone(),
-            revision: source.revision(),
+            revision,
             graph,
             files: Arc::new(files),
-        };
-        snapshot.validate_registered_exports(cancel)?;
-        Ok(snapshot)
+        })
     }
 }

@@ -2,7 +2,7 @@
 use crate::test_support::standard::standard_library;
 use crate::{
     context::ExecutionContext,
-    declaration_export::export_declarations,
+    declaration_export::{ModuleDecl as SourceModuleDecl, export_declarations},
     engine::{KagariEngine, builder::KagariEngineBuilder},
     error::EmbeddingError,
     program::Program,
@@ -13,6 +13,7 @@ use kagari_hir::{
     analysis::AnalysisSnapshot,
     declarations::DeclarationId,
     imports::environment::{ImportEnvironment, ModuleScope},
+    native::render::DeclarationExport,
 };
 
 use kagari_runtime::{
@@ -82,7 +83,7 @@ impl ExportProject {
         fs::write(
             project.root.join("Kagari.toml"),
             format!(
-                "[package]\nname = 'client'\nnamespace = 'tests/export'\nversion = '1.0.0'\nroot = 'src/lib.kgr'\n\n[dependencies]\n{alias} = {{ package = '{alias}', host = '{host}' }}\n"
+                "[package]\nname = 'client'\nversion = '1.0.0'\nroot = 'src/lib.kgr'\n\n[dependencies]\n{alias} = {{ package = '{alias}', host = '{host}' }}\n"
             ),
         )
         .unwrap();
@@ -159,7 +160,16 @@ fn typed_registration_checks_structurally_and_exports_docs_to_distinct_files() {
         [],
         declarations.iter(),
     );
-    export_declarations(&[package], &output).unwrap();
+    let cancel = Default::default();
+    let batch = DeclarationExport::assemble(&[package], &cancel).unwrap();
+    let sources: Vec<_> = batch
+        .modules()
+        .map(|owner| {
+            let rendered = batch.render(owner, &cancel).unwrap();
+            SourceModuleDecl::from_source(owner.clone(), rendered.text).unwrap()
+        })
+        .collect();
+    export_declarations(&sources, &output).unwrap();
     let (snapshot, file) = project.analyze();
     snapshot.check_program(file, &Default::default()).unwrap();
     let doc = snapshot
@@ -293,7 +303,7 @@ fn exported_native_reexport_navigates_to_authored_core() {
         .dependencies
         .extend([rules.clone(), facade.clone()]);
     builder.import_environment(ImportEnvironment {
-        modules: [(facade, scope), (client.clone(), client_scope)].into(),
+        modules: [(facade.clone(), scope), (client.clone(), client_scope)].into(),
     });
     let engine = builder.build().unwrap();
     let name = "memory://facade-client.kgr";
@@ -316,16 +326,19 @@ fn exported_native_reexport_navigates_to_authored_core() {
 
     let project = ExportProject::new(text, "sdk", "host/application");
     let output = project.declarations_dir();
-    let package = DeclarationPackage::new(
-        declarations[0].records().identity.package.clone(),
-        [],
-        declarations.iter(),
-    );
-    export_declarations(&[package], &output).unwrap();
-    let rendered = fs::read_to_string(output.join("host%2fapplication/cmp.kgr")).unwrap();
+    let package = DeclarationPackage::new(facade.package.clone(), [], declarations.iter());
+    let cancel = Default::default();
+    let batch = DeclarationExport::assemble(&[package], &cancel).unwrap();
+    let rendered = batch.render(&facade, &cancel).unwrap().text;
     assert!(
         rendered.contains("pub use core::cmp::PartialEq as Comparable;"),
         "{rendered}"
+    );
+    let source = SourceModuleDecl::from_source(facade, &rendered).unwrap();
+    export_declarations(&[source], &output).unwrap();
+    assert_eq!(
+        fs::read_to_string(output.join("host%2fapplication/cmp.kgr")).unwrap(),
+        rendered
     );
     let (snapshot, file) = project.analyze();
     snapshot.check_program(file, &Default::default()).unwrap();
@@ -407,16 +420,25 @@ fn callback_package_reexports_through_its_own_dependency_name() {
             .cloned()
             .collect(),
     });
-    let project = ExportProject::new("", "shop", "shop");
-    export_declarations(
+    let cancel = Default::default();
+    let batch = DeclarationExport::assemble(
         &packages.each_ref().map(NativePackage::declarations),
-        project.declarations_dir(),
+        &cancel,
     )
     .unwrap();
-    let exported = fs::read_to_string(project.declarations_dir().join("shop/api.kgr")).unwrap();
+    let rendered = batch.render(&shop, &cancel).unwrap().text;
     assert!(
-        exported.contains("pub use items::api::Token as Item;"),
-        "{exported}"
+        rendered.contains("pub use items::api::Token as Item;"),
+        "{rendered}"
+    );
+    // Source publication does not need the `items` edge or the inventory provider.
+    let project = ExportProject::new("", "shop", "shop");
+    let output = project.declarations_dir();
+    let source = SourceModuleDecl::from_source(shop.clone(), &rendered).unwrap();
+    export_declarations(&[source], &output).unwrap();
+    assert_eq!(
+        fs::read_to_string(output.join("shop/api.kgr")).unwrap(),
+        rendered
     );
     let mut unbound = packages.clone();
     unbound[1].dependencies.clear();

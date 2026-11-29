@@ -16,17 +16,8 @@ fn main() {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/package-workspace");
     let sources = FilesystemSources::new(&directory).expect("approved source directory");
     let cancel = CancellationToken::default();
-    let project = ProjectInputs::load(
-        &sources,
-        "",
-        &ProjectOptions {
-            // A host can supply a namespace; if also declared, both must agree.
-            namespace: Some("examples/game".into()),
-            ..Default::default()
-        },
-        &cancel,
-    )
-    .expect("package project");
+    let project = ProjectInputs::load(&sources, "", &ProjectOptions::default(), &cancel)
+        .expect("package project");
     builder.install_all(library.modules().unwrap()).unwrap();
     let engine = builder.build().unwrap();
     let checked = engine

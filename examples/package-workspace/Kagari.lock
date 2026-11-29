@@ -3,50 +3,45 @@ format = 1
 [[packages]]
 
 [packages.selection]
-version = "1.0.0"
-revision = "Local"
-
-[packages.selection.family]
-namespace = "examples/game"
-directory = "gameplay"
-name = "gameplay"
-
-[packages.dependencies.rules.package]
-version = "1.0.0"
-revision = "Local"
-
-[packages.dependencies.rules.package.family]
-namespace = "examples/game"
-directory = "rules"
 name = "combat-rules"
+version = "1.0.0"
+
+[packages.selection.source]
+kind = "local"
+directory = "rules"
+
+[packages.dependencies]
 
 [[packages]]
 
 [packages.selection]
+name = "gameplay"
 version = "1.0.0"
-revision = "Local"
 
-[packages.selection.family]
-namespace = "examples/game"
-directory = "rules"
+[packages.selection.source]
+kind = "local"
+directory = "gameplay"
+
+[packages.dependencies.rules.package]
 name = "combat-rules"
+version = "1.0.0"
 
-[packages.dependencies]
+[packages.dependencies.rules.package.source]
+kind = "local"
+directory = "rules"
 
 [members.gameplay]
-version = "1.0.0"
-revision = "Local"
-
-[members.gameplay.family]
-namespace = "examples/game"
-directory = "gameplay"
 name = "gameplay"
+version = "1.0.0"
+
+[members.gameplay.source]
+kind = "local"
+directory = "gameplay"
 
 [members.rules]
-version = "1.0.0"
-revision = "Local"
-
-[members.rules.family]
-namespace = "examples/game"
-directory = "rules"
 name = "combat-rules"
+version = "1.0.0"
+
+[members.rules.source]
+kind = "local"
+directory = "rules"

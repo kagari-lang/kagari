@@ -10,4 +10,6 @@
 pub mod body;
 pub mod declarations;
 pub mod environment;
+pub mod native;
 pub mod program;
+pub mod provider;

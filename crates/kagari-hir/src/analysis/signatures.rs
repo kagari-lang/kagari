@@ -232,6 +232,10 @@ impl SignatureSnapshot {
         &self.declarations
     }
 
+    pub(crate) fn aggregate_catalog(&self) -> &AggregateCatalog {
+        &self.aggregates
+    }
+
     /// Borrows the declaration snapshot's resolved import graph.
     pub fn module_graph(&self) -> &ModuleGraph {
         self.declarations.module_graph()
@@ -312,13 +316,17 @@ impl AnalysisDatabase {
         cancel: &CancellationToken,
     ) -> Result<SignatureSnapshot, AnalysisError> {
         let declarations = self.declarations(source, cancel)?;
-        let host_surfaces = registered_fields::collect(
-            self.native_files
-                .get()
-                .expect("prepared registrations")
-                .registrations(),
-            cancel,
-        )?;
+        let host_surfaces = if self.native_modules.is_empty() {
+            Default::default()
+        } else {
+            registered_fields::collect(
+                self.native_files
+                    .get()
+                    .expect("prepared registrations")
+                    .registrations(),
+                cancel,
+            )?
+        };
         let catalog = TypeCatalog::new(declarations.files.values().map(|file| &file.declared));
         let mut imported_types = HashMap::default();
         for (id, file) in declarations.files.iter() {

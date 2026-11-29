@@ -19,6 +19,9 @@ use kagari_types::{
 /// A trait header retains its own associated projections. Body normalization may
 /// select a blanket output; that describes an application, not the declared ABI.
 pub(super) fn declared_method(module: &CheckedModule<'_>, method: &MethodSignature) -> FnDecl {
+    if let Some(native) = module.admitted_native_declaration(method.id) {
+        return native.function.clone();
+    }
     let environment = module.environment();
     let catalog = environment.aggregates();
     let definitions = environment.definitions();

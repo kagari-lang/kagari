@@ -3,8 +3,7 @@ use crate::test_support as support;
 use crate::{
     error::PackageError,
     filesystem::FilesystemSources,
-    identity::{PackageFamily, source_namespace},
-    modules::{ModuleLimits, ModuleTree, VirtualSources},
+    modules::{ModuleDiscovery, ModuleLimits, ModuleTree, VirtualSources},
 };
 use kagari_common::cancellation::CancellationToken;
 use rstest::rstest;
@@ -118,73 +117,46 @@ fn input_paths_limits_and_cancellation_are_enforced_before_publication() {
 }
 
 #[test]
-fn filesystem_and_virtual_inputs_preserve_portable_module_identity_after_relocation() {
+fn filesystem_and_unattributed_virtual_inputs_discover_the_same_module_tree() {
     let cancel = CancellationToken::default();
     let files = [
         ("src/lib.kgr", "mod data;"),
         ("src/data.kgr", "pub fn count() -> i32 { 1 }"),
     ];
-    let virtual_tree = ModuleTree::load(
-        &support::sources(&files),
-        "src/lib.kgr",
-        ModuleLimits::default(),
+    let input = VirtualSources::new(
+        files.map(|(name, text)| (name.into(), Arc::from(text))),
         &cancel,
     )
     .unwrap();
-    let family = PackageFamily::new("example/game", "packages/game", "game").unwrap();
-    for _ in 0..2 {
-        let root = scratch();
-        fs::create_dir_all(root.join("src")).unwrap();
-        for (name, text) in files {
-            fs::write(root.join(name), text).unwrap();
-        }
-        let provider = FilesystemSources::new(&root).unwrap();
-        let disk =
-            ModuleTree::load(&provider, "src/lib.kgr", ModuleLimits::default(), &cancel).unwrap();
-        assert_eq!(virtual_tree.modules, disk.modules);
-        for (name, source) in &virtual_tree.files {
-            assert_eq!(source.text, disk.files[name].text);
-        }
-        assert_eq!(
-            family.package_id(),
-            PackageFamily::new("example/game", "packages/./game", "game")
-                .unwrap()
-                .package_id()
-        );
-        assert!(provider.canonical_path("../outside").is_err());
-        assert!(
-            ModuleTree::load(
-                &provider,
-                "src/lib.kgr",
-                ModuleLimits {
-                    max_file_bytes: 1,
-                    ..ModuleLimits::default()
-                },
-                &cancel
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("limit")
-        );
+    let virtual_tree =
+        ModuleTree::load(&input, "src/lib.kgr", ModuleLimits::default(), &cancel).unwrap();
+    let root = scratch();
+    fs::create_dir_all(root.join("src")).unwrap();
+    for (name, text) in files {
+        fs::write(root.join(name), text).unwrap();
     }
-    assert_ne!(
-        family.package_id(),
-        PackageFamily::new("other/game", "packages/game", "game")
-            .unwrap()
-            .package_id()
+    let provider = FilesystemSources::new(&root).unwrap();
+    let disk =
+        ModuleTree::load(&provider, "src/lib.kgr", ModuleLimits::default(), &cancel).unwrap();
+    assert_eq!(virtual_tree.modules, disk.modules);
+    for (name, source) in &virtual_tree.files {
+        assert_eq!(source.text, disk.files[name].text);
+    }
+    assert!(provider.canonical_path("../outside").is_err());
+    assert!(
+        ModuleTree::load(
+            &provider,
+            "src/lib.kgr",
+            ModuleLimits {
+                max_file_bytes: 1,
+                ..ModuleLimits::default()
+            },
+            &cancel
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("limit")
     );
-    assert_ne!(
-        family.package_id(),
-        PackageFamily::new("example/game", "other/game", "game")
-            .unwrap()
-            .package_id()
-    );
-    assert_eq!(
-        source_namespace(Some("example/game"), Some("example/game")).unwrap(),
-        "example/game"
-    );
-    assert!(source_namespace(Some("example/game"), Some("other/game")).is_err());
-    assert!(source_namespace(None, None).is_err());
 }
 
 #[test]
@@ -221,8 +193,6 @@ fn filesystem_rejects_escaped_links_and_duplicate_physical_module_sources() {
 
 #[test]
 fn recovery_retains_invalid_text_and_independent_siblings_without_complete_evidence() {
-    use crate::modules::ModuleDiscovery;
-
     let input = support::sources(&[
         ("lib.kgr", "mod broken; mod absent; mod healthy;"),
         ("broken.kgr", "mod hidden; fn broken("),

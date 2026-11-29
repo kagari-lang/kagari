@@ -190,7 +190,6 @@ pub(super) fn solve(
                 &ResolutionInputs {
                     base: &base,
                     catalog: &catalog,
-                    sources,
                     cancel,
                     closed: &closed,
                     observations: &observations,

@@ -1,4 +1,6 @@
 //! SDK diagnostics and execution error mapping.
+#[cfg(feature = "source")]
+use crate::engine::source_bindings::BindingError;
 use kagari_bytecode::artifact::ArtifactValidationError;
 #[cfg(feature = "source")]
 use kagari_bytecode::source_package::SourcePackageError;
@@ -55,6 +57,9 @@ pub enum EmbeddingError {
     },
     #[error("{message}")]
     Source { message: String },
+    #[cfg(feature = "source")]
+    #[error(transparent)]
+    ProviderBinding(Box<BindingError>),
     #[cfg(feature = "source")]
     #[error("{error}")]
     SourceName {
@@ -132,9 +137,10 @@ impl EmbeddingError {
             Self::Registration { error } => error.code().to_owned(),
             Self::Source { .. } => "KG_SOURCE_INPUT".to_owned(),
             #[cfg(feature = "source")]
-            Self::SourceName { .. } | Self::SourceDatabase { .. } | Self::PackageInput { .. } => {
-                "KG_SOURCE_INPUT".to_owned()
-            }
+            Self::SourceName { .. }
+            | Self::SourceDatabase { .. }
+            | Self::PackageInput { .. }
+            | Self::ProviderBinding(_) => "KG_SOURCE_INPUT".to_owned(),
             #[cfg(feature = "source")]
             Self::SourcePackage { .. } => "KG_SOURCE_PACKAGE".to_owned(),
             #[cfg(feature = "source")]

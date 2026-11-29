@@ -21,7 +21,6 @@ The default root is `src/lib.kgr`; `root` can select another `.kgr` file.
 ```toml
 [package]
 name = "gameplay"
-namespace = "example/gameplay"
 version = "1.0.0"
 root = "src/lib.kgr"
 
@@ -53,18 +52,47 @@ selection with different content is rejected, including against retained locks.
 Host source packages do not register native Rust code. Native declarations and
 runtime implementations remain separate, explicitly installed contracts.
 
+## Authored Native provider captures
+
+For manifest-based embedding, acquire complete
+[`ProgramInputs`](../../crates/kagari-package/src/snapshot.rs) via
+`ProjectInputs::load` and pass them to `KagariEngineBuilder::install_package_providers`.
+Each `NativeBindings` borrows a `ModuleDecl` whose canonical owner and exact text
+match a physical document in that closure. Use the selected package family's
+`PackageId`, not its importer alias, host catalog key or manifest display name.
+A same-signature declaration with different bytes (even trivia) does not match.
+
+Later strict `compile_package` requests select providers through their own declared
+package graph. For the selected provider closure, importer scopes (including exact
+selection fingerprints and direct dependency aliases), physical module membership
+and source bytes must match the installation capture. For example, choosing a new
+`HostPackage` revision with identical `.kgr` still changes the selection. An
+unselected installed provider supplies no ambient import name. The SDK does not
+add or replace a strict capture's sources, read `declarations_dir`, or use
+`declaration_imports` to resolve strict inputs. A valid capture can compile with
+no export at all. See the [strict capture test](../../crates/kagari/src/engine/tests/authored_providers.rs).
+
+The manifest-free alternative, `install_source_providers`, takes authored
+`&[ModuleDecl]` and an explicit [`PackageEnvironment`](../../crates/kagari-source/src/package.rs).
+Supply scopes for every document's package and every alias target, including leaf
+packages. A caller snapshot supplies its own alias edges and the same provider
+scopes; only this manifest-free route can fill missing selected provider documents
+from the prepared batch for non-strict snapshots. See the
+[embedding API](embedding-api.md#authored-source-providers).
+
 ## Editor declaration exports
 
-On initialization with `Kagari.toml`, the language server reads generated `.kgr`
-only from the dedicated `target/kagari/declarations` directory by default. Set
+On initialization with `Kagari.toml`, the language server reads exported `.kgr`
+from the dedicated `target/kagari/declarations` directory by default. Set
 `declarations_dir` as a top-level key in that project manifest to override it,
 relative to the manifest. At editor startup, an absent default directory means no
 exports; an absent explicitly configured directory is an error. The [SDK's
 `export_project_declarations`](standard-declarations.md#engine-source-presentation)
-uses the same directory resolution without loading project sources or resolving
-dependencies. It requires a valid manifest even when using the default directory.
-The editor does not build or run the Host. The editor resolves local project edges without reading
-or publishing `Kagari.lock`; generated files are not a substitute for locked inputs.
+accepts authored `&[ModuleDecl]` and uses the same directory resolution without
+loading project sources or resolving dependencies. It requires a valid manifest even
+when using the default directory. The editor does not build or run the Host. It
+resolves local project edges without reading or publishing `Kagari.lock`; exports
+are not a substitute for locked inputs.
 
 ```toml
 # Optional top-level override, before any tables:
@@ -72,7 +100,6 @@ or publishing `Kagari.lock`; generated files are not a substitute for locked inp
 
 [package]
 name = "gameplay"
-namespace = "example/gameplay"
 version = "1.0.0"
 
 [dependencies]
@@ -88,25 +115,23 @@ exported root file. The tree carries no package versions or acquisition metadata
 it does not satisfy ordinary `HostPackage` resolution, provide Rust bindings or
 alter the package lock.
 
-Add a `declaration_imports` table to the project manifest only if a generated
-importer needs an ordinary package alias. For example, if the generated
-`acme-game` declarations refer to `health_api::traits` using a direct
-`PackageDependency` named `health_api` targeting `acme-health`, add:
+Add a `declaration_imports` table to the project manifest only if an exported
+importer needs an ordinary package alias. For example, if the `acme-game` document
+uses `health_api::traits` to refer to `acme-health`, add:
 
 ```toml
 [declaration_imports."acme-game"]
 health_api = "acme-health"
 ```
 
-The table key is the exact, unencoded ID of the generated importing package,
-not `game`. Within the table, the key is the alias written in generated source,
-and the value is the exact target package ID. Use the same source name the
-importer supplied at [export](standard-declarations.md#engine-source-presentation).
-It must be an ordinary identifier, not a keyword or `_`. An entry applies only when both
-packages are present in the generated tree; it cannot bind a target found only
-in authored project source or add an alias to authored importers. Filenames and
-canonical IDs create no hidden aliases; authored files use their own declared
-dependencies and both routes retain ordinary bundled-core scopes and access checks.
+The table key is the exact, unencoded ID of the exported importing package,
+not `game`. Within the table, the key is the alias written in the document,
+and the value is the exact target package ID. The alias must be an ordinary
+identifier, not a keyword or `_`. An entry applies only when both packages are
+present in the export tree; it cannot bind a target found only in project source
+or add an alias to project importers. Filenames and canonical IDs create no hidden
+aliases. Project files use their own declared dependencies; both routes retain
+ordinary bundled-core scopes and access checks.
 
 Clients supporting dynamic `workspace/didChangeWatchedFiles` registration refresh
 automatically. If a parent of the export directory is missing, the server watches
@@ -124,13 +149,13 @@ refresh, like startup, requires an explicitly configured directory to exist. No
 completion marker separates batches: a partial tree may produce diagnostics until
 a later scan observes the settled files. Reinitialize to pick up manifest edits.
 
-Opening a new or changed export before its notification triggers the same validated
-tree scan. The editor opens the normalized physical file read-only only if the
-supplied text matches its captured contents; it never creates an editable overlay
-for the export. Two different files cannot claim one module in a context. A failed
-scan leaves the prior inputs intact. A successful one preserves unsaved authored
-overlays; retained analysis snapshots still own their bytes, ranges and scopes.
-Go-to-definition uses the real file URI, not a promise that old bytes remain on disk.
+The editor can open overlays on exported files as on other source documents.
+A rescan replaces the disk bases without overwriting open buffers. Closing an
+overlay reveals the latest base or removes the document if its base was retired.
+Two different files cannot claim one module in a context. A failed scan leaves
+prior inputs intact; retained analysis snapshots still own their bytes, ranges
+and scopes. Go-to-definition uses the real file URI, not a promise that old bytes
+remain on disk.
 
 ## Workspaces
 
@@ -141,7 +166,6 @@ ordinary `[dependencies]` because it has no root package.
 ```toml
 # game/Kagari.toml
 [workspace]
-namespace = "example/game"
 members = ["gameplay", "rules"]
 default-members = ["gameplay"]
 
@@ -185,21 +209,29 @@ can each depend on `rules`; their Programs include their respective source closu
 not each other's functions or trait implementations. Membership creates no runtime
 instance, shared heap or cross-Program atomic update boundary.
 
-## Portable identity
+## Package identity
 
-A standalone acquisition root declares `package.namespace`; a workspace root
-uses `workspace.namespace`. The host may supply the namespace through loading
-options. If both are supplied, they must agree. Members inherit their owning
-root's namespace; independent acquisition roots supply their own. There is no
-fallback to cwd, an absolute checkout path, a display name or a random process ID.
+Like [Cargo package IDs](https://doc.rust-lang.org/cargo/reference/pkgid-spec.html),
+package selection includes the package name, version and acquisition source.
+Neither `[package]` nor `[workspace]` has a `namespace` field. The loader determines
+where each package came from:
 
-The logical family is `PackageFamily { namespace, directory, name }`. `directory`
-is a normalized locator relative to the namespace's acquisition root. External
-members can use locators such as `../external`; the locator does not grant IO
-permission. A domain-separated BLAKE3 hash of length-delimited fields becomes the
-common `PackageId("source-package:<hex>")`. Moving the whole checkout preserves
-identity; moving a package within its root changes its family. Same-name packages
-from different namespaces/directories remain distinct nominal owners.
+- **Filesystem:** the canonical path to the package's `Kagari.toml`. Reaching it
+  from a different approved input root or workspace member does not change its
+  identity. Two separate checkouts of a package are distinct sources.
+- **Virtual project:** the source ID supplied by `VirtualSources::with_source_id`
+  and the canonical manifest key within that tree. Reuse the ID across snapshots of
+  the same virtual project, not across unrelated projects. Reading raw source files
+  through `VirtualSources` needs no source ID.
+- **Exact host package:** the source ID and package name supplied by
+  `PackageFamily::host`. A catalog key selects an available package; it is not the
+  package's source ID or immutable revision.
+
+`PackageFamily` is the package's name and origin. A domain-separated BLAKE3 hash
+of those fields becomes the common `PackageId("source-package:<hex>")`. Editing a
+local package at the same path retains its family. Moving the checkout changes
+filesystem families: rebuild and load fresh artifacts rather than assuming the new
+artifacts can replace or link against the old local identities.
 
 `PackageSelection { family, version, revision }` identifies one graph node.
 `revision` distinguishes mutable local inputs from host-promised immutable revisions.
@@ -215,8 +247,8 @@ or bypassing runtime compatibility and ownership checks.
 Modules use `ModuleIdentity { package, path }`; the root path is empty. Declaration
 identity extends the owning module with its declaration path and kind. Physical
 source origins and spans support diagnostics, independently of portable identity.
-A source namespace cannot spoof an installed provider: source families occupy their
-own identity domain, and handoff rejects provider identity/alias collisions.
+Source families use a separate identity domain from installed provider spellings;
+handoff also rejects provider identity and alias collisions.
 
 ## Graph resolution and locking
 
@@ -243,8 +275,9 @@ base in both contexts; snapshots taken before close retain the edit.
 For a query on the shared file with no importer hint, go-to-definition returns a
 location only if every owning context resolves to the same physical file and range.
 Diagnostics for an open editable file combine the owning contexts' results without
-repeating identical messages. Joining both selections in **one** member's declared
-closure still fails at acquisition, even if its source never mentions `rules`.
+repeating identical messages. Joining both owners of that physical file in **one**
+member's declared closure still fails at acquisition, even if its source never
+mentions `rules`.
 
 | Mode | Behavior |
 | --- | --- |
@@ -256,8 +289,10 @@ closure still fails at acquisition, even if its source never mentions `rules`.
 All currently supported sources are local or explicitly supplied. An unavailable
 locked exact revision fails instead of silently selecting a replacement. A source-only
 edit to a local package changes its captured fingerprint without changing the graph
-lock. Manifest, selection and alias-edge changes may require a lock update. A lock
-alone does not freeze mutable checkout contents. Hashes establish content identity,
+lock. Local lock entries record workspace-relative directories, not absolute paths
+or virtual source IDs. Moving the checkout with its relative layout intact does
+not require a lock change. Manifest, selection and alias-edge changes may require
+one. A lock alone does not freeze mutable checkout contents. Hashes establish content identity,
 not trust or native installation authority.
 
 `ProjectInputs::load` is read-only. It returns the workspace, graph, candidate lock
@@ -343,7 +378,8 @@ separate sessions can retain independent query state for different roots.
 The SDK's package input fingerprint combines:
 
 - exact source bytes, module membership, selections and dependency aliases;
-- scoped registration contracts, including Host schema and callable requirements;
+- scoped structured registrations or callback-free authored provider contracts,
+  including Host schemas and callable requirements;
 - parser, constant-evaluation and diagnostic limits;
 - the compiler contract identifier.
 

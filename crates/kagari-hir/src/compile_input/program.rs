@@ -16,7 +16,6 @@ use crate::{
     },
     lower::{LoweredModule, ModuleInputKind},
     program::{CheckedProgram, exports::ProgramExports},
-    resolver::resolved::ResolvedName,
     semantic::signatures::FunctionImplementation,
     update_source::{self, SourceBudget, SourceEvidence},
 };
@@ -26,6 +25,7 @@ use kagari_common::{
         DefinitionPath,
         map::DefinitionContext,
         mapping::DefinitionMappingError,
+        metadata::DefinitionMetadata,
         table::{DefinitionId, module::ModuleHandle},
     },
     span::Span,
@@ -33,13 +33,18 @@ use kagari_common::{
 use kagari_source::source::SourceFile;
 use kagari_types::{
     declaration::{
-        TypeDeclaration,
+        NativeDeclaration, TypeDeclaration,
+        executable::ExecutableModule,
         path::{HostPathDeclaration, NativePathOperation},
     },
     reference::ReferenceAccess,
 };
 
+use std::{mem, sync::Arc};
+
 mod registration;
+mod source_paths;
+mod source_registration;
 
 /// Failure to admit a checked source closure for elaboration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,10 +55,21 @@ pub enum AdmissionError {
     InvalidModule(&'static str),
     /// A source-declared Host type has no independent executable schema.
     MissingHostSchema(DefinitionPath),
+    /// An authored Native implementation has no independent executable declaration.
+    MissingNativeEvidence(DefinitionPath),
     /// Static provenance exceeded its shared budget or contained an invalid scoped fact.
     Provenance(DefinitionMappingError),
     /// A source body lacks matching ownership or positive completion evidence.
     InvalidBody { key: BodyKey, reason: &'static str },
+}
+
+impl AdmissionError {
+    pub(super) fn evidence_mapping(error: DefinitionMappingError) -> Self {
+        match error {
+            DefinitionMappingError::Cancelled => Self::Cancelled,
+            _ => Self::InvalidModule("provider identity or contract missing from checked scope"),
+        }
+    }
 }
 
 /// A module's fixed declaration environment and admitted body directory.
@@ -63,6 +79,7 @@ pub enum AdmissionError {
 /// retain checked bodies; Native declarations retain only their static contracts.
 pub struct CheckedModule<'a> {
     registration: ExecutionRegistration,
+    admitted_natives: Option<Arc<HashMap<DefinitionId, NativeDeclaration>>>,
     handle: ModuleHandle,
     lowered: &'a LoweredModule,
     implementations: HashMap<ImplId, ImplementationInput<'a>>,
@@ -83,9 +100,23 @@ impl<'a> CheckedModule<'a> {
         &self.registration.host_paths
     }
 
+    /// Executable evidence for an authored Native in the checked closure, keyed by its
+    /// canonical definition. An inherited placement uses its authored default's ID.
+    /// Legacy structured registrations and bundled Core use their existing contracts.
+    pub fn admitted_native_declaration(
+        &self,
+        declaration: DefinitionId,
+    ) -> Option<&NativeDeclaration> {
+        self.admitted_natives.as_ref()?.get(&declaration)
+    }
+
     /// Executable registration requirement, independent of source method selection.
     pub fn registered_receiver_loan(&self, declaration: DefinitionId) -> Option<ReferenceAccess> {
-        self.registration.receiver_loans.get(&declaration).copied()
+        if let Some(native) = self.admitted_native_declaration(declaration) {
+            native.function.method_policy.receiver_access
+        } else {
+            self.registration.receiver_loans.get(&declaration).copied()
+        }
     }
 
     /// Exact path backing a registered Native entry; not a source-level field or method policy.
@@ -93,29 +124,22 @@ impl<'a> CheckedModule<'a> {
         &self,
         declaration: DefinitionId,
     ) -> Option<&NativePathOperation> {
-        self.registration.path_operations.get(&declaration)
+        if let Some(native) = self.admitted_native_declaration(declaration) {
+            native.path_operation.as_ref()
+        } else {
+            self.registration.path_operations.get(&declaration)
+        }
     }
 
     fn admit(
         module: &'a CheckedAnalysis,
         program: &CheckedProgram,
+        evidence: &HashMap<ModuleHandle, &DefinitionMetadata<ExecutableModule>>,
         cancel: &CancellationToken,
         budget: &mut SourceBudget<'_>,
     ) -> Result<Self, AdmissionError> {
         for declaration in &module.lowered.module.native_types {
             cancel.check().map_err(|_| AdmissionError::Cancelled)?;
-            if declaration.is_host && module.lowered.input_kind == ModuleInputKind::Source {
-                let id = module
-                    .declarations
-                    .definition(ResolvedName::NativeType(declaration.id))
-                    .ok_or(AdmissionError::InvalidModule("missing Host type identity"))?;
-                let path = module
-                    .definitions()
-                    .resolve(*id)
-                    .map_err(|_| AdmissionError::InvalidModule("invalid Host type identity"))?
-                    .to_path();
-                return Err(AdmissionError::MissingHostSchema(path));
-            }
             if !declaration.fields.is_empty() && !declaration.is_host {
                 return Err(AdmissionError::InvalidModule(
                     "Native interface fields have no executable adapters",
@@ -128,16 +152,22 @@ impl<'a> CheckedModule<'a> {
             .ok_or(AdmissionError::InvalidModule(
                 "module identity missing from checked scope",
             ))?;
-        let provider = program.registrations.get(&handle);
-        if provider.is_some() != (module.lowered.input_kind == ModuleInputKind::Structured) {
-            return Err(AdmissionError::InvalidModule("registration owner mismatch"));
-        }
+        let registration = match (
+            module.lowered.input_kind,
+            program.registrations.get(&handle),
+            evidence.get(&handle).copied(),
+        ) {
+            (ModuleInputKind::Structured, Some(provider), None) => {
+                ExecutionRegistration::project(provider, module.definitions(), cancel)?
+            }
+            (ModuleInputKind::Source, None, evidence) => {
+                ExecutionRegistration::project_source(module, evidence, cancel)?
+            }
+            _ => return Err(AdmissionError::InvalidModule("registration owner mismatch")),
+        };
         let mut result = Self {
-            registration: ExecutionRegistration::project(
-                provider.map(AsRef::as_ref),
-                module.definitions(),
-                cancel,
-            )?,
+            registration,
+            admitted_natives: None,
             handle,
             lowered: &module.lowered,
             implementations: HashMap::default(),
@@ -485,8 +515,10 @@ impl<'a> CheckedCompilation<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`AdmissionError::Cancelled`] if interrupted, or an invalid-module/body
-    /// error for inconsistent completion, signature or ownership evidence. Static
+    /// Returns [`AdmissionError::Cancelled`] if interrupted, or
+    /// [`AdmissionError::MissingHostSchema`] / [`AdmissionError::MissingNativeEvidence`]
+    /// for authored declarations that need independent evidence. Inconsistent completion,
+    /// signatures or ownership return invalid-module/body errors. Static
     /// provenance validation shares one traversal budget across the closure; invalid
     /// scoped references or exhaustion return [`AdmissionError::Provenance`].
     ///
@@ -496,13 +528,46 @@ impl<'a> CheckedCompilation<'a> {
         program: &'a CheckedProgram,
         cancel: &CancellationToken,
     ) -> Result<Self, AdmissionError> {
+        Self::from_program_with_provider_evidence(program, &[], cancel)
+    }
+
+    /// Admit a checked program against independent, callback-free provider evidence.
+    ///
+    /// Each key must be a unique source module handle in `program`'s checked closure.
+    /// The record must name that canonical module and cover its authored Native
+    /// implementations and Host schemas. References may come from an independent
+    /// definition table. Trait defaults have one record, regardless of inheriting impls.
+    /// Names, exports and dependency edges come exclusively from `program`.
+    /// Admission does not establish that a Runtime has a matching installation.
+    ///
+    /// # Errors
+    ///
+    /// In addition to the errors of [`Self::from_program`], rejects duplicate or foreign
+    /// owners, mismatched signatures/schemas, and invalid callable or path contracts.
+    pub fn from_program_with_provider_evidence(
+        program: &'a CheckedProgram,
+        evidence: &[(ModuleHandle, &DefinitionMetadata<ExecutableModule>)],
+        cancel: &CancellationToken,
+    ) -> Result<Self, AdmissionError> {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+        let mut providers = HashMap::default();
+        for &(owner, provider) in evidence {
+            cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+            if program.dependencies(&owner).is_none() {
+                return Err(AdmissionError::InvalidModule(
+                    "provider owner outside checked closure",
+                ));
+            }
+            if providers.insert(owner, provider).is_some() {
+                return Err(AdmissionError::InvalidModule("duplicate provider owner"));
+            }
+        }
         let mut modules = Vec::with_capacity(program.modules().len());
         let mut dependencies = HashMap::default();
         let mut root = None;
         let mut budget = SourceBudget::new(cancel);
         for module in program.modules() {
-            let admitted = CheckedModule::admit(module, program, cancel, &mut budget)?;
+            let admitted = CheckedModule::admit(module, program, &providers, cancel, &mut budget)?;
             if module.lowered.source.id() == program.root().lowered.source.id() {
                 root = Some(admitted.handle);
             }
@@ -515,6 +580,24 @@ impl<'a> CheckedCompilation<'a> {
                     ))?,
             );
             modules.push(admitted);
+        }
+        source_paths::validate(&modules, cancel)?;
+        let mut admitted_natives = HashMap::default();
+        for module in &mut modules {
+            for (id, native) in mem::take(&mut module.registration.source_natives) {
+                cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+                if admitted_natives.insert(id, native).is_some() {
+                    return Err(AdmissionError::InvalidModule(
+                        "duplicate authored Native owner",
+                    ));
+                }
+            }
+        }
+        if !admitted_natives.is_empty() {
+            let admitted_natives = Arc::new(admitted_natives);
+            for module in &mut modules {
+                module.admitted_natives = Some(Arc::clone(&admitted_natives));
+            }
         }
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
         Ok(Self {

@@ -9,6 +9,7 @@ mod paths;
 mod projection;
 mod proofs;
 mod rust_types;
+pub mod source;
 mod validation;
 use crate::{error::RuntimeError, native::catalog::rust_types::RustTypes};
 use kagari_bytecode::program::verified::VerifiedProductIdentity;
@@ -72,6 +73,10 @@ impl DeclarationCatalog {
 }
 
 impl DeclarationCatalog {
+    pub(crate) fn overlaps_module_owners(&self, other: &Self) -> bool {
+        !self.module_owners.is_disjoint(&other.module_owners)
+    }
+
     pub(crate) fn foreign_to(mut self, owned: &Self) -> Result<Self, RuntimeError> {
         let remove = || -> Result<_, _> {
             Arc::make_mut(&mut self.types).remove_keys(&owned.types)?;

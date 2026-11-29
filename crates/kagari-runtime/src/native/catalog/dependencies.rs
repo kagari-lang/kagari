@@ -9,6 +9,7 @@ use kagari_common::{
 };
 use kagari_contract::decode_limits::MAX_NESTED_RECORDS;
 use kagari_types::{
+    callable::CallableImplementation,
     declaration::native::NativeTypeConstructor,
     declaration::path::HostPathSegmentDeclaration,
     declaration::{FnDecl, NativeDeclaration, TypeDef, TypeDefKind, module::ModuleDecl},
@@ -230,6 +231,30 @@ impl DeclarationCatalog {
                 seen: BTreeSet::new(),
             },
         )
+    }
+
+    /// A source method carries its checked owner header as well as its signature.
+    pub(crate) fn source_binding_dependencies(
+        &self,
+        declaration: &NativeDeclaration,
+        trait_owner: Option<DefinitionId>,
+        implementation: Option<DefinitionId>,
+    ) -> Result<Self, RuntimeError> {
+        let mut references = References::default();
+        references.declaration(declaration)?;
+        references.pending.extend(trait_owner.map(Reference::Trait));
+        references
+            .pending
+            .extend(implementation.map(Reference::Implementation));
+        Ok(self
+            .resolve_dependencies(
+                references,
+                DependencyClosure {
+                    catalog: Self::in_context(self.types.context().clone()),
+                    seen: BTreeSet::new(),
+                },
+            )?
+            .catalog)
     }
 
     /// Module-wide obligations include re-exports and Script signatures/bodies even when no
@@ -495,6 +520,10 @@ impl DeclarationCatalog {
                         references.nominal(interface)?;
                     }
                     for method in &implementation.methods {
+                        if !matches!(method.implementation, CallableImplementation::Native(_)) {
+                            references.function(method)?;
+                            continue;
+                        }
                         references.pending.push(Reference::Template(
                             definitions
                                 .lookup_child(id, DefinitionKind::Method, &method.name, 0)

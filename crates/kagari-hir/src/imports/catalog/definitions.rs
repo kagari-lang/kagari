@@ -167,14 +167,10 @@ impl NamespaceCatalog {
         module: &ModuleHandle,
     ) -> bool {
         let exposed = self.identity(*module);
-        self.module_dependencies
-            .get(importer)
-            .is_some_and(|dependencies| {
-                dependencies.iter().any(|dependency| {
-                    let target = self.identity(*dependency);
-                    target.package == exposed.package && target.path.starts_with(&exposed.path)
-                })
-            })
+        self.dependency_modules(importer).iter().any(|dependency| {
+            let target = self.identity(*dependency);
+            target.package == exposed.package && target.path.starts_with(&exposed.path)
+        })
     }
 
     fn exposure_module_allowed(&self, ctx: &LookupContext<'_>, module: ModuleHandle) -> bool {
@@ -182,13 +178,9 @@ impl NamespaceCatalog {
         let exposed = self.identity(module);
         importer.package == exposed.package
             || self.dependency_exposure_root(ctx.importer, &module)
-            || self.environment.scope(importer).is_some_and(|scope| {
-                scope
-                    .packages
-                    .dependency_aliases
-                    .values()
-                    .any(|package| package == &exposed.package)
-            })
+            || self
+                .package_aliases(*ctx.importer)
+                .any(|(_, package)| package == &exposed.package)
     }
 
     /// Discover only from the same package roots used by type projection and

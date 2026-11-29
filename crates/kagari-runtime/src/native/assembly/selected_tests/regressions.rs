@@ -9,7 +9,7 @@ use crate::{
         declarations::SelectedCall,
         module::NativeModule,
     },
-    test_support::bytecode::load_bytecode,
+    test_support::{bytecode::load_bytecode, native::admit_rendered_callables},
     value::view::ValueView,
 };
 use crate::{executor::Executor, native::conversion::arguments::ArgumentValues};
@@ -121,7 +121,7 @@ fn compile_registered(
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap();
-    compile(&checked)
+    compile(&checked, rendered.then_some(module))
 }
 
 fn run(module: NativeModule, source: &str, rendered: bool) -> i32 {
@@ -152,12 +152,16 @@ fn run_decoded(module: &NativeModule, bytecode: DefinitionMetadata<BytecodeProgr
     execute(&mut runtime, bytecode)
 }
 
-fn compile(checked: &CheckedProgram) -> DefinitionMetadata<BytecodeProgram> {
-    let mir = lower_program_to_mir(
-        &CheckedCompilation::from_program(checked, &Default::default()).unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
+fn compile(
+    checked: &CheckedProgram,
+    rendered_provider: Option<&NativeModule>,
+) -> DefinitionMetadata<BytecodeProgram> {
+    let cancel = Default::default();
+    let admitted = match rendered_provider {
+        Some(provider) => admit_rendered_callables(checked, provider, &cancel),
+        None => CheckedCompilation::from_program(checked, &cancel).unwrap(),
+    };
+    let mir = lower_program_to_mir(&admitted, &Default::default()).unwrap();
     lower_program_to_bytecode(&mir, &Default::default())
         .unwrap()
         .into_unverified()
@@ -281,7 +285,7 @@ fn default_selection_agrees_for_registration_and_generated_source() {
         let program = snapshot
             .check_program(root, &cancel)
             .unwrap_or_else(|err| panic!("{route}: {err:?}"));
-        let product = compile(&program);
+        let product = compile(&program, None);
         let selected = if route == "registered" {
             run_decoded(&module, product)
         } else {

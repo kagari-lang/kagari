@@ -101,16 +101,13 @@ fn lint_project_scope_and_configuration_precedence() {
     let project = Project::new();
     project.write(
         "Kagari.toml",
-        "[package]\nname='app'\nnamespace='tests/toolchain'\nversion='1.0.0'\n[dependencies]\ndep={path='dep'}",
+        "[package]\nname='app'\nversion='1.0.0'\n[dependencies]\ndep={path='dep'}",
     );
     project.write(
         "src/lib.kgr",
         r#"#[tool::warn("unused_parameter")] fn good(value:i32){val unused=dep::answer();}"#,
     );
-    project.write(
-        "dep/Kagari.toml",
-        "[package]\nname='dep'\nnamespace='tests/dependency'\nversion='1.0.0'",
-    );
+    project.write("dep/Kagari.toml", "[package]\nname='dep'\nversion='1.0.0'");
     project.write("dep/src/lib.kgr", "pub fn answer()->i32{val not_used=1;42}");
     project.write(
         "Kagari.tools.toml",
@@ -144,7 +141,7 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
     let project = Project::new();
     project.write(
         "Kagari.toml",
-        "[workspace]\nnamespace='tests/tools'\nmembers=['app','broken']\ndefault-members=['app']",
+        "[workspace]\nmembers=['app','broken']\ndefault-members=['app']",
     );
     project.write("app/Kagari.toml", "[package]\nname='app'\nversion='1.0.0'");
     project.write(

@@ -1392,6 +1392,27 @@ with `cargo test -p kagari-analyzer --lib <test>`, `cargo test -p kagari-runtime
 or `cargo test -p kagari --lib <test>` respectively. Their owners are analyzer
 invalidation, Runtime source inspection and executable Host validation, not disk export.
 
+**Authored input and executable handoff implemented:** [HIR import input design](hir-import-input-design.md)
+tracks the remaining cutover. SDK `ModuleDecl` and editor exports now enter ordinary HIR
+with one package projection; SDK compilation borrows contracts from a reusable installation.
+The export example uses the authored API. Stdlib, CLI/web, offline authoring and their
+structured frontend consumers still need to migrate before `LibraryPaths`, the structured
+lowerer and `ImportEnvironment` overrides can be removed. The declaration builder and
+signature/body redesign remain out of scope.
+
+**Package acquisition follows source identity.** Local package owners are derived from
+canonical manifests rather than a required `namespace` setting. Locks retain portable
+workspace-relative locators and exact host pins; moving a checkout retains its lock,
+not its compiled local IDs. See [package identity](spec/packages.md#package-identity).
+The workspace fixture lock has been regenerated; older unpublished locks and matching
+compile products should be rebuilt. This does not change the executable ABI or add a
+version solver. Local checks sampled package acquisition/locking, CLI/SDK use, exact
+editor selection and independent export/LSP processes. The SDK's detached installation
+pin fixture and package batch rejection still fail on the original `32a08c729`: the
+former cannot find the unselected Host module, and the latter reaches MIR
+`MissingBinding("requested output module")` before reload validation. These remain with
+installation participation and update lowering; full-workspace tests remain CI-only.
+
 The [unified declaration input review](hir-model-review.md#unified-declaration-input-review) retains pending items 4–9 from `341662b37`; the P0/P1 syntax checkpoint addresses the first three.
 
 **P0/P1 correctness and syntax checkpoint.** Publication selects visible type names in the

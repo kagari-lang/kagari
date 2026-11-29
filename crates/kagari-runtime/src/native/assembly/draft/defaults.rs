@@ -7,9 +7,11 @@ use crate::native::{
         references::{DraftReference, ReferenceKind},
     },
     binding::NativeResult,
-    builder::default_lowering::{DefaultTemplateSpec, lower_default, trait_default_assumptions},
+    builder::default_lowering::{
+        DefaultTemplateSpec, default_template_name, lower_default, trait_default_assumptions,
+    },
     declarations::{FunctionBuilder, normalize_bounds},
-    types::{FunctionRef, Type, same_definition},
+    types::{FunctionRef, Type},
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -274,7 +276,7 @@ pub(crate) fn lower_defaults(
         }
         assumptions.retain(|bound| !bound.constraints.is_empty());
         assumptions.extend(intent.assumptions);
-        let name = format!("__default_{}_{}_{}", owner.len(), owner, method_name);
+        let name = default_template_name(owner, method_name);
         if draft
             .declaration
             .functions
@@ -302,33 +304,12 @@ pub(crate) fn lower_defaults(
             &CancellationToken::default(),
         )
         .map_err(conflict)?;
-        let signature = lowered.binding_signature();
-        let pending =
-            intent
-                .binding
-                .with_signature(authored.clone(), move |mut binding, preparation| {
-                    binding.check_policies(&authored)?;
-                    let target = preparation.declaration();
-                    let definitions = target.definitions();
-                    if target.records().declaration != template {
-                        return Err(conflict(
-                            "default preparation target differs from its sealed template",
-                        ));
-                    }
-                    match &binding.requirement_owner {
-                        None => {
-                            binding.requirement_owner = Some((intent.method, definitions.clone()))
-                        }
-                        Some((owner, scope))
-                            if same_definition(*owner, scope, intent.method, definitions)
-                                || same_definition(*owner, scope, template, definitions) => {}
-                        Some(_) => {
-                            return Err(conflict("foreign native default requirement owner"));
-                        }
-                    }
-                    binding.check(&signature, definitions)?;
-                    Ok(binding)
-                });
+        let pending = intent.binding.for_default(
+            intent.method,
+            authored,
+            template,
+            lowered.binding_signature(),
+        );
         contract.methods[index].implementation = CallableImplementation::Script;
         draft
             .declaration

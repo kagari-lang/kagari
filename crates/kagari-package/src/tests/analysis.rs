@@ -19,7 +19,6 @@ fn capture(files: &[(&str, &str)], hosts: BTreeMap<String, Arc<HostPackage>>) ->
     let workspace = WorkspaceInputs::load(
         &input,
         "",
-        None,
         WorkspaceLimits::default(),
         Default::default(),
         &cancel,
@@ -45,13 +44,13 @@ fn capture(files: &[(&str, &str)], hosts: BTreeMap<String, Arc<HostPackage>>) ->
         .unwrap()
 }
 
-fn rules(namespace: &str, body: &str) -> Arc<HostPackage> {
+fn rules(source_id: &str, body: &str) -> Arc<HostPackage> {
     Arc::new(
         HostPackage::new(
-            PackageFamily::new(namespace, "", "rules").unwrap(),
+            PackageFamily::host(source_id, "rules").unwrap(),
             "rev1",
             "[package]\nname = 'rules'\nversion = '1.0.0'",
-            support::sources(&[("src/lib.kgr", body)]),
+            support::sources_with_id(source_id, &[("src/lib.kgr", body)]),
             &CancellationToken::default(),
         )
         .unwrap(),
@@ -79,7 +78,7 @@ fn each_package_resolves_its_own_alias_and_cannot_import_transitive_dependencies
             &[
                 (
                     "Kagari.toml",
-                    "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\nnamespace = 'example/app'\n[dependencies]\nleft = { path = 'left' }\nright = { path = 'right' }",
+                    "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\n[dependencies]\nleft = { path = 'left' }\nright = { path = 'right' }",
                 ),
                 ("src/lib.kgr", body),
                 (
@@ -136,7 +135,7 @@ fn acquired_bodies_are_checked_but_only_participating_errors_block_the_program()
             &[
                 (
                     "Kagari.toml",
-                    "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\nnamespace = 'example/app'\n[dependencies]\ndep = { path = 'dep' }",
+                    "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\n[dependencies]\ndep = { path = 'dep' }",
                 ),
                 ("src/lib.kgr", root),
                 ("src/child.kgr", child),
@@ -193,10 +192,7 @@ fn acquired_bodies_are_checked_but_only_participating_errors_block_the_program()
 fn unnamed_root_paths_and_package_visibility_work_across_external_and_inline_modules() {
     let input = capture(
         &[
-            (
-                "Kagari.toml",
-                "[package]\nname = 'app'\nversion = '1.0.0'\nnamespace = 'example/app'",
-            ),
+            ("Kagari.toml", "[package]\nname = 'app'\nversion = '1.0.0'"),
             (
                 "src/lib.kgr",
                 "pub(crate) fn base() -> i32 { 1 } mod a; mod b { pub(crate) fn call() -> i32 { super::base() } } pub fn run() -> i32 { self::a::call() }",
@@ -249,7 +245,7 @@ fn retained_snapshots_keep_old_signatures_when_dependency_text_changes_without_r
             &[
                 (
                     "Kagari.toml",
-                    "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\nnamespace = 'example/app'\n[dependencies]\ndep = { path = 'dep' }",
+                    "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\n[dependencies]\ndep = { path = 'dep' }",
                 ),
                 ("src/lib.kgr", "pub fn run() -> i32 { dep::value() }"),
                 (
@@ -303,7 +299,7 @@ fn alias_only_replacement_removes_old_package_inputs_without_mutating_retained_s
                 (
                     "Kagari.toml",
                     &format!(
-                        "[package]\nname = 'app'\nversion = '1.0.0'\nnamespace = 'example/app'\n[dependencies]\ndep = {{ package = 'rules', host = '{key}' }}"
+                        "[package]\nname = 'app'\nversion = '1.0.0'\n[dependencies]\ndep = {{ package = 'rules', host = '{key}' }}"
                     ),
                 ),
                 ("src/lib.kgr", "pub fn run() -> i32 { dep::value() }"),
@@ -368,7 +364,7 @@ fn referenced_packages_supply_impls_without_importing_their_names() {
             &[
                 (
                     "Kagari.toml",
-                    "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\nnamespace = 'example/app'\nmembers = ['model', 'extension', 'conflict', 'bridge']\n[dependencies]\nmodel = { path = 'model' }\nextension = { path = 'extension' }\nconflict = { path = 'conflict' }\nbridge = { path = 'bridge' }",
+                    "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\nmembers = ['model', 'extension', 'conflict', 'bridge']\n[dependencies]\nmodel = { path = 'model' }\nextension = { path = 'extension' }\nconflict = { path = 'conflict' }\nbridge = { path = 'bridge' }",
                 ),
                 (
                     "src/lib.kgr",
@@ -446,10 +442,7 @@ fn referenced_packages_supply_impls_without_importing_their_names() {
 fn public_export_graph_preserves_aliases_cycles_and_the_separate_private_entry() {
     let input = capture(
         &[
-            (
-                "Kagari.toml",
-                "[package]\nname = 'app'\nversion = '1.0.0'\nnamespace = 'example/exports'",
-            ),
+            ("Kagari.toml", "[package]\nname = 'app'\nversion = '1.0.0'"),
             (
                 "src/lib.kgr",
                 "mod hidden { pub fn calculate() -> i32 { 7 } } pub use crate::hidden::calculate as damage; pub mod api { pub fn tick() -> bool { true } } pub fn api() -> i32 { 0 } pub use crate as again; fn main() {} fn secret() {} pub(crate) fn sibling() {} pub fn generic<T>(value: T) -> T { value } pub fn concrete() -> i32 { generic(3) }",

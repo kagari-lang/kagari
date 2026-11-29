@@ -1,5 +1,6 @@
 use crate::{
     error::PackageError,
+    identity::PackageFamily,
     modules::{SourceInput, VirtualSources},
     path,
 };
@@ -8,6 +9,11 @@ use std::collections::BTreeSet;
 
 /// Directory discovery within the same approved root used for source reads.
 pub trait InputTree: SourceInput {
+    /// Identifies a package using the [canonical key](crate::modules::SourceText::key)
+    /// of a manifest read by this provider, never its display origin or workspace-relative path.
+    fn package_family(&self, manifest_key: &str, name: &str)
+    -> Result<PackageFamily, PackageError>;
+
     /// Returns immediate directory names, in deterministic order. Missing directories
     /// produce an empty list. Access errors and exhausted budgets remain errors.
     fn directories(
@@ -19,6 +25,14 @@ pub trait InputTree: SourceInput {
 }
 
 impl InputTree for VirtualSources {
+    fn package_family(
+        &self,
+        manifest_key: &str,
+        name: &str,
+    ) -> Result<PackageFamily, PackageError> {
+        PackageFamily::virtual_manifest(self.project_source_id()?, manifest_key, name)
+    }
+
     fn directories(
         &self,
         directory: &str,

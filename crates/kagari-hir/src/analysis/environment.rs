@@ -1,17 +1,28 @@
-//! Normalize producer inputs into ordinary module import scopes before graph construction.
+//! Compatibility input preparation for structured registrations and explicit module scopes.
 
 use crate::{
-    analysis::{AnalysisDatabase, core_source, error::AnalysisError},
+    analysis::{
+        AnalysisDatabase, core_source,
+        error::AnalysisError,
+        source_preparation::{ParsedModule, PreparedSource},
+    },
     imports::environment::{ImportEnvironment, ModuleScope, source_package_alias},
     lower::LoweredModule,
-    native::{api, paths::LibraryPaths},
+    native::{
+        adoption,
+        api::{self, preparation::NativeFiles},
+        paths::LibraryPaths,
+    },
 };
 use kagari_common::{
     cancellation::CancellationToken, identifier::is_package_alias, identity::ModuleIdentity,
 };
-use kagari_source::{package::PackageEnvironment, source::SourceFile};
+use kagari_source::{identity::FileId, package::PackageEnvironment, source::SourceFile};
 use kagari_types::declaration::module::DeclarationError;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 struct Producer {
     dependencies: BTreeSet<ModuleIdentity>,
@@ -33,7 +44,86 @@ impl AnalysisDatabase {
         self.environment_fingerprint.take();
     }
 
-    pub(super) fn import_scopes<'a>(
+    pub(super) fn prepare_legacy_inputs(
+        &mut self,
+        files: &mut BTreeMap<FileId, PreparedSource>,
+        packages: &PackageEnvironment,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Arc<LibraryPaths>>, AnalysisError> {
+        if self.native_modules.is_empty() && self.import_environment.modules.is_empty() {
+            return Ok(None);
+        }
+        let paths = Arc::new(
+            LibraryPaths::new(&self.native_modules, &self.core).with_importers(
+                &self.native_modules,
+                &self.import_environment,
+                packages,
+                &self.native_packages,
+            ),
+        );
+        if !self.native_modules.is_empty() {
+            for lowered in self.attach_registered_modules(&paths, cancel)? {
+                cancel.check()?;
+                if files.values().any(|file| {
+                    file.lowered.source.module_identity() == lowered.source.module_identity()
+                }) {
+                    return Err(DeclarationError(
+                        "bundled module conflicts with registered provider".into(),
+                    )
+                    .into());
+                }
+                if files
+                    .insert(
+                        lowered.source.id(),
+                        PreparedSource {
+                            parsed: ParsedModule::structured(),
+                            lowered,
+                        },
+                    )
+                    .is_some()
+                {
+                    return Err(DeclarationError(
+                        "bundled file conflicts with registered provider".into(),
+                    )
+                    .into());
+                }
+            }
+        }
+        Ok(Some(paths))
+    }
+
+    fn attach_registered_modules(
+        &mut self,
+        paths: &Arc<LibraryPaths>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Arc<LoweredModule>>, AnalysisError> {
+        if self
+            .native_files
+            .get()
+            .is_some_and(|files| !files.matches_paths(paths))
+        {
+            self.native_files.take();
+        }
+        if let Some(files) = self.native_files.get() {
+            let attached = files.attach(cancel);
+            cancel.check()?;
+            return Ok(attached?);
+        }
+        let modules = adoption::adopt(&self.native_modules, &self.definitions, cancel);
+        cancel.check()?;
+        let prepared = NativeFiles::new(modules?, paths.clone(), &self.source_root, cancel);
+        cancel.check()?;
+        let prepared = prepared?;
+        let attached = prepared.attach(cancel);
+        cancel.check()?;
+        let attached = attached?;
+        self.native_files
+            .set(prepared)
+            .expect("single native analysis owner");
+        Ok(attached)
+    }
+
+    pub(super) fn legacy_import_scopes<'a>(
         &self,
         modules: impl IntoIterator<Item = &'a LoweredModule>,
         packages: &PackageEnvironment,

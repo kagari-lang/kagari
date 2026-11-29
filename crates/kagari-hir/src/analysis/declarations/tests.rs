@@ -4,19 +4,86 @@ use crate::{
     analysis::{AnalysisSnapshot, eligibility::BodyEligibility},
     declarations::DeclarationId,
     hir::item::function::FunctionImplementation,
+    imports::solver::ImportSolveError,
     resolver::resolved::ResolvedName,
     tests::test_analysis,
 };
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_source::{
     diagnostic::{DiagnosticKind, Severity},
-    source_database::{SourceDatabase, SourceLayer},
+    package::{PackageEnvironment, PackageScope},
+    source_database::{CapturedSource, SourceDatabase, SourceLayer},
 };
 use kagari_types::{declaration::names::NameNamespace, scalar::BuiltinType, ty::Ty};
 
 fn query(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> DeclarationSnapshot {
     db.declarations(sources.snapshot(), &Default::default())
         .unwrap()
+}
+
+#[test]
+fn authored_projection_accepts_the_bundled_core_binding_but_rejects_a_replacement() {
+    let cancel = CancellationToken::default();
+    let app = PackageId("app".into());
+    let bundled = PackageId("kagari-core".into());
+    let other = PackageId("other".into());
+    let unavailable = PackageId("unavailable".into());
+    let input = |selected: &PackageId| {
+        let modules = [
+            (&app, "main", "use core::option::Option;"),
+            (&other, "api", ""),
+        ]
+        .map(|(package, name, text)| CapturedSource {
+            key: format!("mem://{}/{name}", package.0),
+            display_name: name.into(),
+            module: ModuleIdentity {
+                package: package.clone(),
+                path: vec![name.into()],
+            },
+            text: text.into(),
+        });
+        let packages = PackageEnvironment::from_projection(
+            [
+                (
+                    app.clone(),
+                    PackageScope {
+                        dependency_aliases: [
+                            ("core".into(), selected.clone()),
+                            ("unavailable".into(), unavailable.clone()),
+                        ]
+                        .into(),
+                        ..PackageScope::default()
+                    },
+                ),
+                (bundled.clone(), PackageScope::default()),
+                (other.clone(), PackageScope::default()),
+                (unavailable.clone(), PackageScope::default()),
+            ]
+            .into(),
+        )
+        .unwrap();
+        SourceDatabase::default()
+            .replace_captured(modules.into(), packages, &cancel)
+            .unwrap()
+    };
+    let mut db = AnalysisDatabase::default();
+    let snapshot = db.declarations(input(&bundled), &cancel).unwrap();
+    let client = snapshot
+        .files()
+        .find(|file| file.source().module_identity().package == app)
+        .unwrap();
+    assert!(
+        client.diagnostics().is_empty(),
+        "{:?}",
+        client.diagnostics()
+    );
+    assert!(snapshot.import_environment().modules.is_empty());
+    assert!(db.native_files.get().is_none());
+    assert!(matches!(
+        db.declarations(input(&other), &cancel),
+        Err(AnalysisError::Imports(ImportSolveError::Packages(message)))
+            if message.contains("conflicting package binding core of app")
+    ));
 }
 
 #[test]

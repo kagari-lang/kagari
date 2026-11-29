@@ -5,15 +5,16 @@ use crate::{
     aggregates::{AggregateCatalog, implementations::ImplementationSearchError},
     collections::HashSet,
     declarations::{DeclarationId, Declarations},
-    hir::item::function::{FunctionImplementation, FunctionKind},
+    hir::{ids::FunctionId, item::function::FunctionImplementation},
     lower::LoweredModule,
     resolver::resolved::ResolvedName,
+    semantic::signatures::TypedFunction,
     typeck::{
         GenericBounds, ModuleSignatures,
         applications::{self, ApplicationContext},
     },
     types::{
-        NominalType, TypeId, TypeSubstitution,
+        GenericParameterType, NominalType, TypeId, TypeSubstitution,
         semantic::{raise_nominal_type, raise_type},
     },
 };
@@ -260,7 +261,12 @@ pub(super) fn validate(
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) {
-    let definitions = declarations.definitions();
+    let check = NativeContractCheck {
+        declarations,
+        catalog,
+        cancel,
+        legacy_implicit_self: true,
+    };
     for function in &lowered.module.functions {
         if cancel.check().is_err() {
             return;
@@ -284,61 +290,149 @@ pub(super) fn validate(
             continue;
         }
 
-        if contract.callable_requirements.is_empty() && contract.concrete_result.is_none() {
-            continue;
+        check.validate(
+            signature,
+            trait_self_owner(declarations, function.id, catalog),
+            &contract.callable_requirements,
+            contract.concrete_result.as_ref(),
+            function.origin.diagnostic_span(),
+            diagnostics,
+        );
+    }
+}
+
+pub(crate) fn trait_self_owner(
+    declarations: &Declarations,
+    function: FunctionId,
+    catalog: &AggregateCatalog,
+) -> Option<DefinitionId> {
+    let id = declarations.definition(ResolvedName::Function(function))?;
+    Some(catalog.trait_method(id)?.owner)
+}
+
+pub(crate) struct NativeContractCheck<'a> {
+    pub declarations: &'a Declarations,
+    pub catalog: &'a AggregateCatalog,
+    pub cancel: &'a CancellationToken,
+    // Portable Native templates prove contracts from explicit signature bounds.
+    // Legacy source analysis also models the trait body's implicit Self assumption.
+    pub legacy_implicit_self: bool,
+}
+
+impl NativeContractCheck<'_> {
+    /// Check a type supplied by an executable contract, not by source syntax.
+    pub(crate) fn validate_concrete_type(&self, ty: &Ty) -> Result<(), DefinitionMappingError> {
+        validate_type_access(ty, self.declarations, self.catalog, self.cancel)?;
+        let mut diagnostics = DiagnosticBuffer::default();
+        applications::validate(
+            ApplicationContext {
+                definitions: self.declarations.definitions(),
+                catalog: self.catalog,
+                receiver: None,
+            },
+            &raise_type(ty),
+            &GenericBounds::default(),
+            Span::default(),
+            &mut diagnostics,
+            self.cancel,
+        );
+        self.cancel
+            .check()
+            .map_err(|_| DefinitionMappingError::Cancelled)?;
+        if diagnostics.is_empty() {
+            Ok(())
+        } else {
+            Err(DefinitionMappingError::InvalidContract)
         }
+    }
+
+    fn proof_scope(
+        &self,
+        signature: &TypedFunction,
+        self_owner: Option<DefinitionId>,
+    ) -> (TypeSubstitution, GenericBounds) {
+        let mut substitution = TypeSubstitution::default();
+        let Some(owner) = self_owner.and_then(|owner| self.catalog.trait_(&owner)) else {
+            return (substitution, signature.bounds.clone());
+        };
+        if self.legacy_implicit_self {
+            let receiver = TypeId::SelfType(owner.id);
+            substitution.insert_receiver(owner.id, receiver.clone());
+            let mut bounds = signature.bounds.clone();
+            bounds.entry(receiver).or_default().push(NominalType {
+                declaration: owner.id,
+                arguments: owner
+                    .generic_params
+                    .iter()
+                    .cloned()
+                    .map(TypeId::Generic)
+                    .collect(),
+                associated_types: Default::default(),
+            });
+            return (substitution, bounds);
+        }
+        // HIR gives Self its enclosing trait automatically. The portable proof
+        // sees only written bounds: use an opaque, proof-local binder so it cannot
+        // gain that implicit implementation or defer the obligation as unbound Self.
+        substitution.insert_receiver(
+            owner.id,
+            TypeId::Generic(GenericParameterType {
+                owner: owner.id,
+                position: owner.generic_params.len(),
+                name: "Self".into(),
+            }),
+        );
+        let bounds = signature
+            .bounds
+            .iter()
+            .map(|(ty, constraints)| {
+                (
+                    ty.instantiate(&substitution),
+                    constraints
+                        .iter()
+                        .map(|constraint| constraint.instantiate(&substitution))
+                        .collect(),
+                )
+            })
+            .collect();
+        (substitution, bounds)
+    }
+
+    pub(crate) fn validate(
+        &self,
+        signature: &TypedFunction,
+        self_owner: Option<DefinitionId>,
+        requirements: &[NativeCallableRequirement],
+        concrete_result: Option<&Ty>,
+        span: Span,
+        diagnostics: &mut DiagnosticBuffer,
+    ) {
+        if requirements.is_empty() && concrete_result.is_none() {
+            return;
+        }
+        let Self {
+            declarations,
+            catalog,
+            cancel,
+            ..
+        } = *self;
+        let definitions = declarations.definitions();
         let params = signature
             .generic_params
             .iter()
             .map(|param| (param.owner, param.position))
             .collect::<HashSet<_>>();
-        let self_owner = (function.kind == FunctionKind::TraitMethod)
-            .then(|| {
-                lowered
-                    .module
-                    .traits
-                    .iter()
-                    .find(|item| {
-                        item.methods
-                            .iter()
-                            .any(|method| method.function == function.id)
-                    })
-                    .and_then(|item| declarations.definition(ResolvedName::Trait(item.id)))
-            })
-            .flatten();
-        // Native body obligations must not use declaration applications' unbound-Self deferral.
-        let mut self_identity = TypeSubstitution::default();
-        if let Some(owner) = self_owner {
-            self_identity.insert_receiver(*owner, TypeId::SelfType(*owner));
-        }
-        let mut available = signature.bounds.clone();
-        if let Some(owner) = self_owner.and_then(|owner| catalog.trait_(owner)) {
-            available
-                .entry(TypeId::SelfType(owner.id))
-                .or_default()
-                .push(NominalType {
-                    declaration: owner.id,
-                    arguments: owner
-                        .generic_params
-                        .iter()
-                        .cloned()
-                        .map(TypeId::Generic)
-                        .collect(),
-                    associated_types: Default::default(),
-                });
-        }
+        let (self_identity, available) = self.proof_scope(signature, self_owner);
         let valid = |ty: &Ty| {
-            if !ty.within_wire_limits() || !type_valid(ty, &params, self_owner, cancel, definitions)
+            if !ty.within_wire_limits()
+                || !type_valid(ty, &params, self_owner.as_ref(), cancel, definitions)
             {
                 return Err("invalid type scope or shape");
             }
             validate_type_access(ty, declarations, catalog, cancel)
                 .map_err(|_| "type dependency, visibility or associated member is not admitted")
         };
-        let mut malformed = contract.callable_requirements.len() > 4096;
-        let span = lowered.module.functions[function.id.index()]
-            .origin
-            .diagnostic_span();
+        let mut malformed = requirements.len() > 4096;
         let mut invalid_types = Vec::new();
         let mut check_application = |ty: &Ty, receiver: Option<&TypeId>| {
             if let Err(reason) = valid(ty) {
@@ -349,13 +443,14 @@ pub(super) fn validate(
                 return false;
             }
             let diagnostic_start = diagnostics.len();
+            let receiver = receiver.map(|ty| ty.instantiate(&self_identity));
             applications::validate(
                 ApplicationContext {
                     definitions,
                     catalog,
-                    receiver,
+                    receiver: receiver.as_ref(),
                 },
-                &raise_type(ty),
+                &raise_type(ty).instantiate(&self_identity),
                 &available,
                 span,
                 diagnostics,
@@ -363,7 +458,7 @@ pub(super) fn validate(
             );
             diagnostics.len() == diagnostic_start
         };
-        for required in &contract.callable_requirements {
+        for required in requirements {
             if cancel.check().is_err() {
                 return;
             }
@@ -393,12 +488,12 @@ pub(super) fn validate(
                 malformed |= !check_application(argument, None);
             }
         }
-        if let Some(result) = &contract.concrete_result {
+        if let Some(result) = concrete_result {
             malformed |= !matches!(signature.return_type, TypeId::Trait(_))
                 || !check_application(result, None);
         }
         if !malformed {
-            for required in &contract.callable_requirements {
+            for required in requirements {
                 if let Err(ImplementationSearchError::LimitExceeded) = validate_operation(
                     ApplicationContext {
                         definitions,
@@ -424,7 +519,7 @@ pub(super) fn validate(
         }
         if !malformed
             && let (Some(result), TypeId::Trait(interface)) =
-                (&contract.concrete_result, &signature.return_type)
+                (concrete_result, &signature.return_type)
         {
             let required = [(raise_type(result), vec![interface.clone()])]
                 .into_iter()
@@ -456,7 +551,7 @@ pub(super) fn validate(
         if malformed {
             diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidNativeSignature {
-                    function: function.name.clone(),
+                    function: signature.name.clone(),
                     binding: format!(
                         "invalid static Native operation or concrete-result contract: {}",
                         if invalid_types.is_empty() {

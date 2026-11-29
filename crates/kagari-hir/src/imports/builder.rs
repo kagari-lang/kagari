@@ -1,13 +1,14 @@
 //! Mutable fixed-point preparation; immutable publication contains no pending edges.
-use crate::imports::environment::{ImportEnvironment, ModuleScope};
+
 use crate::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     hir::{item::function::FunctionKind, ty::TypeKind},
     imports::{
         BindingCandidate, BindingOrigin, LocalName, ModuleGraph, ModuleImportFacts, ModuleNode,
         ModuleOrderError, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
         bindings::LookupOutcome,
         catalog::{NamespaceCatalog, NamespaceTable},
+        environment::ImportEnvironment,
         participation,
         solver::{ImportSolveError, SolvedImports, SolverLimits, solve},
     },
@@ -23,11 +24,11 @@ use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
     identity::FileSpan,
     package::PackageEnvironment,
+    source::SourceFile,
 };
 use kagari_types::{declaration::names::NameNamespace, visibility::Visibility};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    iter,
     sync::Arc,
 };
 
@@ -45,6 +46,7 @@ impl ModuleGraph {
             sources,
             definitions,
             &PackageEnvironment::default(),
+            &[],
             cancel,
             None,
         )
@@ -54,19 +56,16 @@ impl ModuleGraph {
         sources: impl IntoIterator<Item = &'a LoweredModule>,
         definitions: &DefinitionContext,
         packages: &PackageEnvironment,
+        bundled: &[Arc<SourceFile>],
         cancel: &CancellationToken,
         limits: Option<SolverLimits>,
     ) -> Result<Self, ImportSolveError> {
-        Self::build_with_environment(
-            sources,
-            definitions,
-            packages,
-            &Default::default(),
-            cancel,
-            limits,
-        )
+        let (units, mut base) = index_modules(sources, definitions, packages, cancel)?;
+        base.seed_bundled_imports(&units.sources, bundled, &units.members, cancel)?;
+        build_graph(units, base, cancel, limits)
     }
 
+    /// Temporary entry point for structured declarations and their published scopes.
     pub(crate) fn build_with_environment<'a>(
         sources: impl IntoIterator<Item = &'a LoweredModule>,
         definitions: &DefinitionContext,
@@ -75,145 +74,9 @@ impl ModuleGraph {
         cancel: &CancellationToken,
         limits: Option<SolverLimits>,
     ) -> Result<Self, ImportSolveError> {
-        let mut sources = sources.into_iter().collect::<Vec<_>>();
-        sources.sort_by(|a, b| {
-            a.source
-                .module_identity()
-                .cmp(b.source.module_identity())
-                .then_with(|| a.source.id().cmp(&b.source.id()))
-        });
-        for module in &sources {
-            cancel.check()?;
-            for identity in iter::once(module.source.module_identity()).chain(
-                environment
-                    .scope(module.source.module_identity())
-                    .into_iter()
-                    .flat_map(|scope| &scope.dependencies),
-            ) {
-                definitions
-                    .intern_module(identity)
-                    .map_err(ImportSolveError::Identity)?;
-            }
-        }
-        let mut base = NamespaceCatalog::new(definitions.snapshot());
-        base.environment = environment.clone();
-        for module in &sources {
-            let identity = module.source.module_identity();
-            base.environment
-                .modules
-                .entry(identity.clone())
-                .or_insert_with(|| ModuleScope {
-                    packages: packages
-                        .scope(&identity.package)
-                        .cloned()
-                        .unwrap_or_default(),
-                    ..Default::default()
-                });
-        }
-        for module in &sources {
-            cancel.check()?;
-            let unit = SourceUnit::of(module, &base.definitions);
-            base.modules.entry(unit.module).or_default().push(unit);
-
-            base.module_dependencies.insert(
-                unit.module,
-                environment
-                    .scope(module.source.module_identity())
-                    .into_iter()
-                    .flat_map(|scope| &scope.dependencies)
-                    .map(|id| {
-                        base.definitions
-                            .lookup_module(id)
-                            .expect("explicit module dependency")
-                    })
-                    .collect(),
-            );
-        }
-        for package in packages.scopes().keys() {
-            if !base
-                .definitions
-                .lookup_module_path(package, &[])
-                .is_some_and(|root| base.modules.contains_key(&root))
-            {
-                return Err(ImportSolveError::Packages(format!(
-                    "missing root of {}",
-                    package.0
-                )));
-            }
-        }
-        for module in &sources {
-            add_declarations(&mut base, module, cancel)?;
-        }
-        add_package_prefixes(&mut base, &sources, cancel)?;
-        let SolvedImports {
-            catalog,
-            facts: mut resolved,
-            work: _work,
-        } = solve(&sources, base, cancel, limits)?;
-        // A package hub retains the complete module set without a quadratic clique.
-        // Normalized packages have an empty-path root; manually bound analysis inputs
-        // use their first deterministic module as the same traversal anchor.
-        let mut members: BTreeMap<PackageId, Vec<ModuleHandle>> = BTreeMap::new();
-        let mut order = catalog.modules.keys().copied().collect::<Vec<_>>();
-        order.sort_by(|a, b| catalog.identity(*a).cmp(catalog.identity(*b)));
-        for identity in &order {
-            members
-                .entry(catalog.identity(*identity).package.clone())
-                .or_default()
-                .push(*identity);
-        }
-        let mut nodes = BTreeMap::new();
-        let mut source_facts = HashMap::default();
-
-        for module in &sources {
-            cancel.check()?;
-            let unit = SourceUnit::of(module, &catalog.definitions);
-            let mut facts = resolved.remove(&unit).expect("solved module");
-            participation::add_references(module, &mut facts, &catalog, &members, cancel)?;
-            let identity = &unit.module;
-            let package = &members[&catalog.identity(*identity).package];
-            let hub = &package[0];
-            if identity == hub {
-                facts
-                    .dependencies
-                    .extend(package.iter().filter(|member| *member != identity).cloned());
-            } else {
-                facts.dependencies.push(*hub);
-            }
-            facts
-                .dependencies
-                .sort_by(|a, b| catalog.identity(*a).cmp(catalog.identity(*b)));
-            facts.dependencies.dedup();
-            let units = &catalog.modules[identity];
-            if units.len() > 1 {
-                facts.diagnostics.push(
-                    Diagnostic::error(DiagnosticKind::DuplicateDeclaration {
-                        name: catalog.identity(*identity).to_string(),
-                    })
-                    .with_span(Span::default()),
-                );
-            }
-            let facts = Arc::new(facts);
-            if unit == units[0] {
-                nodes.insert(
-                    *identity,
-                    ModuleNode {
-                        file: unit.file,
-                        revision: unit.revision,
-                        imports: facts.clone(),
-                    },
-                );
-            }
-            source_facts.insert(unit, facts);
-        }
-        Ok(Self {
-            nodes,
-            order,
-            source_facts,
-            catalog: Arc::new(catalog),
-            #[cfg(test)]
-            work: _work,
-        })
+        let (units, mut base) = index_modules(sources, definitions, packages, cancel)?;
+        environment.install(&units.order, definitions, &mut base, cancel)?;
+        build_graph(units, base, cancel, limits)
     }
 
     /// Returns facts for an exact source unit, retaining duplicate logical modules separately.
@@ -277,6 +140,146 @@ impl ModuleGraph {
         order.sort_by(|a, b| self.catalog.identity(*a).cmp(self.catalog.identity(*b)));
         Ok(order)
     }
+}
+
+struct IndexedModules<'a> {
+    sources: Vec<&'a LoweredModule>,
+    order: Vec<ModuleHandle>,
+    members: BTreeMap<PackageId, Vec<ModuleHandle>>,
+}
+
+fn index_modules<'a>(
+    sources: impl IntoIterator<Item = &'a LoweredModule>,
+    definitions: &DefinitionContext,
+    packages: &PackageEnvironment,
+    cancel: &CancellationToken,
+) -> Result<(IndexedModules<'a>, NamespaceCatalog), ImportSolveError> {
+    let mut sources = sources.into_iter().collect::<Vec<_>>();
+    sources.sort_by(|a, b| {
+        a.source
+            .module_identity()
+            .cmp(b.source.module_identity())
+            .then_with(|| a.source.id().cmp(&b.source.id()))
+    });
+    for module in &sources {
+        cancel.check()?;
+        definitions.intern_module(module.source.module_identity())?;
+    }
+    let table = definitions.snapshot();
+    let mut modules = BTreeMap::<_, Vec<_>>::new();
+    let mut order = Vec::new();
+    let mut members = BTreeMap::<_, Vec<_>>::new();
+    for module in &sources {
+        cancel.check()?;
+        let unit = SourceUnit::of(module, &table);
+        let units = modules.entry(unit.module).or_default();
+        if units.is_empty() {
+            order.push(unit.module);
+            members
+                .entry(module.source.module_identity().package.clone())
+                .or_default()
+                .push(unit.module);
+        }
+        units.push(unit);
+    }
+    Ok((
+        IndexedModules {
+            sources,
+            order,
+            members,
+        },
+        NamespaceCatalog::new(table, modules, packages),
+    ))
+}
+
+fn build_graph(
+    units: IndexedModules<'_>,
+    mut base: NamespaceCatalog,
+    cancel: &CancellationToken,
+    limits: Option<SolverLimits>,
+) -> Result<ModuleGraph, ImportSolveError> {
+    seed_namespaces(&units.sources, &mut base, cancel)?;
+    let solved = solve(&units.sources, base, cancel, limits)?;
+    Ok(finish_graph(units, solved, cancel)?)
+}
+
+fn seed_namespaces(
+    sources: &[&LoweredModule],
+    catalog: &mut NamespaceCatalog,
+    cancel: &CancellationToken,
+) -> Result<(), Cancelled> {
+    for module in sources {
+        add_declarations(catalog, module, cancel)?;
+    }
+    add_package_prefixes(catalog, sources, cancel)
+}
+
+fn finish_graph(
+    units: IndexedModules<'_>,
+    solved: SolvedImports,
+    cancel: &CancellationToken,
+) -> Result<ModuleGraph, Cancelled> {
+    let IndexedModules {
+        sources,
+        order,
+        members,
+    } = units;
+    let SolvedImports {
+        catalog,
+        facts: mut resolved,
+        work: _work,
+    } = solved;
+    let mut nodes = BTreeMap::new();
+    let mut source_facts = HashMap::default();
+    for module in sources {
+        cancel.check()?;
+        let unit = SourceUnit::of(module, &catalog.definitions);
+        let mut facts = resolved.remove(&unit).expect("solved module");
+        participation::add_references(module, &mut facts, &catalog, &members, cancel)?;
+        // A package hub avoids a quadratic clique. Rootless packages use their
+        // first logical module rather than requiring a physical root source.
+        let package = &members[&catalog.identity(unit.module).package];
+        let hub = package[0];
+        if unit.module == hub {
+            facts.dependencies.extend_from_slice(&package[1..]);
+        } else {
+            facts.dependencies.push(hub);
+        }
+        facts
+            .dependencies
+            .sort_by(|a, b| catalog.identity(*a).cmp(catalog.identity(*b)));
+        facts.dependencies.dedup();
+        let units = &catalog.modules[&unit.module];
+        if units.len() > 1 {
+            facts.diagnostics.push(
+                Diagnostic::error(DiagnosticKind::DuplicateDeclaration {
+                    name: catalog.identity(unit.module).to_string(),
+                })
+                .with_span(Span::default()),
+            );
+        }
+        let facts = Arc::new(facts);
+        if unit == units[0] {
+            nodes.insert(
+                unit.module,
+                ModuleNode {
+                    file: unit.file,
+                    revision: unit.revision,
+                    imports: facts.clone(),
+                },
+            );
+        }
+        source_facts.insert(unit, facts);
+    }
+    cancel.check()?;
+    Ok(ModuleGraph {
+        nodes,
+        order,
+        source_facts,
+        catalog: Arc::new(catalog),
+        #[cfg(test)]
+        work: _work,
+    })
 }
 
 pub(super) fn source_location(module: &LoweredModule, span: Option<Span>) -> Option<FileSpan> {
@@ -574,10 +577,6 @@ fn add_package_prefixes(
     sources: &[&LoweredModule],
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
-    let package_units = sources
-        .iter()
-        .map(|module| SourceUnit::of(module, &catalog.definitions))
-        .collect::<HashSet<_>>();
     for module in sources {
         let unit = SourceUnit::of(module, &catalog.definitions);
         let portable = module.source.module_identity();
@@ -588,7 +587,7 @@ fn add_package_prefixes(
                 .lookup_module_path(&portable.package, &portable.path[..len])
                 .expect("registered prefix");
             let namespace = match catalog.modules.get(&identity).map(Vec::as_slice) {
-                Some([parent]) if package_units.contains(parent) => NamespaceId::Module(*parent),
+                Some([parent]) => NamespaceId::Module(*parent),
                 Some(_) => continue,
                 None => NamespaceId::InstalledPrefix(identity),
             };

@@ -4,17 +4,20 @@ mod filesystem;
 
 use crate::{
     error::PackageError,
-    graph::{PackageSource, ResolvedGraph, validate_edges},
-    identity::{PackageFamily, PackageSelection, SourceRevision},
-    manifest::DependencySource,
+    graph::{PackageSource, ResolvedGraph, ResolvedPackage, validate_edges},
+    host::HostPackage,
+    identity::{SourceRevision, validate_source_id},
+    manifest::{DependencySource, LOCK_NAME},
     path,
 };
 use kagari_common::cancellation::CancellationToken;
+use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use toml::{from_str, to_string_pretty};
 
 pub const MAX_LOCK_BYTES: usize = 16 * 1024 * 1024;
+const MAX_LOCATOR_BYTES: usize = 4096;
 
 /// Locked prohibits graph changes; offline prohibits network acquisition.
 /// All currently implemented providers are local. Frozen means both flags are true.
@@ -24,39 +27,113 @@ pub struct ResolutionOptions {
     pub offline: bool,
 }
 
+/// An exact selection in lock coordinates, independent of local runtime identity.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LockedSelection {
+    name: String,
+    pub(crate) version: Version,
+    source: LockedSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum LockedSource {
+    Local { directory: String },
+    Host { source_id: String, revision: String },
+}
+
+impl LockedSelection {
+    pub(crate) fn from_package(package: &ResolvedPackage, workspace_directory: &str) -> Self {
+        match &package.source {
+            PackageSource::Local { directory } => Self {
+                name: package.selection.family.name().into(),
+                version: package.selection.version.clone(),
+                source: LockedSource::Local {
+                    directory: path::relative(workspace_directory, directory),
+                },
+            },
+            PackageSource::Host(host) => Self::from_host(host),
+        }
+    }
+
+    pub(crate) fn from_host(package: &HostPackage) -> Self {
+        let selection = package.selection();
+        let SourceRevision::Host(revision) = &selection.revision else {
+            unreachable!("host package must have a host revision");
+        };
+        Self {
+            name: selection.family.name().into(),
+            version: selection.version.clone(),
+            source: LockedSource::Host {
+                source_id: selection.family.host_source().expect("host family").into(),
+                revision: revision.clone(),
+            },
+        }
+    }
+
+    pub(crate) fn validate_locator(&self) -> Result<(), PackageError> {
+        if let LockedSource::Local { directory } = &self.source {
+            validate_locator(directory, LOCK_NAME)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn matches_host_family(&self, host: &HostPackage) -> bool {
+        let family = &host.selection().family;
+        matches!(&self.source, LockedSource::Host { source_id, .. }
+            if family.host_source() == Some(source_id.as_str()) && family.name() == self.name)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LockedEdge {
-    pub package: PackageSelection,
-    pub host_key: Option<String>,
+    pub(crate) package: LockedSelection,
+    pub(crate) host_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LockedPackage {
-    pub selection: PackageSelection,
-    pub host_content: Option<String>,
-    pub dependencies: BTreeMap<String, LockedEdge>,
+    selection: LockedSelection,
+    pub(crate) host_content: Option<String>,
+    dependencies: BTreeMap<String, LockedEdge>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lockfile {
     format: u32,
-    pub(crate) packages: Vec<LockedPackage>,
-    members: BTreeMap<String, PackageSelection>,
+    packages: Vec<LockedPackage>,
+    members: BTreeMap<String, LockedSelection>,
 }
 
 impl Lockfile {
+    /// Projects a resolved workspace into portable lock coordinates.
     pub fn from_graph(graph: &ResolvedGraph) -> Self {
-        Self {
+        let selections: BTreeMap<_, _> = graph
+            .packages
+            .iter()
+            .map(|(selection, package)| {
+                (
+                    selection,
+                    LockedSelection::from_package(package, &graph.workspace_directory),
+                )
+            })
+            .collect();
+        let mut lock = Self {
             format: 1,
-            members: graph.members.clone(),
+            members: graph
+                .members
+                .iter()
+                .map(|(directory, selection)| (directory.clone(), selections[selection].clone()))
+                .collect(),
             packages: graph
                 .packages
                 .values()
                 .map(|package| LockedPackage {
-                    selection: package.selection.clone(),
+                    selection: selections[&package.selection].clone(),
                     host_content: match &package.source {
                         PackageSource::Local { .. } => None,
                         PackageSource::Host(host) => Some(host.fingerprint.clone()),
@@ -72,7 +149,7 @@ impl Lockfile {
                             (
                                 alias.clone(),
                                 LockedEdge {
-                                    package: selection.clone(),
+                                    package: selections[selection].clone(),
                                     host_key,
                                 },
                             )
@@ -80,7 +157,9 @@ impl Lockfile {
                         .collect(),
                 })
                 .collect(),
-        }
+        };
+        lock.sort_packages();
+        lock
     }
 
     /// Decodes bounded TOML and rejects malformed, duplicated or dangling graph records.
@@ -109,10 +188,8 @@ impl Lockfile {
         let mut edges = 0usize;
         for package in &lock.packages {
             cancel.check()?;
-            let family = &package.selection.family;
-            if PackageFamily::new(family.namespace(), family.directory(), family.name())? != *family
-                || !selections.insert(&package.selection)
-            {
+            let selection = &package.selection;
+            if !bounded_identifier(&selection.name) || !selections.insert(selection) {
                 return Err(PackageError::input(
                     origin,
                     "invalid or duplicate locked selection",
@@ -122,28 +199,35 @@ impl Lockfile {
             if edges > 16384 {
                 return Err(PackageError::input(origin, "lock edge limit exceeded"));
             }
-            match (&package.selection.revision, &package.host_content) {
-                (SourceRevision::Local, None) if local_families.insert(family) => {}
-                (SourceRevision::Host(revision), Some(hash))
-                    if !revision.is_empty()
-                        && revision.len() <= 256
-                        && !revision.chars().any(char::is_control)
-                        && hash.len() == 64
-                        && hash
-                            .bytes()
-                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) => {
+            match (&selection.source, &package.host_content) {
+                (LockedSource::Local { directory }, None) => {
+                    validate_locator(directory, origin)?;
+                    if !local_families.insert((directory, &selection.name)) {
+                        return Err(PackageError::input(origin, "duplicate locked local family"));
+                    }
                 }
+                (
+                    LockedSource::Host {
+                        source_id,
+                        revision,
+                    },
+                    Some(hash),
+                ) if validate_source_id(source_id).is_ok()
+                    && bounded_identifier(revision)
+                    && hash.len() == 64
+                    && hash
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) => {}
                 _ => {
                     return Err(PackageError::input(
                         origin,
-                        "invalid locked source revision or integrity hash",
+                        "invalid locked source identity, revision or integrity hash",
                     ));
                 }
             }
         }
         for (member, selection) in &lock.members {
-            if path::locator(member, origin)? != *member
-                || selection.revision != SourceRevision::Local
+            if !matches!(&selection.source, LockedSource::Local { directory } if directory == member)
             {
                 return Err(PackageError::input(
                     origin,
@@ -153,9 +237,9 @@ impl Lockfile {
         }
         for package in &lock.packages {
             for edge in package.dependencies.values() {
-                match (&edge.package.revision, &edge.host_key) {
-                    (SourceRevision::Local, None) => {}
-                    (SourceRevision::Host(_), Some(key)) if !key.is_empty() => {}
+                match (&edge.package.source, &edge.host_key) {
+                    (LockedSource::Local { .. }, None) => {}
+                    (LockedSource::Host { .. }, Some(key)) if !key.is_empty() => {}
                     _ => {
                         return Err(PackageError::input(
                             origin,
@@ -192,9 +276,10 @@ impl Lockfile {
                     )
                 })
                 .collect(),
+            |selection| &selection.name,
             cancel,
         )?;
-        lock.packages.sort_by(|a, b| a.selection.cmp(&b.selection));
+        lock.sort_packages();
         cancel.check()?;
         Ok(lock)
     }
@@ -204,28 +289,29 @@ impl Lockfile {
             .map_err(|error| PackageError::input("Kagari.lock", error.to_string()))
     }
 
-    pub(crate) fn edge(&self, importer: &PackageSelection, alias: &str) -> Option<&LockedEdge> {
-        let exact = self
-            .packages
-            .iter()
-            .find(|package| &package.selection == importer);
-        let package = exact.or_else(|| {
-            (importer.revision == SourceRevision::Local)
-                .then(|| {
-                    self.packages.iter().find(|package| {
-                        package.selection.family == importer.family
-                            && package.selection.revision == SourceRevision::Local
-                    })
-                })
-                .flatten()
+    pub(crate) fn edge(&self, importer: &LockedSelection, alias: &str) -> Option<&LockedEdge> {
+        // Local manifest versions may change without invalidating a host pin.
+        let package = self.packages.iter().find(|package| {
+            match (&package.selection.source, &importer.source) {
+                (LockedSource::Local { directory: a }, LockedSource::Local { directory: b }) => {
+                    a == b && package.selection.name == importer.name
+                }
+                _ => &package.selection == importer,
+            }
         })?;
         package.dependencies.get(alias)
     }
 
-    pub(crate) fn package(&self, selection: &PackageSelection) -> Option<&LockedPackage> {
+    pub(crate) fn package(&self, selection: &LockedSelection) -> Option<&LockedPackage> {
         self.packages
-            .iter()
-            .find(|package| &package.selection == selection)
+            .binary_search_by(|package| package.selection.cmp(selection))
+            .ok()
+            .map(|index| &self.packages[index])
+    }
+
+    fn sort_packages(&mut self) {
+        self.packages
+            .sort_unstable_by(|a, b| a.selection.cmp(&b.selection));
     }
 
     pub(crate) fn check_policy(
@@ -241,4 +327,21 @@ impl Lockfile {
         }
         Ok(())
     }
+}
+
+fn bounded_identifier(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+}
+
+fn validate_locator(directory: &str, origin: &str) -> Result<(), PackageError> {
+    if directory.len() > MAX_LOCATOR_BYTES
+        || directory.chars().any(char::is_control)
+        || path::locator(directory, origin)? != directory
+    {
+        return Err(PackageError::input(
+            origin,
+            "invalid locked package locator",
+        ));
+    }
+    Ok(())
 }

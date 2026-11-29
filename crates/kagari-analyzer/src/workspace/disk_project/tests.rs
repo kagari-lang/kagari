@@ -5,9 +5,7 @@ use kagari_common::{
     identity::{ModuleIdentity, PackageId},
 };
 use kagari_hir::{analysis::AnalysisSnapshot, types::TypeId};
-use kagari_package::{
-    filesystem::FilesystemSources, identity::PackageFamily, project::ProjectInputs,
-};
+use kagari_package::{filesystem::FilesystemSources, project::ProjectInputs};
 use kagari_source::{
     declaration_tree::publish, diagnostic::DiagnosticKind, source_database::SourceDatabase,
 };
@@ -50,31 +48,30 @@ fn disjoint_members_navigate_to_their_selected_rules() {
     fs::create_dir(&root).unwrap();
     fs::write(
         root.join("Kagari.toml"),
-        "[workspace]\nnamespace = 'tests/ws'\nmembers = ['game', 'tools']\n",
+        "[workspace]\nmembers = ['game', 'tools']\n",
     )
     .unwrap();
     let caller = "use rules::check;\npub fn run() { check(); }\n";
     let shared_path = project.0.join("rules.kgr");
     let shared = "use backend::verify;\npub fn check() { run(); }\nfn run() { verify(); }\n";
     fs::write(&shared_path, shared).unwrap();
-    let rules_family = PackageFamily::new("tests/rules", "", "rules")
-        .unwrap()
-        .package_id();
-    let backend_family = PackageFamily::new("tests/backend", "", "backend")
-        .unwrap()
-        .package_id();
+
     let members = [("game", 1), ("tools", 2)];
     for (member, version) in members {
         let rules = project.0.join(format!("v{version}"));
         fs::create_dir(&rules).unwrap();
-        fs::write(rules.join("Kagari.toml"), format!("[package]\nname = 'rules'\nnamespace = 'tests/rules'\nversion = '{version}.0.0'\nroot = '../rules.kgr'\n[dependencies]\nbackend = {{ path = 'backend' }}\n")).unwrap();
+        fs::write(rules.join("Kagari.toml"), format!("[package]\nname = 'rules'\nversion = '{version}.0.0'\nroot = '../rules.kgr'\n[dependencies]\nbackend = {{ path = 'backend' }}\n")).unwrap();
         let backend = rules.join("backend");
         fs::create_dir(&backend).unwrap();
-        fs::write(backend.join("Kagari.toml"), format!("[package]\nname = 'backend'\nnamespace = 'tests/backend'\nversion = '{version}.0.0'\nroot = 'lib.kgr'\n")).unwrap();
+        fs::write(
+            backend.join("Kagari.toml"),
+            format!("[package]\nname = 'backend'\nversion = '{version}.0.0'\nroot = 'lib.kgr'\n"),
+        )
+        .unwrap();
         fs::write(backend.join("lib.kgr"), "pub fn verify() {}\n").unwrap();
         let directory = root.join(member);
         fs::create_dir(&directory).unwrap();
-        fs::write(directory.join("Kagari.toml"), format!("[package]\nname = '{member}'\nversion = '1.0.0'\nroot = 'main.kgr'\n[dependencies]\nrules = {{ path = '../../v{version}', version = '{version}' }}\n")).unwrap();
+        fs::write(directory.join("Kagari.toml"), format!("[package]\nname = '{member}'\nversion = '1.0.0'\nroot = 'main.kgr'\n[dependencies]\nrules = {{ path = '../../v{version}', version = '={version}.0.0' }}\n")).unwrap();
         fs::write(directory.join("main.kgr"), caller).unwrap();
     }
 
@@ -96,6 +93,10 @@ fn disjoint_members_navigate_to_their_selected_rules() {
     let overlay = workspace.sources().snapshot();
     let contexts = workspace.analyze_files([id], &cancel).unwrap();
     assert_eq!(contexts.len(), 2);
+    assert_ne!(
+        contexts[0].selection.as_ref().unwrap().family,
+        contexts[1].selection.as_ref().unwrap().family
+    );
     assert!(
         ContextAnalysis::common_definition(&contexts, id, edited.find("verify()").unwrap())
             .is_none()
@@ -120,12 +121,21 @@ fn disjoint_members_navigate_to_their_selected_rules() {
     let mut selection_fingerprints = Vec::new();
     let mut sources = SourceDatabase::new(root.to_str().unwrap()).unwrap();
     for (member, version) in members {
-        let source = compiler.programs()[member]
-            .source_snapshot(&mut sources, &cancel)
-            .unwrap();
+        let program = &compiler.programs()[member];
+        let packages = program.packages();
+        let rules_selection = &packages[program.root()].dependencies()["rules"];
+        assert_eq!(
+            rules_selection.version.to_string(),
+            format!("{version}.0.0")
+        );
+        let rules_package = rules_selection.family.package_id();
+        let backend_package = packages[rules_selection].dependencies()["backend"]
+            .family
+            .package_id();
+        let source = program.source_snapshot(&mut sources, &cancel).unwrap();
         let expected = source
             .packages()
-            .scope(&rules_family)
+            .scope(&rules_package)
             .unwrap()
             .selection_fingerprint
             .unwrap();
@@ -140,18 +150,26 @@ fn disjoint_members_navigate_to_their_selected_rules() {
         };
         entry.snapshot.check_program(user, &cancel).unwrap();
         assert_eq!(
+            entry.snapshot.physical_sources().packages(),
+            source.packages()
+        );
+        assert_eq!(
             definition_file(&entry.snapshot, user, caller.find("check()").unwrap()),
             id
         );
         let direct = contexts
             .iter()
-            .find(|context| context.selection.as_ref().unwrap().version.major == version)
+            .find(|context| context.selection.as_ref() == Some(rules_selection))
             .unwrap();
         for snapshot in [&entry.snapshot, &direct.snapshot] {
             let rules = snapshot.source(id).unwrap();
-            assert_eq!(rules.module_identity().package, rules_family);
-            let scope = &snapshot.inputs().import_environment().modules[rules.module_identity()];
-            assert_eq!(scope.packages.selection_fingerprint, Some(expected));
+            assert_eq!(rules.module_identity().package, rules_package);
+            let scope = snapshot
+                .physical_sources()
+                .packages()
+                .scope(&rules_package)
+                .unwrap();
+            assert_eq!(scope.selection_fingerprint, Some(expected));
             assert_eq!(rules.text(), edited);
             assert_eq!(rules.revision(), overlay.file(id).unwrap().revision());
             let backend = snapshot
@@ -161,7 +179,7 @@ fn disjoint_members_navigate_to_their_selected_rules() {
                     edited.find("verify()").unwrap(),
                 ))
                 .unwrap();
-            assert_eq!(backend.module_identity().package, backend_family);
+            assert_eq!(backend.module_identity().package, backend_package);
             assert_eq!(
                 Path::new(backend.name()),
                 project.0.join(format!("v{version}/backend/lib.kgr"))
@@ -177,17 +195,15 @@ fn disjoint_members_navigate_to_their_selected_rules() {
         assert_eq!(retained.snapshot.source(id).unwrap().text(), edited);
     }
 
-    // Joining the previously disjoint closures must fail even without a source import.
+    // Distinct owners can share physical text only in disjoint analysis contexts.
     let game = root.join("game/Kagari.toml");
     let manifest = fs::read_to_string(&game).unwrap();
     fs::write(game, format!("{manifest}tools = {{ path = '../tools' }}\n")).unwrap();
     let error = EditorWorkspace::from_disk(&root, &cancel)
         .err()
-        .expect("conflicting rules versions");
+        .expect("one context cannot bind the shared file to both rules owners");
     assert!(
-        error.contains("conflicting selections of rules")
-            && error.contains("1.0.0")
-            && error.contains("2.0.0"),
+        error.contains("physical source shared by") && error.contains("in one analysis context"),
         "{error}"
     );
 }
@@ -208,7 +224,7 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
     let alias = &health.package.0;
     let manifest = format!(
         "declarations_dir = 'declarations'\n\
-         [package]\nname = 'project'\nnamespace = 'tests/editor'\nversion = '1.0.0'\nroot = 'main.kgr'\n\
+         [package]\nname = 'project'\nversion = '1.0.0'\nroot = 'main.kgr'\n\
          [dependencies]\ngame = {{ host = '{}' }}\nrules = {{ host = '{}' }}\n",
         player.package.0, health.package.0,
     );
@@ -247,24 +263,48 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
     fs::write(
         &manifest_path,
         format!(
-            "{manifest}[declaration_imports.'{}']\n{alias} = '{}'\nauthored_only = '{}'\n",
-            player.package.0, health.package.0, authored.package.0,
+            "{manifest}[declaration_imports.'{}']\n{alias} = '{}'\nauthored_only = '{}'\n\
+             [declaration_imports.'{}']\ngame = '{}'\n",
+            player.package.0,
+            health.package.0,
+            authored.package.0,
+            health.package.0,
+            player.package.0,
         ),
     )
     .unwrap();
 
     let mut workspace = EditorWorkspace::from_disk(&project.0, &cancel).unwrap();
     let checked = workspace.analyze(&cancel).unwrap();
-    let scopes = checked.inputs().import_environment();
+    let physical = checked.physical_sources();
+    let scopes = physical.packages();
     assert_eq!(
-        scopes.modules[authored],
-        denied.inputs().import_environment().modules[authored]
+        scopes.scope(&authored.package),
+        denied
+            .physical_sources()
+            .packages()
+            .scope(&authored.package)
     );
-    let generated_aliases = &scopes.modules[&player].packages.dependency_aliases;
+    let generated_aliases = &scopes.scope(&player.package).unwrap().dependency_aliases;
     assert_eq!(generated_aliases.get(alias), Some(&health.package));
     assert!(!generated_aliases.contains_key("authored_only"));
-    assert!(!scopes.modules.contains_key(&health));
-    let player_file = checked.physical_sources().module(&player).unwrap().id();
+    // Reciprocal export imports are valid lookup bindings, not acquisition edges.
+    assert_eq!(
+        scopes.scope(&health.package).unwrap().dependency_aliases["game"],
+        player.package
+    );
+    let player_file = physical.module(&player).unwrap().id();
+    let health_file = physical.module(&health).unwrap();
+    for package in [&player.package, &health.package] {
+        assert!(
+            physical
+                .module(&ModuleIdentity {
+                    package: package.clone(),
+                    path: vec![]
+                })
+                .is_none()
+        );
+    }
     let file = checked.file(player_file).unwrap();
     assert!(
         file.result().diagnostics().is_empty(),
@@ -292,27 +332,67 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
     assert!(workspace.refresh_watched_declarations(&cancelled).is_err());
     let unchanged = workspace.analyze(&cancel).unwrap();
     assert_eq!(unchanged.revision(), checked.revision());
-    assert_eq!(unchanged.inputs().import_environment(), scopes);
+    assert_eq!(unchanged.physical_sources().packages(), scopes);
 
-    assert!(workspace.refresh_watched_declarations(&cancel).unwrap());
-    let empty = workspace.analyze(&cancel).unwrap();
-    assert!(empty.physical_sources().module(&player).is_none());
-    assert!(
-        !empty.inputs().import_environment().modules[authored]
-            .packages
-            .dependency_aliases
-            .contains_key("game")
+    let edited_health = format!("// unsaved\n{}", health_file.text());
+    assert_eq!(
+        workspace
+            .open(health_file.name(), edited_health.clone())
+            .unwrap(),
+        health_file.id()
     );
+    assert!(workspace.refresh_watched_declarations(&cancel).unwrap());
+    let partial = workspace.analyze(&cancel).unwrap();
+    let partial_sources = partial.physical_sources();
+    assert!(partial_sources.module(&player).is_none());
+    assert_eq!(
+        partial_sources.module(&health).unwrap().text(),
+        edited_health
+    );
+    let authored_aliases = &partial_sources
+        .packages()
+        .scope(&authored.package)
+        .unwrap()
+        .dependency_aliases;
+    assert!(!authored_aliases.contains_key("game"));
+    assert_eq!(authored_aliases.get("rules"), Some(&health.package));
 
     publish(&directory, vec![(player.clone(), player_export)]).unwrap();
     assert!(workspace.refresh_watched_declarations(&cancel).unwrap());
+    let overlaid = workspace.analyze(&cancel).unwrap();
+    let player_file = overlaid.physical_sources().module(&player).unwrap().id();
+    assert!(
+        overlaid
+            .file(player_file)
+            .unwrap()
+            .result()
+            .diagnostics()
+            .is_empty()
+    );
+    workspace.close(health_file.name()).unwrap();
     let refreshed = workspace.analyze(&cancel).unwrap();
     assert_denied(&refreshed);
-    let refreshed_scopes = refreshed.inputs().import_environment();
-    assert!(!refreshed_scopes.modules.contains_key(&player));
-    let authored_aliases = &refreshed_scopes.modules[authored]
-        .packages
+    let refreshed_scopes = refreshed.physical_sources().packages();
+    assert!(refreshed_scopes.scope(&health.package).is_none());
+    assert!(
+        refreshed_scopes
+            .scope(&player.package)
+            .unwrap()
+            .dependency_aliases
+            .is_empty()
+    );
+    let authored_aliases = &refreshed_scopes
+        .scope(&authored.package)
+        .unwrap()
         .dependency_aliases;
     assert_eq!(authored_aliases.get("game"), Some(&player.package));
     assert!(!authored_aliases.contains_key("rules"));
+    assert_eq!(
+        scopes
+            .scope(&player.package)
+            .unwrap()
+            .dependency_aliases
+            .get(alias),
+        Some(&health.package)
+    );
 }

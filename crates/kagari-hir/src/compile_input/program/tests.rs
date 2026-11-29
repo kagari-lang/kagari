@@ -4,18 +4,60 @@ use crate::{
     compile_input::body::{BodyRoot, bindings::BindingId},
     hir::ids::{FunctionId, HirOwner, ParamId},
     program::ProgramCheckError,
+    resolver::resolved::ResolvedName,
     tests::test_analysis,
     types::TypeId,
 };
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::scalar::BuiltinType;
+use kagari_types::{
+    declaration::{
+        FieldDef, TypeDef, TypeDefKind,
+        host::{
+            HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
+        },
+        path::{HostIndexSegmentDeclaration, HostPathSegmentDeclaration},
+    },
+    scalar::BuiltinType,
+    ty::{GenericParam, Ty},
+    visibility::Visibility,
+};
 use std::sync::Arc;
 
+fn host_provider(identity: &ModuleIdentity) -> (ExecutableModule, DefinitionContext, DefinitionId) {
+    let context = DefinitionContext::new().unwrap();
+    let owner = context.intern_root(identity).unwrap();
+    let player = context
+        .intern_child(owner, DefinitionKind::HostType, "Player", 0)
+        .unwrap();
+    let provider = ExecutableModule {
+        identity: identity.clone(),
+        native_declarations: vec![],
+        host_paths: vec![],
+        host_schemas: vec![TypeDeclaration {
+            declaration: player,
+            definition: TypeDef {
+                name: "Player".into(),
+                kind: TypeDefKind::Host(HostTypePolicy {
+                    ownership: HostTypeOwnership::HostRoot,
+                    reflection: HostReflectionPolicy::Metadata,
+                    path_access: PathAccess::ReadOnly,
+                }),
+                generic_params: vec![],
+                bounds: vec![],
+                fields: vec![],
+                variants: vec![],
+            },
+        }],
+    };
+    (provider, context, player)
+}
+
 #[test]
-fn fieldless_source_host_is_neither_a_schema_nor_a_struct_constructor() {
+fn source_host_needs_its_own_schema_and_cannot_be_constructed() {
     let cancel = Default::default();
     let mut sources = SourceDatabase::default();
     let mut database = AnalysisDatabase::default();
@@ -38,6 +80,82 @@ fn fieldless_source_host_is_neither_a_schema_nor_a_struct_constructor() {
     );
     assert_eq!(path.path.last().unwrap().name, "Player");
 
+    let identity = checked.root().lowered.source.module_identity();
+    let (provider, context, provider_player) = host_provider(identity);
+    let provider = DefinitionMetadata::checked(context.snapshot(), provider, &cancel).unwrap();
+    let owner = checked
+        .root()
+        .definitions()
+        .lookup_module(identity)
+        .unwrap();
+    let admitted = CheckedCompilation::from_program_with_provider_evidence(
+        &checked,
+        &[(owner, &provider)],
+        &cancel,
+    )
+    .unwrap();
+    let module = admitted.module(owner).unwrap();
+    let [schema] = module.registered_host_schemas() else {
+        panic!("exactly one projected Host schema")
+    };
+    assert_ne!(schema.declaration, provider_player);
+    assert_eq!(
+        schema.declaration,
+        checked.root().definitions().lookup(&path).unwrap()
+    );
+    assert_eq!(
+        schema.definition,
+        provider.records().host_schemas[0].definition
+    );
+    assert!(module.registered_host_paths().is_empty());
+    assert_eq!(admitted.exports().namespaces()[&owner].types.len(), 1);
+    assert!(
+        admitted.exports().namespaces()[&owner]
+            .types
+            .contains_key("Player")
+    );
+
+    let foreign_owner = context.snapshot().lookup_module(identity).unwrap();
+    for (evidence, error) in [
+        (
+            vec![(foreign_owner, &provider)],
+            "provider owner outside checked closure",
+        ),
+        (
+            vec![(owner, &provider), (owner, &provider)],
+            "duplicate provider owner",
+        ),
+    ] {
+        assert_eq!(
+            CheckedCompilation::from_program_with_provider_evidence(&checked, &evidence, &cancel)
+                .err(),
+            Some(AdmissionError::InvalidModule(error)),
+        );
+    }
+
+    let mut originless = checked
+        .root()
+        .to_unverified(&cancel)
+        .unwrap()
+        .into_records();
+    Arc::make_mut(&mut originless.lowered).module.native_types[0].origin = NodeOrigin::Structured {
+        declaration: schema.declaration,
+    };
+    let originless =
+        CheckedAnalysis::adopt_scoped(&originless, checked.root().definitions(), &cancel).unwrap();
+    assert!(matches!(
+        CheckedModule::admit(
+            &originless,
+            &checked,
+            &[(owner, &provider)].into_iter().collect(),
+            &cancel,
+            &mut SourceBudget::new(&cancel),
+        ),
+        Err(AdmissionError::InvalidModule(
+            "Host declaration has no matching source origin"
+        )),
+    ));
+
     sources
         .set(
             "marker.kgr",
@@ -56,6 +174,168 @@ fn fieldless_source_host_is_neither_a_schema_nor_a_struct_constructor() {
         )),
         "{errors:?}"
     );
+}
+
+#[test]
+fn source_host_evidence_rejects_wrong_owner_and_mismatched_contracts() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let file = sources
+        .set(
+            "marker.kgr",
+            "pub native host type Player;".into(),
+            SourceLayer::Base,
+        )
+        .unwrap();
+    let mut database = AnalysisDatabase::default();
+    let snapshot = database.snapshot(sources.snapshot(), &cancel).unwrap();
+    let checked = snapshot.check_program(file, &cancel).unwrap();
+    let identity = checked.root().lowered.source.module_identity();
+    let owner = checked
+        .root()
+        .definitions()
+        .lookup_module(identity)
+        .unwrap();
+    let (provider, context, player) = host_provider(identity);
+    let mut other_identity = identity.clone();
+    other_identity.path.push("other".into());
+    let (wrong_owner, other_context, _) = host_provider(&other_identity);
+    let mut generic = provider.clone();
+    generic.host_schemas[0]
+        .definition
+        .generic_params
+        .push(GenericParam {
+            owner: player,
+            position: 0,
+        });
+    let mut with_field = provider.clone();
+    with_field.host_schemas[0].definition.fields.push(FieldDef {
+        name: "hp".into(),
+        ty: Ty::Builtin(BuiltinType::I32),
+        mutable: false,
+        visibility: Visibility::Public,
+        host_policy: Some(HostFieldPolicy {
+            readable: true,
+            path_access: PathAccess::ReadOnly,
+        }),
+    });
+    let mut with_path = provider.clone();
+    with_path.host_paths.push(HostPathDeclaration {
+        root: player,
+        segments: vec![HostPathSegmentDeclaration::Index(
+            HostIndexSegmentDeclaration {
+                slot: 0,
+                collection: Ty::Host(player),
+                index: Ty::Builtin(BuiltinType::I32),
+                result: Ty::Builtin(BuiltinType::I32),
+                access: PathAccess::ReadOnly,
+            },
+        )],
+        access: PathAccess::ReadWrite,
+        schema_epoch: 1,
+    });
+    let mut readable_path = with_path.clone();
+    readable_path.host_paths[0].access = PathAccess::ReadOnly;
+    let readable_path =
+        DefinitionMetadata::checked(context.snapshot(), readable_path, &cancel).unwrap();
+    let admitted = CheckedCompilation::from_program_with_provider_evidence(
+        &checked,
+        &[(owner, &readable_path)],
+        &cancel,
+    )
+    .unwrap();
+    let module = admitted.module(owner).unwrap();
+    let [path] = module.registered_host_paths() else {
+        panic!("one admitted dynamic Host path");
+    };
+    let [HostPathSegmentDeclaration::Index(index)] = path.segments.as_slice() else {
+        panic!("the projected path retains its index step");
+    };
+    assert_eq!(path.root, module.registered_host_schemas()[0].declaration);
+    assert_eq!(index.collection, Ty::Host(path.root));
+    assert_eq!(index.index, Ty::Builtin(BuiltinType::I32));
+    assert_eq!(path.schema_epoch, 1);
+
+    let mut duplicate = provider.clone();
+    duplicate
+        .host_schemas
+        .push(provider.host_schemas[0].clone());
+    for (records, scope, reason) in [
+        (
+            wrong_owner,
+            &other_context,
+            "provider module identity mismatch",
+        ),
+        (
+            generic,
+            &context,
+            "Host declaration and provider schema disagree",
+        ),
+        (
+            with_field,
+            &context,
+            "Host declaration and provider schema disagree",
+        ),
+        (
+            with_path,
+            &context,
+            "provider path disagrees with checked Host schemas or access",
+        ),
+        (duplicate, &context, "duplicate provider Host schema"),
+    ] {
+        let provider = DefinitionMetadata::checked(scope.snapshot(), records, &cancel).unwrap();
+        assert_eq!(
+            CheckedCompilation::from_program_with_provider_evidence(
+                &checked,
+                &[(owner, &provider)],
+                &cancel
+            )
+            .err(),
+            Some(AdmissionError::InvalidModule(reason)),
+        );
+    }
+
+    sources
+        .set(
+            "marker.kgr",
+            "pub native host type Player { pub val hp: i32 }".into(),
+            SourceLayer::Overlay,
+        )
+        .unwrap();
+    let snapshot = database.snapshot(sources.snapshot(), &cancel).unwrap();
+    let checked = snapshot.check_program(file, &cancel).unwrap();
+    let provider = DefinitionMetadata::checked(context.snapshot(), provider, &cancel).unwrap();
+    assert_eq!(
+        CheckedCompilation::from_program_with_provider_evidence(
+            &checked,
+            &[(owner, &provider)],
+            &cancel
+        )
+        .err(),
+        Some(AdmissionError::InvalidModule(
+            "Host declaration and provider schema disagree"
+        )),
+    );
+
+    sources
+        .set(
+            "marker.kgr",
+            "pub struct Player {}".into(),
+            SourceLayer::Overlay,
+        )
+        .unwrap();
+    let snapshot = database.snapshot(sources.snapshot(), &cancel).unwrap();
+    let checked = snapshot.check_program(file, &cancel).unwrap();
+    assert!(matches!(
+        CheckedCompilation::from_program_with_provider_evidence(
+            &checked,
+            &[(owner, &provider)],
+            &cancel
+        ),
+        Err(AdmissionError::InvalidModule(
+            "provider schema has no checked Host declaration"
+        )),
+    ));
 }
 
 #[test]
@@ -341,6 +621,7 @@ fn admitted_bodies_keep_owner_arena_and_completion_evidence_together() {
         CheckedModule::admit(
             &incomplete,
             &program,
+            &HashMap::default(),
             &Default::default(),
             &mut SourceBudget::new(&Default::default())
         ),
@@ -378,6 +659,7 @@ fn admitted_bodies_keep_owner_arena_and_completion_evidence_together() {
         CheckedModule::admit(
             &inconsistent,
             &program,
+            &HashMap::default(),
             &Default::default(),
             &mut SourceBudget::new(&Default::default())
         ),

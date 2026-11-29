@@ -9,6 +9,10 @@ mod pins;
 #[cfg(feature = "source")]
 pub mod source;
 #[cfg(feature = "source")]
+pub mod source_bindings;
+#[cfg(feature = "source")]
+mod source_providers;
+#[cfg(feature = "source")]
 use crate::engine::pins::InstallationPins;
 use crate::{
     context::ExecutionContext, engine::builder::KagariEngineBuilder, error::EmbeddingError,
@@ -78,14 +82,25 @@ impl KagariEngine {
             None => SourceDatabase::default(),
         };
         #[cfg(feature = "source")]
-        let analysis = declarations::prepare(&builder, sources.root())?;
+        let analysis = if builder.modules.is_empty() && builder.imports.modules.is_empty() {
+            AnalysisDatabase::new(sources.root())?
+        } else if builder.source_providers.is_some() {
+            return Err(EmbeddingError::Source {
+                message: "source providers do not accept module import overrides".into(),
+            });
+        } else {
+            declarations::prepare(&builder, sources.root())?
+        };
         Ok(Self {
             config: builder.config,
             installation: builder.installation,
             #[cfg(feature = "source")]
             native_analysis: analysis.clone(),
             #[cfg(feature = "source")]
-            pins: Arc::new(InstallationPins::capture(&builder.modules)?),
+            pins: Arc::new(InstallationPins::with_source_providers(
+                &builder.modules,
+                builder.source_providers,
+            )?),
             #[cfg(feature = "source")]
             sources: RefCell::new(sources),
             #[cfg(feature = "source")]
@@ -119,6 +134,11 @@ impl KagariEngine {
             #[cfg(feature = "source")]
             analysis: RefCell::new(self.native_analysis.clone()),
         }
+    }
+
+    /// Native contracts and callbacks that a separate source-free runtime can install.
+    pub fn native_installation(&self) -> &NativeInstallation {
+        &self.installation
     }
 
     pub fn runtime(&self, context: ExecutionContext) -> Runtime {

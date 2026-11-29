@@ -1,8 +1,15 @@
-//! Explicit import-scope inputs, independent of declaration representation.
+//! Compatibility with per-module inputs from structured declaration callers.
 
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use crate::imports::{catalog::NamespaceCatalog, solver::ImportSolveError};
+use kagari_common::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, PackageId, map::DefinitionContext, table::module::ModuleHandle},
+};
 use kagari_source::package::PackageScope;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// Non-authored import inputs for one module. These grant no member access.
 ///
@@ -58,6 +65,33 @@ pub struct ImportEnvironment {
 }
 
 impl ImportEnvironment {
+    pub(super) fn install(
+        &self,
+        modules: &[ModuleHandle],
+        definitions: &DefinitionContext,
+        catalog: &mut NamespaceCatalog,
+        cancel: &CancellationToken,
+    ) -> Result<(), ImportSolveError> {
+        for &module in modules {
+            cancel.check()?;
+            let Some(scope) = self.scope(catalog.identity(module)) else {
+                continue;
+            };
+            let mut dependencies = BTreeSet::new();
+            for target in &scope.dependencies {
+                cancel.check()?;
+                dependencies.insert(definitions.intern_module(target)?);
+            }
+            if !dependencies.is_empty() {
+                catalog.module_dependencies.insert(module, dependencies);
+            }
+        }
+        catalog.definitions = definitions.snapshot();
+        // Publication still exposes these exact scopes for offline reconstruction.
+        catalog.environment = Arc::new(self.clone());
+        Ok(())
+    }
+
     pub(crate) fn scope(&self, module: &ModuleIdentity) -> Option<&ModuleScope> {
         self.modules.get(module)
     }

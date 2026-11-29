@@ -1,0 +1,6 @@
+use provider::{Read, player, produce, read_hp};
+
+fn main() -> i32 {
+    val adapted: Read = produce(read_hp(player()));
+    adapted.baseline()
+}

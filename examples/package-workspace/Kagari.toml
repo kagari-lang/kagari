@@ -1,5 +1,4 @@
 [workspace]
-namespace = "examples/game"
 members = ["gameplay", "rules"]
 default-members = ["gameplay"]
 

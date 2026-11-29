@@ -1,9 +1,9 @@
 # Native model: frontend boundary remediation and deferred direction
 
-**Implemented:** compilation lowers scoped registrations directly into HIR. Editors
-parse published `.kgr` documents alongside user source. Both check the declared
-API using the same language rules. Only registration, executable admission and
-Runtime carry the evidence needed to bind and execute a Host operation.
+**Implemented:** authored SDK providers and editor exports enter ordinary HIR as
+`.kgr` text with a package projection. Executable admission and Runtime verify
+contracts separately. The older structured registration and lowering remain for
+existing consumers pending the [import-input cutover](hir-import-input-design.md).
 
 The [implemented boundary contracts](#9-frontend-and-linking-boundary-remediation) record ownership,
 compiler/linking obligations and independent source-free validation, not a completed checklist
@@ -24,9 +24,9 @@ phases 4–5 are not activated.
 ## 1. Inputs and ownership
 
 ```text
-compiler: scoped ModuleDecl -> direct HIR ----+
-editor: generated documents -> parse/lower ---+-> common checking
-both: packaged core and user source -> lower -+
+authored SDK and editor: provider .kgr -----+
+packaged core and user source -------------+-> ordinary parse/lower -> common checking
+legacy: scoped records -> structured HIR --------------------------^
 ```
 
 Syntax owns one recoverable grammar. HIR owns declaration/type/member identities, resolution,
@@ -35,10 +35,9 @@ those facts. Rust callbacks, storage adapters, live state and installation autho
 the existing registration/Runtime boundary. There is no Runtime-to-HIR dependency, new facade
 crate, arena, universal node identity or authoring DSL.
 
-**Implemented boundary:** structured and parsed declarations converge on the same binding-free HIR
-and common checking. With the same imports, client code sees the same signatures,
-field access, defaults and diagnostics. Origins differ, and only structured inputs
-carry the Host and Native registration evidence needed for executable admission.
+With equivalent package edges and module identities, the authored SDK and editor
+routes check the same signatures, defaults and access. Execution needs separately
+prepared Host and Native evidence; exporting or checking text does not install it.
 
 Required trait members, Script blocks and Native declarations remain distinct. A Native function
 means that its implementation is external, not that an implementation is already bound. HIR neither
@@ -701,10 +700,10 @@ file. Embedded data survives in its matching executable. Existing KBC/ABI contra
 
 ### Native API discovery for tooling
 
-The SDK publishes editor input as ordinary source, not as the proposed private
-library binaries. Complete Script defaults remain bodies; only a `TypeDefKind::Host`
-owner renders as `native host type`. Publishing `Player` does not change its `===`
-or protocol rules, or publish an adapter.
+The SDK publishes authored editor input byte-for-byte, not as the proposed
+private library binaries. Complete Script defaults remain bodies. Publishing
+`native host type Player` does not change its `===` or protocol rules, or install
+an adapter.
 
 #### Host build exports, independent editor reads
 
@@ -714,7 +713,7 @@ Generated `.kgr` is a build output for another process. The
 memory or registration records. See the [SDK guide](native-registration.md#analysis-and-declaration-presentation).
 
 ```text
-Host-chosen trigger → SDK: declaration packages + manifest or explicit directory → rebuild .kgr tree → exit
+Host-chosen trigger → SDK: ModuleDecl text + manifest or explicit directory → rebuild .kgr tree → exit
 Editor later: project sources + exported sources + project import settings → ordinary HIR
 ```
 
@@ -728,19 +727,12 @@ script invoking a small Rust exporter can call the same SDK entrypoint. A build 
 the target is compiled: export success means the declarations were published, not that the Host
 binary linked. A Host that wants post-build publication can schedule the exporter after linking.
 
-**The defining owner supplies the type; the importer supplies its name.**
-Both export entrypoints accept `&[DeclarationPackage<'_>]`.
-Each package names its dependencies once, groups its scoped module records, and may
-supply a selected module's type catalog instead of publishing that module. If
-`shop` returns `inventory::Token`, obtain the type from the defining record or
-catalog. Assembly checks its kind and arity against the selected definition: a
-struct reference cannot silently become an enum. A type-only provider supplies
-this evidence, not a value namespace for `pub use`, an impl, or a generated file.
-With `PackageDependency { name: "items", target: inventory_id }` (schematic),
-`shop`'s generated imports use `items`. A callback-backed `NativePackage` supplies
-this same binding to `builder.install_packages` and to export via `declarations()`.
-The target's ID and own `package_alias` are not fallback spellings. Rendering rejects unspellable references and re-exports
-that would change the selected namespaces.
+**The importer supplies its name.** Both export entrypoints accept `&[ModuleDecl]`.
+Each document has a canonical owner and authored text. If `shop` uses
+`items::api::Token`, the selected package scope binds `items` to the appropriate
+package, and HIR checks the actual declaration and access. The exporter checks
+syntax and paths, not type identities or dependency selection. There is no type-only
+catalog, fallback alias or generated import table.
 
 **Disk contract: the path is the module identity.** No `index.toml`, manifest of generated files or
 per-importer `scopes` file. The editor defaults to `target/kagari/declarations/` relative to the

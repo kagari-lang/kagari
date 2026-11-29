@@ -16,7 +16,8 @@ use kagari_source::{
     source_database::{CapturedSource, SourceDatabase, SourceLayer},
 };
 use kagari_types::declaration::{
-    TypeDef, TypeDefKind, module::ModuleDecl, native::NativeStorageLayout,
+    TypeDef, TypeDefKind, executable::ExecutableModule, module::ModuleDecl,
+    native::NativeStorageLayout,
 };
 use std::sync::Arc;
 
@@ -69,6 +70,47 @@ fn capture_documents(
     sources.replace_generated(documents, &cancel).unwrap();
     analysis.set_import_environment(published.import_environment().clone());
     analysis
+}
+
+fn admit_rendered_standard<'a>(
+    checked: &'a CheckedProgram,
+    providers: &[Arc<DefinitionMetadata<ModuleDecl>>],
+    cancel: &CancellationToken,
+) -> CheckedCompilation<'a> {
+    let definitions = checked.root().definitions();
+    let evidence: Vec<_> = providers
+        .iter()
+        .filter_map(|provider| {
+            let module = provider.records();
+            let owner = definitions.lookup_module(&module.identity)?;
+            checked.dependencies(&owner)?;
+            assert!(module.paths.is_empty());
+            assert!(
+                module
+                    .types
+                    .iter()
+                    .all(|ty| !matches!(ty.kind, TypeDefKind::Host(_)))
+            );
+            let native_declarations = module.native_declarations(provider.definitions()).unwrap();
+            let evidence = DefinitionMetadata::checked(
+                provider.definitions().clone(),
+                ExecutableModule {
+                    identity: module.identity.clone(),
+                    native_declarations,
+                    host_schemas: vec![],
+                    host_paths: vec![],
+                },
+                cancel,
+            )
+            .unwrap();
+            Some((owner, evidence))
+        })
+        .collect();
+    let evidence: Vec<_> = evidence
+        .iter()
+        .map(|(owner, records)| (*owner, records))
+        .collect();
+    CheckedCompilation::from_program_with_provider_evidence(checked, &evidence, cancel).unwrap()
 }
 
 #[test]
@@ -430,6 +472,7 @@ fn equal_display_and_text_keep_distinct_module_origins_and_inline_coordinates() 
 
 #[test]
 fn intrinsic_helpers_have_no_fabricated_authored_owner_and_round_trip() {
+    let providers = standard_modules();
     let checked = checked_with_documents(
         r#"
 use std::fmt::Debug;
@@ -439,11 +482,12 @@ fn main() -> String { val view: Debug = 42; view.debug() }
 fn hashed<T: Hash>(value: T) -> i64 { val boxed: Hash = value; boxed.hash() }
 fn tuple() -> i64 { hashed((42, 3)) }
 "#,
-        &standard_modules(),
+        &providers,
     );
     let cancel = CancellationToken::default();
-    let bytecode = compile(&checked);
-    let package = build_source_package(&compilation(&checked), &bytecode, &cancel).unwrap();
+    let admitted = admit_rendered_standard(&checked, &providers, &cancel);
+    let bytecode = compile_admitted(&admitted);
+    let package = build_source_package(&admitted, &bytecode, &cancel).unwrap();
     let intrinsic = package
         .records()
         .executables
@@ -551,6 +595,7 @@ fn tuple() -> i64 { hashed((42, 3)) }
 
 #[test]
 fn source_local_adapters_keep_authored_owner_and_cannot_claim_intrinsic_origin() {
+    let providers = standard_modules();
     let checked = checked_with_documents(
         r#"
 struct Number { val value: i32 }
@@ -560,11 +605,12 @@ impl Fn<(i32,)> for Number {
 }
 fn convert() -> fn(i32) -> i32 { Number { value: 2 } }
 "#,
-        &standard_modules(),
+        &providers,
     );
     let cancel = CancellationToken::default();
-    let bytecode = compile(&checked);
-    let source = build_source_package(&compilation(&checked), &bytecode, &cancel).unwrap();
+    let admitted = admit_rendered_standard(&checked, &providers, &cancel);
+    let bytecode = compile_admitted(&admitted);
+    let source = build_source_package(&admitted, &bytecode, &cancel).unwrap();
     let adapter = source
         .records()
         .executables
@@ -674,8 +720,12 @@ fn foreign_defaults_and_materialized_generic_applications_keep_authored_owner() 
 }
 
 fn compile(checked: &CheckedProgram) -> VerifiedBytecodeProgram {
+    compile_admitted(&compilation(checked))
+}
+
+fn compile_admitted(admitted: &CheckedCompilation<'_>) -> VerifiedBytecodeProgram {
     let options = MirLoweringOptions::default();
-    let mir = lower_program_to_mir(&compilation(checked), &options).unwrap();
+    let mir = lower_program_to_mir(admitted, &options).unwrap();
     lower_program_to_bytecode(&mir, &options.cancel).unwrap()
 }
 

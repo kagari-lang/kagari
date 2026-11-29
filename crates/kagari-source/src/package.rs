@@ -39,8 +39,8 @@ pub struct PackageScope {
     pub selection_fingerprint: Option<PackageSelectionFingerprint>,
 }
 
-/// Validated source-package scopes retained by snapshots and their query results.
-/// Installed native declarations remain a separate explicit compiler input.
+/// Immutable direct package bindings retained by source snapshots and their query results.
+/// A package may have a lookup scope without owning a physical root document.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PackageEnvironment {
     scopes: BTreeMap<PackageId, PackageScope>,
@@ -64,9 +64,20 @@ pub enum PackageEnvironmentError {
 }
 
 impl PackageEnvironment {
-    /// Validates a closed, bounded, acyclic graph of direct source-package bindings.
-    /// Missing entries in an empty environment grant no cross-package imports.
+    /// Validates a closed, bounded, acyclic graph for a strict package selection.
+    /// Acquisition separately checks versions, locks and source roots.
     pub fn new(scopes: BTreeMap<PackageId, PackageScope>) -> Result<Self, PackageEnvironmentError> {
+        let environment = Self::from_projection(scopes)?;
+        environment.validate_acyclic()?;
+        Ok(environment)
+    }
+
+    /// Validates a bounded lookup projection, allowing reciprocal edges and rootless packages.
+    /// Every alias must be valid and target a package in the map; omit unavailable edges.
+    /// This does not validate that a graph is suitable for strict package acquisition.
+    pub fn from_projection(
+        scopes: BTreeMap<PackageId, PackageScope>,
+    ) -> Result<Self, PackageEnvironmentError> {
         if scopes.len() > 4096 {
             return Err(PackageEnvironmentError::PackageLimitExceeded);
         }
@@ -93,8 +104,12 @@ impl PackageEnvironment {
                 }
             }
         }
+        Ok(Self { scopes })
+    }
+
+    fn validate_acyclic(&self) -> Result<(), PackageEnvironmentError> {
         let mut complete = BTreeSet::new();
-        for root in scopes.keys() {
+        for root in self.scopes.keys() {
             let mut active = BTreeSet::new();
             let mut pending = vec![(root, false)];
             while let Some((package, exit)) = pending.pop() {
@@ -113,14 +128,14 @@ impl PackageEnvironment {
                 }
                 pending.push((package, true));
                 pending.extend(
-                    scopes[package]
+                    self.scopes[package]
                         .dependency_aliases
                         .values()
                         .map(|target| (target, false)),
                 );
             }
         }
-        Ok(Self { scopes })
+        Ok(())
     }
 
     pub fn scopes(&self) -> &BTreeMap<PackageId, PackageScope> {
@@ -150,7 +165,7 @@ mod tests {
             ]
             .into();
             assert_eq!(
-                PackageEnvironment::new(scopes),
+                PackageEnvironment::from_projection(scopes),
                 Err(PackageEnvironmentError::InvalidAlias {
                     alias: alias.into()
                 })
@@ -159,24 +174,64 @@ mod tests {
     }
 
     #[test]
-    fn package_graph_distinguishes_missing_targets_from_cycles() {
+    fn lookup_requires_closed_endpoints_but_strict_selection_also_rejects_cycles() {
         let app = PackageId("app".into());
-        let missing = PackageId("missing".into());
-        let mut scope = PackageScope {
-            dependency_aliases: [("dep".into(), missing.clone())].into(),
+        let dep = PackageId("dep".into());
+        let scope = PackageScope {
+            dependency_aliases: [("dep".into(), dep.clone())].into(),
             ..Default::default()
         };
         assert_eq!(
-            PackageEnvironment::new([(app.clone(), scope.clone())].into()),
+            PackageEnvironment::from_projection([(app.clone(), scope.clone())].into()),
             Err(PackageEnvironmentError::MissingDependency {
                 alias: "dep".into(),
-                target: missing,
+                target: dep.clone(),
             })
         );
-        scope.dependency_aliases.insert("dep".into(), app.clone());
+        let back_edge = PackageScope {
+            dependency_aliases: [("app".into(), app.clone())].into(),
+            ..Default::default()
+        };
+        let scopes = BTreeMap::from([(app.clone(), scope), (dep.clone(), back_edge)]);
+        let projection = PackageEnvironment::from_projection(scopes.clone()).unwrap();
         assert_eq!(
-            PackageEnvironment::new([(app.clone(), scope)].into()),
+            projection.scope(&app).unwrap().dependency_aliases["dep"],
+            dep
+        );
+        assert_eq!(
+            projection.scope(&dep).unwrap().dependency_aliases["app"],
+            app
+        );
+        assert_eq!(
+            PackageEnvironment::new(scopes),
             Err(PackageEnvironmentError::DependencyCycle { package: app })
+        );
+    }
+
+    #[test]
+    fn lookup_projection_enforces_identity_and_size_limits() {
+        let empty = [(PackageId(String::new()), PackageScope::default())].into();
+        assert_eq!(
+            PackageEnvironment::from_projection(empty),
+            Err(PackageEnvironmentError::EmptyPackageIdentity)
+        );
+        let packages = (0..=4096)
+            .map(|index| (PackageId(format!("pkg{index}")), PackageScope::default()))
+            .collect();
+        assert_eq!(
+            PackageEnvironment::from_projection(packages),
+            Err(PackageEnvironmentError::PackageLimitExceeded)
+        );
+        let app = PackageId("app".into());
+        let dense = PackageScope {
+            dependency_aliases: (0..=16384)
+                .map(|index| (format!("dep{index}"), app.clone()))
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            PackageEnvironment::from_projection([(app, dense)].into()),
+            Err(PackageEnvironmentError::EdgeLimitExceeded)
         );
     }
 }

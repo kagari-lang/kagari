@@ -1,6 +1,6 @@
 use crate::{
     error::PackageError,
-    identity::{PackageFamily, PackageSelection, SourceRevision, hash_field, source_namespace},
+    identity::{PackageFamily, PackageSelection, SourceRevision, hash_field},
     manifest::{DependencySource, Manifest, PackageManifest},
     modules::VirtualSources,
 };
@@ -21,7 +21,7 @@ pub struct HostPackage {
 }
 
 impl HostPackage {
-    /// Captures one exact revision, validating metadata against its portable family.
+    /// Captures one exact revision, validating metadata against its host source family.
     ///
     /// Host package dependencies must use other explicit host keys. Hosts that need
     /// a virtual path/workspace tree use `WorkspaceInputs` over `VirtualSources`.
@@ -32,10 +32,10 @@ impl HostPackage {
         sources: VirtualSources,
         cancel: &CancellationToken,
     ) -> Result<Self, PackageError> {
-        if PackageFamily::new(family.namespace(), family.directory(), family.name())? != family {
+        if family.host_source().is_none() {
             return Err(PackageError::input(
                 family.name(),
-                "host family must use a normalized package locator",
+                "exact host packages require a host source family",
             ));
         }
         if revision.is_empty() || revision.len() > 256 || revision.chars().any(char::is_control) {
@@ -66,7 +66,6 @@ impl HostPackage {
                 "host family and manifest package names differ",
             ));
         }
-        source_namespace(package.namespace.as_deref(), Some(family.namespace()))?;
         let manifest = raw
             .normalize(family.name(), "", None, cancel)?
             .expect("package checked");

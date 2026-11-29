@@ -2,11 +2,25 @@
 use crate::{error::RuntimeError, native::catalog::DeclarationCatalog};
 use kagari_common::cancellation::CancellationToken;
 use kagari_contract::types::proofs::{ProofCatalog, implementation::Implementation};
-use kagari_types::ty::Ty;
+use kagari_types::{declaration::NativeDeclaration, ty::Ty};
 use std::slice;
 
 impl DeclarationCatalog {
     pub(crate) fn validate_callable_contracts(&self) -> Result<(), RuntimeError> {
+        self.validate_callable_contracts_with([], &CancellationToken::default())
+    }
+
+    /// Additional preparation templates are checked but are not executable declarations.
+    pub(crate) fn validate_callable_contracts_with<'a>(
+        &'a self,
+        templates: impl IntoIterator<Item = &'a NativeDeclaration>,
+        cancel: &CancellationToken,
+    ) -> Result<(), RuntimeError> {
+        let declarations = self
+            .declarations
+            .values()
+            .chain(templates)
+            .collect::<Vec<_>>();
         let implementations = self
             .implementations
             .entries()
@@ -23,16 +37,16 @@ impl DeclarationCatalog {
                 .collect(),
             [],
             self.traits.entries(),
-            self.declarations.values(),
+            declarations.iter().copied(),
             &self.definitions(),
-            &CancellationToken::default(),
+            cancel,
         )
         .map_err(|_| {
             RuntimeError::metadata_conflict(
                 "native template defaults or selected calls differ from their declared contracts",
             )
         })?;
-        for declaration in self.declarations.values() {
+        for declaration in declarations {
             if let Some(receiver) = &declaration.concrete_result {
                 let Ty::Trait(interface) = &declaration.function.return_type else {
                     return Err(RuntimeError::metadata_conflict(
@@ -44,7 +58,7 @@ impl DeclarationCatalog {
                         receiver,
                         slice::from_ref(interface),
                         &declaration.function.bounds,
-                        &CancellationToken::default(),
+                        cancel,
                     )
                     .map_err(|_| RuntimeError::metadata_conflict("invalid native result proof"))?
                 {

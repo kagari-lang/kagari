@@ -74,6 +74,8 @@ impl ResolvedPackage {
 /// Immutable exact selections for all workspace members and their dependencies.
 #[derive(Debug, Clone)]
 pub struct ResolvedGraph {
+    /// Approved-input-relative base for projecting local selections into the lock.
+    pub(crate) workspace_directory: String,
     pub(crate) packages: BTreeMap<PackageSelection, ResolvedPackage>,
     /// Portable member locators relative to the workspace root.
     pub(crate) members: BTreeMap<String, PackageSelection>,
@@ -157,6 +159,7 @@ impl ResolvedGraph {
                 .iter()
                 .map(|(selection, package)| (selection, package.dependencies.values().collect()))
                 .collect(),
+            |selection| selection.family.name(),
             cancel,
         )
     }
@@ -176,14 +179,15 @@ pub fn resolve_local_sources(
     resolve::resolve_local(input, workspace, limits, cancel)
 }
 
-pub(crate) fn validate_edges(
-    edges: BTreeMap<&PackageSelection, Vec<&PackageSelection>>,
+pub(crate) fn validate_edges<S: Ord>(
+    edges: BTreeMap<&S, Vec<&S>>,
+    name: impl Fn(&S) -> &str,
     cancel: &CancellationToken,
 ) -> Result<(), PackageError> {
     let mut completed = BTreeSet::new();
     for &root in edges.keys() {
         let mut active = BTreeSet::new();
-        let mut trail: Vec<&PackageSelection> = Vec::new();
+        let mut trail: Vec<&S> = Vec::new();
         let mut pending = vec![(root, false)];
         while let Some((selection, exit)) = pending.pop() {
             cancel.check()?;
@@ -198,13 +202,13 @@ pub(crate) fn validate_edges(
             }
             if !active.insert(selection) {
                 return Err(PackageError::input(
-                    selection.family.name(),
+                    name(selection),
                     format!(
                         "package dependency cycle: {}",
                         trail
                             .iter()
-                            .map(|entry| entry.family.name())
-                            .chain([selection.family.name()])
+                            .map(|entry| name(entry))
+                            .chain([name(selection)])
                             .collect::<Vec<_>>()
                             .join(" -> ")
                     ),
@@ -212,9 +216,9 @@ pub(crate) fn validate_edges(
             }
             trail.push(selection);
             pending.push((selection, true));
-            let dependencies = edges.get(selection).ok_or_else(|| {
-                PackageError::input(selection.family.name(), "missing graph edge target")
-            })?;
+            let dependencies = edges
+                .get(selection)
+                .ok_or_else(|| PackageError::input(name(selection), "missing graph edge target"))?;
             for &dependency in dependencies.iter().rev() {
                 pending.push((dependency, false));
             }

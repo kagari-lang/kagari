@@ -11,7 +11,8 @@ use kagari_common::identity::{
     table::{DefinitionId, DefinitionTable},
 };
 use kagari_contract::types::{
-    InterfaceTable, PublicItem, inherent::InherentTable, trait_contract, type_contract,
+    InterfaceTable, PublicItem, inherent::InherentTable, named::NamedContract, trait_contract,
+    type_contract,
 };
 use kagari_types::{
     declaration::{
@@ -351,6 +352,7 @@ pub(super) fn validate(
     required: &DeclarationCatalog,
     program: &VerifiedProgram,
     admission: &DefinitionAdmission,
+    checked_source: bool,
 ) -> Result<(), RuntimeError> {
     // Select the exact identity (or identity-bearing type shape) before adopting
     // a candidate contract. Equality remains authoritative; scanning must not
@@ -361,10 +363,25 @@ pub(super) fn validate(
             .resolve(id)
             .map_err(|cause| RuntimeError::module_validation(cause.to_string()))?;
         if !program.modules().iter().any(|module| {
-            &module.identity == owner.module()
-                && module.public_items.iter().any(
-                    |item| matches!(item, PublicItem::Type(declaration) if declaration.name == expected.name && declaration.kind == expected.kind && admission.runtime(declaration, &Default::default()).as_ref().is_ok_and(|actual| actual == expected)),
-                )
+            if &module.identity != owner.module() {
+                return false;
+            }
+            // Public type records carry a lexical identity, not a definition ID.
+            // Builtin String can require its public contract without referencing
+            // the corresponding nominal ID in the executable.
+            let public = type_contract(&module.identity, &module.public_items, &id, &definitions);
+            let actual = public.or_else(|| {
+                if !checked_source || required.authored_origin(owner.module()).is_some() {
+                    return None;
+                }
+                let product = admission.product_id(id)?;
+                module.private_types.iter().find_map(|record| {
+                    (record.declaration == product).then_some(&record.definition)
+                })
+            });
+            actual.is_some_and(|declaration| {
+                admission.runtime(declaration, &Default::default()).as_ref() == Ok(expected)
+            })
         }) {
             return Err(RuntimeError::module_validation(format!(
                 "native type {} differs from its registered contract",
@@ -428,7 +445,7 @@ pub(super) fn validate(
         let owner = definitions
             .resolve(id)
             .map_err(|cause| RuntimeError::module_validation(cause.to_string()))?;
-        if !program
+        let matching_table = program
             .modules()
             .iter()
             .filter(|module| &module.identity == owner.module())
@@ -453,14 +470,51 @@ pub(super) fn validate(
                         .is_ok_and(|actual| inherent_matches(id, expected, actual, &definitions))
                 }
                 _ => false,
-            })
-        {
+            });
+        if matching_table {
+            continue;
+        }
+        let matching_private_header = checked_source
+            && expected.trait_type.is_none()
+            && program.modules().iter().any(|module| {
+                &module.identity == owner.module()
+                    && source_inherent_header_matches(id, expected, module, admission)
+            });
+        if !matching_private_header {
             return Err(RuntimeError::module_validation(
                 "native dependency differs from its registered implementation contract",
             ));
         }
     }
     Ok(())
+}
+
+// Private inherent methods are not in the public inherent table. Their checked
+// Native declarations are compared independently; the scoped named record owns
+// the impl header without granting exports or bypassing the verifier.
+fn source_inherent_header_matches(
+    id: DefinitionId,
+    expected: &ImplDecl,
+    module: &BytecodeModule,
+    admission: &DefinitionAdmission,
+) -> bool {
+    module.named_declarations.iter().any(|record| {
+        if admission.runtime_id(record.declaration).ok() != Some(id) {
+            return false;
+        }
+        admission
+            .runtime(record, &Default::default())
+            .is_ok_and(|record| {
+                let NamedContract::Implementation(header) = record.contract else {
+                    return false;
+                };
+                header.bridge.is_none()
+                    && header.trait_type.is_none()
+                    && header.receiver == expected.for_type
+                    && header.generic_params == expected.generic_params
+                    && header.bounds == expected.bounds
+            })
+    })
 }
 
 pub(super) fn implementation_matches(

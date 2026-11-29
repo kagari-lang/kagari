@@ -46,8 +46,6 @@ pub struct Package {
     pub root: String,
     /// Explicit owning workspace directory, relative to this manifest.
     pub workspace: Option<String>,
-    /// Portable source namespace for a standalone acquisition root.
-    pub namespace: Option<String>,
 }
 
 /// Cargo-style package grouping and explicit dependency inheritance.
@@ -59,7 +57,6 @@ pub struct Workspace {
     #[serde(default)]
     pub exclude: Vec<String>,
     pub default_members: Option<Vec<String>>,
-    pub namespace: Option<String>,
     #[serde(default)]
     pub dependencies: BTreeMap<String, Dependency>,
 }

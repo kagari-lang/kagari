@@ -8,7 +8,7 @@ use crate::{
             elaborate,
             model::{CheckedExprKind, CheckedPlaceKind},
         },
-        lower::{MirLoweringError, module_contract},
+        lower::MirLoweringError,
         program::{SourceProgramError, lower_program_to_mir},
     },
 };
@@ -21,7 +21,11 @@ use kagari_common::identity::{
     metadata::DefinitionMetadata, table::DefinitionId,
 };
 use kagari_contract::types::{PublicItem, verify};
-use kagari_hir::{analysis::AnalysisDatabase, types::TypeId};
+use kagari_hir::{
+    analysis::AnalysisDatabase,
+    compile_input::program::{AdmissionError, CheckedCompilation},
+    types::TypeId,
+};
 use kagari_mir::{
     codec::{decode_program, encode_program},
     function::MirFunction,
@@ -79,22 +83,12 @@ fn registered_host_type_does_not_authorize_a_new_native_entry() {
         .unwrap();
     let snapshot = database.snapshot(sources.snapshot(), &cancel).unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
-    let input = compilation(&checked);
-    let root = input.module(input.root()).unwrap();
-    let Err(MirLoweringError::MissingHostPassingPolicy(entry)) = module_contract(root, &cancel)
+    let Err(AdmissionError::MissingNativeEvidence(entry)) =
+        CheckedCompilation::from_program(&checked, &cancel)
     else {
-        panic!("policy-free contract extraction must fail")
+        panic!("a Host schema cannot authorize an authored Native callable")
     };
-    assert_eq!(&entry.module, root.source().module_identity());
     assert_eq!(entry.path.last().unwrap().name, "bounce");
-    let Err(SourceProgramError::Lowering {
-        error: MirLoweringError::MissingHostPassingPolicy(path),
-        ..
-    }) = lower_program_to_mir(&input, &Default::default())
-    else {
-        panic!("MIR lowering must reject the same Native entry")
-    };
-    assert_eq!(path, entry);
 }
 
 // This fixture has one `if stop` and no loops. Walk the chosen branch rather

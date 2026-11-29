@@ -13,6 +13,8 @@ the documentation conventions.
 
 | Reader's question | Start here |
 | --- | --- |
+| Where do analysis inputs and intermediate tables come from? | [Detailed analysis walkthrough](hir-flow.md): acquisition, scope construction, import solving, checking and handoff. |
+| What does the crate do from input to compiler handoff? | [Analysis flow](#analysis-flow-from-source-to-checked-facts), then follow one call across the stages. |
 | Where do node IDs find their data? | [Storage and IDs](#storage-and-ids), then the matching `Module` or `HirNodes` collection. |
 | Where is the field record for `point.y`? | [AggregateCatalog](../../crates/kagari-hir/src/aggregates.rs) traces lookup from a receiver type and field name, then from a resolved field ID. |
 | How does a source expression acquire a type and a selected call? | [One function through the tables](#one-function-through-the-tables), then `ModuleFacts` and `TypeTable`. |
@@ -26,6 +28,149 @@ start at `target/doc/kagari_hir/index.html` or `target/doc/kagari_analyzer/index
 The source links below point to each contract's owner. The [performance record](../performance-baseline.md#hir-architecture-and-candidate-filtering-macos-2026-11-06)
 keeps workloads, measurement boundaries and limitations separate from API guarantees.
 
+## Analysis flow: from source to checked facts
+
+This is the short map. The [detailed flow diagrams](hir-flow.md) follow each handoff,
+including how the SDK and editor supply `PackageEnvironment` and where the legacy
+`ImportEnvironment` is still used.
+
+**Lowering records what was written. Resolution finds what a name refers to. Type
+checking decides whether the selected declaration can be used that way.** These
+are different jobs. For example, lowering `height(p)` records a call with a name
+and one argument; it does not yet know which `height` the name means or whether
+`p` has the required type.
+
+### From input to declaration identities
+
+```mermaid
+flowchart TD
+    Source["SourceSnapshot: user, authored provider or editor-export .kgr"] --> Parse["Parse physical documents; discover inline modules"]
+    Core["Bundled core .kgr"] --> Parse
+    Parse --> Lower["Lower each logical AST view; retain source ranges"]
+    Lower --> Route{"Structured registrations or module overrides?"}
+    Route -->|"no"| Ordinary["Index source units with PackageEnvironment and seed bundled inputs"]
+    Route -->|"yes"| Legacy["Compatibility: attach structured HIR if supplied and complete module scopes"]
+    Ordinary --> Seed["Seed namespaces from prepared declarations"]
+    Legacy --> Seed
+    Seed --> Solve["Resolve imports and re-exports; finish dependency edges"]
+    Solve --> Graph["ModuleGraph with NamespaceCatalog and per-source import facts"]
+    Graph --> Declare["Collect named declaration IDs, sites and language items"]
+    Declare --> Decls["DeclarationSnapshot: graph and FileDeclarations"]
+```
+
+1. **Prepare the input modules.** [Source preparation](../../crates/kagari-hir/src/analysis/source_preparation.rs)
+   calls the syntax parser, then [lowers](../../crates/kagari-hir/src/lower.rs) each
+   logical module. One physical file can contain several inline modules: they share
+   a parse but have separate module identities and node tables. The editor and
+   authored SDK providers both use this ordinary source route. On the compatibility
+   route, [registration adoption](../../crates/kagari-hir/src/native/adoption.rs)
+   remaps scoped records. [Input validation](#native-declaration-inputs-and-origins)
+   checks them without a `SourceHeaders` pass; [structured lowering](../../crates/kagari-hir/src/native/structured.rs)
+   builds unchecked HIR directly, without parsing or source ranges.
+2. **Build the shared namespace graph before checking types.** [Import graph construction](../../crates/kagari-hir/src/imports/builder.rs)
+   indexes the prepared modules and sets up import inputs before seeding declaration
+   names. Ordinary source uses the snapshot's package bindings and shared bundled
+   aliases/edges; it does not build `LibraryPaths` or per-module `ImportEnvironment`
+   scopes. The solver follows `use`, including interdependent re-exports and globs.
+   It establishes what a name can denote and records dependency edges; it does not
+   yet know the return type of a function.
+3. **Attach identities and navigation sites.** [The declaration query](../../crates/kagari-hir/src/analysis/declarations.rs)
+   publishes `FileDeclarations` with the module's lowering, name facts and
+   `Declarations`. A definition ID identifies the declaration; a source site, when
+   present, identifies the exact text to navigate to. This is an index over the
+   lowered declarations, not another copy of every struct and function. Lowering
+   has already built body nodes, but this query does not resolve the local names
+   inside them or infer their types.
+
+### From declarations to bodies and consumers
+
+```mermaid
+flowchart TD
+    Decls["DeclarationSnapshot"] --> Types["TypeCatalog: project imported type targets into each module"]
+    Types --> Signatures["Check declared types, signatures, generic bounds and impl headers"]
+    Signatures --> Aggregates["Build AggregateCatalog; check reachable trait and impl contracts"]
+    Aggregates --> Ready["SignatureSnapshot: per-module signatures plus shared aggregate contracts"]
+    Ready --> Env["Prepare visible contracts and normalized BodySignatures"]
+    Env --> Constants["Check constant initializers in owner modules; project checked values"]
+    Constants --> Local["Resolve names in selected bodies; attach parameter and local bindings"]
+    Local --> Check["Check expressions, statements and patterns; record selected operations"]
+    Check --> Selected["body: FunctionAnalysis for the requested owner"]
+    Check --> Full["snapshot: AnalysisSnapshot with FileAnalysis for each module"]
+    Selected --> Editor["Analyzer: navigation, types and diagnostics"]
+    Full --> Editor
+    Full --> Program["check_program: require a valid reachable closure"]
+    Program --> Admit["CheckedProgram → CheckedCompilation: admit compiler evidence"]
+    Admit --> Compiler["kagari-compiler: elaborate and lower to MIR"]
+```
+
+4. **Check contracts before checking callers.** [The signature query](../../crates/kagari-hir/src/analysis/signatures.rs)
+   projects imported type targets and checks declarations against them. For example,
+   a written `Point` type reference becomes the semantic type of the one resolved
+   struct. The [AggregateCatalog](../../crates/kagari-hir/src/aggregates.rs) collects
+   checked fields, variants, traits and implementations across modules and projects
+   reachable contracts for each consumer. It is not the `NamespaceCatalog`: the
+   namespace graph resolves paths; the aggregate catalog describes the selected
+   types and their members. A mismatch in a registered signature is a recoverable
+   signature diagnostic. Neither stage checks ordinary function bodies.
+5. **Prepare prerequisites, then analyze body uses.** `body_environments` projects
+   visible callables, statics and aggregates; it checks constants at their owners
+   before giving imported values to consumers. The resolver binds `p` to its local
+   declaration. `typeck` then uses the receiver and argument types to select fields,
+   calls and other operations. [ModuleFacts](../../crates/kagari-hir/src/semantic/body.rs)
+   retains checked body facts, including a [TypeTable](../../crates/kagari-hir/src/typeck/table.rs)
+   keyed by the IDs of the exact lowering. `snapshot` checks all supplied modules;
+   [the selected-body query](../../crates/kagari-hir/src/analysis/body.rs) checks one
+   function and the required constant and runtime-static work, not all other functions.
+6. **Use the facts at the correct boundary.** The editor can read recoverable facts
+   even when source diagnostics exist. [Program checking](../../crates/kagari-hir/src/program.rs)
+   instead rejects errors in the dependency closure reachable from a chosen root.
+   [Compiler admission](../../crates/kagari-hir/src/compile_input/program.rs) checks
+   matching body roots, signatures, ownership and provenance rather than inferring
+   source types again. The compiler consumes the selected operations and builds MIR;
+   this crate does not execute a Rust callback or prove that a Runtime binding is installed.
+
+The query names describe where a request stops, not background jobs. `declarations`
+returns after step 3; `signatures` returns after step 4; `body` and `snapshot` continue
+through step 5. A later call to `snapshot` is a new request, not a continuation of an
+older `DeclarationSnapshot`. See [reuse and publication](#query-work-reuse-and-publication)
+for what is shared or retained. [Declaration export](hir-flow.md#11-how-native-declaration-export-fits)
+publishes authored `.kgr` for the editor independently of analysis. A structured
+caller can still render text separately; the SDK disk exporter no longer renders.
+
+### Follow one field read and call across modules
+
+In this two-file example, the project supplies `geometry.kgr` as the caller's child module:
+
+```kagari
+// geometry.kgr
+pub struct Point { pub val y: i32 }
+pub fn height(p: Point) -> i32 { p.y }
+```
+
+```kagari
+// lib.kgr
+mod geometry;
+
+use self::geometry::{Point, height};
+fn score(p: Point) -> i32 { height(p) }
+```
+
+| Question | Where it is answered |
+| --- | --- |
+| What was written in `p.y`? | Lowering stores a field-access node with a receiver expression and the written name `y`. It does not scan all structs for a field named `y`. |
+| Which `height` is visible in `score`? | The import graph resolves the `use` leaf to `geometry::height`. The declaration stage retains its identity and source site. Renaming the local import would not change the target's identity. |
+| What does that function accept and return? | Signature checking gives `height` the contract `Point -> i32` without using `height`'s body to discover the answer. |
+| What do the two `p` uses mean? | Each resolves to its own function's parameter, even though the spellings are identical. Body checking uses that parameter's type. |
+| Which field and call actually get used? | With receiver type `Point`, body checking selects `Point.y` and records its field ID and the expression type `i32`. In `score` it records the call target for `height(p)` and checks the argument against the signature. |
+| Why not query the graph again in the compiler? | A call or field expression is now paired with the checked target in the same lowering. The compiler needs that target and its evidence, not another interpretation of the original spelling. |
+
+The stage boundaries are clear in the data, but the reading path in Rust is not
+all in one place: query scheduling lives under `analysis`, per-module stage glue
+lives in `lib.rs`, and specialized algorithms live in `imports`, `resolver` and
+`typeck`. Read the query entry points first, then follow the named handoffs above.
+The [analysis-flow review](../hir-model-review.md#analysis-flow-and-naming-review)
+tracks the naming and ownership questions separately from the current pipeline.
+
 ## Module responsibilities
 
 | Owner | Input and output |
@@ -33,7 +178,11 @@ keeps workloads, measurement boundaries and limitations separate from API guaran
 | `hir`, `lower`, `native::structured` | Parsed source or owned structured declarations become owner-qualified structural nodes plus source/structured origins; lowering does not infer types. |
 | `declarations`, `resolver`, `imports` | Declaration identities, lexical bindings and cross-module namespaces. |
 | `aggregates`, `semantic` | Shared nominal/signature contracts and immutable published body facts. |
-| `typeck` | Temporary inference and constraint state produces those facts and positive completion evidence. |
+| `typeck` | Temporary inference and constraint state produces types, selected operations and positive completion evidence. |
+| `types`, `callable` | Semantic types, substitutions and call signatures shared by checking and compiler-facing facts. |
+| `language`, `builtin` | Recognize and check language protocol declarations, and supply intrinsic capabilities such as scalar arithmetic. |
+| `identity_mapping`, `identity_records` | Validate or explicitly remap scoped definition references; a lowering's local node IDs are a separate scope. |
+| `native::render` | Projects structured declarations to `.kgr` for tools; compilation from registrations does not read that text. |
 | `analysis`, `program` | Request-local analysis, immutable snapshots, diagnostics, cancellation and complete checked dependency closures. |
 | Analyzer library | Demand-built position/navigation indexes, calls, documentation and completion over matching semantic results. |
 | Lint | Usage summaries and attribute-policy scopes over semantic identities and positive eligibility. |
@@ -939,8 +1088,10 @@ must not publish a partial type for `f` as though divergence had been proved.
 parses each physical source document once per request under its applicable parse
 limits, discovers logical modules and assigns parser diagnostics. It then lowers
 each logical module from a `ModuleLocation` paired with the exact parse that owns
-it. Generated declarations in a source snapshot follow this same path. Inline
-children inherit their enclosing import scope unless given an explicit selection.
+it. Authored providers and editor-exported declarations follow this same path.
+On the ordinary route, inline children use their owning package's scope like any
+other module. Inheriting or replacing a per-module scope is compatibility-only;
+bundled inline modules retain their resource's restricted bundle imports.
 
 The database retains `inline_ids`, keyed by parent `FileId` and inline module
 name, so rediscovery can preserve a synthetic file ID without reusing an arena.
@@ -987,13 +1138,13 @@ function/parameter/member links, resolution and checking. The input paths differ
 not the type checker:
 
 ```text
-Compiler: scoped ModuleDecl -> direct HIR construction --+
-Editor: generated .kgr in SourceSnapshot -> parse/lower -+-> declarations -> signatures -> bodies
-Both: user source and packaged core -> parse/lower ------+
+SDK authored providers and editor exports -> parse/lower ---+
+User source and packaged core             -> parse/lower ---+-> declarations -> signatures -> bodies
+Legacy structured ModuleDecl              -> direct HIR ----+
 ```
 
-[Structured lowering](../../crates/kagari-hir/src/native/structured.rs) records
-`DefinitionId` to HIR-item correspondence during allocation.
+On the compatibility route, [structured lowering](../../crates/kagari-hir/src/native/structured.rs)
+records `DefinitionId` to HIR-item correspondence during allocation.
 `AnalysisDatabase::set_native_modules` supplies scoped registrations, not files to
 parse. [`NativeFiles`](../../crates/kagari-hir/src/native/api/preparation.rs) retains
 locally validated, adopted metadata, logical graph keys and effective import paths.
@@ -1051,6 +1202,7 @@ not a registration or storage classification. `String` and the Range constructor
 `Ty::Builtin(BuiltinType::String)` and `Ty::Range`, not a raw `Ty::NativeObject` naming
 one of those identities. [Common declaration preparation](../../crates/kagari-hir/src/analysis/declarations.rs)
 checks constructor visibility, arity, fields, bounds and Host-category conflicts on both routes.
+The identity tags do not change Runtime Host behavior.
 
 `TypeDefKind::Host` and parsed `native host type Player` both set `is_host`;
 `native type Player` does not. The Host handle has no type parameters or Script
@@ -1062,66 +1214,76 @@ are rejected just as on the structured route. `host` is contextual: in
 [Registered field checking](../../crates/kagari-hir/src/analysis/registered_fields.rs)
 compares structured fields to their schema; it does not require one from an editor.
 [Executable admission](../../crates/kagari-hir/src/compile_input/program.rs) reports
-`MissingHostSchema` for a reachable source-declared Host owner, even with no fields
-or calls. Compile with the owning registration instead. Admission then
-[projects](../../crates/kagari-hir/src/compile_input/program/registration.rs) its schemas,
-paths, path operations and receiver loans. A Native signature involving a Host also
+`MissingHostSchema` for a reachable source-declared Host owner without matching
+schema evidence, even with no fields or calls. An authored SDK provider supplies
+that independent evidence through `HostRegistrations`. On the structured route,
+admission [projects](../../crates/kagari-hir/src/compile_input/program/registration.rs)
+schemas, paths, path operations and receiver loans from the owning registration
+instead. A Native signature involving a Host also
 needs a passing policy for executable lowering. Neither the marker nor a call signature
 grants a loan across `await`.
 
 ### Editor documents and import scopes
 
-The Host's standalone [SDK exporter](../../crates/kagari/src/declaration_export.rs)
-takes declaration packages rather than a project analysis snapshot. Shared
-[registration assembly](../../crates/kagari-hir/src/native/adoption.rs) adopts
-scoped records and checks signature applications against selected definitions.
-Standalone inputs can include type-only owner catalogs, not complete export
-namespaces. An independent [declaration preview](../../crates/kagari-hir/src/native/render.rs)
-uses the same application validator with [headers from its supplied documents](../../crates/kagari-hir/src/native/source_headers.rs).
-These independent routes retain validation of structured applications against their
-supplied declaration evidence. They do not use the mixed project's type checker.
-The [standalone renderer](../../crates/kagari-hir/src/native/render/export.rs) uses the
-supplied owners and bundled declarations to check the namespaces of `pub use` leaves
-where it has enough evidence. It rejects an unspellable reference or a re-export
-that it cannot express without changing its namespace bindings. Foreign package
-spellings come from the importer's named dependencies, not guessed canonical IDs.
-No resolution sidecar is published; the editor resolves the written imports in
-its own request.
+The [SDK disk exporter](../../crates/kagari/src/declaration_export.rs) takes
+`&[ModuleDecl]` of authored text and canonical owners. It validates syntax and
+publishes the bytes without rendering or resolving references. The editor resolves
+the written imports in its own request; no resolution sidecar is published.
+
+**Structured compatibility only:** [Standalone rendering and previews](../../crates/kagari-hir/src/native/render.rs)
+can still turn scoped records into `.kgr`. The renderer checks signature applications
+against supplied owner contracts, including type-only catalogs. It chooses foreign
+spellings from importer-local dependency names and rejects references or `pub use`
+leaves it cannot express faithfully. Independent previews can use
+[headers from supplied documents](../../crates/kagari-hir/src/native/source_headers.rs).
+Neither route depends on a mixed project's type checker.
+
+[Snapshot rendering](../../crates/kagari-hir/src/native/render/publication.rs) is a
+separate structured entry that already has a solved project graph. After naming the
+references, it checks the selected registration's signatures and resolves written
+Script type operands (explicit call type arguments and qualified method receivers
+and interfaces). This prevents an invalid type reference from being hidden by a
+spelling that would still parse. It does not infer expression types, select calls,
+or check executable contracts.
 
 [`kagari_source::declaration_tree`](../../crates/kagari-source/src/declaration_tree.rs)
 recovers each logical owner from its path and captures the file by its normalized
 physical path. Open and discovered copies of the same path share a file record;
-discovery supplies its disk base and module binding, not an editable overlay.
-Even with unchanged bytes, a corrected binding invalidates analysis. Read-only
-buffer policy belongs to the workspace, not to HIR. At startup and on rescan,
-[project settings](../spec/packages.md#editor-declaration-exports) supply the
-applicable aliases to the request. Neither a decoded owner nor a synthetic renderer
-URI grants an alias, and navigation to exported text uses its actual file and parsed
-range. Neither the editor nor its documents need registration IDs.
+discovery updates its disk base and module binding without replacing an open overlay.
+Even with unchanged bytes, a corrected binding invalidates analysis. The
+[project settings](../spec/packages.md#editor-declaration-exports) supply the aliases
+for available exports in each request. A decoded owner grants no alias, and
+navigation to exported text uses its actual file URI and parsed range. Neither
+the editor nor its documents need registration IDs.
 
 For disk projects, `EditorWorkspace::analyze_files` groups physical files by owning
 `PackageSelection`. Each group's analysis database has its own definition table and
-receives a projection of the selected closure with canonical module identities.
+receives a `SourceSnapshot` projection with canonical module identities and the
+selected closure's `PackageEnvironment`, including applicable export aliases.
 Two groups may read the same `FileId`, revision and overlay without sharing semantic
 IDs or the resolution of an import. [Contextual navigation](../spec/packages.md#graph-resolution-and-locking)
 compares physical target spans, not definition IDs from different groups.
 
 Packaged core is separate: [`AnalysisInputs::core_modules`](../../crates/kagari-hir/src/analysis/inputs.rs)
 and [`core_source::packaged_modules`](../../crates/kagari-hir/src/analysis/core_source.rs)
-expose slices of `Arc<SourceFile>`. Source owns declarations, fields, bounds and
-complete Script bodies.
+expose slices of `Arc<SourceFile>`. The bundle constructs these documents directly from immutable
+text, a virtual URI and a logical module identity, without a `SourceDatabase`. Resource metadata is
+looked up by logical identity. Source owns declarations, fields, bounds and complete Script bodies.
 
-[ImportEnvironment and ModuleScope](../../crates/kagari-hir/src/imports/environment.rs)
-carry package aliases, explicit dependency edges and selected preludes separately
-from lowered nodes. [Input normalization](../../crates/kagari-hir/src/analysis/environment.rs)
-combines explicit scopes with producer/package defaults before graph construction;
-explicit aliases take precedence over dependency-derived package spellings. Inferred cross-provider
-type dependencies use the selected provider's portable module identity: original provider metadata
-may have independent definition scopes, so another provider's type must not be looked up in the
-requesting module's retained table. Common identity, shape and access checks still validate actual
-type uses. Package aliases make names available; [resolved references](../../crates/kagari-hir/src/imports/participation.rs)
-and explicit module edges establish participation for program and impl checking.
-Dependencies grant reachability, never private member access. Selected
+Ordinary HIR lookup uses the snapshot's `PackageEnvironment` and the
+[shared bundle seed](../../crates/kagari-hir/src/imports/catalog/bundled.rs), not
+`LibraryPaths` or `ImportEnvironment`. Package aliases make names available;
+[resolved references](../../crates/kagari-hir/src/imports/participation.rs) and
+explicit module edges establish participation for program and impl checking.
+Dependencies grant reachability, never private member access.
+
+**Compatibility only:** [ImportEnvironment and ModuleScope](../../crates/kagari-hir/src/imports/environment.rs)
+carry per-module aliases, explicit dependency edges and selected preludes.
+[Legacy normalization](../../crates/kagari-hir/src/analysis/environment.rs) applies
+explicit replacement scopes and producer/package defaults before graph construction.
+Inferred cross-provider type dependencies use portable module identities: original
+provider metadata can have independent definition scopes, so another provider's
+type must not be looked up in the requesting module's retained table. Selected
 preludes contribute accessible implicit bindings; multiple selections conflict.
 
 The [orphan rule](../../crates/kagari-types/src/declaration/ownership.rs) uses the
@@ -1132,19 +1294,21 @@ signatures, overlap and visibility remain independent checks. This rule includes
 `From`/`TryFrom` for Host types; it is not the rule for inherent impls.
 
 To reproduce the request, restore its [AnalysisInputs](../../crates/kagari-hir/src/analysis/inputs.rs)
-(core, registrations, scopes and limits) **and** supply its physical source snapshot.
+(core, limits and any legacy registrations/scopes) **and** supply its physical
+source snapshot with its package environment.
 These inputs permit analysis without an execution registry; successful client
 checking does not prove that an executable Host path or binding exists.
 
 ### Origins and the same call through each input path
 
-For example, consider the same `api::answer()` call against a hypothetical registered
+For example, consider the same `api::answer()` call against a hypothetical
 `pub native fn answer() -> i32;`:
 
 | Input path | Work and observable source metadata |
 | --- | --- |
-| Compiler registration | Construct HIR directly from `ModuleDecl` and check the call. The logical module key gives no navigable source range. |
-| Editor document | Parse the generated declaration with user source under the project's import scopes and check the call. Navigation points to the real exported file at the parsed declaration's range; no executable binding is acquired. |
+| SDK authored provider | Parse the captured provider document and check the call under the supplied package scopes. The declaration has a source range in that capture; admission separately matches executable evidence. |
+| Editor document | Parse the exported copy with project source under editor-projected package scopes. Navigation points to the real exported file at the parsed declaration's range; no executable binding is acquired. |
+| Legacy structured registration | Construct HIR directly from a scoped `ModuleDecl` record and check the call. The logical module key gives no navigable source range. |
 
 The parameter/result and call checks are preserved; omitting source metadata is not
 omitting validation. [DeclarationOrigin](../../crates/kagari-hir/src/declarations.rs)
@@ -1179,9 +1343,10 @@ are immutable, but `CheckedCompilation::definition_context()` still supplies the
 append-only allocator for generated compiler identities. Removing that writer
 access belongs to the separate [immutable compiler handoff](../hir-model-review.md#immutable-hir-to-compiler-handoff).
 
-[Native input ownership](#native-declaration-inputs-and-origins) distinguishes direct
-compiler registrations from parsed editor documents. Follow
-[native registration attachment](../../crates/kagari-hir/src/native/api.rs),
+[Native input ownership](#native-declaration-inputs-and-origins) distinguishes
+ordinary authored documents from direct legacy registrations. SDK-authored Native
+providers supply callback-free evidence to admission separately from the source
+analysis. Follow [legacy registration attachment](../../crates/kagari-hir/src/native/api.rs),
 [validated language roles](../../crates/kagari-hir/src/language/items.rs) and
 [builtin bridges](../../crates/kagari-hir/src/builtin.rs) for the implementation.
 HIR checks the [packaged core modules](../../library/core/src/lib.rs) as ordinary
@@ -1195,7 +1360,6 @@ Ordinary Script defaults follow the same body/call path as other functions:
 ```text
 ModuleDecl.script_bodies or complete source -> Script(BlockId)
 FunctionId -> BlockId -> ordinary expressions and checked ResolvedCall facts
-The identity tags do not change Runtime Host behavior.
 CheckedBodyInput -> ordinary generic instance planning -> executable body/calls
 ```
 
@@ -1205,9 +1369,10 @@ receives no synthetic HIR function for an inherited default. Compiler materializ
 applies trait, receiver, method and associated-output arguments to the selected
 trait-owned body. Required members remain required; genuine Native defaults remain
 Native declarations with separate implementation requirements. Signature queries
-expose contracts without claiming body validation. SDK preparation checks closed
-source-independent providers, including unused defaults; source-dependent providers
-are checked with the user's source. Retained snapshots keep checked facts and node
+expose contracts without claiming body validation. The SDK checks authored provider
+signatures before preparing Rust bindings. On the structured route, the SDK checks
+closed source-independent providers at engine construction and checks deferred
+providers with the user's source. Retained snapshots keep checked facts and node
 tables together.
 
 Interface tables retain `method_origins` linking an impl-owned placement to its
@@ -1234,14 +1399,6 @@ expression, proving closed impl bounds within the executable dependency closure
 without HIR. Native materializations instead apply ordinary Native declaration
 contracts and match installed implementations at linking. Neither path restores a
 dedicated default recipe or forwarding-call table.
-[Snapshot publication](../../crates/kagari-hir/src/native/render/publication.rs) is a
-separate rendering entry that already has a solved project graph. After naming the
-references, it checks the selected registration's signatures and resolves written
-Script type operands (explicit call type arguments and qualified method receivers
-and interfaces). This prevents an invalid type reference from being hidden by a
-spelling that would still parse. It does not infer expression types, select calls,
-or check executable contracts.
-
 
 Executable compilation does not require complete authored source. If any module lacks
 `source_surface()`, the compiler omits the complete source manifest rather than treating

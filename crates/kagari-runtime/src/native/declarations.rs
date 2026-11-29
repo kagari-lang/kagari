@@ -342,6 +342,22 @@ impl SelectedCall {
         if matches.next().is_some() {
             return Err(conflict("ambiguous native callable requirement"));
         }
+        Self::at_slot(declaration, slot)
+    }
+
+    /// Recover an owner-scoped token by ordered slot, including repeated requirements.
+    pub fn at_slot(
+        declaration: &DefinitionMetadata<NativeDeclaration>,
+        slot: usize,
+    ) -> NativeResult<Self> {
+        if declaration
+            .records()
+            .callable_requirements
+            .get(slot)
+            .is_none()
+        {
+            return Err(conflict("unknown native callable requirement slot"));
+        }
         Ok(Self {
             declaration: declaration.records().declaration,
             definitions: declaration.definitions().clone(),

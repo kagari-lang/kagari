@@ -3,46 +3,121 @@ use blake3::Hasher;
 use kagari_common::identity::{PackageDependency, PackageId};
 use kagari_source::package::PackageSelectionFingerprint;
 use semver::Version;
-use serde::{Deserialize, Serialize};
 
-/// Portable family identity, independent of checkout location and source edits.
+/// A package name and its acquisition origin, independent of versions and source edits.
 ///
-/// The namespace is declared at the acquisition root or supplied by the host.
-/// `directory` is the package's relative directory within that namespace, so two
-/// equally named packages at different positions remain distinct. Version and
-/// source content belong to selection/snapshot identity, not declaration identity.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// Filesystem origins use the canonical manifest key, virtual origins use an
+/// explicit source ID and normalized manifest key, and host origins use an
+/// explicit source ID. Workspace membership and import aliases are not identity.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PackageFamily {
-    namespace: String,
-    directory: String,
     name: String,
+    origin: PackageOrigin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum PackageOrigin {
+    Filesystem {
+        manifest_key: String,
+    },
+    Virtual {
+        source_id: String,
+        manifest_key: String,
+    },
+    Host {
+        source_id: String,
+    },
 }
 
 impl PackageFamily {
-    /// Validates and captures a portable logical source family.
-    pub fn new(namespace: &str, directory: &str, name: &str) -> Result<Self, PackageError> {
-        validate_namespace(namespace)?;
-        if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
+    /// Captures an explicit host source family. The source ID is not a catalog
+    /// lookup key or a revision; keep it stable across revisions of this source.
+    ///
+    /// Returns an error if the source ID or package name is invalid.
+    pub fn host(source_id: &str, name: &str) -> Result<Self, PackageError> {
+        Self::from_origin(
+            name.into(),
+            PackageOrigin::Host {
+                source_id: source_id.into(),
+            },
+        )
+    }
+
+    pub(crate) fn filesystem(manifest_key: &str, name: &str) -> Result<Self, PackageError> {
+        Self::from_origin(
+            name.into(),
+            PackageOrigin::Filesystem {
+                manifest_key: manifest_key.into(),
+            },
+        )
+    }
+
+    /// Identifies a manifest in a host-owned virtual input tree. The source ID
+    /// stays the same across captures of that tree, not across unrelated projects.
+    /// Rejects an invalid source ID, package name or noncanonical manifest key.
+    pub fn virtual_manifest(
+        source_id: &str,
+        manifest_key: &str,
+        name: &str,
+    ) -> Result<Self, PackageError> {
+        Self::from_origin(
+            name.into(),
+            PackageOrigin::Virtual {
+                source_id: source_id.into(),
+                manifest_key: manifest_key.into(),
+            },
+        )
+    }
+
+    fn from_origin(name: String, origin: PackageOrigin) -> Result<Self, PackageError> {
+        let family = Self { name, origin };
+        family.validate()?;
+        Ok(family)
+    }
+
+    fn validate(&self) -> Result<(), PackageError> {
+        if self.name.is_empty() || self.name.len() > 256 || self.name.chars().any(char::is_control)
+        {
             return Err(PackageError::input(
-                namespace,
+                "package family",
                 "invalid family package name",
             ));
         }
-        let directory = path::locator(directory, namespace)?;
-        Ok(Self {
-            namespace: namespace.into(),
-            directory,
-            name: name.into(),
-        })
+        match &self.origin {
+            PackageOrigin::Filesystem { manifest_key } => {
+                // The provider canonicalizes this key; reading a family never consults the filesystem.
+                if manifest_key.is_empty() || manifest_key.contains('\0') {
+                    return Err(PackageError::input(
+                        "package family",
+                        "invalid filesystem manifest key",
+                    ));
+                }
+            }
+            PackageOrigin::Virtual {
+                source_id,
+                manifest_key,
+            } => {
+                validate_source_id(source_id)?;
+                if manifest_key.is_empty()
+                    || path::join("", manifest_key, "package family")? != *manifest_key
+                {
+                    return Err(PackageError::input(
+                        "package family",
+                        "expected a normalized virtual manifest key",
+                    ));
+                }
+            }
+            PackageOrigin::Host { source_id } => validate_source_id(source_id)?,
+        }
+        Ok(())
     }
 
-    pub fn namespace(&self) -> &str {
-        &self.namespace
-    }
-
-    pub fn directory(&self) -> &str {
-        &self.directory
+    /// Returns the explicit source ID of a host family, not its dependency catalog key.
+    pub fn host_source(&self) -> Option<&str> {
+        match &self.origin {
+            PackageOrigin::Host { source_id } => Some(source_id),
+            _ => None,
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -54,15 +129,31 @@ impl PackageFamily {
     /// provider spellings; installation still checks identity collisions explicitly.
     pub fn package_id(&self) -> PackageId {
         let mut hasher = Hasher::new_derive_key("kagari source package family v1");
-        for field in [&self.namespace, &self.directory, &self.name] {
-            hash_field(&mut hasher, field.as_bytes());
+        hash_field(&mut hasher, self.name.as_bytes());
+        match &self.origin {
+            PackageOrigin::Filesystem { manifest_key } => {
+                hash_field(&mut hasher, b"filesystem");
+                hash_field(&mut hasher, manifest_key.as_bytes());
+            }
+            PackageOrigin::Virtual {
+                source_id,
+                manifest_key,
+            } => {
+                hash_field(&mut hasher, b"virtual");
+                hash_field(&mut hasher, source_id.as_bytes());
+                hash_field(&mut hasher, manifest_key.as_bytes());
+            }
+            PackageOrigin::Host { source_id } => {
+                hash_field(&mut hasher, b"host");
+                hash_field(&mut hasher, source_id.as_bytes());
+            }
         }
         PackageId(format!("source-package:{}", hasher.finalize().to_hex()))
     }
 }
 
 /// Acquisition revision, separate from the current source snapshot's content hash.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SourceRevision {
     /// Local source is mutable; editing it does not by itself rewrite the lock.
     Local,
@@ -71,8 +162,7 @@ pub enum SourceRevision {
 }
 
 /// An exact graph selection. A Program may contain only one selection per family.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PackageSelection {
     pub family: PackageFamily,
     pub version: Version,
@@ -114,39 +204,19 @@ pub(crate) fn hash_field(hash: &mut Hasher, field: &[u8]) {
     hash.update(field);
 }
 
-/// Selects a namespace, rejecting disagreement between host and manifest inputs.
-pub fn source_namespace(
-    declared: Option<&str>,
-    supplied: Option<&str>,
-) -> Result<String, PackageError> {
-    if let (Some(declared), Some(supplied)) = (declared, supplied)
-        && declared != supplied
+pub(crate) fn validate_source_id(source_id: &str) -> Result<(), PackageError> {
+    if source_id.is_empty()
+        || source_id.len() > 256
+        || source_id.chars().any(char::is_whitespace)
+        || source_id.chars().any(char::is_control)
     {
         return Err(PackageError::input(
-            "package namespace",
-            "host and manifest namespaces disagree",
-        ));
-    }
-    let value = supplied.or(declared).ok_or_else(|| {
-        PackageError::input(
-            "package namespace",
-            "declare a root namespace or supply one from the host",
-        )
-    })?;
-    validate_namespace(value)?;
-    Ok(value.into())
-}
-
-fn validate_namespace(value: &str) -> Result<(), PackageError> {
-    if value.is_empty()
-        || value.len() > 256
-        || value.chars().any(char::is_whitespace)
-        || value.chars().any(char::is_control)
-    {
-        return Err(PackageError::input(
-            "package namespace",
-            "namespace must be 1..256 bytes without whitespace or control characters",
+            "package source ID",
+            "source ID must be 1..=256 bytes without whitespace or control characters",
         ));
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

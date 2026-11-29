@@ -1,4 +1,7 @@
 #[cfg(feature = "source")]
+mod authored_providers;
+
+#[cfg(feature = "source")]
 mod engine_sessions;
 
 #[cfg(feature = "source")]

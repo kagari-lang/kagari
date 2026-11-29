@@ -4,6 +4,7 @@ use crate::{
     analysis::{
         AnalysisDatabase, AnalysisSnapshot, core_source::packaged_modules, error::AnalysisError,
     },
+    imports::catalog::{LookupContext, LookupResult},
     lower::lower_module,
     tests::{native_fixture::function_module, test_analysis},
 };
@@ -534,6 +535,160 @@ fn duplicate_source_and_structured_module_owners_are_rejected() {
             .diagnostics()
             .is_empty()
     );
+}
+
+#[test]
+fn package_projection_resolves_rootless_imports_and_only_links_used_packages() {
+    let app = PackageId("app".into());
+    let inventory = PackageId("inventory".into());
+    let extension = PackageId("extension".into());
+    let spare = PackageId("spare".into());
+    let absent = PackageId("absent".into());
+    let packages = PackageEnvironment::from_projection(BTreeMap::from([
+        (
+            app.clone(),
+            PackageScope {
+                dependency_aliases: [
+                    ("items".into(), inventory.clone()),
+                    ("extension".into(), extension.clone()),
+                    ("spare".into(), spare.clone()),
+                    ("absent".into(), absent.clone()),
+                ]
+                .into(),
+                ..Default::default()
+            },
+        ),
+        (
+            inventory.clone(),
+            PackageScope {
+                dependency_aliases: [("app".into(), app.clone())].into(),
+                ..Default::default()
+            },
+        ),
+        (extension.clone(), PackageScope::default()),
+        (spare.clone(), PackageScope::default()),
+        (absent, PackageScope::default()),
+    ]))
+    .unwrap();
+    // Put the consumer before the facade in logical order so its re-export must settle.
+    let modules = [
+        (&app, "a", "use crate::facade::Item;"),
+        (&app, "facade", "pub use items::api::Token as Item;"),
+        (&app, "qualified", "type Qualified = items::api::Token;"),
+        (&app, "activate", "use extension as _;"),
+        (&inventory, "api", "pub struct Token {}"),
+        (&extension, "api", ""),
+        (&spare, "api", ""),
+    ]
+    .map(|(package, name, text)| CapturedSource {
+        key: format!("mem://{}/{name}", package.0),
+        display_name: name.into(),
+        module: ModuleIdentity {
+            package: package.clone(),
+            path: vec![name.into()],
+        },
+        text: text.into(),
+    });
+    let cancel = CancellationToken::default();
+    let source = SourceDatabase::default()
+        .replace_captured(modules.into(), packages, &cancel)
+        .unwrap();
+    let lowered = source
+        .files()
+        .map(|file| lower_module(file))
+        .collect::<Vec<_>>();
+    let graph = ModuleGraph::build_with_limits(
+        &lowered,
+        &DefinitionContext::new().unwrap(),
+        source.packages(),
+        &[],
+        &cancel,
+        None,
+    )
+    .unwrap();
+    let catalog = &graph.catalog;
+    let module = |package: &PackageId, name: &str| {
+        catalog
+            .definitions()
+            .lookup_module_path(package, &[name.into()])
+            .unwrap()
+    };
+    let inventory_root = catalog
+        .definitions()
+        .lookup_module_path(&inventory, &[])
+        .unwrap();
+    assert!(graph.node(&inventory_root).is_none());
+    assert!(
+        graph
+            .modules()
+            .all(|(_, node)| node.imports.diagnostics.is_empty())
+    );
+    let api = module(&inventory, "api");
+    let consumer = module(&app, "a");
+    let consumer_facts = &graph.node(&consumer).unwrap().imports;
+    let Some(ResolvedTarget::Source(token)) = consumer_facts.directives[0].resolution.target()
+    else {
+        panic!("expected re-exported Token");
+    };
+    assert_eq!(token.unit.module, api);
+
+    let qualified = graph.node(&module(&app, "qualified")).unwrap();
+    let resolved = catalog
+        .resolve_name(
+            &qualified.imports.scope,
+            "items::api::Token",
+            NameNamespace::Type,
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(resolved.target, ResolvedTarget::Source(*token));
+    assert!(qualified.dependencies().contains(&api));
+    assert!(
+        catalog
+            .reachable_sources(&qualified.imports.scope, &cancel)
+            .unwrap()
+            .contains(token)
+    );
+    assert_eq!(
+        catalog
+            .lookup_name(
+                &qualified.imports.scope,
+                "absent::api::Token",
+                NameNamespace::Type,
+                &cancel,
+            )
+            .unwrap(),
+        LookupResult::Missing
+    );
+    let facade = module(&app, "facade");
+    assert!(matches!(
+        catalog
+            .lookup_member(
+                &LookupContext::new(&api),
+                &NamespaceId::Module(catalog.modules[&facade][0]),
+                "items",
+                NameNamespace::Type,
+                &cancel,
+            )
+            .unwrap(),
+        LookupResult::Inaccessible(_)
+    ));
+
+    let activation = graph.node(&module(&app, "activate")).unwrap();
+    assert!(
+        activation
+            .dependencies()
+            .contains(&module(&extension, "api"))
+    );
+    assert!(
+        activation
+            .imports
+            .scope
+            .lookup("extension", NameNamespace::Type)
+            .is_none()
+    );
+    let reachable = graph.reachable_order(&consumer, &cancel).unwrap();
+    assert!(!reachable.contains(&module(&spare, "api")));
 }
 
 #[test]

@@ -1,93 +1,104 @@
 //! Publish the sample Host API without constructing an engine or binding callbacks.
 //! Run with `cargo run -p kagari --example export_declarations -- initial [path/to/Kagari.toml]`.
 //! Without a path, the exporter uses `Kagari.toml` in the working directory.
-//! The Host chooses when to run this command; ordinary script compilation is separate.
+//! The Host chooses when to run this command; `verify-no-export` compiles and
+//! executes against the same in-memory declaration without publishing it.
 
-use kagari::{declaration_export::export_project_declarations, engine::KagariEngine};
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
+use kagari::{
+    context::ExecutionContext,
+    declaration_export::{ModuleDecl, export_project_declarations},
+    engine::{
+        KagariEngine,
+        source_bindings::{NativeBindings, NativeTarget},
+    },
 };
-use kagari_hir::imports::environment::{ImportEnvironment, ModuleScope};
+use kagari_common::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, PackageId},
+};
 use kagari_package::manifest::MANIFEST_NAME;
-use kagari_runtime::native::{builder::ModuleBuilder, typed::NativeContext};
-use kagari_source::source::SourceFile;
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, module::ModuleDecl, package::DeclarationPackage},
-    scalar::BuiltinType,
-    ty::Ty,
+use kagari_runtime::{module::entry::ProgramEntry, native::typed::NativeContext};
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source::SourceFile,
+    source_database::SourceSnapshot,
 };
-use std::{env, error::Error, process::ExitCode};
+use std::{env, error::Error, process::ExitCode, slice, sync::Arc};
 
 const PACKAGE: &str = "acme-game";
+// Preserve authored Unicode, blank lines, and CRLF through publication.
+const NUMBER_SOURCE: &str = "// Authored API: 雪\r\n\r\npub native fn number() -> i32;\r\n";
+const RETAINED_SOURCE: &str = "pub native fn retained() -> i32;\n";
 
 type ExampleResult<T> = Result<T, Box<dyn Error>>;
 
-fn declaration(path: &[&str], name: &str) -> ExampleResult<DefinitionMetadata<ModuleDecl>> {
-    let context = DefinitionContext::new()?;
-    let mut module = ModuleDecl::new(ModuleIdentity {
+fn identity(path: &[&str]) -> ModuleIdentity {
+    ModuleIdentity {
         package: PackageId(PACKAGE.into()),
         path: path.iter().map(|part| (*part).into()).collect(),
-    });
-    let owner = context.intern_root(&module.identity)?;
-    let function = context.intern_child(owner, DefinitionKind::Function, name, 0)?;
-    module.functions.push(FnDecl {
-        name: name.into(),
-        implementation: CallableImplementation::Native(function),
-        generic_params: vec![],
-        bounds: vec![],
-        method_policy: Default::default(),
-        host_policy: None,
-        params: vec![],
-        return_type: Ty::Builtin(BuiltinType::I32),
-    });
-    let definitions = module.collect_definitions(&context)?;
-    Ok(DefinitionMetadata::checked(
-        definitions,
-        module,
-        &Default::default(),
-    )?)
-}
-
-fn number() -> ExampleResult<DefinitionMetadata<ModuleDecl>> {
-    declaration(&["api"], "number")
-}
-
-fn retained() -> ExampleResult<DefinitionMetadata<ModuleDecl>> {
-    declaration(&[], "retained")
+    }
 }
 
 fn verify_no_export() -> ExampleResult<()> {
+    let cancel = CancellationToken::default();
+    let declaration = ModuleDecl::from_source(identity(&["api"]), NUMBER_SOURCE)?;
+    let provider = declaration.identity().package.clone();
+    let mut bindings = NativeBindings::new(&declaration);
+    bindings.bind(
+        NativeTarget::Function { name: "number" },
+        |_: &mut NativeContext<'_>, (): ()| Ok(42_i32),
+    )?;
     let mut builder = KagariEngine::builder()?;
-    let declaration = number()?;
-    let owner = declaration.records().identity.clone();
-    let mut module =
-        ModuleBuilder::from_declaration(declaration, builder.declarations(), Default::default())?;
-    let number = module.declared_function("number")?;
-    module.bind(number, |_: &mut NativeContext<'_>, (): ()| Ok(42_i32))?;
-    builder.install(module.finish()?)?;
+    builder.install_source_providers(
+        slice::from_ref(&declaration),
+        PackageEnvironment::new([(provider.clone(), PackageScope::default())].into())?,
+        vec![bindings],
+        Default::default(),
+        &cancel,
+    )?;
+    let engine = builder.build()?;
 
-    let client = SourceFile::new(
+    let client = Arc::new(SourceFile::new_in_module(
         "mem://declaration-export/client.kgr",
         include_str!("../tests/fixtures/declaration_export/number.kgr"),
-    );
-    let mut scope = ModuleScope::default();
-    scope
-        .packages
-        .dependency_aliases
-        .insert("game".into(), owner.package.clone());
-    scope.dependencies.insert(owner);
-    builder.import_environment(ImportEnvironment {
-        modules: [(client.module_identity().clone(), scope)].into(),
-    });
-    builder
-        .build()?
-        .compile_to_program(client, Default::default())?;
+        ModuleIdentity {
+            package: PackageId("declaration-client".into()),
+            path: Vec::new(),
+        },
+    )?);
+    let id = client.id();
+    let packages = PackageEnvironment::new(
+        [
+            (provider.clone(), PackageScope::default()),
+            (
+                client.module_identity().package.clone(),
+                PackageScope {
+                    dependency_aliases: [("game".into(), provider)].into(),
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into(),
+    )?;
+    let source = SourceSnapshot::single_file(client).project_modules(
+        |file| Some(file.module_identity().clone()),
+        packages,
+        &cancel,
+    )?;
+    let checked = engine.compile_snapshot(source, id, &cancel)?;
+    let program = engine.prepare(&checked, Default::default())?;
+    let context = ExecutionContext::default();
+    let mut runtime = engine.runtime(context.clone());
+    let loaded = runtime.load_program(program.program(), Default::default())?;
+    let result = runtime.execute(&loaded, ProgramEntry::Main, &[], &context)?;
+    if result.return_value.as_i32() != Some(42) {
+        return Err("expected the bound number() to return 42".into());
+    }
     Ok(())
 }
 
 fn run() -> ExampleResult<()> {
-    let usage = "usage: export_declarations <initial|rootless|remove|invalid> [path/to/Kagari.toml]\n       export_declarations verify-no-export";
+    let usage = "usage: export_declarations <initial|rootless|remove|invalid|invalid-syntax> [path/to/Kagari.toml]\n       export_declarations verify-no-export";
     let mut args = env::args_os().skip(1);
     let mode = args.next().ok_or(usage)?;
     let manifest = args.next();
@@ -98,6 +109,8 @@ fn run() -> ExampleResult<()> {
         return verify_no_export();
     }
 
+    let number = || ModuleDecl::from_source(identity(&["api"]), NUMBER_SOURCE);
+    let retained = || ModuleDecl::from_source(identity(&[]), RETAINED_SOURCE);
     let modules = match mode.to_str() {
         Some("initial") => vec![retained()?, number()?],
         Some("rootless") => vec![number()?],
@@ -106,15 +119,17 @@ fn run() -> ExampleResult<()> {
             let api = number()?;
             vec![api.clone(), api]
         }
+        Some("invalid-syntax") => vec![
+            ModuleDecl::from_source(
+                identity(&[]),
+                format!("{RETAINED_SOURCE}// Not published\n"),
+            )?,
+            ModuleDecl::from_source(identity(&["api"]), "pub native fn number( -> i32;\n")?,
+        ],
         _ => return Err(usage.into()),
     };
-    let packages = [DeclarationPackage::new(
-        PackageId(PACKAGE.into()),
-        [],
-        modules.iter(),
-    )];
     let manifest_path = manifest.unwrap_or_else(|| MANIFEST_NAME.into());
-    export_project_declarations(&packages, manifest_path)?;
+    export_project_declarations(&modules, manifest_path)?;
     Ok(())
 }
 

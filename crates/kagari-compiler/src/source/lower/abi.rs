@@ -1,6 +1,8 @@
 //! Source-independent declaration products from admitted semantic contracts.
 
 #[cfg(test)]
+mod authored_tests;
+#[cfg(test)]
 mod host_tests;
 #[cfg(test)]
 mod path_operation_tests;
@@ -344,9 +346,12 @@ fn implementation_methods_abi(module: &CheckedModule<'_>, item: &Impl) -> Vec<Fn
             })
             .collect();
         result.push(FnDecl {
-            host_policy: match &method.default {
-                Some(MethodDefault::Native(contract)) => contract.host_policy.clone(),
-                _ => None,
+            host_policy: if let Some(native) = module.admitted_native_declaration(method.id) {
+                native.function.host_policy.clone()
+            } else if let Some(MethodDefault::Native(contract)) = &method.default {
+                contract.host_policy.clone()
+            } else {
+                None
             },
             method_policy: MethodPolicy::default(),
             name: method.name.clone(),
@@ -382,6 +387,9 @@ fn function_abi(module: &CheckedModule<'_>, function: &Function) -> Option<FnDec
     let environment = module.environment();
     let typed = environment.signatures().function(function.id)?;
     let declaration = environment.definition(ResolvedName::Function(function.id))?;
+    if let Some(native) = module.admitted_native_declaration(declaration) {
+        return Some(native.function.clone());
+    }
     if let Some(method) = environment.aggregates().trait_method(&declaration) {
         return Some(traits::declared_method(module, method));
     }
@@ -430,6 +438,9 @@ fn declared_native_functions<'a>(
         let declaration = module
             .environment()
             .definition(ResolvedName::Function(function.id))?;
+        if let Some(native) = module.admitted_native_declaration(declaration) {
+            return Some(native.clone());
+        }
         let function = function_abi(module, function)?;
         Some(NativeDeclaration {
             path_operation: module.registered_path_operation(declaration).cloned(),
@@ -461,13 +472,16 @@ pub(crate) fn native_declarations<'a>(
             let Some(MethodDefault::Native(contract)) = &method.default else {
                 continue;
             };
-            let source = NativeDeclaration {
-                path_operation: None,
-                declaration: method.id,
-                function: traits::declared_method(module, method),
-                concrete_result: contract.concrete_result.clone(),
-                callable_requirements: contract.callable_requirements.clone(),
-            };
+            let source = module
+                .admitted_native_declaration(method.id)
+                .cloned()
+                .unwrap_or_else(|| NativeDeclaration {
+                    path_operation: None,
+                    declaration: method.id,
+                    function: traits::declared_method(module, method),
+                    concrete_result: contract.concrete_result.clone(),
+                    callable_requirements: contract.callable_requirements.clone(),
+                });
             result.push(
                 materialization::native(
                     &source,

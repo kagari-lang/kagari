@@ -1,0 +1,25 @@
+pub native host type Player {
+    pub val hp: i32,
+}
+
+pub native fn player() -> Player;
+
+pub native fn read_hp(player: Player) -> i32;
+
+pub trait Read {
+    fn baseline(self) -> i32;
+
+    fn bonus(self) -> i32;
+}
+
+impl Read for i32 {
+    fn baseline(self) -> i32 {
+        self
+    }
+
+    fn bonus(self) -> i32 {
+        self + 5
+    }
+}
+
+pub native fn produce<T: Read>(value: T) -> Read;

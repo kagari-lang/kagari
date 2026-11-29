@@ -1,4 +1,6 @@
 //! A mutable registration transaction sealed by `build`.
+#[cfg(feature = "source")]
+use crate::engine::source_providers::SourceProviders;
 use crate::{
     engine::{EngineConfig, KagariEngine},
     error::EmbeddingError,
@@ -22,6 +24,8 @@ use kagari_runtime::{
 #[cfg(feature = "source")]
 use kagari_source::source_database::SourceDatabase;
 use std::collections::{BTreeMap, HashSet};
+#[cfg(feature = "source")]
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub struct KagariEngineBuilder {
@@ -34,6 +38,8 @@ pub struct KagariEngineBuilder {
     pub(super) imports: ImportEnvironment,
     #[cfg(feature = "source")]
     pub(super) source_root: Option<String>,
+    #[cfg(feature = "source")]
+    pub(super) source_providers: Option<Arc<SourceProviders>>,
 }
 
 impl KagariEngineBuilder {
@@ -48,6 +54,8 @@ impl KagariEngineBuilder {
             imports: ImportEnvironment::default(),
             #[cfg(feature = "source")]
             source_root: None,
+            #[cfg(feature = "source")]
+            source_providers: None,
         })
     }
 
@@ -71,6 +79,12 @@ impl KagariEngineBuilder {
         &mut self,
         modules: impl IntoIterator<Item = NativeModule>,
     ) -> NativeResult<()> {
+        #[cfg(feature = "source")]
+        if self.source_providers.is_some() {
+            return Err(RuntimeError::module_validation(
+                "structured registration cannot replace an installed source provider batch",
+            ));
+        }
         let mut staged = self.modules.clone();
         staged.extend(modules);
         let mut identities = HashSet::new();

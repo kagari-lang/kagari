@@ -81,7 +81,11 @@ impl CheckedModule {
         &self,
         cancel: &CancellationToken,
     ) -> CompileResult<CheckedCompilation<'_>> {
-        CheckedCompilation::from_program(&self.program, cancel).map_err(|error| match error {
+        let admitted = match &self.inputs.pins.source {
+            Some(providers) => providers.admit(&self.program, cancel),
+            None => CheckedCompilation::from_program(&self.program, cancel),
+        };
+        admitted.map_err(|error| match error {
             AdmissionError::Cancelled => EmbeddingError::Cancelled,
             error => EmbeddingError::Compilation {
                 phase: CompilationPhase::MirLowering,
@@ -192,6 +196,9 @@ impl KagariEngine {
             .map_err(analysis_error)?;
         let mut hash = Hasher::new_derive_key("kagari package compiler input v3");
         hash.update(self.pins.fingerprint());
+        if let Some(providers) = &self.pins.source {
+            hash.update(providers.fingerprint());
+        }
         for field in [
             inputs.fingerprint(),
             environment.as_str(),
@@ -206,8 +213,14 @@ impl KagariEngine {
     /// Replace explicit per-importer selections for this session's compiler and
     /// tooling exports. An entry replaces all defaults for that importer. Previously
     /// captured results and independent sessions retain their original selections.
-    pub fn set_import_environment(&self, imports: ImportEnvironment) {
+    pub fn set_import_environment(&self, imports: ImportEnvironment) -> CompileResult<()> {
+        if self.pins.source.is_some() && !imports.modules.is_empty() {
+            return Err(EmbeddingError::Source {
+                message: "source providers do not accept module import overrides".into(),
+            });
+        }
         self.analysis.borrow_mut().set_import_environment(imports);
+        Ok(())
     }
 
     pub fn set_const_limits(&self, limits: ConstLimits) {
@@ -283,8 +296,14 @@ impl KagariEngine {
                 message: format!("captured package root is absent: {root}"),
             })?
             .id();
+        let source = self.include_providers(source, true, cancel)?;
+        let snapshot = self
+            .analysis
+            .borrow_mut()
+            .snapshot(source, cancel)
+            .map_err(analysis_error)?;
         SourceAnalysis::capture(
-            self.analyze(source, cancel)?,
+            snapshot,
             file,
             Some(PackageBuildInput::capture(self, inputs, cancel)?),
             self.pins.clone(),
@@ -328,11 +347,24 @@ impl KagariEngine {
         self.sources.borrow().snapshot()
     }
 
+    fn include_providers(
+        &self,
+        source: SourceSnapshot,
+        strict: bool,
+        cancel: &CancellationToken,
+    ) -> CompileResult<SourceSnapshot> {
+        match &self.pins.source {
+            Some(providers) => providers.capture(source, strict, cancel),
+            None => Ok(source),
+        }
+    }
+
     pub fn analyze(
         &self,
         source: SourceSnapshot,
         cancel: &CancellationToken,
     ) -> CompileResult<AnalysisSnapshot> {
+        let source = self.include_providers(source, false, cancel)?;
         self.analysis
             .borrow_mut()
             .snapshot(source, cancel)
@@ -345,6 +377,7 @@ impl KagariEngine {
         source: SourceSnapshot,
         cancel: &CancellationToken,
     ) -> CompileResult<DeclarationSnapshot> {
+        let source = self.include_providers(source, false, cancel)?;
         self.analysis
             .borrow_mut()
             .declarations(source, cancel)
@@ -357,6 +390,7 @@ impl KagariEngine {
         source: SourceSnapshot,
         cancel: &CancellationToken,
     ) -> CompileResult<SignatureSnapshot> {
+        let source = self.include_providers(source, false, cancel)?;
         self.analysis
             .borrow_mut()
             .signatures(source, cancel)
@@ -370,6 +404,7 @@ impl KagariEngine {
         function: &DefinitionId,
         cancel: &CancellationToken,
     ) -> CompileResult<Option<Arc<FunctionAnalysis>>> {
+        let source = self.include_providers(source, false, cancel)?;
         self.analysis
             .borrow_mut()
             .body(source, function, cancel)

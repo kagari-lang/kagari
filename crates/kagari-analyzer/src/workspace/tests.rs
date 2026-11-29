@@ -22,7 +22,7 @@ const DISK: &str = include_str!("../../tests/fixtures/score.kgr");
 const PROVIDER_PATH: &str = "/cache/simulation/api.kgr";
 const NUMBER: &str = "pub native fn number() -> i32;\n";
 const ADDED: &str = "pub native fn added() -> i32;\n";
-const PROJECT_MANIFEST: &str = "[package]\nname = 'project'\nnamespace = 'tests/editor'\nversion = '1.0.0'\nroot = 'main.kgr'\n[dependencies]\ngame = { package = 'simulation', host = 'simulation' }\n";
+const PROJECT_MANIFEST: &str = "[package]\nname = 'project'\nversion = '1.0.0'\nroot = 'main.kgr'\n[dependencies]\ngame = { package = 'simulation', host = 'simulation' }\n";
 
 fn provider_module() -> ModuleIdentity {
     ModuleIdentity {

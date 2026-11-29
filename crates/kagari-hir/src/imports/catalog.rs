@@ -1,13 +1,16 @@
 //! Snapshot-owned, unfiltered namespaces. Targets never carry member tables.
+mod bundled;
 pub(crate) mod definitions;
-use crate::imports::environment::{ImportEnvironment, package_targets};
 
 use crate::{
     collections::{HashMap, HashSet},
     imports::{
-        BindingCandidate, BindingOrigin, DirectiveId, NamespaceId, ResolvedTarget, SourceDeclRef,
-        SourceUnit,
+        BindingCandidate, BindingOrigin, DirectiveId, LocalName, NamespaceId, ResolvedTarget,
+        SourceDeclRef, SourceUnit,
         bindings::LookupOutcome,
+        builder::candidate,
+        catalog::bundled::BundledImports,
+        environment::{ImportEnvironment, package_targets},
         solver::{Observation, PendingGlobs},
     },
     resolver::table::NameTable,
@@ -20,7 +23,9 @@ use kagari_common::{
         table::{DefinitionTable, module::ModuleHandle},
     },
 };
+use kagari_source::package::PackageEnvironment;
 use kagari_types::{declaration::names::NameNamespace, visibility::Visibility};
+use smallvec::SmallVec;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -60,11 +65,13 @@ pub struct NamespaceCatalog {
     pub(crate) modules: BTreeMap<ModuleHandle, Vec<SourceUnit>>,
     /// Namespace identity to owner, shared name table and glob policy.
     pub(crate) namespaces: HashMap<NamespaceId, NamespaceTable>,
-    /// Canonical dependency modules retained by checked native declarations.
-    /// These resolve only for that native importer, never as global source aliases.
-    pub(crate) module_dependencies: BTreeMap<ModuleHandle, BTreeSet<ModuleHandle>>,
-
-    pub(crate) environment: ImportEnvironment,
+    /// One package projection, shared with the solver's draft catalog.
+    packages: Arc<PackageEnvironment>,
+    /// Shared language inputs for authored sources, populated only on the ordinary route.
+    bundled: Arc<BundledImports>,
+    /// Compatibility inputs for structured declarations and offline publication.
+    pub(crate) environment: Arc<ImportEnvironment>,
+    pub(super) module_dependencies: BTreeMap<ModuleHandle, BTreeSet<ModuleHandle>>,
 }
 
 /// A canonical target plus the selected binding origins along its lookup path.
@@ -184,14 +191,19 @@ impl NamespaceCatalog {
         &self.definitions
     }
 
-    pub(crate) fn new(definitions: DefinitionTable) -> Self {
+    pub(super) fn new(
+        definitions: DefinitionTable,
+        modules: BTreeMap<ModuleHandle, Vec<SourceUnit>>,
+        packages: &PackageEnvironment,
+    ) -> Self {
         Self {
             definitions,
-            modules: BTreeMap::new(),
+            modules,
             namespaces: HashMap::default(),
+            packages: Arc::new(packages.clone()),
+            bundled: Arc::default(),
+            environment: Arc::default(),
             module_dependencies: BTreeMap::new(),
-
-            environment: Default::default(),
         }
     }
 
@@ -262,7 +274,14 @@ impl NamespaceCatalog {
         let Some(table) = self.namespaces.get(ns) else {
             return Ok(LookupResult::NotNamespace);
         };
-        let selected = table.names.candidates(name, namespace);
+        let aliases = match ns {
+            NamespaceId::Module(_) => self.implicit_alias_tier(&table.names, name, namespace),
+            _ => None,
+        };
+        let selected = aliases
+            .as_deref()
+            .map(|candidates| (candidates, false))
+            .or_else(|| table.names.candidates(name, namespace));
         if selected.is_none_or(|(_, strong)| !strong)
             && ctx
                 .pending_globs(ns)
@@ -521,13 +540,11 @@ impl NamespaceCatalog {
             return Ok(HashSet::default());
         };
         let ctx = LookupContext::new(&unit.module);
-        let mut pending = names
-            .entries
-            .keys()
+        let mut pending = self
+            .namespace_names(&NamespaceId::Module(*unit), names)
             .flat_map(|name| {
                 NameNamespace::ALL.into_iter().filter_map(move |namespace| {
-                    names
-                        .hit(name.as_str(), namespace)
+                    self.scope_hit(names, name, namespace)
                         .hit()
                         .map(|hit| hit.target)
                 })
@@ -550,10 +567,10 @@ impl NamespaceCatalog {
                 continue;
             }
             if let Some(table) = self.namespaces.get(&ns) {
-                for name in table.names.entries.keys() {
+                for name in self.namespace_names(&ns, &table.names) {
                     for namespace in NameNamespace::ALL {
                         if let Some(hit) = self
-                            .lookup_member(&ctx, &ns, name.as_str(), namespace, cancel)?
+                            .lookup_member(&ctx, &ns, name, namespace, cancel)?
                             .hit()
                         {
                             pending.push(hit.target);
@@ -590,7 +607,8 @@ impl NamespaceCatalog {
         let (root, suffix) = name.split_once("::").unwrap_or((name, ""));
         // Root lookup stays literal; its category uses raw suffix emptiness even
         // when parsing below discards every suffix component.
-        let result = names.hit(
+        let result = self.scope_hit(
+            names,
             root,
             if suffix.is_empty() {
                 namespace
@@ -624,17 +642,15 @@ impl NamespaceCatalog {
         pending: &mut Vec<ResolvedTarget>,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
-        let dependency_aliases = self
-            .environment
-            .scope(self.identity(*ctx.importer))
-            .map(|scope| &scope.packages.dependency_aliases);
+        let importer = self.identity(*ctx.importer);
+        let dependency_aliases = self.package_aliases(*ctx.importer);
         for (identity, units) in &self.modules {
             cancel.check()?;
             let portable = self.identity(*identity);
-            let own = portable.package == self.identity(*ctx.importer).package;
-            let direct = dependency_aliases.is_some_and(|aliases| {
-                aliases.values().any(|package| package == &portable.package)
-            });
+            let own = portable.package == importer.package;
+            let direct = dependency_aliases
+                .clone()
+                .any(|(_, package)| package == &portable.package);
             let explicit = self.dependency_exposure_root(ctx.importer, identity);
             if (own || explicit || (direct && portable.path.is_empty()))
                 && units.len() == 1
@@ -682,12 +698,147 @@ impl NamespaceCatalog {
     }
 
     fn package_targets(&self, importer: &ModuleHandle, name: &str) -> BTreeSet<PackageId> {
-        let importer_identity = self.identity(*importer);
-        package_targets(
-            self.environment.scope(importer_identity),
-            importer_identity,
-            name,
-        )
+        let identity = self.identity(*importer);
+        if let Some(scope) = self.environment.scope(identity) {
+            return package_targets(Some(scope), identity, name);
+        }
+        self.package_alias(*importer, name)
+            .or_else(|| (name == identity.package.0).then_some(&identity.package))
+            .cloned()
+            .into_iter()
+            .collect()
+    }
+
+    fn declared_aliases(&self, importer: &ModuleIdentity) -> Option<&BTreeMap<String, PackageId>> {
+        // Legacy scopes replace package edges, including when their alias map is empty.
+        let scope = self
+            .environment
+            .scope(importer)
+            .map(|scope| &scope.packages)
+            .or_else(|| self.packages.scope(&importer.package))?;
+        Some(&scope.dependency_aliases)
+    }
+
+    fn package_alias(&self, importer: ModuleHandle, name: &str) -> Option<&PackageId> {
+        self.declared_aliases(self.identity(importer))
+            .and_then(|aliases| aliases.get(name))
+            .or_else(|| {
+                self.bundled
+                    .aliases
+                    .get(name)
+                    .filter(|package| self.bundled.allows(self, importer, package))
+            })
+    }
+
+    pub(super) fn package_aliases(
+        &self,
+        importer: ModuleHandle,
+    ) -> impl Iterator<Item = (&str, &PackageId)> + Clone {
+        let declared = self.declared_aliases(self.identity(importer));
+        declared
+            .into_iter()
+            .flatten()
+            .map(|(name, package)| (name.as_str(), package))
+            .chain(
+                self.bundled
+                    .aliases
+                    .iter()
+                    .filter_map(move |(&name, package)| {
+                        (declared.is_none_or(|aliases| !aliases.contains_key(name))
+                            && self.bundled.allows(self, importer, package))
+                        .then_some((name, package))
+                    }),
+            )
+    }
+
+    pub(super) fn dependency_modules(&self, importer: &ModuleHandle) -> &BTreeSet<ModuleHandle> {
+        self.module_dependencies
+            .get(importer)
+            .unwrap_or_else(|| self.bundled.dependencies(importer))
+    }
+
+    /// Aliases are private implicit roots, not copied into solved name tables.
+    fn implicit_alias_tier(
+        &self,
+        names: &NameTable,
+        name: &str,
+        namespace: NameNamespace,
+    ) -> Option<SmallVec<[BindingCandidate; 1]>> {
+        if namespace != NameNamespace::Type {
+            return None;
+        }
+        let unit = names.source_unit()?;
+        self.definitions.module_identity(unit.module).ok()?;
+        let package = self.package_alias(unit.module, name)?;
+        let name = LocalName::new(name)?;
+        let entry = names.entries.get(&name).map(|slots| &slots[namespace]);
+        if entry.is_some_and(|entry| !entry.strong.is_empty() || !entry.globs.is_empty()) {
+            return None;
+        }
+        let target = self.package_namespace(package)?;
+        let mut tier = SmallVec::<[BindingCandidate; 1]>::new();
+        if let Some(entry) = entry {
+            tier.extend(entry.implicit.iter().cloned());
+        }
+        let offset = tier
+            .iter()
+            .position(|candidate| matches!(candidate.origin, BindingOrigin::Prelude(_)))
+            .unwrap_or(tier.len());
+        tier.insert(
+            offset,
+            candidate(
+                unit,
+                Some(ResolvedTarget::Namespace(target)),
+                BindingOrigin::Package(package.clone()),
+                Visibility::Private,
+                None,
+            ),
+        );
+        Some(tier)
+    }
+
+    fn scope_hit(&self, names: &NameTable, name: &str, namespace: NameNamespace) -> LookupResult {
+        self.implicit_alias_tier(names, name, namespace)
+            .map_or_else(
+                || names.hit(name, namespace),
+                |tier| NameTable::select(&tier, false),
+            )
+    }
+
+    fn package_namespace(&self, package: &PackageId) -> Option<NamespaceId> {
+        let root = self.definitions.lookup_module_path(package, &[])?;
+        let prefix = NamespaceId::InstalledPrefix(root);
+        match self.modules.get(&root).map(Vec::as_slice) {
+            Some([unit]) => Some(NamespaceId::Module(*unit)),
+            Some(_) => Some(prefix),
+            None => self.namespaces.contains_key(&prefix).then_some(prefix),
+        }
+    }
+
+    pub(super) fn namespace_names<'a>(
+        &'a self,
+        ns: &NamespaceId,
+        names: &'a NameTable,
+    ) -> impl Iterator<Item = &'a str> {
+        let aliases = match ns {
+            NamespaceId::Module(unit) => Some(self.package_aliases(unit.module)),
+            _ => None,
+        };
+        names
+            .entries
+            .keys()
+            .map(LocalName::as_str)
+            .chain(
+                aliases
+                    .into_iter()
+                    .flatten()
+                    .filter_map(move |(alias, package)| {
+                        let name = LocalName::new(alias)?;
+                        (!names.entries.contains_key(&name)
+                            && self.package_namespace(package).is_some())
+                        .then_some(alias)
+                    }),
+            )
     }
 
     /// Syntactic facade/module edges survive even when a terminal name is missing.
@@ -720,6 +871,8 @@ impl Default for NamespaceCatalog {
             DefinitionContext::new()
                 .expect("identity capacity")
                 .snapshot(),
+            BTreeMap::new(),
+            &PackageEnvironment::default(),
         )
     }
 }

@@ -124,12 +124,14 @@ impl SourceSnapshot {
         self.revision
     }
 
-    /// Select and bind physical documents for one analysis context. Omitted files
-    /// do not participate; selected files share their text, FileId and revision
-    /// with the original snapshot. Module ownership must be unique within the view.
+    /// Select and bind effective documents and attach the package environment for one context.
+    /// Omitted documents do not participate. The projected snapshot keeps the physical
+    /// revision; selected files keep their text, FileId and file revision. Module ownership
+    /// must be unique within the view, but packages in the environment need not have documents.
     pub fn project_modules(
         &self,
         mut select: impl FnMut(&SourceFile) -> Option<ModuleIdentity>,
+        packages: PackageEnvironment,
         cancel: &CancellationToken,
     ) -> Result<Self, SourceDatabaseError> {
         let mut files = BTreeMap::new();
@@ -154,9 +156,44 @@ impl SourceSnapshot {
             .check()
             .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
         Ok(Self {
+            revision: self.revision,
             files: Arc::new(files),
-            ..self.clone()
+            packages: Arc::new(packages),
         })
+    }
+
+    /// Include immutable documents from a separately captured input without replacing
+    /// existing files or changing package selection. File IDs and revisions are retained.
+    pub fn include_files(
+        mut self,
+        additional: impl IntoIterator<Item = Arc<SourceFile>>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, SourceDatabaseError> {
+        let mut additional = additional.into_iter().peekable();
+        if additional.peek().is_none() {
+            return Ok(self);
+        }
+        let mut owners = BTreeSet::new();
+        for file in self.files.values() {
+            cancel
+                .check()
+                .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
+            owners.insert(file.module_identity().clone());
+        }
+        let files = Arc::make_mut(&mut self.files);
+        for file in additional {
+            cancel
+                .check()
+                .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
+            let module = file.module_identity();
+            if !owners.insert(module.clone()) || files.contains_key(&file.id()) {
+                return Err(SourceDatabaseError::ModuleAlreadyBound {
+                    module: module.clone(),
+                });
+            }
+            files.insert(file.id(), file);
+        }
+        Ok(self)
     }
 
     pub fn packages(&self) -> &PackageEnvironment {
@@ -617,8 +654,11 @@ fn is_absolute_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::line_index::{Position, PositionEncoding};
-    use kagari_common::span::Span;
+    use crate::{
+        line_index::{Position, PositionEncoding},
+        package::PackageScope,
+    };
+    use kagari_common::{identity::PackageId, span::Span};
     use std::error::Error as _;
 
     #[test]
@@ -703,8 +743,50 @@ mod tests {
     }
 
     #[test]
+    fn projection_binds_effective_documents_without_replacing_the_physical_snapshot() {
+        let mut db = SourceDatabase::default();
+        db.set("module.kgr", "base".into(), SourceLayer::Base)
+            .unwrap();
+        let id = db
+            .set("module.kgr", "edited".into(), SourceLayer::Overlay)
+            .unwrap();
+        let excluded = db
+            .set("excluded.kgr", String::new(), SourceLayer::Base)
+            .unwrap();
+        let physical = db.snapshot();
+        let module = ModuleIdentity {
+            package: PackageId("rootless".into()),
+            path: vec!["module".into()],
+        };
+        let packages = PackageEnvironment::from_projection(
+            [(module.package.clone(), PackageScope::default())].into(),
+        )
+        .unwrap();
+        let cancel = CancellationToken::default();
+        assert!(matches!(
+            physical.project_modules(|_| Some(module.clone()), packages.clone(), &cancel),
+            Err(SourceDatabaseError::ModuleAlreadyBound { module: duplicate }) if duplicate == module
+        ));
+        let projected = physical
+            .project_modules(
+                |file| (file.id() == id).then(|| module.clone()),
+                packages,
+                &cancel,
+            )
+            .unwrap();
+        let file = projected.module(&module).unwrap();
+        assert_eq!(file.id(), id);
+        assert_eq!(file.text(), "edited");
+        assert_eq!(file.revision(), physical.file(id).unwrap().revision());
+        assert_eq!(projected.revision(), physical.revision());
+        assert!(projected.file(excluded).is_none());
+        assert!(projected.packages().scope(&module.package).is_some());
+        assert!(physical.packages().scope(&module.package).is_none());
+        assert!(physical.module(&module).is_none());
+    }
+
+    #[test]
     fn logical_module_bindings_survive_overlays_and_invalidate_old_revisions() {
-        use kagari_common::identity::{ModuleIdentity, PackageId};
         let mut db = SourceDatabase::new("C:/project").unwrap();
         let identity = ModuleIdentity {
             package: PackageId("game".into()),

@@ -19,6 +19,7 @@ use crate::{
         FunctionSource, FunctionSourceTarget, ProgramSourceSnapshot, SourceDeclaration,
         SourceQuery, SourceUnavailableReason,
     },
+    test_support::native::admit_rendered_callables,
 };
 use kagari_bytecode::{
     artifact::{ArtifactCompatibility, KbcArtifact},
@@ -82,29 +83,25 @@ fn compiled_in(
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap();
+    let admitted = match provider {
+        Some(provider) => admit_rendered_callables(&checked, provider, &Default::default()),
+        None => CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
+    };
     let mir = match baseline {
         Some(baseline) => {
             let demands = baseline.retained_demands();
             lower_program_to_mir_with_demands(
-                &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
+                &admitted,
                 &Default::default(),
                 demands.metadata(),
                 demands.implementation_headers(),
             )
         }
-        None => lower_program_to_mir(
-            &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-            &Default::default(),
-        ),
+        None => lower_program_to_mir(&admitted, &Default::default()),
     }
     .unwrap();
     let bytecode = lower_program_to_bytecode(&mir, &Default::default()).unwrap();
-    let package = build_source_package(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-        &bytecode,
-        &Default::default(),
-    )
-    .unwrap();
+    let package = build_source_package(&admitted, &bytecode, &Default::default()).unwrap();
     (bytecode, package)
 }
 

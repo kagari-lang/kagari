@@ -3,7 +3,7 @@ use crate::{
     error::RuntimeError,
     host::HostPathAdapter,
     native::{
-        binding::{BindingEntry, Codec, NativeBinding, NativeResult},
+        binding::{NativeBinding, NativeResult},
         builder::ModuleBuilder,
         types::FunctionRef,
     },
@@ -72,23 +72,8 @@ impl ModuleBuilder {
                 "duplicate or conflicting native path operation binding",
             ));
         }
-        let policy = declaration
-            .function
-            .host_policy
-            .ok_or_else(|| conflict("native path operation requires an explicit host policy"))?;
-        self.bindings.insert(
-            id,
-            NativeBinding {
-                arguments: vec![Codec::Value; declaration.function.params.len()].into(),
-                result: Codec::Value,
-                host_policy: Some(policy),
-                entry: BindingEntry::PathOperation,
-                converted_result: true,
-                receiver_access: None,
-                requirement_owner: None,
-                prepare_mapping: None,
-            },
-        );
+        self.bindings
+            .insert(id, NativeBinding::path_operation(&declaration.function)?);
         self.declaration.path_operations.insert(id, operation);
         Ok(())
     }

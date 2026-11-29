@@ -1,6 +1,6 @@
 //! Declared module-tree discovery shared by virtual and filesystem sources.
 
-use crate::{error::PackageError, path};
+use crate::{error::PackageError, identity::validate_source_id, path};
 use kagari_common::{cancellation::CancellationToken, identity::MAX_IDENTITY_PATH_SEGMENTS};
 use kagari_source::{diagnostic::Diagnostic, source::SourceFile};
 use kagari_syntax::{
@@ -12,9 +12,9 @@ use std::{collections::BTreeMap, ops::Range, sync::Arc};
 /// One immutable source acquired from an approved input root.
 #[derive(Debug, Clone)]
 pub struct SourceText {
-    /// Canonical provider key, used to reject physical aliases within a module tree.
+    /// Canonical provider key for duplicate detection and manifest-based package identity.
     pub key: String,
-    /// Display origin used by diagnostics; not a portable package identity.
+    /// Display origin used by diagnostics, never for identity.
     pub origin: String,
     pub text: Arc<str>,
 }
@@ -37,6 +37,7 @@ pub trait SourceInput {
 #[derive(Debug, Clone, Default)]
 pub struct VirtualSources {
     pub(crate) files: BTreeMap<String, Arc<str>>,
+    source_id: Option<String>,
 }
 
 impl VirtualSources {
@@ -57,7 +58,30 @@ impl VirtualSources {
             }
         }
         cancel.check()?;
-        Ok(Self { files: result })
+        Ok(Self {
+            files: result,
+            source_id: None,
+        })
+    }
+
+    /// Assigns the caller's stable identity for this virtual project tree.
+    ///
+    /// Raw source reads and exact host packages do not need a source ID. A project
+    /// needs one; use the same ID for later captures of the same tree and a different
+    /// ID for an independent tree. Returns an error for an invalid ID.
+    pub fn with_source_id(mut self, source_id: &str) -> Result<Self, PackageError> {
+        validate_source_id(source_id)?;
+        self.source_id = Some(source_id.into());
+        Ok(self)
+    }
+
+    pub(crate) fn project_source_id(&self) -> Result<&str, PackageError> {
+        self.source_id.as_deref().ok_or_else(|| {
+            PackageError::input(
+                "virtual project",
+                "virtual project acquisition requires a source ID",
+            )
+        })
     }
 }
 

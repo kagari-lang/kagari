@@ -401,8 +401,8 @@ Select cases at the layer whose behavior changed; this table is not a local swee
 
 | Contract | Existing owner |
 | --- | --- |
-| Manifest inheritance, namespace/path policy, declared module trees and workspace selection | `kagari-package/src/modules/input_tests.rs` and `src/workspace/tests.rs` |
-| Shared locks, exact host integrity, cycles/diamonds, disjoint revisions and relocation | `kagari-package/src/graph/tests.rs` |
+| Manifest inheritance, source identity/path policy, declared module trees and workspace selection | `kagari-package/src/modules/input_tests.rs` and `src/workspace/tests.rs` |
+| Shared locks, exact host integrity, cycles/diamonds, disjoint revisions and relocation with a portable lock | `kagari-package/src/graph/tests.rs` |
 | Importer aliases, empty roots, visibility, unused bodies, implementation-only dependencies and retained scopes | `kagari-package/src/tests/analysis.rs` and the HIR import/signature owners |
 | Canonical native contracts and provider/query-setting identity | `kagari-types` native compiler-input unit case and `kagari-hir` environment-identity unit case |
 | Public export target/signature validation and malformed source-free artifacts | Compiler/bytecode export cases and runtime/VM `package_exports` unit modules |
