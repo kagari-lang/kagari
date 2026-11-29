@@ -15,7 +15,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 struct Producer {
     dependencies: BTreeSet<ModuleIdentity>,
-    prelude: bool,
+    kind: ProducerKind,
+}
+
+enum ProducerKind {
+    Core,
+    Registered { prelude: bool },
 }
 
 impl AnalysisDatabase {
@@ -57,7 +62,9 @@ impl AnalysisDatabase {
                 &input.identity,
                 Producer {
                     dependencies: dependencies?,
-                    prelude: input.prelude,
+                    kind: ProducerKind::Registered {
+                        prelude: input.prelude,
+                    },
                 },
             );
         }
@@ -73,7 +80,7 @@ impl AnalysisDatabase {
                         .iter()
                         .map(|name| core_source::identity(name))
                         .collect(),
-                    prelude: false,
+                    kind: ProducerKind::Core,
                 },
             );
         }
@@ -146,7 +153,7 @@ fn default_scope(
     let producer = producers.get(identity);
     if let Some(producer) = producer {
         scope.dependencies.clone_from(&producer.dependencies);
-        if core_source::resource(identity).is_none()
+        if matches!(producer.kind, ProducerKind::Registered { .. })
             && let Some(selected) = paths.package_scope(identity)
         {
             scope.packages = selected.clone();
@@ -169,10 +176,16 @@ fn default_scope(
     } else {
         for (&owner, producer) in producers {
             cancel.check()?;
-            // Language constructs implicitly reference the bundled language items.
-            // A registration, by contrast, makes a package available for lookup.
-            if core_source::resource(owner).is_some() {
-                scope.dependencies.insert(owner.clone());
+            // Language constructs implicitly reference bundled core; registered names
+            // alone do not create dependency edges.
+            match producer.kind {
+                ProducerKind::Core => {
+                    scope.dependencies.insert(owner.clone());
+                }
+                ProducerKind::Registered { prelude: true } => {
+                    scope.preludes.insert(owner.clone());
+                }
+                ProducerKind::Registered { prelude: false } => {}
             }
             if let Some(alias) = source_package_alias(&owner.package)
                 && is_package_alias(&alias)
@@ -182,9 +195,6 @@ fn default_scope(
                     .dependency_aliases
                     .entry(alias)
                     .or_insert_with(|| owner.package.clone());
-            }
-            if producer.prelude {
-                scope.preludes.insert(owner.clone());
             }
         }
     }

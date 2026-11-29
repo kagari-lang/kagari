@@ -13,7 +13,7 @@ use kagari_core_source::{MODULES, ModuleSource};
 use kagari_source::{
     identity::FileId,
     source::SourceFile,
-    source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
+    source_database::{SourceSnapshot, normalize_source_name},
 };
 use kagari_types::declaration::module::DeclarationError;
 use std::{
@@ -21,15 +21,22 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-pub(super) fn identity(name: &str) -> ModuleIdentity {
-    let resource = MODULES
-        .iter()
-        .find(|m| m.name == name)
-        .expect("packaged module");
+const PACKAGE_PREFIX: &str = "kagari-";
+
+fn module_identity(resource: &ModuleSource) -> ModuleIdentity {
     ModuleIdentity {
-        package: PackageId(format!("kagari-{}", resource.package_alias)),
-        path: vec![name.into()],
+        package: PackageId(format!("{PACKAGE_PREFIX}{}", resource.package_alias)),
+        path: vec![resource.name.into()],
     }
+}
+
+pub(super) fn identity(name: &str) -> ModuleIdentity {
+    module_identity(
+        MODULES
+            .iter()
+            .find(|resource| resource.name == name)
+            .expect("packaged module"),
+    )
 }
 
 /// Returns the shared authored core documents. Import scopes supply aliases and edges.
@@ -46,28 +53,45 @@ pub(super) fn shared_modules() -> Arc<[Arc<SourceFile>]> {
 }
 
 static INPUTS: LazyLock<Arc<[Arc<SourceFile>]>> = LazyLock::new(|| {
-    // All resource names are absolute virtual URIs; the DB never reads a path.
-    let mut sources = SourceDatabase::new("/").expect("absolute root");
+    let mut names = BTreeSet::new();
+    let mut origins = BTreeSet::new();
     MODULES
         .iter()
         .map(|resource| {
-            sources
-                .bind_module(resource.uri, identity(resource.name))
-                .expect("unique packaged core module");
-            let id = sources
-                .set(resource.uri, resource.text.into(), SourceLayer::Base)
-                .expect("valid packaged source URI");
-            sources.snapshot().file(id).unwrap().clone()
+            let uri = normalize_source_name(resource.uri).expect("valid core source URI");
+            assert!(
+                uri.split_once(":///").is_some_and(|(scheme, path)| {
+                    scheme.starts_with(PACKAGE_PREFIX) && !path.is_empty()
+                }),
+                "invalid core source URI: {uri}"
+            );
+            assert!(
+                origins.insert(uri.clone()),
+                "duplicate core source URI: {uri}"
+            );
+            // Bundle dependencies refer to modules by unqualified resource name.
+            assert!(
+                names.insert(resource.name),
+                "duplicate core module name: {}",
+                resource.name
+            );
+            Arc::new(
+                SourceFile::new_in_module(uri, resource.text, module_identity(resource))
+                    .expect("valid core module identity"),
+            )
         })
         .collect()
 });
 
 /// Bundle selection uses the logical owner, not a filename or URI.
 pub(crate) fn resource(owner: &ModuleIdentity) -> Option<&'static ModuleSource> {
-    packaged_modules()
+    let [name] = owner.path.as_slice() else {
+        return None;
+    };
+    let alias = owner.package.0.strip_prefix(PACKAGE_PREFIX)?;
+    MODULES
         .iter()
-        .zip(MODULES)
-        .find_map(|(document, resource)| (document.module_identity() == owner).then_some(resource))
+        .find(|resource| resource.name == name && resource.package_alias == alias)
 }
 
 impl AnalysisDatabase {
@@ -103,14 +127,14 @@ impl AnalysisDatabase {
 
 #[cfg(test)]
 pub(super) fn change_core(source: &mut Arc<SourceFile>, change: impl FnOnce(&str) -> String) {
-    let mut files = SourceDatabase::new("/").unwrap();
-    files
-        .bind_module(source.name(), source.module_identity().clone())
-        .unwrap();
-    let id = files
-        .set(source.name(), change(source.text()), SourceLayer::Base)
-        .unwrap();
-    *source = files.snapshot().file(id).unwrap().clone();
+    *source = Arc::new(
+        SourceFile::new_in_module(
+            source.name(),
+            change(source.text()),
+            source.module_identity().clone(),
+        )
+        .unwrap(),
+    );
 }
 
 #[cfg(test)]
@@ -371,7 +395,14 @@ mod tests {
                     .iter()
                     .any(|m| m.id() == id && m.module_identity() == &owner)
             );
+            let bundled = resource(&owner).unwrap();
+            assert_eq!(replayed.source().name(), bundled.uri);
+            assert_eq!(replayed.source().text(), bundled.text);
         }
+        let mut foreign = identity("cmp");
+        foreign.package = PackageId("kagari-foreign".into());
+        assert!(resource(&foreign).is_none());
+
         let file = snapshot.file(point.id()).unwrap();
         let facts = file.result().facts();
         let module = &facts.lowered.module;

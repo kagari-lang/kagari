@@ -2,7 +2,10 @@ use crate::{
     identity::{FileId, FileSpan, Revision},
     line_index::{LineIndex, Position, PositionEncoding},
 };
-use kagari_common::{identity::ModuleIdentity, span::Span};
+use kagari_common::{
+    identity::{ModuleIdentity, ModuleIdentityError},
+    span::Span,
+};
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -59,14 +62,50 @@ pub struct SourceFile {
 
 impl SourceFile {
     pub fn new(name: impl Into<String>, text: impl Into<String>) -> Self {
-        let text = text.into();
         let name = name.into();
-        let id = FileId::fresh();
+        let module = ModuleIdentity::single_file(name.clone());
+        Self::whole(
+            name,
+            text.into(),
+            module,
+            FileId::fresh(),
+            Revision::default(),
+        )
+    }
+
+    /// Creates a whole document with a fresh file identity and an explicit logical owner.
+    /// The name is a display origin, not a lookup key; it is retained as supplied.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ModuleIdentityError`] if `module` is not a valid source owner.
+    pub fn new_in_module(
+        name: impl Into<String>,
+        text: impl Into<String>,
+        module: ModuleIdentity,
+    ) -> Result<Self, ModuleIdentityError> {
+        module.validate_source()?;
+        Ok(Self::whole(
+            name.into(),
+            text.into(),
+            module,
+            FileId::fresh(),
+            Revision::default(),
+        ))
+    }
+
+    pub(crate) fn whole(
+        name: String,
+        text: String,
+        module: ModuleIdentity,
+        id: FileId,
+        revision: Revision,
+    ) -> Self {
         Self {
             id,
             extent: SourceExtent::Whole,
-            revision: Revision::default(),
-            module: ModuleIdentity::single_file(name.clone()),
+            revision,
+            module,
             name,
             content: Arc::new(SourceContent {
                 lines: LineIndex::new(&text),
@@ -234,25 +273,21 @@ impl SourceFile {
             ..self.clone()
         }
     }
-
-    /// Assigns the database identity of a newly captured whole source.
-    pub(crate) fn with_identity(
-        mut self,
-        id: FileId,
-        revision: Revision,
-        module: ModuleIdentity,
-    ) -> Self {
-        assert_eq!(self.extent, SourceExtent::Whole);
-        self.id = id;
-        self.revision = revision;
-        self.module = module;
-        self
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicitly_owned_source_rejects_an_invalid_module_path() {
+        let mut module = ModuleIdentity::single_file("owner");
+        module.path.push("bad/name".to_owned());
+        assert!(matches!(
+            SourceFile::new_in_module("memory://api", "", module),
+            Err(ModuleIdentityError::InvalidSegment(segment)) if segment == "bad/name"
+        ));
+    }
 
     #[test]
     fn exact_copies_preserve_authored_navigation_and_analysis_offsets() {

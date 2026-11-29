@@ -444,7 +444,13 @@ impl SourceDatabase {
             })
             .cloned()
             .unwrap_or_else(|| {
-                Arc::new(SourceFile::new(name, text).with_identity(id, revision, module.clone()))
+                Arc::new(SourceFile::whole(
+                    name.to_owned(),
+                    text.to_owned(),
+                    module.clone(),
+                    id,
+                    revision,
+                ))
             })
     }
 
@@ -467,10 +473,12 @@ impl SourceDatabase {
         if let Some(text) = text {
             files.insert(
                 document.id,
-                Arc::new(SourceFile::new(&document.display_name, text).with_identity(
+                Arc::new(SourceFile::whole(
+                    document.display_name.clone(),
+                    text.clone(),
+                    document.module.clone(),
                     document.id,
                     self.snapshot.revision,
-                    document.module.clone(),
                 )),
             );
         } else {
