@@ -11,6 +11,7 @@ use crate::{
     workspace::{WorkspaceInputs, WorkspaceLimits},
 };
 use kagari_common::cancellation::CancellationToken;
+use kagari_source::source_database::SourceDatabase;
 use std::{collections::BTreeMap, fs, sync::Arc};
 use support::{link_directory, scratch};
 
@@ -423,6 +424,44 @@ fn immutable_host_revision_integrity_is_checked_against_catalog_and_lock() {
     );
     let lock = Lockfile::from_graph(&graph);
     let cancel = CancellationToken::default();
+    let mut database = SourceDatabase::default();
+    let capture = |graph: &ResolvedGraph, database: &mut SourceDatabase| {
+        graph
+            .capture(
+                &sources,
+                &graph.members()[""],
+                ModuleLimits::default(),
+                &cancel,
+            )
+            .unwrap()
+            .source_snapshot(database, &cancel)
+            .unwrap()
+    };
+    let before = capture(&graph, &mut database);
+    let rereleased = host(
+        "example/rules",
+        "1.0.0",
+        "rev2",
+        "pub fn value() -> i32 { 1 }",
+    );
+    let replacement = resolve(
+        &sources,
+        &[("rules".into(), rereleased)].into(),
+        None,
+        ResolutionOptions::default(),
+    );
+    let after = capture(&replacement, &mut database);
+    let owner = original.selection().family.package_id();
+    let old_scope = before.packages().scope(&owner).unwrap();
+    let new_scope = after.packages().scope(&owner).unwrap();
+    assert_ne!(
+        old_scope.selection_fingerprint.unwrap(),
+        new_scope.selection_fingerprint.unwrap()
+    );
+    assert_ne!(before.revision(), after.revision());
+    for file in before.files() {
+        assert_eq!(after.file(file.id()).unwrap().revision(), file.revision());
+    }
     assert_eq!(
         Lockfile::parse("lock", &lock.encode().unwrap(), &cancel).unwrap(),
         lock

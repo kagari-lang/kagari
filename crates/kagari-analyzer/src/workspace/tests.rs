@@ -40,11 +40,11 @@ fn export(text: &str) -> CapturedSource {
     }
 }
 
-fn imports(client: &ModuleIdentity, selection: &str) -> ImportEnvironment {
+fn imports(client: &ModuleIdentity, fingerprint_byte: u8) -> ImportEnvironment {
     let scope = ModuleScope {
         packages: PackageScope {
             dependencies: [("game".into(), PackageId("simulation".into()))].into(),
-            selection: selection.into(),
+            selection_fingerprint: Some([fingerprint_byte; 32].into()),
         },
         ..Default::default()
     };
@@ -60,7 +60,7 @@ fn unsaved_buffer_navigates_to_each_snapshots_own_export_then_close_restores_dis
     let mut workspace = EditorWorkspace::new(sources).unwrap();
     let cancel = CancellationToken::default();
     let first = export(NUMBER);
-    let first_imports = imports(&client, "first");
+    let first_imports = imports(&client, 1);
     workspace
         .sources
         .replace_generated(vec![first], &cancel)
@@ -75,7 +75,7 @@ fn unsaved_buffer_navigates_to_each_snapshots_own_export_then_close_restores_dis
     workspace.change(USER_PATH, edited.clone()).unwrap();
     let provider = workspace.sources().file_id(PROVIDER_PATH).unwrap();
     let second = export(&format!("{ADDED}{NUMBER}"));
-    let second_imports = imports(&client, "second");
+    let second_imports = imports(&client, 2);
 
     let old = workspace.analyze(&cancel).unwrap();
     workspace

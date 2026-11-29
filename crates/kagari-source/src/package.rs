@@ -1,15 +1,39 @@
 //! Immutable package bindings supplied to source analysis, without acquisition policy.
 
 use kagari_common::{identifier::is_package_alias, identity::PackageId};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::{self, Display, Formatter},
+};
 use thiserror::Error;
 
-/// One package's direct import aliases and exact selection identity.
+/// Opaque digest of an exact package selection, not of source text or import aliases.
+/// Package acquisition computes it; source analysis only retains and compares it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PackageSelectionFingerprint([u8; 32]);
+
+impl From<[u8; 32]> for PackageSelectionFingerprint {
+    fn from(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl Display for PackageSelectionFingerprint {
+    /// Writes the digest as 64 lowercase hexadecimal characters.
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        for byte in self.0 {
+            write!(formatter, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+/// One package's direct import aliases and optional selection identity.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PackageScope {
     pub dependencies: BTreeMap<String, PackageId>,
-    /// Opaque producer fingerprint for the selected revision, separate from source text.
-    pub selection: String,
+    /// Absent when the caller supplies bindings without a resolved source package.
+    pub selection_fingerprint: Option<PackageSelectionFingerprint>,
 }
 
 /// Validated source-package scopes retained by snapshots and their query results.

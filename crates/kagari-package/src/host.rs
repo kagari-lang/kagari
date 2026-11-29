@@ -1,6 +1,6 @@
 use crate::{
     error::PackageError,
-    identity::{PackageFamily, PackageSelection, SourceRevision, source_namespace},
+    identity::{PackageFamily, PackageSelection, SourceRevision, hash_field, source_namespace},
     manifest::{DependencySource, Manifest, PackageManifest},
     modules::VirtualSources,
 };
@@ -111,9 +111,4 @@ impl HostPackage {
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
     }
-}
-
-pub(crate) fn hash_field(hash: &mut Hasher, field: &[u8]) {
-    hash.update(&(field.len() as u64).to_le_bytes());
-    hash.update(field);
 }

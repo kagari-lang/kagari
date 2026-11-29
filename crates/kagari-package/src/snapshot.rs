@@ -1,8 +1,7 @@
 use crate::{
     error::PackageError,
     graph::{PackageSource, ResolvedGraph},
-    host::hash_field,
-    identity::{PackageSelection, SourceRevision},
+    identity::{PackageSelection, hash_field},
     modules::{ModuleDiscovery, ModuleLimits, ModuleTree, SourceInput},
     path,
 };
@@ -83,8 +82,7 @@ impl ProgramInputs {
         for (selection, package) in &self.packages {
             cancel.check()?;
             let id = selection.family.package_id();
-            let mut hash = Hasher::new_derive_key("kagari selected package input v1");
-            hash_selection(&mut hash, selection);
+
             scopes.insert(
                 id.clone(),
                 PackageScope {
@@ -94,7 +92,7 @@ impl ProgramInputs {
                         .map(|(alias, selection)| selection.dependency(alias))
                         .map(|edge| (edge.name, edge.target))
                         .collect(),
-                    selection: hash.finalize().to_hex().to_string(),
+                    selection_fingerprint: Some(selection.fingerprint()),
                 },
             );
             for (module, location) in &package.tree.modules {
@@ -167,7 +165,7 @@ impl ResolvedGraph {
         let closure = self.closure(root, cancel)?;
         let mut packages = BTreeMap::new();
         let mut hash = Hasher::new_derive_key("kagari program source input v1");
-        hash_selection(&mut hash, root);
+        root.hash_into(&mut hash);
         let mut physical = BTreeMap::new();
         let mut remaining = limits;
         for selection in closure {
@@ -235,12 +233,12 @@ impl ResolvedGraph {
                 }
             }
             let fingerprint = content.finalize().to_hex().to_string();
-            hash_selection(&mut hash, &selection);
+            selection.hash_into(&mut hash);
             hash_field(&mut hash, fingerprint.as_bytes());
             hash.update(&(package.dependencies.len() as u64).to_le_bytes());
             for (alias, dependency) in &package.dependencies {
                 hash_field(&mut hash, alias.as_bytes());
-                hash_selection(&mut hash, dependency);
+                dependency.hash_into(&mut hash);
             }
             packages.insert(
                 selection,
@@ -262,19 +260,5 @@ impl ResolvedGraph {
             discoveries,
             errors,
         })
-    }
-}
-
-fn hash_selection(hash: &mut Hasher, selection: &PackageSelection) {
-    hash_field(hash, selection.family.package_id().0.as_bytes());
-    hash_field(hash, selection.version.to_string().as_bytes());
-    match &selection.revision {
-        SourceRevision::Local => {
-            hash_field(hash, b"local");
-        }
-        SourceRevision::Host(revision) => {
-            hash_field(hash, b"host");
-            hash_field(hash, revision.as_bytes());
-        }
     }
 }

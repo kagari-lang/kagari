@@ -902,14 +902,14 @@ mod tests {
                     root.package.clone(),
                     PackageScope {
                         dependencies: [("rules".into(), dep.package.clone())].into(),
-                        selection: "app-v1".into(),
+                        selection_fingerprint: Some([1; 32].into()),
                     },
                 ),
                 (
                     dep.package.clone(),
                     PackageScope {
                         dependencies: Default::default(),
-                        selection: "rules-v1".into(),
+                        selection_fingerprint: Some([2; 32].into()),
                     },
                 ),
             ]

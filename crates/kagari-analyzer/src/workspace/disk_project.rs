@@ -296,8 +296,7 @@ impl DiskProject {
         for selection in selections {
             let node = &self.graph.nodes[selection];
             let mut scope = self.defaults.clone();
-            // The family is already the module owner; all graph nodes are local revisions.
-            scope.packages.selection = selection.version.to_string();
+            scope.packages.selection_fingerprint = Some(selection.fingerprint());
             scope.packages.dependencies.extend(
                 node.local
                     .iter()

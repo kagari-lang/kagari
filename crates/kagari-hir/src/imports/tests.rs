@@ -671,7 +671,7 @@ fn importer_scopes_bind_producer_aliases_only_for_selected_packages() {
             environment::ModuleScope {
                 packages: PackageScope {
                     dependencies: [("core".into(), target.package.clone())].into(),
-                    selection: "bridge".into(),
+                    ..Default::default()
                 },
                 dependencies: [target].into(),
                 ..Default::default()
@@ -710,7 +710,7 @@ fn importer_scopes_follow_inline_owners_not_logical_path_prefixes() {
         environment::ModuleScope {
             packages: PackageScope {
                 dependencies: [("selected".into(), target.package.clone())].into(),
-                selection: name.into(),
+                ..Default::default()
             },
             dependencies: [target.clone()].into(),
             preludes: [target].into(),

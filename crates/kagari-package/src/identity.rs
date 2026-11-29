@@ -1,6 +1,7 @@
 use crate::{error::PackageError, path};
 use blake3::Hasher;
 use kagari_common::identity::{PackageDependency, PackageId};
+use kagari_source::package::PackageSelectionFingerprint;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
@@ -54,8 +55,7 @@ impl PackageFamily {
     pub fn package_id(&self) -> PackageId {
         let mut hasher = Hasher::new_derive_key("kagari source package family v1");
         for field in [&self.namespace, &self.directory, &self.name] {
-            hasher.update(&(field.len() as u64).to_le_bytes());
-            hasher.update(field.as_bytes());
+            hash_field(&mut hasher, field.as_bytes());
         }
         PackageId(format!("source-package:{}", hasher.finalize().to_hex()))
     }
@@ -79,15 +79,39 @@ pub struct PackageSelection {
     pub revision: SourceRevision,
 }
 
-/// Project a resolved edge into source spelling without substituting the manifest's
-/// requested package name for the selected family identity.
 impl PackageSelection {
+    /// Fingerprints the selected family, version and acquisition revision.
+    /// Source edits and dependency aliases are tracked separately.
+    pub fn fingerprint(&self) -> PackageSelectionFingerprint {
+        let mut hash = Hasher::new_derive_key("kagari selected package input v1");
+        self.hash_into(&mut hash);
+        (*hash.finalize().as_bytes()).into()
+    }
+
+    pub(crate) fn hash_into(&self, hash: &mut Hasher) {
+        hash_field(hash, self.family.package_id().0.as_bytes());
+        hash_field(hash, self.version.to_string().as_bytes());
+        match &self.revision {
+            SourceRevision::Local => hash_field(hash, b"local"),
+            SourceRevision::Host(revision) => {
+                hash_field(hash, b"host");
+                hash_field(hash, revision.as_bytes());
+            }
+        }
+    }
+
+    /// Project a resolved edge using the selected family, not the manifest's requested name.
     pub(crate) fn dependency(&self, name: &str) -> PackageDependency {
         PackageDependency {
             name: name.into(),
             target: self.family.package_id(),
         }
     }
+}
+
+pub(crate) fn hash_field(hash: &mut Hasher, field: &[u8]) {
+    hash.update(&(field.len() as u64).to_le_bytes());
+    hash.update(field);
 }
 
 /// Selects a namespace, rejecting disagreement between host and manifest inputs.

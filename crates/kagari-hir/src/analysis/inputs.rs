@@ -152,7 +152,7 @@ mod tests {
                 ModuleScope {
                     packages: PackageScope {
                         dependencies: [("host".into(), PackageId("host".into()))].into(),
-                        selection: "explicit-test".into(),
+                        selection_fingerprint: Some([1; 32].into()),
                     },
                     dependencies: providers
                         .iter()

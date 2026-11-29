@@ -203,8 +203,12 @@ from different namespaces/directories remain distinct nominal owners.
 
 `PackageSelection { family, version, revision }` identifies one graph node.
 `revision` distinguishes mutable local inputs from host-promised immutable revisions.
-Local content changes belong to captured source fingerprints, independently of
-lock identity. Runtime generations belong to individual installations, not package
+Compilation capture and editor scopes use the same opaque selection fingerprint:
+BLAKE3 over the canonical package ID, version and tagged source revision. Its
+hexadecimal display is not a lookup key. Scopes supplied without a source package
+selection carry no fingerprint. Source bytes and dependency aliases are tracked
+separately. Local content changes do not change lock identity.
+Runtime generations belong to individual installations, not package
 versions. Matching logical identities never authorizes mixing exact selections
 or bypassing runtime compatibility and ownership checks.
 

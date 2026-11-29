@@ -301,7 +301,7 @@ struct PackageEnvironment {
 
 struct PackageScope {
     dependencies: BTreeMap<String, PackageId>, // Dependency alias -> package identity.
-    selection: String, // Selected producer revision/configuration fingerprint.
+    selection_fingerprint: Option<PackageSelectionFingerprint>, // None without a source selection.
 }
 ```
 

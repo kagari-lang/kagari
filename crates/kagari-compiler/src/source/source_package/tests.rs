@@ -289,23 +289,11 @@ fn equal_display_and_text_keep_distinct_module_origins_and_inline_coordinates() 
                         ("b".into(), b.package.clone()),
                     ]
                     .into(),
-                    selection: "test".into(),
+                    ..Default::default()
                 },
             ),
-            (
-                a.package.clone(),
-                PackageScope {
-                    dependencies: Default::default(),
-                    selection: "test".into(),
-                },
-            ),
-            (
-                b.package.clone(),
-                PackageScope {
-                    dependencies: Default::default(),
-                    selection: "test".into(),
-                },
-            ),
+            (a.package.clone(), PackageScope::default()),
+            (b.package.clone(), PackageScope::default()),
         ]
         .into(),
     )

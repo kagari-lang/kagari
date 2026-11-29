@@ -5,8 +5,12 @@ use kagari_common::{
     identity::{ModuleIdentity, PackageId},
 };
 use kagari_hir::{analysis::AnalysisSnapshot, types::TypeId};
-use kagari_package::identity::PackageFamily;
-use kagari_source::{declaration_tree::publish, diagnostic::DiagnosticKind};
+use kagari_package::{
+    filesystem::FilesystemSources, identity::PackageFamily, project::ProjectInputs,
+};
+use kagari_source::{
+    declaration_tree::publish, diagnostic::DiagnosticKind, source_database::SourceDatabase,
+};
 use std::{
     env, fs,
     io::ErrorKind,
@@ -75,6 +79,15 @@ fn disjoint_members_navigate_to_their_selected_rules() {
     }
 
     let cancel = CancellationToken::default();
+    let volume = root.ancestors().last().unwrap();
+    let inputs = FilesystemSources::new(volume).unwrap();
+    let directory = root
+        .strip_prefix(volume)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .replace('\\', "/");
+    let compiler = ProjectInputs::load(&inputs, &directory, &Default::default(), &cancel).unwrap();
     let mut workspace = EditorWorkspace::from_disk(&root, &cancel).unwrap();
     let name = shared_path.to_str().unwrap();
     let id = workspace.sources().file_id(name).unwrap();
@@ -104,7 +117,19 @@ fn disjoint_members_navigate_to_their_selected_rules() {
             .unwrap()
             .file
     };
+    let mut selection_fingerprints = Vec::new();
+    let mut sources = SourceDatabase::new(root.to_str().unwrap()).unwrap();
     for (member, version) in members {
+        let source = compiler.programs()[member]
+            .source_snapshot(&mut sources, &cancel)
+            .unwrap();
+        let expected = source
+            .packages()
+            .scope(&rules_family)
+            .unwrap()
+            .selection_fingerprint
+            .unwrap();
+        selection_fingerprints.push(expected);
         let user = workspace
             .sources()
             .file_id(&format!("{member}/main.kgr"))
@@ -125,6 +150,8 @@ fn disjoint_members_navigate_to_their_selected_rules() {
         for snapshot in [&entry.snapshot, &direct.snapshot] {
             let rules = snapshot.source(id).unwrap();
             assert_eq!(rules.module_identity().package, rules_family);
+            let scope = &snapshot.inputs().import_environment().modules[rules.module_identity()];
+            assert_eq!(scope.packages.selection_fingerprint, Some(expected));
             assert_eq!(rules.text(), edited);
             assert_eq!(rules.revision(), overlay.file(id).unwrap().revision());
             let backend = snapshot
@@ -141,6 +168,7 @@ fn disjoint_members_navigate_to_their_selected_rules() {
             );
         }
     }
+    assert_ne!(selection_fingerprints[0], selection_fingerprints[1]);
     workspace.close(name).unwrap();
     for context in workspace.analyze_files([id], &cancel).unwrap() {
         assert_eq!(context.snapshot.source(id).unwrap().text(), shared);
