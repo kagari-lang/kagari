@@ -1,0 +1,13 @@
+use interfaces::{Describe, Reader};
+
+pub native host type Counter {}
+
+pub native host type Other {}
+
+impl Describe<Counter> for Other {
+    native fn number(self) -> i32;
+}
+
+impl Reader for Counter {
+    type Item = Other;
+}

@@ -1,0 +1,3 @@
+pub trait Health {
+    fn hp(player: Self) -> i32;
+}

@@ -1,7 +1,7 @@
 //! Failure preserves completed work and releases every temporary root/lease.
 use super::*;
-use crate::test_library;
-use kagari_runtime::{Runtime, module::entry::ProgramEntry};
+use crate::authored_standard;
+use kagari_runtime::module::entry::ProgramEntry;
 
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
@@ -11,12 +11,7 @@ fn failed_array(source: &str, expected: &[i32], calls: usize) {
     let probe = Probe::new();
     let mut config = RuntimeConfig::default();
     config.gc.collection_threshold = Some(1);
-    let mut runtime = Runtime::new(config);
-    kagari_runtime::native::module::NativeModule::install_all(
-        &test_library::modules().unwrap(),
-        &mut runtime,
-    )
-    .unwrap();
+    let mut runtime = authored_standard::STANDARD.runtime(config);
     probe.module.install(&mut runtime).unwrap();
     let loaded = load_bytecode(
         &mut runtime,

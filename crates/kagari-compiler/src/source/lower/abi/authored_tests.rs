@@ -184,8 +184,12 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
     native.function.implementation = CallableImplementation::Native(baseline);
     let mut wrong_result = records.clone();
     wrong_result.native_declarations[3].concrete_result = Some(bool_ty);
-    let mut implicit_self = records.clone();
-    implicit_self.native_declarations[0].callable_requirements[0].receiver = Ty::SelfType(read);
+    let mut unrelated_self = records.clone();
+    let unrelated = child(root, DefinitionKind::Trait, "Unrelated", 0);
+    let selected = &mut unrelated_self.native_declarations[0].callable_requirements[0];
+    selected.receiver = Ty::SelfType(read);
+    selected.interface.declaration = unrelated;
+    selected.member = child(unrelated, DefinitionKind::Method, "baseline", 0);
     let mut policy_free = records.clone();
     policy_free.native_declarations[4].function.host_policy = None;
     let mut missing_path = records.clone();
@@ -204,7 +208,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
             "Native callable requirements or concrete result are not proven",
         ),
         (
-            implicit_self,
+            unrelated_self,
             "Native callable requirements or concrete result are not proven",
         ),
         (policy_free, "invalid executable Native declaration"),

@@ -1,0 +1,7 @@
+native fn helper() -> i32;
+
+native fn identity<T>(value: T) -> T;
+
+pub fn run(helper: fn() -> i32) -> i32 {
+    identity(self::helper())
+}

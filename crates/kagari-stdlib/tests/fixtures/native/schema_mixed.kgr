@@ -1,3 +1,5 @@
+use alloc::string::String;
+
 use game::mixed::Input;
 
 pub fn inspect(input: Input) -> String {

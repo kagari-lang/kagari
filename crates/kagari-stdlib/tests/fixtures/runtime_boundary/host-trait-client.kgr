@@ -1,0 +1,5 @@
+use model::{Counter, Readable};
+
+pub fn read(c: Counter) -> i32 {
+    c.get()
+}

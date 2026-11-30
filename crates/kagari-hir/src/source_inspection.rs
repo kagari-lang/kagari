@@ -216,9 +216,7 @@ impl Collector {
         if self.seen.len() > MAX_RECORDS {
             return Err(DefinitionMappingError::LimitExceeded);
         }
-        let source = module
-            .source_surface()
-            .ok_or(DefinitionMappingError::InvalidContract)?;
+        let source = module.source();
         let physical = source
             .span(range)
             .ok_or(DefinitionMappingError::InvalidContract)?;

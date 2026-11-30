@@ -1,60 +1,18 @@
 //! Library-owned interpretation of normal outputs; Runtime owns branch lifetimes.
-use crate::{foundation::enumeration, identity, namespaces};
+use crate::identity;
 use kagari_common::identity::DefinitionKind;
 use kagari_runtime::{
     error::RuntimeError,
     frame::types::arguments::TypeArgument,
     native::{
-        assembly::{
-            authoring::{PendingBinding, SealedPreparation},
-            draft::ModuleDraft,
-        },
+        assembly::authoring::{PendingBinding, SealedPreparation},
         binding::{Codec, NativeBinding, NativeResult},
         composition::{PairContext, PairDecision, PairPolicy},
-        declarations::FunctionDecl,
-        types::{Type, VariantRef},
+        types::VariantRef,
     },
 };
 use kagari_types::ty::Ty;
 use std::sync::Arc;
-
-pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
-    for fallible in [false, true] {
-        let future = module.reference_type(&namespaces::type_owner("Future"), "Future")?;
-        let result = enumeration(module, "Result")?;
-        let name = if fallible { "try_join" } else { "join" };
-        let docs = if fallible {
-            "Compose two cold Futures. Awaiting runs both cooperatively; the first observed Err closes the sibling before returning, retaining its original diagnostic origin. Otherwise return Ok of the input-ordered pair. Execution failures terminate the parent.\n\n# Examples\n\n```kgr\nasync fn sample() -> Result<(i32, i32), String> { core::task::try_join(async { Ok(1) }, async { Ok(2) }).await }\n```"
-        } else {
-            "Compose two cold Futures without starting them. Awaiting runs both cooperatively and returns the input-ordered pair after cleanup. Result values are ordinary outputs; execution failures close the sibling and terminate the parent.\n\n# Examples\n\n```kgr\nasync fn sample() -> (i32, i32) { core::task::join(async { 1 }, async { 2 }).await }\n```"
-        };
-        module.define_function(
-            FunctionDecl::new(name)
-                .documentation(docs)
-                .configure(move |function| {
-                    let left = function.type_parameter("A")?.ty();
-                    let right = function.type_parameter("B")?.ty();
-                    let pair = Type::tuple([left.clone(), right.clone()])?;
-                    let (left, right, output) = if fallible {
-                        let error = function.type_parameter("E")?.ty();
-                        (
-                            result.apply([left, error.clone()])?,
-                            result.apply([right, error.clone()])?,
-                            result.apply([pair, error])?,
-                        )
-                    } else {
-                        (left, right, pair)
-                    };
-                    function.parameter("left", future.apply([left])?)?;
-                    function.parameter("right", future.apply([right])?)?;
-                    function.returns(future.apply([output])?)?;
-                    Ok(())
-                })
-                .implementation_with_send(move |view| callback(view, fallible)),
-        )?;
-    }
-    Ok(())
-}
 
 pub(crate) fn pending(fallible: bool) -> PendingBinding {
     PendingBinding::implementation_with_send(move |view| callback(view, fallible))

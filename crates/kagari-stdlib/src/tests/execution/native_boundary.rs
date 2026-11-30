@@ -1,7 +1,10 @@
-use crate::test_library;
 #[cfg(test)]
-use crate::tests::support::{bytecode::load_bytecode, lower_for_installation};
-use kagari_hir::analysis::AnalysisDatabase;
+use crate::tests::support::bytecode::load_bytecode;
+use crate::tests::support::{authored, invoke};
+use crate::{
+    authored_standard::{self, Provider},
+    test_library,
+};
 use kagari_runtime::{
     Runtime,
     error::RuntimeError,
@@ -12,7 +15,6 @@ use kagari_runtime::{
         context::NativeCall,
         conversion::{IntoKagari, context::ConversionContext},
         declarations::{CallableRequirement, FunctionDecl, MethodDecl},
-        module::NativeModule,
         scalar::NativeScalar,
         storage::{NativePayload, NativeStorage},
         typed::NativeContext,
@@ -36,8 +38,6 @@ use kagari_gc::{
 
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{ops::Bound, sync::Arc};
 
@@ -58,58 +58,30 @@ mod support;
 
 fn compile_program(
     text: &str,
-    module: Option<&NativeModule>,
+    provider: Option<Provider<'_>>,
 ) -> DefinitionMetadata<BytecodeProgram> {
-    let modules = test_library::modules().unwrap();
-    compile_with_modules(
+    authored_standard::compile_with(
+        "main.kgr",
         text,
-        modules
-            .iter()
-            .filter(|installed| {
-                module.is_none_or(|module| {
-                    module.declaration().identity != installed.declaration().identity
-                })
-            })
-            .chain(module),
+        false,
+        provider.as_slice(),
+        &Default::default(),
     )
+    .into_unverified()
 }
 
 /// Reload fixtures include only their providers, not unrelated protected foundation code.
 pub(super) fn compile_without_foundation(
     text: &str,
-    module: Option<&NativeModule>,
+    provider: Option<Provider<'_>>,
 ) -> DefinitionMetadata<BytecodeProgram> {
-    compile_with_modules(text, module)
+    authored::compile("main.kgr", text, provider.as_slice()).into_unverified()
 }
 
-fn compile_with_modules<'a>(
-    text: &str,
-    modules: impl IntoIterator<Item = &'a NativeModule>,
-) -> DefinitionMetadata<BytecodeProgram> {
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set("main.kgr", text.into(), SourceLayer::Base)
-        .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    let modules: Vec<_> = modules.into_iter().collect();
-    analysis.set_native_modules(
-        modules
-            .iter()
-            .map(|module| Arc::new(module.to_declaration()))
-            .collect(),
-    );
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    lower_for_installation(&checked, modules)
-}
-
-fn compile(text: &str, module: Option<&NativeModule>) -> (Runtime, InstalledProgram) {
-    let program = compile_program(text, module);
-    let mut runtime = Runtime::default();
-    NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
-    if let Some(module) = module {
+fn compile(text: &str, provider: Option<Provider<'_>>) -> (Runtime, InstalledProgram) {
+    let program = compile_program(text, provider);
+    let mut runtime = authored_standard::STANDARD.runtime(Default::default());
+    if let Some((module, _)) = provider {
         module.install(&mut runtime).unwrap();
     }
     let loaded = load_bytecode(&mut runtime, "boundary", program).unwrap();
@@ -128,8 +100,7 @@ pub(super) fn publish_unused_version(vm: &mut Runtime, active: &InstalledProgram
 
 #[test]
 fn scalar_function_executes_through_the_checked_registration() {
-    let mut module =
-        ModuleBuilder::new("example::math", test_library::standard().catalog()).unwrap();
+    let mut module = ModuleBuilder::new("example::math", test_library::catalog()).unwrap();
     let add = module
         .define_function(
             FunctionDecl::new("add")
@@ -147,7 +118,10 @@ fn scalar_function_executes_through_the_checked_registration() {
     let module = module.finish().unwrap();
     let (mut vm, loaded) = compile(
         include_str!("../../../tests/fixtures/native/scalar_registration.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../tests/fixtures/native/arithmetic-callback-provider.kgr"),
+        )),
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
@@ -162,8 +136,7 @@ fn scalar_function_executes_through_the_checked_registration() {
 
 #[test]
 fn raw_result_contract_failure_releases_the_execution_scope() {
-    let mut module =
-        ModuleBuilder::new("example::bad", test_library::standard().catalog()).unwrap();
+    let mut module = ModuleBuilder::new("example::bad", test_library::catalog()).unwrap();
     let function = module
         .define_function(FunctionDecl::new("broken").returns(Type::i32()))
         .unwrap();
@@ -178,7 +151,10 @@ fn raw_result_contract_failure_releases_the_execution_scope() {
     let module = module.finish().unwrap();
     let (mut vm, loaded) = compile(
         include_str!("../../../tests/fixtures/native/wrong_raw_result.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../tests/fixtures/native/broken-result-provider.kgr"),
+        )),
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
@@ -231,8 +207,7 @@ fn custom_hash_collisions_use_selected_script_methods() {
 
 #[test]
 fn selected_script_callbacks_return_directly_to_a_rust_loop() {
-    let mut module =
-        ModuleBuilder::new("example::calls", test_library::standard().catalog()).unwrap();
+    let mut module = ModuleBuilder::new("example::calls", test_library::catalog()).unwrap();
     let mut step = module.define_trait("Step").unwrap();
     step.define_method(
         MethodDecl::instance("step")
@@ -279,7 +254,10 @@ fn selected_script_callbacks_return_directly_to_a_rust_loop() {
     let module = module.finish().unwrap();
     let (mut vm, loaded) = compile(
         include_str!("../../../tests/fixtures/native/selected_loop.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../tests/fixtures/native/selected-loop-provider.kgr"),
+        )),
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
@@ -348,8 +326,8 @@ impl Drop for TracedCounter {
 
 #[test]
 fn array_literals_repeats_and_empty_arrays_preserve_native_access_and_aliases() {
-    let language = test_library::standard();
-    let mut builder = ModuleBuilder::new("example::arrays", language.catalog()).unwrap();
+    let language = test_library::catalog();
+    let mut builder = ModuleBuilder::new("example::arrays", language).unwrap();
     let array = Type::array(Type::i32()).unwrap();
     let probe = builder
         .define_function(
@@ -391,7 +369,10 @@ fn array_literals_repeats_and_empty_arrays_preserve_native_access_and_aliases() 
     let module = builder.finish().unwrap();
     let (mut vm, loaded) = compile(
         include_str!("../../../tests/fixtures/native/array_aliases.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../tests/fixtures/native/array-probe-provider.kgr"),
+        )),
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
@@ -481,8 +462,8 @@ fn assert_i32_array(cx: &mut ConversionContext<'_>, array: &ValueView<'_>, expec
 
 #[test]
 fn every_scalar_array_preserves_its_declared_element_and_values() {
-    let language = test_library::standard();
-    let mut builder = ModuleBuilder::new("example::scalar_arrays", language.catalog()).unwrap();
+    let language = test_library::catalog();
+    let mut builder = ModuleBuilder::new("example::scalar_arrays", language).unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let mut expressions = Vec::new();
     macro_rules! check {
@@ -546,7 +527,13 @@ fn every_scalar_array_preserves_its_declared_element_and_values() {
         .join(" ");
     let source =
         format!("use example::scalar_arrays::*; fn main() -> bool {{ {statements} true }}");
-    let (mut vm, loaded) = compile(&source, Some(&module));
+    let (mut vm, loaded) = compile(
+        &source,
+        Some((
+            &module,
+            include_str!("../../../tests/fixtures/native/scalar-arrays-provider.kgr"),
+        )),
+    );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
     assert_eq!(
@@ -561,8 +548,7 @@ fn every_scalar_array_preserves_its_declared_element_and_values() {
 
 #[test]
 fn hash_callbacks_can_collect_and_trap_without_losing_keys_or_lookup_guards() {
-    let mut builder =
-        ModuleBuilder::new("example::hash_gc", test_library::standard().catalog()).unwrap();
+    let mut builder = ModuleBuilder::new("example::hash_gc", test_library::catalog()).unwrap();
     let collect = builder
         .define_function(FunctionDecl::new("collect").returns(Type::i64()))
         .unwrap();
@@ -581,7 +567,10 @@ fn hash_callbacks_can_collect_and_trap_without_losing_keys_or_lookup_guards() {
     let module = builder.finish().unwrap();
     let (mut vm, loaded) = compile(
         include_str!("../../../tests/fixtures/native/hash-gc-and-trap.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../tests/fixtures/native/hash-gc-provider.kgr"),
+        )),
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
@@ -606,8 +595,8 @@ fn hash_callbacks_can_collect_and_trap_without_losing_keys_or_lookup_guards() {
 
 #[test]
 fn native_constructor_supplies_a_traced_payload_without_a_default_factory() {
-    let language = test_library::standard();
-    let mut builder = ModuleBuilder::new("example::provided", language.catalog()).unwrap();
+    let language = test_library::catalog();
+    let mut builder = ModuleBuilder::new("example::provided", language).unwrap();
     let mut declaration = builder.define_type("Counter").unwrap();
     declaration.type_parameter("T").unwrap();
     declaration
@@ -677,14 +666,22 @@ fn native_constructor_supplies_a_traced_payload_without_a_default_factory() {
     let module = builder.finish().unwrap();
     let (mut vm, loaded) = compile(
         include_str!("../../../tests/fixtures/native/traced_constructor.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../tests/fixtures/native/traced-constructor-provider.kgr"),
+        )),
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
     let error = vm
         .execute_module(&loaded, "invalid", vm.execution_options())
         .unwrap_err();
-    assert!(error.to_string().contains("explicitly supplied payload"));
+    assert!(
+        error
+            .to_string()
+            .contains("native storage requires an explicit provider constructor"),
+        "{error}"
+    );
     vm.collect_garbage().unwrap();
     let baseline = vm.gc_stats();
     let root = vm
@@ -694,14 +691,12 @@ fn native_constructor_supplies_a_traced_payload_without_a_default_factory() {
     vm.collect_garbage().unwrap();
     assert_eq!(dropped.load(Ordering::SeqCst), 0);
     assert_eq!(
-        vm.execute(
-            &_loaded_program,
+        invoke(
+            &mut vm,
+            &loaded,
             "read_retained",
-            std::slice::from_ref(&root),
-            &Default::default()
+            std::slice::from_ref(&root)
         )
-        .unwrap()
-        .return_value
         .as_i32(),
         Some(42)
     );

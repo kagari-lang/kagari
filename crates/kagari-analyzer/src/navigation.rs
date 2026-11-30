@@ -266,12 +266,6 @@ impl<'a> NavigationIndex<'a> {
     ) -> Result<Self, Cancelled> {
         cancel.check()?;
         let facts = analysis.result().facts();
-        if analysis.syntax().is_none() {
-            return Ok(Self {
-                analysis,
-                hits: vec![],
-            });
-        }
         let sites = SourceSites::build(&facts.lowered, &analysis.syntax(), cancel)?;
         let mut hits = type_hits(facts, &sites, cancel)?;
         expression_hits(facts, &sites, &mut hits, cancel)?;

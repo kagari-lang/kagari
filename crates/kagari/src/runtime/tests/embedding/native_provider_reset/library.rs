@@ -1,5 +1,6 @@
+use crate::declaration_export::ModuleDecl;
 use crate::engine::KagariEngine;
-use crate::test_support::standard::standard_library;
+use kagari_stdlib::{namespaces, source};
 
 /* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
@@ -81,17 +82,27 @@ fn explicit_library_composition_keeps_collection_algorithms() {
 
 #[test]
 fn application_installation_rejects_duplicate_explicit_providers() {
-    let module = standard_library()
-        .modules()
-        .unwrap()
+    let owner = namespaces::module("std", "collections");
+    let module = source::modules()
         .into_iter()
-        .find(|module| {
-            module.declaration().identity == kagari_stdlib::namespaces::module("std", "collections")
-        })
+        .find(|module| module.identity == owner)
         .unwrap();
+    let duplicate = ModuleDecl::from_source(module.identity, module.text).unwrap();
     let mut builder = KagariEngine::builder().unwrap();
-    builder
-        .install_all(standard_library().modules().unwrap())
-        .unwrap();
-    assert!(builder.install(module).is_err());
+    let error = builder
+        .install_standard_and_providers(
+            None,
+            &[duplicate],
+            Default::default(),
+            vec![],
+            Default::default(),
+            &Default::default(),
+        )
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("provider shares a standard library owner"),
+        "{error}"
+    );
 }

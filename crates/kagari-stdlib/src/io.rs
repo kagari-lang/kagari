@@ -1,22 +1,10 @@
 //! Optional text output backed by an explicitly supplied host sink.
 use kagari_runtime::{
     host::{HostCallContext, HostError},
-    native::{
-        assembly::authoring::PendingBinding,
-        binding::{NativeBinding, NativeResult},
-        builder::ModuleBuilder,
-        catalog::DeclarationCatalog,
-        declarations::FunctionDecl,
-        host,
-        module::NativeModule,
-        types::Type,
-    },
+    native::{assembly::authoring::PendingBinding, host},
     value::view::ValueView,
 };
-use kagari_types::{
-    declaration::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle},
-    scalar::BuiltinType,
-};
+use kagari_types::declaration::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
 use std::sync::Arc;
 
 /// Ordinary Kagari declarations for the optional `std::io` module.
@@ -40,78 +28,8 @@ pub fn bindings(
     + Sync
     + 'static,
 ) -> OutputBindings {
-    outputs(Arc::new(write)).map(|output| {
-        (
-            output.name,
-            output.policy,
-            PendingBinding::implementation_send(output.binding),
-        )
-    })
-}
-
-/// Build `std::io` independently of the standard bundle. The engine does not
-/// expose its functions until this module is installed.
-///
-/// Each call invokes `write` once with a protected String and its suffix (`""`
-/// for `print`, `"\n"` for `println`). Write the message followed by the suffix;
-/// callback errors trap through the normal host-call boundary. The sink can use
-/// `HostCallContext::read_string` without copying the complete message.
-///
-/// Returns an error if the module's declarations or bindings cannot be sealed
-/// against `catalog`.
-pub fn module(
-    catalog: &DeclarationCatalog,
-    write: impl for<'call> Fn(
-        &mut HostCallContext<'call>,
-        &ValueView<'call>,
-        &'static str,
-    ) -> Result<(), HostError>
-    + Send
-    + Sync
-    + 'static,
-) -> NativeResult<NativeModule> {
-    let mut module = ModuleBuilder::new("std::io", catalog)?;
-    for output in outputs(Arc::new(write)) {
-        let function = module.define_function(
-            FunctionDecl::new(output.name)
-                .parameter("message", Type::scalar(BuiltinType::String))
-                .documentation(output.documentation)
-                .host_policy(output.policy),
-        )?;
-        module.bind(function, output.binding)?;
-    }
-    module.finish()
-}
-
-type OutputSink = dyn for<'call> Fn(
-        &mut HostCallContext<'call>,
-        &ValueView<'call>,
-        &'static str,
-    ) -> Result<(), HostError>
-    + Send
-    + Sync;
-
-struct Output {
-    name: &'static str,
-    documentation: &'static str,
-    policy: HostCallPolicy,
-    binding: NativeBinding,
-}
-
-fn outputs(write: Arc<OutputSink>) -> [Output; 2] {
-    [
-        (
-            "print",
-            "",
-            "Write text to the installed output sink without a newline.",
-        ),
-        (
-            "println",
-            "\n",
-            "Write text followed by a newline to the installed output sink.",
-        ),
-    ]
-    .map(|(name, suffix, documentation)| {
+    let write = Arc::new(write);
+    [("print", ""), ("println", "\n")].map(|(name, suffix)| {
         let policy = HostCallPolicy {
             passing: vec![HostPassingStyle::SharedBorrow],
             effects: HostFunctionEffects {
@@ -129,11 +47,6 @@ fn outputs(write: Arc<OutputSink>) -> [Output; 2] {
             write(context, message, suffix)?;
             Ok(ValueView::unit())
         });
-        Output {
-            name,
-            documentation,
-            policy,
-            binding,
-        }
+        (name, policy, PendingBinding::implementation_send(binding))
     })
 }

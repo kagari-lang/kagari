@@ -42,6 +42,18 @@ pub fn core_catalog(cancel: &CancellationToken) -> NativeResult<DeclarationCatal
     DeclarationCatalog::default().with_verified_modules(&program, &map.core)
 }
 
+/// Read checked Core and standard nominal contracts for authoring custom Native modules.
+///
+/// Only the embedded provider image contributes declarations. This does not install
+/// callbacks, storage or the optional `std::io` provider.
+pub fn catalog(cancel: &CancellationToken) -> NativeResult<DeclarationCatalog> {
+    let (program, mut map) = load_image(cancel)?;
+    map.providers.remove(&namespaces::module("std", "io"));
+    let (catalog, _) =
+        DeclarationCatalog::from_verified_provider_modules(&program, &map.providers, cancel)?;
+    catalog.with_verified_modules(&program, &map.core)
+}
+
 /// Seal the embedded standard providers and bundled core, without a frontend or application.
 ///
 /// Use [`crate::io::bindings`] to supply a host sink. `None` leaves `std::io`

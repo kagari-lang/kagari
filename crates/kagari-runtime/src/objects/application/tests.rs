@@ -30,20 +30,17 @@ use crate::{
         catalog::DeclarationCatalog,
         conversion::{arguments::ArgumentValues, context::ConversionContext},
         declarations::{CallableRequirement, MethodDecl},
-        module::NativeModule,
         types::Type,
     },
     objects::{application::MethodApplicationInput, invocation::MethodInvocation},
+    test_support::authored::{self, ProviderSource},
     value::{carriers::RootedValue, view::ValueView},
 };
 use kagari_abi::representation::ValueType;
 use kagari_bytecode::module::CallableTarget;
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_contract::{
     callable::construction::evidence::ConstructionRequirement, types::PublicItem,
 };
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
@@ -53,32 +50,20 @@ use std::sync::Arc;
 
 fn load_source(
     source: &str,
-    module: Option<&NativeModule>,
+    provider: Option<ProviderSource<'_>>,
 ) -> (Runtime, InstalledProgram, ExecutableModule) {
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set("group.kgr", source.into(), SourceLayer::Base)
-        .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    if let Some(module) = module {
-        analysis.set_native_modules(vec![Arc::new(module.to_declaration())]);
-    }
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let mir = lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
-    let code = lower_program_to_bytecode(&mir, &Default::default())
-        .map(|program| program.into_unverified())
-        .unwrap();
-    let mut runtime = Runtime::default();
-    if let Some(module) = module {
-        module.install(&mut runtime).unwrap();
-    }
+    let (mut runtime, code) = if let Some((provider, signature)) = provider {
+        let code =
+            authored::compile_in_package("group.kgr", source, "example", &[(provider, signature)]);
+        let mut runtime = Runtime::default();
+        provider.install(&mut runtime).unwrap();
+        (runtime, code.into_unverified())
+    } else {
+        (
+            Runtime::default(),
+            authored::compile("group.kgr", source, &[]).into_unverified(),
+        )
+    };
     let loaded_program = load_bytecode(&mut runtime, "group", code).unwrap();
     let loaded = runtime.select_program(&loaded_program).unwrap();
     (runtime, loaded_program, loaded)
@@ -146,7 +131,10 @@ fn protected_native_applications_reuse_environment_and_release_their_old_graphs(
     let module = module.finish().unwrap();
     let (mut runtime, program, loaded) = load_source(
         include_str!("../../../tests/fixtures/metadata/native-application.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../tests/fixtures/providers/application-defaults.kgr"),
+        )),
     );
     let result = runtime
         .execute_module(&loaded, ProgramEntry::Main, runtime.execution_options())

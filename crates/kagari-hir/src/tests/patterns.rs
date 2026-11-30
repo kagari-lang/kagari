@@ -1,24 +1,12 @@
 use crate::{
     analysis::{AnalysisDatabase, FileAnalysis},
-    tests::test_analysis,
     types::TypeId,
-};
-use kagari_common::identity::{
-    ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
 };
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
-    source::SourceFile,
-    source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
+    source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::{
-    declaration::{
-        TypeDef, TypeDefKind,
-        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
-        module::ModuleDecl,
-    },
-    scalar::BuiltinType,
-};
+use kagari_types::scalar::BuiltinType;
 use std::sync::Arc;
 
 const POINT: &str = "struct Point { val x: i32, val y: i32 }";
@@ -32,7 +20,7 @@ fn analyze_source(source: &str) -> Arc<FileAnalysis> {
     let root = sources
         .set("patterns.kgr", source.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = test_analysis()
+    let snapshot = AnalysisDatabase::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     snapshot.file(root).unwrap().clone()
@@ -419,47 +407,21 @@ fn declaration_pattern_refutable_forms_remain_rejected() {
 
 #[test]
 fn declaration_pattern_host_values_bind_without_decomposing() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = ModuleDecl::new(ModuleIdentity {
-        package: PackageId("host".into()),
-        path: vec![],
-    });
-    module.types.push(TypeDef {
-        name: "Item".into(),
-        kind: TypeDefKind::Host(HostTypePolicy {
-            ownership: HostTypeOwnership::Opaque,
-            reflection: HostReflectionPolicy::Hidden,
-            path_access: PathAccess::None,
-        }),
-        generic_params: vec![],
-        bounds: vec![],
-        fields: vec![],
-        variants: vec![],
-    });
-    module.collect_definitions(&context).unwrap();
-    let cancel = Default::default();
-    let module =
-        Arc::new(DefinitionMetadata::checked(context.snapshot(), module, &cancel).unwrap());
-    for (body, valid) in [
-        ("val saved = input; val _ = saved;", true),
-        ("val host::Item { .. } = input;", false),
-    ] {
-        let source = format!("fn read(input: host::Item) {{ {body} }}");
-        let input = Arc::new(SourceFile::new("host-pattern.kgr", source.clone()));
-        let root = input.id();
-        let mut database = AnalysisDatabase::default();
-        database.set_native_modules(vec![module.clone()]);
-        let snapshot = database
-            .snapshot(SourceSnapshot::single_file(input), &cancel)
-            .unwrap();
-        let analysis = snapshot.file(root).unwrap().result();
+    let source = include_str!("../../tests/fixtures/native/host_patterns.kgr");
+    let file = analyze_source(source);
+    let facts = file.result().facts();
+    let diagnostics = file.result().diagnostics();
+    assert!(
+        matches!(diagnostics, [d] if matches!(&d.kind, DiagnosticKind::PatternTypeMismatch { expected, found } if expected == "Item" && found == "struct pattern `Item`")),
+        "{diagnostics:?}"
+    );
+    for (function, expected) in facts.lowered.module.functions.iter().zip([true, false]) {
         assert_eq!(
-            analysis.diagnostics().is_empty(),
-            valid,
-            "{source}: {:?}",
-            analysis.diagnostics()
+            facts.typed.valid_bodies.contains(&function.id),
+            expected,
+            "{}",
+            function.name
         );
-        assert_eq!(analysis.clone().into_codegen().is_ok(), valid);
     }
 }
 

@@ -5,7 +5,6 @@ use crate::{
     hir::ids::{FunctionId, HirOwner, ParamId},
     program::ProgramCheckError,
     resolver::resolved::ResolvedName,
-    tests::test_analysis,
     types::TypeId,
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity};
@@ -139,15 +138,12 @@ fn source_host_needs_its_own_schema_and_cannot_be_constructed() {
         .to_unverified(&cancel)
         .unwrap()
         .into_records();
-    Arc::make_mut(&mut originless.lowered).module.native_types[0].origin = NodeOrigin::Structured {
-        declaration: schema.declaration,
-    };
+    Arc::make_mut(&mut originless.lowered).module.native_types[0].name_span = None;
     let originless =
         CheckedAnalysis::adopt_scoped(&originless, checked.root().definitions(), &cancel).unwrap();
     assert!(matches!(
         CheckedModule::admit(
             &originless,
-            &checked,
             &[(owner, &provider)].into_iter().collect(),
             &cancel,
             &mut SourceBudget::new(&cancel),
@@ -346,7 +342,7 @@ fn admitted_bodies_keep_owner_arena_and_completion_evidence_together() {
     let file = sources
         .set("input.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut database = test_analysis();
+    let mut database = AnalysisDatabase::default();
     let snapshot = database
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
@@ -621,7 +617,6 @@ fn admitted_bodies_keep_owner_arena_and_completion_evidence_together() {
     assert!(matches!(
         CheckedModule::admit(
             &incomplete,
-            &program,
             &HashMap::default(),
             &Default::default(),
             &mut SourceBudget::new(&Default::default())
@@ -659,7 +654,6 @@ fn admitted_bodies_keep_owner_arena_and_completion_evidence_together() {
     assert!(matches!(
         CheckedModule::admit(
             &inconsistent,
-            &program,
             &HashMap::default(),
             &Default::default(),
             &mut SourceBudget::new(&Default::default())

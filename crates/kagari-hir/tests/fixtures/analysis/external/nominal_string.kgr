@@ -1,0 +1,3 @@
+pub native type String;
+
+pub native fn text(value: String) -> String;

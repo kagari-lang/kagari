@@ -1,16 +1,13 @@
 use crate::analysis::*;
-use crate::tests::standard::standard_modules;
+use crate::tests::{authored_sources, with_standard_sources};
 use crate::types::*;
-use crate::{
-    declarations::DeclarationId, hir::expr::ExprKind, tests::test_analysis,
-    typeck::table::CallTarget,
-};
+use crate::{declarations::DeclarationId, hir::expr::ExprKind, typeck::table::CallTarget};
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::scalar::BuiltinType;
 
 #[test]
 fn selected_ordinary_calls_follow_edited_source_and_signatures() {
@@ -19,9 +16,12 @@ fn selected_ordinary_calls_follow_edited_source_and_signatures() {
     let file = sources
         .set("cache.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let headers = db
-        .declarations(sources.snapshot(), &Default::default())
+        .declarations(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
         .unwrap();
     let DeclarationId::Definition(owner) = &headers
         .file(file)
@@ -35,7 +35,11 @@ fn selected_ordinary_calls_follow_edited_source_and_signatures() {
         panic!("function");
     };
     let old = db
-        .body(sources.snapshot(), owner, &Default::default())
+        .body(
+            with_standard_sources(sources.snapshot()),
+            owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     assert!(old.diagnostics().is_empty());
@@ -52,14 +56,21 @@ fn selected_ordinary_calls_follow_edited_source_and_signatures() {
         .set("cache.kgr", edited.clone(), SourceLayer::Overlay)
         .unwrap();
     let current = db
-        .body(sources.snapshot(), owner, &Default::default())
+        .body(
+            with_standard_sources(sources.snapshot()),
+            owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     assert!(current.type_table().call_resolution(old_call).is_none());
     let owner_path = old.definitions().resolve(*owner).unwrap().to_path();
-    let mut fresh_database = test_analysis();
+    let mut fresh_database = AnalysisDatabase::default();
     let fresh_headers = fresh_database
-        .declarations(sources.snapshot(), &Default::default())
+        .declarations(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
         .unwrap();
     let fresh_owner = fresh_headers
         .file(file)
@@ -69,7 +80,11 @@ fn selected_ordinary_calls_follow_edited_source_and_signatures() {
         .lookup(&owner_path)
         .unwrap();
     let fresh = fresh_database
-        .body(sources.snapshot(), &fresh_owner, &Default::default())
+        .body(
+            with_standard_sources(sources.snapshot()),
+            &fresh_owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     current.type_table().assert_same_source_facts(
@@ -87,7 +102,11 @@ fn selected_ordinary_calls_follow_edited_source_and_signatures() {
         )
         .unwrap();
     let changed = db
-        .body(sources.snapshot(), owner, &Default::default())
+        .body(
+            with_standard_sources(sources.snapshot()),
+            owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     assert!(matches!(changed.diagnostics(), [diagnostic] if matches!(
@@ -132,7 +151,10 @@ fn range_projection_helpers_are_private_to_the_core_ops_owner() {
     let mut db = AnalysisDatabase::default();
 
     let snapshot = db
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
         .unwrap();
     let diagnostics = snapshot.file(file).unwrap().result().diagnostics();
     assert!(
@@ -144,30 +166,36 @@ fn range_projection_helpers_are_private_to_the_core_ops_owner() {
 
 #[test]
 fn imported_native_function_with_a_former_helper_name_keeps_its_declaration() {
-    let name = "get_field";
-    let mut sources = SourceDatabase::default();
-    let text = format!("use demo::{name}; fn main() -> i32 {{ {name}() }}");
-    let file = sources.set("host.kgr", text, SourceLayer::Base).unwrap();
-    let mut db = test_analysis();
-    let module = crate::tests::native_fixture::function_module(
-        ModuleIdentity {
-            package: PackageId("demo".into()),
-            path: vec![],
-        },
-        name,
-        vec![],
-        Ty::Builtin(BuiltinType::I32),
+    let mut docs = SourceDatabase::default();
+    let sources = authored_sources(
+        &mut docs,
+        [
+            (
+                "demo",
+                "",
+                include_str!("../../../tests/fixtures/native/former_helper.kgr"),
+            ),
+            (
+                "app",
+                "main",
+                include_str!("../../../tests/fixtures/native/former_helper_client.kgr"),
+            ),
+        ],
+        &[("app", "demo", "demo")],
     );
-    let expected = module
-        .records()
-        .definition(DefinitionKind::Function, name, module.definitions())
-        .unwrap();
-    let expected = module.definitions().resolve(expected).unwrap().to_path();
-    let mut modules = standard_modules();
-    modules.push(module);
-    db.set_native_modules(modules);
-    let snapshot = db
-        .snapshot(sources.snapshot(), &Default::default())
+    let file = sources
+        .files()
+        .find(|file| file.module_identity().package.0 == "app")
+        .unwrap()
+        .id();
+    let owner = sources
+        .files()
+        .find(|file| file.module_identity().package.0 == "demo")
+        .unwrap()
+        .module_identity()
+        .clone();
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(sources, &Default::default())
         .unwrap();
     let file = snapshot.file(file).unwrap();
     assert!(
@@ -176,7 +204,15 @@ fn imported_native_function_with_a_former_helper_name_keeps_its_declaration() {
         file.result().diagnostics()
     );
     let facts = file.result().facts();
-    let expected = file.definitions().lookup(&expected).unwrap();
+    let definitions = file.definitions();
+    let expected = definitions
+        .lookup_child(
+            definitions.lookup_root(&owner).unwrap(),
+            DefinitionKind::Function,
+            "get_field",
+            0,
+        )
+        .unwrap();
     for (id, expr) in facts.lowered.module.nodes.expressions() {
         match expr.kind {
             ExprKind::Name { .. } => assert_eq!(
@@ -238,9 +274,12 @@ fn selected_standard_variants_and_propagation_match_fresh_facts_after_an_edit() 
     let file = sources
         .set("cache.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let headers = db
-        .declarations(sources.snapshot(), &Default::default())
+        .declarations(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
         .unwrap();
     let DeclarationId::Definition(owner) = &headers
         .file(file)
@@ -254,7 +293,11 @@ fn selected_standard_variants_and_propagation_match_fresh_facts_after_an_edit() 
         panic!("function");
     };
     let old = db
-        .body(sources.snapshot(), owner, &Default::default())
+        .body(
+            with_standard_sources(sources.snapshot()),
+            owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     assert!(old.diagnostics().is_empty(), "{:?}", old.diagnostics());
@@ -266,13 +309,20 @@ fn selected_standard_variants_and_propagation_match_fresh_facts_after_an_edit() 
         )
         .unwrap();
     let current = db
-        .body(sources.snapshot(), owner, &Default::default())
+        .body(
+            with_standard_sources(sources.snapshot()),
+            owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     let owner_path = old.definitions().resolve(*owner).unwrap().to_path();
-    let mut fresh_database = test_analysis();
+    let mut fresh_database = AnalysisDatabase::default();
     let fresh_headers = fresh_database
-        .declarations(sources.snapshot(), &Default::default())
+        .declarations(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
         .unwrap();
     let fresh_owner = fresh_headers
         .file(file)
@@ -282,7 +332,11 @@ fn selected_standard_variants_and_propagation_match_fresh_facts_after_an_edit() 
         .lookup(&owner_path)
         .unwrap();
     let fresh = fresh_database
-        .body(sources.snapshot(), &fresh_owner, &Default::default())
+        .body(
+            with_standard_sources(sources.snapshot()),
+            &fresh_owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     current.type_table().assert_same_source_facts(

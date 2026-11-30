@@ -3,23 +3,20 @@
 //! managed_objects_delta is the net number of resident managed allocations at
 //! observation, including unswept garbage; it is not a cumulative allocation count.
 // Shared preparation keeps verifier and linker failures observable.
-mod standard_library;
-use crate::standard_library::STANDARD;
-use kagari_stdlib::StandardLibrary;
+#[path = "../src/authored_standard.rs"]
+mod authored_standard;
+use kagari_stdlib::{io, namespaces, portable, source};
 #[path = "../../kagari-runtime/tests/support/bytecode.rs"]
 mod bytecode_fixture;
 use crate::bytecode_fixture::load_bytecode;
 #[path = "../../kagari-runtime/tests/native_allocations_counter.rs"]
 mod native_allocations_counter;
 use kagari_common::identity::table::DefinitionId;
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_gc::heap::HeapStats;
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
 use kagari_runtime::{
     Runtime, RuntimeConfig, module::ExecutableModule,
     native::conversion::context::ConversionContext, value::carriers::RootedValue,
 };
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{declaration::module::ModuleDecl, scalar::BuiltinType, ty::Ty};
 
 use native_allocations_counter::{measured, verify_counter};
@@ -34,35 +31,16 @@ struct Fixture {
 }
 
 fn setup() -> Fixture {
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set(
-            "measure.kgr",
-            include_str!("library_measurements/compare.kgr").into(),
-            SourceLayer::Base,
-        )
-        .unwrap();
-    let mut analysis = analysis_database();
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let mir = lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
+    let bytecode = authored_standard::compile(
+        "measure.kgr",
+        include_str!("library_measurements/compare.kgr"),
+        false,
         &Default::default(),
     )
-    .unwrap();
-    let bytecode = lower_program_to_bytecode(&mir, &Default::default())
-        .map(|program| program.into_unverified())
-        .unwrap();
+    .into_unverified();
     let mut config = RuntimeConfig::default();
     config.gc.collection_threshold = Some(4096);
-    let mut runtime = Runtime::new(config);
-    kagari_runtime::native::module::NativeModule::install_all(
-        &STANDARD.modules().unwrap(),
-        &mut runtime,
-    )
-    .unwrap();
+    let mut runtime = authored_standard::STANDARD.runtime(config);
     let loaded = load_bytecode(&mut runtime, "measure", bytecode).unwrap();
     let _loaded_program = loaded;
     let loaded = runtime.select_program(&_loaded_program).unwrap();
@@ -239,10 +217,4 @@ fn compare_rust_native_and_script_stable_sorting() {
         vm.gc_stats().root_registrations,
         baseline.root_registrations
     );
-}
-
-fn analysis_database() -> AnalysisDatabase {
-    let mut database = AnalysisDatabase::default();
-    database.set_native_modules(STANDARD.declarations().declarations().to_vec());
-    database
 }

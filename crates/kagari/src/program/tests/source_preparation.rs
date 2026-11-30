@@ -5,15 +5,9 @@ use crate::{
         source::{ArtifactOptions, PreparationOptions},
     },
     error::EmbeddingError,
-    program::{Compilation, Program, ProgramPreparationError},
+    program::{Program, ProgramPreparationError},
 };
-use kagari_bytecode::source_package::SourcePackageError;
-use kagari_runtime::{
-    module::entry::ProgramEntry,
-    native::{
-        builder::ModuleBuilder, declarations::FunctionDecl, typed::NativeContext, types::Type,
-    },
-};
+use kagari_runtime::module::entry::ProgramEntry;
 use kagari_source::source::SourceFile;
 
 pub(super) fn standard_engine() -> KagariEngine {
@@ -75,81 +69,21 @@ fn prepared_source_survives_session_disposal_and_independent_runtime_binding() {
 }
 
 #[test]
-fn direct_compilation_exports_without_claiming_complete_authored_source() {
-    // A source-less module, not the choice of compilation entrypoint, prevents
-    // claiming a complete authored source package.
-    let mut builder = KagariEngine::builder().unwrap();
-    let mut opaque = ModuleBuilder::new("opaque", builder.declarations()).unwrap();
-    let answer = opaque
-        .define_function(FunctionDecl::new("answer").returns(Type::i32()))
-        .unwrap();
-    opaque
-        .bind(answer, |_: &mut NativeContext<'_>, (): ()| Ok(42_i32))
-        .unwrap();
-    builder.install(opaque.finish().unwrap()).unwrap();
-    let engine = builder.build().unwrap();
-    let checked = engine
-        .compile_source(SourceFile::new(
-            "direct.kgr",
-            "use opaque; pub fn answer() -> i32 { opaque::answer() }",
-        ))
-        .unwrap();
-    let prepared = engine.prepare(&checked, Default::default()).unwrap();
-    assert!(prepared.program().bytecode().source_package().is_none());
-    assert!(
-        prepared
-            .program()
-            .bytecode()
-            .update_evidence()
-            .source_manifest
-            .is_none()
-    );
-    assert!(matches!(
-        prepared.source_declarations(),
-        Err(EmbeddingError::SourcePackage {
-            error: SourcePackageError::MissingManifest
-        })
-    ));
-    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-    let loaded =
-        Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
-    assert!(loaded.program().bytecode().source_package().is_none());
-    assert!(matches!(
-        loaded.source_declarations(),
-        Err(EmbeddingError::SourcePackage {
-            error: SourcePackageError::MissingManifest
-        })
-    ));
-    assert!(matches!(
-        engine.emit_artifact(
-            &checked,
-            ArtifactOptions {
-                retain_source: true,
-                ..Default::default()
-            }
-        ),
-        Err(EmbeddingError::SourcePackage {
-            error: SourcePackageError::MissingManifest
-        })
-    ));
-    let cancelled = ArtifactOptions {
-        retain_source: true,
-        ..Default::default()
-    };
-    cancelled.lowering.cancel.cancel();
-    assert!(matches!(
-        engine.emit_artifact(&checked, cancelled),
-        Err(EmbeddingError::Cancelled)
-    ));
-}
-
-#[test]
 fn cancelled_preparation_rejects_source_checked_and_artifact_input() {
     let engine = standard_engine();
     let checked = engine
         .compile_source(SourceFile::new("cancelled.kgr", "fn main() -> i32 { 42 }"))
         .unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
+    let export = ArtifactOptions {
+        retain_source: true,
+        ..Default::default()
+    };
+    export.lowering.cancel.cancel();
+    assert!(matches!(
+        engine.emit_artifact(&checked, export),
+        Err(EmbeddingError::Cancelled)
+    ));
     let options = PreparationOptions::default();
     options.lowering.cancel.cancel();
     assert!(matches!(

@@ -15,21 +15,22 @@ source-enabled SDK, or keep using the structured runtime
   are needed.
 - **`ModuleBuilder`** builds a structured module against explicit, already available
   providers. Keep using it for existing application bindings, typed Host types and
-  paths. `ModuleBuilder::from_declaration` still adopts independently authored
-  structured declarations. See the
+  paths for execution-only installation. `ModuleBuilder::from_declaration` adopts
+  independently authored structured declarations. See the
   [structured registration example](spec/standard-declarations.md#immediate-module-builders).
 - **`ModuleDefinition` + `ModuleSetBuilder`** author an interdependent batch. Each
   definition supplies one canonical `ModuleIdentity` and an owned `FnOnce` recipe.
   A `ModuleDraft` collects declarations and implementation associations under that
   owner. Use this path for same-batch references and for obtaining checked
-  declarations without preparing native adapters.
+  Runtime declaration records without preparing native adapters.
 
 The two structured routes still produce `NativeModule` values for `install` or
 `install_all`. A prepared module does not prove that its external providers are
 installed in the destination engine: installation checks the actual closed batch
 again. Use `builder.declarations()` as the structured authoring catalog. An engine
 builder accepts either one authored provider batch or structured
-registrations, not both. The optional standard sources can be part of the authored batch.
+registrations, not both. The structured modules supply no source declarations or
+compiler hints. The optional standard sources can be part of the authored batch.
 
 ## Authored source providers
 
@@ -123,6 +124,13 @@ from `kagari_runtime::native::installation::source`. Installation checks the ful
 batch before running pending factories. Missing, duplicate or mismatched targets
 reject without publishing a partial installation. A retry needs fresh binding sets.
 
+Use `NativeBindings::bind_storage` for a locally declared managed `native type`.
+For private Rust-managed fields, [`ManagedStorage::type_parameter_field`](../crates/kagari-runtime/src/native/payload/managed.rs)
+can refer to an owner's parameter by position without duplicating its declaration:
+for `native type Box<T>;`, position `0` uses the checked `T` of each `Box<T>`
+application. Installation rejects out-of-range positions. These fields do not enter
+HIR or become script members; field access still checks the applied type and token.
+
 `engine.native_installation()` borrows the prepared Rust installation. Clone it to
 keep it after dropping the engine, then use `installation.runtime(config)` to load
 the compiled program in an independent runtime without acquiring any source.
@@ -149,7 +157,7 @@ The following steps describe structured module assembly.
    validates the resulting binding against its sealed target, and returns the
    complete module vector. It neither changes the declarations nor installs them.
 5. The host passes that vector to the ordinary atomic batch installer. Source
-   rendering, executable loading and invocation have their own checks; none can
+   analysis, executable loading and invocation have their own checks; none can
    substitute for successful semantic sealing or adapter preparation.
 
 Factory order is not an inter-factory communication API. If a factory fails after
@@ -431,17 +439,16 @@ each declaration retains its own checked target.
 namespace/category and duplicates through the ordinary export validator. A path
 being interned does not establish a provider. `dependency` records an actual
 module-level requirement, including empty providers; it rejects self-dependencies
-and sealing rejects absent owners. Do not add dependencies merely because an
-empty facade has a similarly named canonical module: `std::array` has no exports
-or dependencies. Other facade dependencies follow their exports; the prelude's
-explicit inventory and dependencies belong to
-[composition](../crates/kagari-stdlib/src/assembly/composition.rs).
+and sealing rejects absent owners. Do not add dependencies merely because a
+facade shares a name with another module. The optional standard prelude is
+[authored source](../crates/kagari-stdlib/declarations/std/prelude.kgr), not a
+Runtime assembly recipe.
 
 Attach prose at the declaration owner: fluent `documentation`, module
 `documentation`, or `document(local_id, markdown)` for local types/members.
 Trait implementation docs inherit actual member docs unless explicitly overridden.
-Aliases preserve canonical identity/docs. Rendering may inherit/format prose, but
-must not select an independent description through a global method-name switch.
+Aliases preserve canonical identity and documentation. Runtime prose does not
+replace the docs on authored source declarations.
 
 A String or range constructor record (`define_constructor`) must match its canonical
 owner, name and declared shape. It cannot confer builtin identity or native storage
@@ -503,61 +510,41 @@ order and descriptor slots, and the commit and dirty-record guarantees, see
 
 ## Analysis and declaration presentation
 
-Runtime registration supplies actual Rust bindings independently of how a tool
-presents declarations. HIR consumes only binding-free static facts under the same
-rules for each input representation. Packaged core is already source: its docs and
-member ranges belong to the authored `.kgr` declaration, even through a `std`
-re-export. Do not register it again or generate a replacement view. For additional
-inputs the choices are:
-
-- `AnalysisDatabase::set_native_modules`: scoped structured records lower directly
-  into common HIR, then undergo ordinary resolution and checking. Declaration-to-HIR
-  identity correspondence is constructed with the nodes, not recovered from text.
-- Authored provider documents enter compiler analysis as ordinary source. For editor
-  analysis, exported copies are bound to their published identities alongside user
-  files in `SourceSnapshot`. HIR checks both under their supplied import scopes;
-  exported documents carry no registration IDs, callbacks or Host path descriptors.
+Source checking and declaration export use authored `.kgr`, not Runtime
+registration records. The compiler checks provider documents in the selected
+source closure. The editor checks exported copies under its own
+`PackageEnvironment`, alongside project and bundled documents. Both retain the
+matching AST and source ranges; neither gets callback or path authority from text.
+Packaged core already owns its source and documentation, including through a
+`std` re-export. Do not supply replacement documents for it.
 
 An external Host handle is declared as `pub native host type Player;` or, for example,
-`pub native host type Player { pub var hp: i32 }`. Both forms describe the handle
-category, not its storage or a borrow policy. `pub native type Player;` is ordinary
-opaque Native storage, even if a Rust adapter takes a loan. `host` remains an
-identifier elsewhere. A source-only editor can check `player.hp`; executable
-admission still needs a matching Host schema, even for the fieldless form. Supply
-it through `HostRegistrations` for an authored provider, or use the owning
-structured registration instead of its text. Field access needs a matching path.
+`pub native host type Player { pub var hp: i32 }`. These forms describe the handle
+category, not its storage or borrow policy. `pub native type Player;` declares
+ordinary opaque Native storage, even if a Rust adapter takes a loan. A source-only
+editor can check `player.hp`; executable admission still needs a matching schema,
+even for a fieldless Host type. Supply it through `HostRegistrations`; field
+operations additionally need the matching path. Opaque receiver loans belong to
+registered bindings, not to HIR method selection.
 
-Under the [declaration-input contract](spec/standard-declarations.md#declaration-analysis-inputs),
-ordinary Script definitions and defaults must remain complete, including embedded source: signatures or placeholder
-bodies are not substitutes. Structured expression bodies and parsed blocks use
-ordinary resolution, body checking and generic instance planning; module-qualified
-helper references cannot be captured by parameters. Genuine Native defaults remain
-external implementation declarations. Portable origins and instruction-checked body
-records establish internal materialization provenance, not semantic authentication.
-[Runtime Script authentication](../crates/kagari-runtime/src/native/registry/scripts.rs)
-compares the actual bytecode call/value trace against the independently installed
-canonical ScriptExpr and function contract, applying binders and normalizing associated
-outputs through the checked impl when the product claims an inherited installed
-body. A same-signature substitute with new instruction evidence still rejects.
-An ordinary authored trait without an installed owner needs no registration. See [checked contracts](spec/standard-declarations.md#checked-executable-contracts).
-Native field support creates no Runtime adapter. HIR selects methods by their
-Kagari signatures; any Opaque receiver loan belongs to the registered binding,
-not to method lookup or the Host path adapter.
+Keep complete Script bodies and defaults in the provider documents. Genuine Native
+defaults remain `native fn` declarations. Structured Runtime registration can retain
+a canonical `ScriptExpr` for independent authentication of a claimed inherited
+body; it does not replace the authored body. Likewise, an independently installed
+trait pin is checked by Runtime, not passed to the compiler as an extra dependency.
+See [checked executable contracts](spec/standard-declarations.md#checked-executable-contracts)
+and [Host trait contracts](spec/host-interop.md#interaction-with-traits).
 
-[ImportEnvironment](../crates/kagari-hir/src/imports/environment.rs) separately supplies
-package aliases, dependencies and selected preludes, with producer/package defaults
-normalized before graph construction. Explicit aliases determine package selection;
-dependencies do not grant private access, and coherence uses actual defining owners.
-Immutable analysis inputs retain explicit scopes; replay also needs the physical source snapshot. New requests use the
-current scopes, and scope changes reset the environment fingerprint. Runtime
-`NativeBinding` values and Rust storage/access adapters remain valid
-implementation-side objects, never HIR authority.
+Package aliases select canonical package owners in each importing package's scope.
+An alias does not open private declarations or, by itself, make trait impls
+participate. Replay needs the original source snapshot with its package environment
+along with the retained bundled core and query settings.
 
 To publish a complete authored `&[ModuleDecl]` where the project's editor will
 find it, call `kagari::declaration_export::export_project_declarations(&modules, manifest_path)`.
 Pass the path to `Kagari.toml`, not its parent directory. The exporter checks
-syntax and layout, then copies the exact text; it does not render structured
-registrations, rewrite import names, resolve dependencies or prepare bindings.
+syntax and layout, then copies the exact text; it does not rewrite import names,
+resolve dependencies or prepare bindings.
 
 The exporter and the language server resolve the same directory relative to the
 manifest: top-level `declarations_dir`, or `target/kagari/declarations` if the key
@@ -600,7 +587,7 @@ or recreate deleted output. Use an explicit export task for on-demand regenerati
 The [SDK example](../crates/kagari/examples/export_declarations.rs) takes an export
 mode followed by an optional manifest path (default: `Kagari.toml` in the working
 directory). `initial` exports `acme-game::api::number`; `verify-no-export` takes no
-path and separately demonstrates compilation using the legacy structured API. With
+path and compiles and runs against the same authored declaration without exporting. With
 `game = { package = "acme-game", host = "acme-game" }` in the project manifest,
 the editor resolves `game::api::number()` and navigates to `acme-game/api.kgr`.
 If the exported `shop` document uses `items::api::Token` from `inventory`, configure
@@ -653,23 +640,11 @@ The image is independent of the application artifact. For example, `String` is
 a core type, but its `trim` method requires `std::string`. Missing or mismatched
 bindings fail admission. A core-only Script program needs neither installation.
 
-The remaining structured standard-library callers use the private [Bundle](../crates/kagari-stdlib/src/assembly.rs)
-retains one collected semantic projection and one terminal preparation result.
-`library.declarations()` borrows that sealed product without preparing callbacks.
-Its [catalog](../crates/kagari-stdlib/src/catalog/semantic.rs) includes the verified
-core contracts. `library.modules()` prepares once per bundle and shares completed
-native modules.
-
-Collection runs on the first caller's thread. The bundle requires transferable
-pending work before publishing semantics; a shared recipe needs `Send`, not `Sync`.
-The first module caller consumes preparation; concurrent callers share its result.
-Ordinary errors and unwinding panics become terminal cached failures with no retry
-or partial reuse. Same-thread recursive collection/preparation rejects even when
-the initializer swallows the nested error. Preparation may read already published
-semantics, but factories should use their supplied preparation view. There is no
-general cross-thread wait-cycle detector: never spawn and join work that waits for
-the same initializing bundle. Abort/double-panic termination is not recoverable.
-Preparation failure does not invalidate previously published semantics.
+For independent structured Runtime modules, use `portable::core_catalog` or
+`portable::catalog` to read checked built-in contracts from the trusted image.
+Neither prepares callbacks or installs anything, and neither uses application
+bytes as declaration authority. The standard signatures and prose live in the
+authored documents; the Rust adapters do not redeclare them.
 
 Native callbacks capture immutable symbolic handles from the supplied sealed
 catalog, not global lookup services or runtime-local roots/layouts. Per-runtime

@@ -1,3 +1,4 @@
+use crate::test_support::authored;
 use crate::{
     Runtime, RuntimeConfig,
     debug::{DebugPauseReason, DebugSession, DebugWatch, SourceBreakpoint},
@@ -17,8 +18,8 @@ use crate::test_support::bytecode::load_bytecode;
 
 use crate::interpreter_tests::{
     common::{
-        compile_native_test_bytecode, compile_test_bytecode, load_bytecode_program,
-        load_test_module, round_trip_bytecode, test_runtime,
+        compile_test_bytecode, load_bytecode_program, load_test_module, round_trip_bytecode,
+        test_runtime,
     },
     native_fixtures,
 };
@@ -364,10 +365,17 @@ fn empty_provider_and_custom_native_calls_need_no_standard_installation() {
     let owner = load_bytecode(
         &mut vm,
         "core-entry",
-        round_trip_bytecode(compile_native_test_bytecode(
-            include_str!("../../../tests/fixtures/core_only_calls.kgr"),
-            &[&module],
-        )),
+        round_trip_bytecode(
+            authored::compile(
+                "core_only_calls.kgr",
+                include_str!("../../../tests/fixtures/core_only_calls.kgr"),
+                &[(
+                    &module,
+                    include_str!("../../../tests/fixtures/providers/core-echo.kgr"),
+                )],
+            )
+            .into_unverified(),
+        ),
     )
     .unwrap();
     vm.collect_garbage().unwrap();

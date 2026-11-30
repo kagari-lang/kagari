@@ -1,11 +1,14 @@
 use super::*;
 use crate::tests::analyze_with_standard;
 use crate::{
+    analysis::AnalysisDatabase,
     hir::expr::ExprKind,
     typeck::table::{CallTarget, ResolvedInterfaceImplementation},
 };
 use kagari_common::identity::map::DefinitionContext;
-use kagari_source::diagnostic::DiagnosticKind;
+use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceSnapshot};
+use kagari_stdlib::namespaces;
+use std::sync::Arc;
 
 const FACTORY: &str = r#"
 trait Factory { fn make() -> Self; }
@@ -415,11 +418,15 @@ fn blanket_method_applications_require_a_destination_and_forward_evidence() {
 
 #[test]
 fn bare_receiver_cannot_override_standard_formatting() {
-    let source = SourceFile::new(
-        "format-impl.kgr",
-        "impl<T> std::fmt::Display for T { fn display(self) -> String { \"\" } }",
-    );
-    let analysis = analyze_with_standard(&source).unwrap();
+    let mut owner = namespaces::module("core", "fmt");
+    owner.path = vec!["checks".into()];
+    let text = include_str!("../../../tests/fixtures/typeck/traits/bare-display.kgr");
+    let source = Arc::new(SourceFile::new_in_module("format-impl.kgr", text, owner).unwrap());
+    let id = source.id();
+    let snapshots = AnalysisDatabase::default()
+        .snapshot(SourceSnapshot::single_file(source), &Default::default())
+        .unwrap();
+    let analysis = snapshots.file(id).unwrap().result();
     assert!(analysis.diagnostics().iter().any(|diagnostic| matches!(
         &diagnostic.kind,
         DiagnosticKind::InvalidTraitImpl { reason, .. } if reason.contains("standard protocol implementation cannot have a bare receiver")

@@ -5,7 +5,7 @@ use crate::source::{
     program::{lower_program_to_mir, scheduler::Scheduler, update_requests::RequestQueue},
 };
 use crate::tests::common::compilation;
-use crate::tests::standard::standard_modules;
+use crate::tests::standard::capture;
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_contract::updates::DemandRequests;
 use kagari_hir::{analysis::AnalysisDatabase, program::CheckedProgram};
@@ -73,9 +73,8 @@ fn shared_tuple_bridge() -> CheckedProgram {
         "#,
     );
     let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(standard_modules());
     analysis
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap()

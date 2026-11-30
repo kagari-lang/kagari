@@ -157,23 +157,7 @@ pub(super) fn prepare(
         }
         let mut names = HashSet::default();
         for member in &item.associated_types {
-            let target = declarations.definitions().lookup_child(
-                interface.declaration,
-                DefinitionKind::AssociatedType,
-                &member.name,
-                0,
-            );
             let is_declared = declared.contains(&member.name);
-            if member
-                .expected_member
-                .is_some_and(|expected| !is_declared || target != Some(expected))
-            {
-                diagnostics.push(error(
-                    member,
-                    "definition does not target an associated type declared by this trait",
-                ));
-                continue;
-            }
             let DeclarationId::Definition(member_id) = declarations
                 .associated_type(member.name_ref)
                 .expect("collected associated type")
@@ -222,9 +206,6 @@ pub(super) fn prepare(
                     member,
                     "generic parameter count differs from the trait declaration",
                 ));
-                if member.expected_member.is_some() {
-                    continue;
-                }
             }
             let mut parameter_names = HashSet::default();
             for parameter in &member.generic_params {
@@ -269,7 +250,12 @@ pub(super) fn prepare(
                     );
                 }
                 if member.generic_params.is_empty() {
-                    if let Some(target) = target {
+                    if let Some(target) = declarations.definitions().lookup_child(
+                        interface.declaration,
+                        DefinitionKind::AssociatedType,
+                        &member.name,
+                        0,
+                    ) {
                         interface.associated_types.insert(target, value);
                     }
                 } else {
@@ -385,7 +371,6 @@ pub(super) fn resolve_projection_name(
 ) -> ResolvedTypeRef {
     let Some((base, member)) = name.rsplit_once("::") else {
         return ResolvedTypeRef {
-            exposure: None,
             ty: TypeId::Error,
             target: None,
         };
@@ -400,7 +385,6 @@ pub(super) fn resolve_projection_name(
             .expect("impl context");
         let Some(reference) = &item.trait_ref else {
             return ResolvedTypeRef {
-                exposure: None,
                 ty: TypeId::Error,
                 target: None,
             };
@@ -408,7 +392,6 @@ pub(super) fn resolve_projection_name(
         let interface = resolve_type_in(module, reference.ty, context, table, cancel);
         let Some(receiver) = item.for_type else {
             return ResolvedTypeRef {
-                exposure: None,
                 ty: TypeId::Error,
                 target: None,
             };
@@ -416,7 +399,6 @@ pub(super) fn resolve_projection_name(
         let receiver = resolve_type_in(module, receiver, context, table, cancel);
         let TypeId::Trait(interface) = interface else {
             return ResolvedTypeRef {
-                exposure: None,
                 ty: TypeId::Error,
                 target: None,
             };
@@ -436,7 +418,6 @@ pub(super) fn resolve_projection_name(
         });
         if owners.len() != 1 {
             return ResolvedTypeRef {
-                exposure: None,
                 ty: TypeId::Error,
                 target: None,
             };
@@ -449,7 +430,6 @@ pub(super) fn resolve_projection_name(
             0,
         ) else {
             return ResolvedTypeRef {
-                exposure: None,
                 ty: TypeId::Error,
                 target: None,
             };
@@ -486,7 +466,6 @@ pub(super) fn resolve_projection_name(
             })
         else {
             return ResolvedTypeRef {
-                exposure: None,
                 ty: TypeId::Error,
                 target: None,
             };
@@ -536,7 +515,6 @@ pub(super) fn resolve_projection_name(
     let mut candidates = unique;
     if candidates.len() != 1 {
         return ResolvedTypeRef {
-            exposure: None,
             ty: TypeId::Error,
             target: None,
         };
@@ -549,7 +527,6 @@ pub(super) fn resolve_projection_name(
         0,
     ) else {
         return ResolvedTypeRef {
-            exposure: None,
             ty: TypeId::Error,
             target: None,
         };
@@ -620,11 +597,7 @@ fn owner_predicates<'a>(
 
 fn projection_reference(ty: TypeId, member: DefinitionId) -> ResolvedTypeRef {
     let target = (ty != TypeId::Error).then_some(ResolvedTypeTarget::AssociatedType(member));
-    ResolvedTypeRef {
-        ty,
-        target,
-        exposure: None,
-    }
+    ResolvedTypeRef { ty, target }
 }
 
 pub(super) fn qualified_projection(
@@ -778,12 +751,11 @@ pub(super) fn qualified_projection(
                 continue;
             };
             // This path can read outputs before `prepare` has checked the impl.
-            let Some(member_definition) = item.associated_types.iter().find(|value| {
-                value.name == member
-                    && value.expected_member.is_none_or(|expected| {
-                        expected == id && value.generic_params.len() == arguments.len()
-                    })
-            }) else {
+            let Some(member_definition) = item
+                .associated_types
+                .iter()
+                .find(|value| value.name == member)
+            else {
                 continue;
             };
             let Some(value) = member_definition.ty else {

@@ -35,7 +35,6 @@ use crate::{
         declarations::validate_attribute_names,
         ownership::recover_invalid_identity,
         records::{DeclarationRecord, SignatureRecord},
-        registered_fields::{HostSurfaces, validate_host_surfaces},
         signatures::BodyEnvironment,
     },
     hir::ids::BodySelection,
@@ -88,8 +87,6 @@ pub mod hir;
 pub mod imports;
 pub mod language;
 pub mod lower;
-pub mod native;
-
 pub mod program;
 pub mod resolver;
 pub mod semantic;
@@ -264,7 +261,7 @@ impl PreparedSignatures {
     /// Validates signature contracts that require all modules' aggregate declarations to exist.
     fn completed_signatures(
         &self,
-        host_surfaces: &HostSurfaces<'_>,
+
         aggregates: &aggregates::AggregateCatalog,
         cancel: &CancellationToken,
     ) -> Result<Option<Arc<AnalysisResult<typeck::ModuleSignatures>>>, Cancelled> {
@@ -281,14 +278,7 @@ impl PreparedSignatures {
             &mut diagnostics,
             cancel,
         );
-        validate_host_surfaces(
-            &self.lowered,
-            self.record.signatures.facts(),
-            &self.record.declarations,
-            host_surfaces,
-            &mut diagnostics,
-            cancel,
-        );
+
         associated_consts::validate(
             &self.lowered,
             &self.record.declarations,
@@ -562,10 +552,7 @@ pub(crate) fn analyze_parsed(
 ) -> Result<AnalysisResult<AnalyzedModule>, Cancelled> {
     let mut analyzed = analyze_prepared(prepared, policy.const_limits, environment, cancel)?;
 
-    analyzed.facts.source_diagnostics = parsed
-        .physical()
-        .map(|parsed| parsed.shared_diagnostics())
-        .unwrap_or_default();
+    analyzed.facts.source_diagnostics = parsed.physical().shared_diagnostics();
 
     if analyzed.diagnostics.len() > policy.max_semantic_diagnostics {
         analyzed

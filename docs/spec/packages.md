@@ -368,7 +368,9 @@ result, runtime ownership and generation contracts.
 
 ## Build inputs and updates
 
-`ProgramInputs` captures one complete source/selection/alias closure. SDK
+`ProgramInputs` captures one complete authored source/selection/alias closure.
+The frontend receives its documents and one `PackageEnvironment`, not a Runtime
+registration catalog or per-module import overrides. SDK
 `KagariEngine::compile_package` atomically supplies that capture to its source
 session and uses the normal checked-program/artifact pipeline. Unchanged sources
 can retain file IDs/revisions and query products under their ordinary validity
@@ -378,14 +380,14 @@ separate sessions can retain independent query state for different roots.
 The SDK's package input fingerprint combines:
 
 - exact source bytes, module membership, selections and dependency aliases;
-- scoped structured registrations or callback-free authored provider contracts,
-  including Host schemas and callable requirements;
+- callback-free authored provider contracts, when present, including Host schemas
+  and callable requirements;
 - parser, constant-evaluation and diagnostic limits;
 - the compiler contract identifier.
 
 Provider identities use portable records, not process allocation numbers. Physical
-tooling origins and runtime callback captures are excluded. HIR owns cached provider
-encoding and invalidates it on environment-setting changes. Checked results retain
+tooling origins and Runtime callback captures are excluded. HIR fingerprints bundled
+core and query settings separately; the package map belongs to the request. Checked results retain
 the identity of their actual environment. Artifact output identity also includes
 emitted bytes; input hashes alone grant no executable validity or compiler-revision
 compatibility promise. Current CLI storage always checks and compiles its inputs.

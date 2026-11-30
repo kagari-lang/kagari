@@ -1,0 +1,5 @@
+use core::cmp::{Ord, Ordering};
+
+pub trait Compare {
+    native fn compare<K: Ord>(self, left: K, right: K) -> Ordering;
+}

@@ -1,0 +1,13 @@
+pub native fn tick();
+
+pub trait Read {
+    fn read(self, divisor: i32) -> i32;
+
+    fn base() -> i32;
+
+    native fn twice(self) -> i32 where Self: Read;
+}
+
+pub native fn wrong<T: Read>(item: T) -> i32;
+
+pub native fn capture<T: Read>(item: T) -> i32;

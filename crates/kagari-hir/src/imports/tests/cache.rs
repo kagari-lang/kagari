@@ -1,4 +1,5 @@
-use crate::{declarations::DeclarationId, imports::tests::insert, tests::test_analysis};
+use crate::analysis::AnalysisDatabase;
+use crate::{declarations::DeclarationId, imports::tests::insert};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -23,7 +24,7 @@ fn selected_body_follows_the_current_transitive_alias_target() {
         "root",
         "use pkg::facade as m; fn main() -> i32 { m::selected() }",
     );
-    let mut analysis = test_analysis();
+    let mut analysis = AnalysisDatabase::default();
     let declarations = analysis
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();
@@ -58,7 +59,7 @@ fn selected_body_follows_the_current_transitive_alias_target() {
         .body(sources.snapshot(), &id, &Default::default())
         .unwrap()
         .unwrap();
-    let mut fresh_database = test_analysis();
+    let mut fresh_database = AnalysisDatabase::default();
     let fresh_declarations = fresh_database
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();

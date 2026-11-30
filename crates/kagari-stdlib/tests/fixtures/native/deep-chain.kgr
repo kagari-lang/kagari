@@ -4,8 +4,10 @@ struct Node {
 
 fn main() -> Option<Node> {
     var head: Option<Node> = None;
-    for index in 0..10000 {
+    var count = 0;
+    while count < 10000 {
         head = Some(Node { next: head });
+        count += 1;
     }
     head
 }

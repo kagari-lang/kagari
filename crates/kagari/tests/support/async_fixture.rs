@@ -1,14 +1,17 @@
 //! Shared native-wait fixture for unit and standalone consumer contracts.
-use super::Compilation;
-use super::standard_library;
-use super::{EngineConfig, KagariEngine, KagariEngineBuilder, Runtime};
+#[cfg(feature = "source")]
+use super::KagariEngine;
+use super::{Compilation, Runtime};
 use kagari_abi::representation::ValueType;
 use kagari_bytecode::{
     artifact::KbcArtifact,
     instruction::{
         BytecodeInstruction as I, CallTarget, ConstantId, ConstantOperand, NativeImportId, Slot,
     },
-    module::{BytecodeFunction, BytecodeModule, FunctionMetadata, FunctionRecord, RootSlotLayout},
+    module::{
+        BytecodeFunction, BytecodeModule, FunctionMetadata, FunctionRecord, InstructionOrigin,
+        RootSlotLayout,
+    },
     program::ModuleRef,
 };
 use kagari_common::identity::{
@@ -38,6 +41,7 @@ use kagari_runtime::{
 };
 #[cfg(feature = "source")]
 use kagari_source::source::SourceFile;
+use kagari_stdlib::portable;
 use kagari_types::{
     callable::{CallableImplementation, Signature},
     declaration::{FnDecl, Param, module::ModuleDecl},
@@ -85,14 +89,14 @@ fn function(
     {
         let parameter_base: usize = 2;
         let fixture_instructions = instructions;
-        let mut fixture_metadata: kagari_bytecode::module::FunctionMetadata = metadata;
+        let mut fixture_metadata = metadata;
         if fixture_metadata.parameter_slots.is_empty() {
             fixture_metadata.parameter_slots =
                 (0..1).map(|i| Slot::new(parameter_base + i)).collect();
         }
         if fixture_metadata.origins.is_empty() {
             fixture_metadata.origins = (0..fixture_instructions.len())
-                .map(|instruction| kagari_bytecode::module::InstructionOrigin {
+                .map(|instruction| InstructionOrigin {
                     span: Default::default(),
                     line: None,
                     column: None,
@@ -113,7 +117,7 @@ fn function(
 }
 
 fn synthetic_program(
-    _engine: &KagariEngine,
+    #[cfg(feature = "source")] engine: &KagariEngine,
     catalog: &DeclarationCatalog,
     declaration: DefinitionMetadata<ModuleDecl>,
 ) -> Compilation {
@@ -307,7 +311,7 @@ fn synthetic_program(
     };
     // Carry the authored Future contract, not a Native owner or a second schema.
     #[cfg(feature = "source")]
-    let core = _engine
+    let core = engine
         .compile_to_artifact(
             SourceFile::new(
                 "memory://authored-future.kgr",
@@ -380,31 +384,16 @@ impl Fixture {
     // Used by the standalone consumer; source scenarios select their final program.
     #[allow(dead_code)]
     pub(super) fn new() -> Self {
-        Self::with_prepared_program(Default::default(), |_| {}, synthetic_program)
-    }
-
-    pub(super) fn with_prepared_program(
-        config: EngineConfig,
-        install: impl FnOnce(&mut KagariEngineBuilder),
-        prepare: impl FnOnce(
-            &KagariEngine,
-            &DeclarationCatalog,
-            DefinitionMetadata<ModuleDecl>,
-        ) -> Compilation,
-    ) -> Self {
-        let mut engine = KagariEngine::builder().unwrap();
-        engine
-            .install_all(standard_library().modules().unwrap())
-            .unwrap();
-        engine.config(config);
-        let catalog = engine.declarations().clone();
+        #[cfg(feature = "source")]
+        let engine = KagariEngine::default();
+        let catalog = portable::core_catalog(&Default::default()).unwrap();
         let starts = Arc::new(AtomicUsize::new(0));
         let cancels = Arc::new(AtomicUsize::new(0));
         let sent = Arc::new(Mutex::new(Vec::new()));
         let inputs = Arc::new(Mutex::new(Vec::new()));
         let recorded = inputs.clone();
         let (started, cancelled, send) = (starts.clone(), cancels.clone(), sent.clone());
-        let mut native = ModuleBuilder::new("test::async_sdk", engine.declarations()).unwrap();
+        let mut native = ModuleBuilder::new("test::async_sdk", &catalog).unwrap();
         {
             let registered_function = native
                 .define_function(
@@ -445,11 +434,14 @@ impl Fixture {
         .unwrap();
         let native = native.finish().unwrap();
         let declaration = native.to_declaration();
-        engine.install(native).unwrap();
-        install(&mut engine);
-        let engine = engine.build().unwrap();
-        let program = prepare(&engine, &catalog, declaration);
-        let mut runtime = engine.runtime(Default::default());
+        let program = synthetic_program(
+            #[cfg(feature = "source")]
+            &engine,
+            &catalog,
+            declaration,
+        );
+        let mut runtime = Runtime::default();
+        native.install(&mut runtime).unwrap();
         let module = runtime
             .load_program(program.program(), Default::default())
             .unwrap();

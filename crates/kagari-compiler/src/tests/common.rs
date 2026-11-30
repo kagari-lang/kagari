@@ -1,4 +1,4 @@
-use crate::tests::standard::{io_module, standard_modules};
+use crate::tests::standard::{self, ProviderEvidence};
 use crate::{
     bytecode::lower_program_to_bytecode,
     source::{
@@ -19,123 +19,26 @@ use kagari_mir::{
     program::{VerifiedMirProgram, updates as mir_updates, verify_program},
     verify::{MirVerificationError, VerifiedMirModule, verify_mir},
 };
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::declaration::module::ModuleDecl;
-use std::sync::Arc;
-
-/* stdlib test support paused (NC01-NC06).
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, table::DefinitionTable};
-use kagari_stdlib::{identity as library, namespaces};
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, module::ImplDecl},
-    ty::Ty,
-};
-
-/// Resolve the provider's checked target by semantic contract, never impl occurrence.
-fn standard_method_binding(
-    owner: ModuleIdentity,
-    name: &str,
-    matches: impl Fn(&ImplDecl, &FnDecl, &DefinitionTable) -> bool,
-) -> DefinitionPath {
-    let providers = standard_modules();
-    let provider = providers
-        .iter()
-        .find(|module| module.records().identity == owner)
-        .unwrap();
-    let definitions = provider.definitions();
-    let mut candidates = Vec::new();
-    for implementation in &provider.records().implementations {
-        for method in &implementation.methods {
-            if method.name == name && matches(implementation, method, definitions) {
-                let CallableImplementation::Native(binding) = method.implementation else {
-                    panic!("expected a direct native binding for {owner}::{name}");
-                };
-                let path = definitions.resolve(binding).unwrap().to_path();
-                assert_eq!(path.module, owner);
-                candidates.push(path);
-            }
-        }
-    }
-    assert_eq!(
-        candidates.len(),
-        1,
-        "unique semantic target for {owner}::{name}"
-    );
-    candidates.pop().unwrap()
-}
-
-
-pub fn standard_vec_binding(name: &str) -> DefinitionPath {
-    let contract = match name {
-        "push" => None,
-        "pop" => Some("MutableList"),
-        "len" => Some("List"),
-        _ => panic!("unexpected Vec member"),
-    };
-    standard_method_binding(
-        namespaces::module("alloc", "vec"),
-        name,
-        |implementation, method, definitions| {
-            let [parameter] = implementation.generic_params.as_slice() else {
-                return false;
-            };
-            let Ty::NativeObject(receiver) = &implementation.for_type else {
-                return false;
-            };
-            if definitions.resolve(receiver.declaration).unwrap().to_path()
-                != library::type_id("Vec", DefinitionKind::NativeType)
-                || receiver.arguments != [parameter.as_type()]
-                || !receiver.associated_types.is_empty()
-            {
-                return false;
-            }
-            let matches_interface = match (contract, &implementation.trait_type) {
-                (None, None) => true,
-                (Some(name), Some(interface)) => {
-                    definitions
-                        .resolve(interface.declaration)
-                        .unwrap()
-                        .to_path()
-                        == library::trait_id(name)
-                        && interface.arguments == [parameter.as_type()]
-                        && interface.associated_types.is_empty()
-                }
-                _ => false,
-            };
-            if matches_interface && name == "push" {
-                assert_eq!(
-                    method.return_type, implementation.for_type,
-                    "inherent Vec::push must be fluent, not the unit-returning capability method"
-                );
-            }
-            matches_interface
-        },
-    )
-} */
+use kagari_source::source_database::{SourceDatabase, SourceLayer, SourceSnapshot};
 
 pub fn program_ok(text: &str) -> CheckedProgram {
-    program_with_modules(text, standard_modules())
+    checked_source(text, standard::capture)
 }
 
 pub fn program_ok_with_io(text: &str) -> CheckedProgram {
-    let mut modules = standard_modules();
-    modules.push(Arc::new(io_module().to_declaration()));
-    program_with_modules(text, modules)
+    checked_source(text, standard::capture_with_io)
 }
 
-pub(crate) fn program_with_modules(
+fn checked_source(
     text: &str,
-    modules: Vec<Arc<DefinitionMetadata<ModuleDecl>>>,
+    capture: impl FnOnce(SourceSnapshot) -> SourceSnapshot,
 ) -> CheckedProgram {
     let mut sources = SourceDatabase::default();
     let root = sources
         .set("test.kg", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut database = AnalysisDatabase::default();
-    database.set_native_modules(modules);
-    let snapshot = database
-        .snapshot(sources.snapshot(), &Default::default())
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(capture(sources.snapshot()), &Default::default())
         .expect("analysis snapshot should succeed");
     snapshot
         .check_program(root, &Default::default())
@@ -144,7 +47,30 @@ pub(crate) fn program_with_modules(
 
 /// Admit exactly the dependency closure analyzed by a test fixture.
 pub fn compilation(program: &CheckedProgram) -> CheckedCompilation<'_> {
-    CheckedCompilation::from_program(program, &Default::default()).unwrap()
+    compilation_with(program, &[])
+}
+
+pub fn compilation_with<'a>(
+    program: &'a CheckedProgram,
+    providers: &[ProviderEvidence],
+) -> CheckedCompilation<'a> {
+    let definitions = program.root().definitions();
+    let owner_of =
+        |record: &ProviderEvidence| definitions.lookup_module(&record.records().identity);
+    let evidence = standard::evidence()
+        .iter()
+        .filter_map(|record| {
+            let owner = owner_of(record)?;
+            program.dependencies(&owner)?;
+            Some((owner, record))
+        })
+        .chain(providers.iter().map(|record| {
+            let owner = owner_of(record).expect("fixture provider should be checked");
+            (owner, record)
+        }))
+        .collect::<Vec<_>>();
+    CheckedCompilation::from_program_with_provider_evidence(program, &evidence, &Default::default())
+        .unwrap()
 }
 
 /// Extract a verified root for MIR mutation/assertion tests after compiling its closure.

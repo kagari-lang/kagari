@@ -2,6 +2,7 @@ use super::{compile, insert};
 use crate::{BytecodeArtifact, context::ExecutionContext, engine::KagariEngine, program::Program};
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId};
 use kagari_runtime::{
+    Runtime,
     error::RuntimeError,
     module::entry::ProgramEntry,
     native::{
@@ -75,7 +76,7 @@ fn forwarding(module: &mut ModuleDraft<'_>, callee: &str) -> NativeResult<()> {
     })
 }
 
-fn engine(callee: &'static str) -> KagariEngine {
+fn installed_runtime(callee: &'static str) -> Runtime {
     let mut set = ModuleSetBuilder::new(&Default::default()).unwrap();
     set.add(ModuleDefinition::new(
         ModuleIdentity {
@@ -86,16 +87,28 @@ fn engine(callee: &'static str) -> KagariEngine {
     ))
     .unwrap();
     let modules = set.finish().unwrap().into_modules().unwrap();
-    KagariEngine::with_native_modules(Default::default(), modules).unwrap()
+    let mut runtime = Runtime::default();
+    for module in modules {
+        module.install(&mut runtime).unwrap();
+    }
+    runtime
 }
 
-fn product(engine: &KagariEngine) -> Program {
+fn product(callee: &str) -> Program {
+    let engine = KagariEngine::default();
+    let provider =
+        include_str!("../../../../tests/fixtures/language/blanket_traits/registered-provider.kgr");
+    insert(
+        &engine,
+        "forwarding",
+        &provider.replace("D::accept(self)", &format!("D::{callee}(self)")),
+    );
     let root = insert(
-        engine,
+        &engine,
         "caller",
         include_str!("../../../../tests/fixtures/language/blanket_traits/registered-caller.kgr"),
     );
-    let artifact = compile(engine, root);
+    let artifact = compile(&engine, root);
     let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
     Program::from_artifact(
         BytecodeArtifact::from_bytes(&bytes).unwrap(),
@@ -105,29 +118,29 @@ fn product(engine: &KagariEngine) -> Program {
     .unwrap()
 }
 
-fn execute(engine: &KagariEngine, program: &Program) -> i32 {
+fn execute(runtime: &mut Runtime, program: &Program) -> i32 {
     let context = ExecutionContext::default();
-    let mut runtime = engine.runtime(context.clone());
     let loaded = runtime.load_program(program, Default::default()).unwrap();
     runtime
         .execute_typed(&loaded, ProgramEntry::Main, (), &context)
         .unwrap()
 }
 
-// An ordinary authored Script body is not a registered Script executable. Keep
-// this test until there is an equivalent installed-body check for the selected
-// generic forwarding target, or the registered Script contract is retired.
 #[test]
 fn registered_blanket_forwarding_authenticates_the_selected_member() {
-    let installed = engine("accept");
-    assert_eq!(execute(&installed, &product(&installed)), 42);
+    assert_eq!(
+        execute(&mut installed_runtime("accept"), &product("accept")),
+        42
+    );
 
-    // This producer changes only the member named by the Script expression. Its
-    // product is internally valid and even executes with that producer installed.
-    let other = engine("substitute");
-    let replacement = product(&other);
-    assert_eq!(execute(&other, &replacement), 17);
-    let mut runtime = installed.runtime(Default::default());
+    // Both artifacts come from ordinary source. The Runtime installation, not
+    // executable verification or the producer, chooses the authorized member.
+    let replacement = product("substitute");
+    assert_eq!(
+        execute(&mut installed_runtime("substitute"), &replacement),
+        17
+    );
+    let mut runtime = installed_runtime("accept");
     let error = runtime
         .load_program(&replacement, Default::default())
         .unwrap_err();

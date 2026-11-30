@@ -6,7 +6,7 @@ use crate::{
     compile_input::program::AdmissionError,
     declarations::Declarations,
     hir::item::function::{Function, FunctionImplementation as HirImplementation, FunctionKind},
-    lower::{LoweredModule, ModuleInputKind},
+    lower::LoweredModule,
     resolver::resolved::ResolvedName,
     semantic::signatures::{FunctionImplementation, TypedFunction},
     typeck::ModuleSignatures,
@@ -93,8 +93,7 @@ pub(super) fn authored_native<'a>(
         .source_span()
         .and(header.name_span)
         .and_then(|span| lowered.source.span(span));
-    if lowered.input_kind != ModuleInputKind::Source
-        || header.id != function
+    if header.id != function
         || !matches!(
             header.kind,
             FunctionKind::User | FunctionKind::TraitMethod | FunctionKind::ImplMethod

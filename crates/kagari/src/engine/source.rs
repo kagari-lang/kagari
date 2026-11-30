@@ -28,7 +28,6 @@ use kagari_hir::{
         error::AnalysisError, signatures::SignatureSnapshot,
     },
     compile_input::program::{AdmissionError, CheckedCompilation},
-    imports::environment::ImportEnvironment,
     program::CheckedProgram,
     typeck::const_budget::ConstLimits,
 };
@@ -81,7 +80,7 @@ impl CheckedModule {
         &self,
         cancel: &CancellationToken,
     ) -> CompileResult<CheckedCompilation<'_>> {
-        let admitted = match &self.inputs.pins.source {
+        let admitted = match &self.inputs.source_providers {
             Some(providers) => providers.admit(&self.program, cancel),
             None => CheckedCompilation::from_program(&self.program, cancel),
         };
@@ -142,9 +141,7 @@ impl Default for PreparationOptions {
 #[derive(Debug, Clone)]
 pub struct ArtifactOptions {
     /// Explicitly export the exact authored source package. Independent of debug/MIR options.
-    /// Returns `EmbeddingError::SourcePackage` when the checked closure includes
-    /// source-less structured declarations rather than complete supplied documents.
-    /// Exporting generated declarations for an editor does not change this.
+    /// Editor declaration export is independent of this source package.
     pub retain_source: bool,
     pub build: ArtifactBuildOptions,
     pub lowering: MirLoweringOptions,
@@ -178,8 +175,8 @@ pub enum NativeInputExport {
 impl KagariEngine {
     /// Identifies captured package inputs in this engine's compilation environment.
     ///
-    /// Includes exact source selections/bytes/aliases, complete installed native and
-    /// offline Host declarations, importer-specific installation pins, query limits and the compiler
+    /// Includes exact source selections, bytes and aliases, checked provider evidence,
+    /// query limits and the compiler
     /// contract identifier. It excludes runtime state/callback captures and physical
     /// tooling origins. This does not check source or validate an executable product.
     /// Lowering options and emitted artifact bytes must also participate in product
@@ -195,8 +192,7 @@ impl KagariEngine {
             .environment_fingerprint(cancel)
             .map_err(analysis_error)?;
         let mut hash = Hasher::new_derive_key("kagari package compiler input v3");
-        hash.update(self.pins.fingerprint());
-        if let Some(providers) = &self.pins.source {
+        if let Some(providers) = &self.source_providers {
             hash.update(providers.fingerprint());
         }
         for field in [
@@ -208,19 +204,6 @@ impl KagariEngine {
             hash.update(field.as_bytes());
         }
         Ok(hash.finalize().to_hex().to_string())
-    }
-
-    /// Replace explicit per-importer selections for this session's compiler and
-    /// tooling exports. An entry replaces all defaults for that importer. Previously
-    /// captured results and independent sessions retain their original selections.
-    pub fn set_import_environment(&self, imports: ImportEnvironment) -> CompileResult<()> {
-        if self.pins.source.is_some() && !imports.modules.is_empty() {
-            return Err(EmbeddingError::Source {
-                message: "source providers do not accept module import overrides".into(),
-            });
-        }
-        self.analysis.borrow_mut().set_import_environment(imports);
-        Ok(())
     }
 
     pub fn set_const_limits(&self, limits: ConstLimits) {
@@ -253,7 +236,7 @@ impl KagariEngine {
             self.analyze(self.source_snapshot(), cancel)?,
             root,
             None,
-            self.pins.clone(),
+            self.source_providers.clone(),
         )
     }
 
@@ -306,7 +289,7 @@ impl KagariEngine {
             snapshot,
             file,
             Some(PackageBuildInput::capture(self, inputs, cancel)?),
-            self.pins.clone(),
+            self.source_providers.clone(),
         )
     }
 
@@ -353,7 +336,7 @@ impl KagariEngine {
         strict: bool,
         cancel: &CancellationToken,
     ) -> CompileResult<SourceSnapshot> {
-        match &self.pins.source {
+        match &self.source_providers {
             Some(providers) => providers.capture(source, strict, cancel),
             None => Ok(source),
         }
@@ -417,8 +400,13 @@ impl KagariEngine {
         file: FileId,
         cancel: &CancellationToken,
     ) -> CompileResult<CheckedModule> {
-        SourceAnalysis::capture(self.analyze(source, cancel)?, file, None, self.pins.clone())?
-            .check(cancel)
+        SourceAnalysis::capture(
+            self.analyze(source, cancel)?,
+            file,
+            None,
+            self.source_providers.clone(),
+        )?
+        .check(cancel)
     }
 
     /// Lower captured checked source directly into reusable executable input.

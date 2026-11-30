@@ -1,4 +1,4 @@
-//! Portable provider/settings identity owned by the analysis input environment.
+//! Portable fingerprint of bundled core documents and analysis limits.
 
 use crate::{
     analysis::{AnalysisDatabase, core_source, error::AnalysisError},
@@ -9,17 +9,14 @@ use kagari_common::cancellation::CancellationToken;
 use kagari_syntax::parser::ParseLimits;
 
 impl AnalysisDatabase {
-    /// Identifies the declaration environment without parsing or checking it.
+    /// Fingerprints the bundled core documents and query limits without parsing them.
     ///
-    /// Includes complete canonical provider records rather than process IDs or only
-    /// rendered signatures. Also includes bundled core documents, importer selections and
-    /// analysis limits. Caller source revisions and packages belong to the physical request;
-    /// callback state and tooling locations do not participate. Provider order is irrelevant.
-    /// This key is not semantic validation or executable loading evidence.
+    /// Caller sources and package selections belong to the physical request, not
+    /// this key. The replay root normalizes source names but does not affect analysis
+    /// of already captured documents. This key is not executable loading evidence.
     ///
-    /// Reuses the encoding while these immutable inputs/settings remain installed;
-    /// every environment setter invalidates it, independently of source revisions.
-    /// Returns cancellation or malformed provider identity/type encoding errors.
+    /// Reuses the fingerprint until core or query limits change. Cancellation is
+    /// checked even on a cache hit.
     pub fn environment_fingerprint(
         &self,
         cancel: &CancellationToken,
@@ -29,20 +26,7 @@ impl AnalysisDatabase {
             return Ok(fingerprint.clone());
         }
         let mut hash = Hasher::new_derive_key("kagari analysis environment v1");
-        hash_bytes(
-            &mut hash,
-            format!("{:?}", self.import_environment).as_bytes(),
-            cancel,
-        )?;
-        let mut providers = self.native_modules.iter().collect::<Vec<_>>();
-        providers.sort_by(|a, b| a.records().identity.cmp(&b.records().identity));
-        hash.update(&(providers.len() as u64).to_le_bytes());
-        for provider in providers {
-            let bytes = provider
-                .records()
-                .compiler_input_bytes(provider.definitions(), cancel)?;
-            hash_bytes(&mut hash, &bytes, cancel)?;
-        }
+
         hash.update(&(self.core.len() as u64).to_le_bytes());
         for source in self.core.iter() {
             let owner = source.module_identity();
@@ -99,96 +83,37 @@ fn hash_bytes(
 #[cfg(test)]
 mod tests {
     use crate::{
-        analysis::AnalysisDatabase, tests::native_fixture::function_module,
+        analysis::{AnalysisDatabase, error::AnalysisError},
         typeck::const_budget::ConstLimits,
     };
-    use kagari_common::{
-        cancellation::CancellationToken,
-        identity::{
-            ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
-        },
-    };
+    use kagari_common::cancellation::CancellationToken;
     use kagari_syntax::parser::ParseLimits;
-    use kagari_types::{declaration::module::ModuleDecl, scalar::BuiltinType, ty::Ty};
-    use std::sync::Arc;
-
-    fn provider(name: &str) -> Arc<DefinitionMetadata<ModuleDecl>> {
-        let context = DefinitionContext::new().unwrap();
-        Arc::new(
-            DefinitionMetadata::checked(
-                context.snapshot(),
-                ModuleDecl::new(ModuleIdentity::single_file(name)),
-                &Default::default(),
-            )
-            .unwrap(),
-        )
-    }
-
-    fn native_inputs(result: BuiltinType) -> Vec<Arc<DefinitionMetadata<ModuleDecl>>> {
-        vec![
-            provider("a"),
-            provider("b"),
-            function_module(
-                ModuleIdentity {
-                    package: PackageId("example".into()),
-                    path: vec![],
-                },
-                "number",
-                vec![],
-                Ty::Builtin(result),
-            ),
-        ]
-    }
 
     #[test]
-    fn environment_identity_tracks_owned_contracts_and_settings() {
+    fn environment_identity_tracks_settings_and_observes_cancellation_on_cache_hits() {
         let token = CancellationToken::default();
         let mut db = AnalysisDatabase::default();
-        let empty = db.environment_fingerprint(&token).unwrap();
-        db.set_native_modules(vec![provider("a"), provider("b")]);
-        let native = db.environment_fingerprint(&token).unwrap();
-        assert_ne!(native, empty);
-        db.set_native_modules(vec![provider("b"), provider("a")]);
-        assert_eq!(native, db.environment_fingerprint(&token).unwrap());
-        db.set_native_modules(native_inputs(BuiltinType::I32));
-        let callable = db.environment_fingerprint(&token).unwrap();
-        assert_ne!(callable, native);
-        db.set_native_modules(native_inputs(BuiltinType::I32));
-        assert_eq!(
-            callable,
-            db.environment_fingerprint(&token).unwrap(),
-            "independent definition contexts are not portable inputs"
-        );
-        db.set_native_modules(native_inputs(BuiltinType::I64));
-        assert_ne!(callable, db.environment_fingerprint(&token).unwrap());
-        db.set_native_modules(vec![provider("a"), provider("b")]);
-        assert_eq!(native, db.environment_fingerprint(&token).unwrap());
+        let initial = db.environment_fingerprint(&token).unwrap();
         db.set_const_limits(ConstLimits {
             max_steps: 7,
             ..Default::default()
         });
-        assert_ne!(native, db.environment_fingerprint(&token).unwrap());
+        assert_ne!(initial, db.environment_fingerprint(&token).unwrap());
         db.set_const_limits(Default::default());
-        assert_eq!(native, db.environment_fingerprint(&token).unwrap());
+        assert_eq!(initial, db.environment_fingerprint(&token).unwrap());
         db.set_parse_limits(ParseLimits {
             max_nesting: 8,
             ..Default::default()
         });
-        assert_ne!(native, db.environment_fingerprint(&token).unwrap());
+        assert_ne!(initial, db.environment_fingerprint(&token).unwrap());
         db.set_parse_limits(Default::default());
-        assert_eq!(native, db.environment_fingerprint(&token).unwrap());
+        assert_eq!(initial, db.environment_fingerprint(&token).unwrap());
         db.set_max_semantic_diagnostics(13);
-        assert_ne!(native, db.environment_fingerprint(&token).unwrap());
-        let clone = db.clone();
-        db.set_native_modules(Vec::new());
-        assert_ne!(
-            clone.environment_fingerprint(&token).unwrap(),
-            db.environment_fingerprint(&token).unwrap()
-        );
+        assert_ne!(initial, db.environment_fingerprint(&token).unwrap());
         token.cancel();
-        assert!(
-            clone.environment_fingerprint(&token).is_err(),
-            "cached identity still observes cancellation"
-        );
+        assert!(matches!(
+            db.environment_fingerprint(&token),
+            Err(AnalysisError::Cancelled)
+        ));
     }
 }

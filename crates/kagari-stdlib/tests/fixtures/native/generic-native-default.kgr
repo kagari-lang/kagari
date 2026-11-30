@@ -1,3 +1,5 @@
+use core::option::Option;
+
 use example::generic_defaults::Identity;
 
 struct Number {}

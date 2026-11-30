@@ -1,0 +1,3 @@
+pub native fn unsigned(value: u64) -> u64;
+
+pub native fn signed(value: i64) -> i64;

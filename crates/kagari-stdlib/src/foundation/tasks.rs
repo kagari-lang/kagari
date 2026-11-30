@@ -1,29 +1,15 @@
 //! Task storage, fluent methods and callbacks share the canonical core::task owner.
 mod composition;
-use crate::{
-    foundation::{
-        enumeration,
-        enumerations::value::{self as enums, EnumSymbols},
-        type_docs,
-    },
-    namespaces,
-};
+use crate::foundation::enumerations::value::{self as enums, EnumSymbols};
 use kagari_runtime::{
     native::{
-        assembly::{
-            authoring::{PendingBinding, SealedPreparation},
-            draft::ModuleDraft,
-        },
+        assembly::authoring::{PendingBinding, SealedPreparation},
         binding::{Codec, NativeBinding, NativeResult},
         context::NativeCall,
-        declarations::MethodDecl,
-        storage::NativeStorage,
-        types::Type,
     },
     task::SpawnError,
     value::view::ValueView,
 };
-use kagari_types::declaration::{TypeDefKind, VariantDef, native::NativeStorageLayout};
 
 /// Ordinary Kagari declarations for `core::task`.
 pub const SOURCE: &str = include_str!("tasks/task.kgr");
@@ -43,92 +29,7 @@ pub fn join_binding(fallible: bool) -> PendingBinding {
     composition::pending(fallible)
 }
 
-pub(super) const MODULE_DOCS: (&str, &str) = (
-    "Scope-owned asynchronous jobs with retained terminal results and host-controlled scheduling.",
-    "fn retain(value: Task<i32>) -> core::task::Task<i32> { value }",
-);
-
 const SPAWN_ERROR_VARIANTS: &[&str] = &["ScopeClosed", "CapacityExceeded", "DispatchUnavailable"];
-
-pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
-    composition::declare(module)?;
-    let task = module.define_type(
-        "Task",
-        TypeDefKind::NativeStorage(NativeStorageLayout::Task),
-        1,
-        |_, _| Ok(()),
-    )?;
-    module.bind_storage(&task, NativeStorage::task())?;
-    type_docs(
-        module,
-        &task,
-        "Task",
-        (
-            "A scope-owned execution handle. Dropping a handle does not cancel the task. Completed values are retained by live handles and pending host reports.",
-            MODULE_DOCS.1,
-        ),
-        &[],
-    )?;
-    let scope = module.define_type(
-        "TaskScope",
-        TypeDefKind::NativeStorage(NativeStorageLayout::TaskScope),
-        0,
-        |_, _| Ok(()),
-    )?;
-    module.bind_storage(&scope, NativeStorage::task_scope())?;
-    type_docs(
-        module,
-        &scope,
-        "TaskScope",
-        (
-            "A host-created capability for admitting independent tasks into one host-owned scope. Only the host owner controls driving and scope closure.",
-            "fn retain(value: TaskScope) -> core::task::TaskScope { value }",
-        ),
-        &[],
-    )?;
-    let error = module.define_type("SpawnError", TypeDefKind::Enum, 0, |record, _| {
-        record.variants = SPAWN_ERROR_VARIANTS
-            .iter()
-            .map(|name| VariantDef {
-                name: (*name).into(),
-                payload: vec![],
-                reports_failure: false,
-                shape: Default::default(),
-            })
-            .collect();
-        Ok(())
-    })?;
-    type_docs(
-        module,
-        &error,
-        "SpawnError",
-        (
-            "A failed Task admission: ScopeClosed, CapacityExceeded or DispatchUnavailable. No task is admitted on Err. Failures after successful admission belong to the Task outcome.",
-            "fn closed() -> SpawnError { SpawnError::ScopeClosed }",
-        ),
-        SPAWN_ERROR_VARIANTS,
-    )?;
-    let future = module.reference_type(&namespaces::type_owner("Future"), "Future")?;
-    let result = enumeration(module, "Result")?;
-    let spawned = task.clone();
-    module.inherent(scope.apply([])?, |methods| {
-        methods.define(MethodDecl::instance("spawn")
-            .documentation("Admit a zero-argument factory returning Future<T>. The factory runs once on the first host drive, after admission. Closures and checked Fn implementations use ordinary callable coercion. Admission failures return SpawnError; execution failures terminate the Task.\n\n# Examples\n\n```kgr\nasync fn answer() -> i32 { 42 }\nfn submit(scope: TaskScope) -> Result<Task<i32>, SpawnError> { scope.spawn(|| answer()) }\n```")
-            .configure(move |function| {
-                let output = function.type_parameter("T")?.ty();
-                function.parameter("arg1", Type::function([], future.apply([output.clone()])?)?)?;
-                function.returns(result.apply([spawned.apply([output])?, error.apply([])?])?)?;
-                Ok(())
-            })
-            .implementation_with_send(spawn_callback))
-    })?;
-    module.inherent_generic(&task, |_, methods| {
-        methods.define(MethodDecl::instance("cancel").returns(Type::unit())
-            .documentation("Request cooperative cancellation of this Task. Completed Tasks are unchanged. Cancelling a waiting Task detaches its wait without cancelling the dependency.\n\n# Examples\n\n```kgr\nfn stop<T>(task: Task<T>) { task.cancel(); }\n```")
-            .implementation_send(cancel_callback()))?;
-        Ok(())
-    })
-}
 
 pub(crate) fn pending_spawn() -> PendingBinding {
     PendingBinding::implementation_with_send(spawn_callback)

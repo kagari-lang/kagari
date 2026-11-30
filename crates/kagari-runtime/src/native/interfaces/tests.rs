@@ -5,17 +5,19 @@ use crate::{
     frame::types::{arguments::TypeArgument, bindings::TypeBindings, compatibility::TypeView},
     module::VerifiedProgram,
     native::{builder::ModuleBuilder, typed::NativeContext},
+    test_support::authored::{self, ProviderSource},
     value::carriers::RootedValue,
     value_check,
 };
 use kagari_bytecode::{artifact::KbcArtifact, program::verified::VerifiedBytecodeProgram};
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, table::DefinitionId,
+    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, PackageId,
+    table::DefinitionId,
 };
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_contract::types::PublicItem;
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use kagari_hir::analysis::AnalysisDatabase;
+use kagari_source::source_database::SourceDatabase;
 use kagari_types::{
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy},
@@ -26,15 +28,12 @@ fn compile_owner(
     analysis: &mut AnalysisDatabase,
     sources: &mut SourceDatabase,
     text: &str,
+    providers: &[ProviderSource<'_>],
 ) -> VerifiedBytecodeProgram {
-    let root = sources
-        .set("interface-authority.kgr", text.into(), SourceLayer::Base)
-        .unwrap();
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
+    let (input, root) = authored::input(sources, "interface-authority.kgr", text, providers);
+    let snapshot = analysis.snapshot(input, &Default::default()).unwrap();
     let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let input = CheckedCompilation::from_program(&checked, &Default::default()).unwrap();
+    let input = authored::admit(&checked, providers);
     let mir = lower_program_to_mir(&input, &Default::default()).unwrap();
     lower_program_to_bytecode(&mir, &Default::default()).unwrap()
 }
@@ -46,12 +45,21 @@ fn fixture() -> (Runtime, VerifiedProgram, DefinitionId, DefinitionId) {
     shared.finish().unwrap();
     let provider = provider.finish().unwrap();
     let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(vec![Arc::new(provider.to_declaration())]);
     let mut sources = SourceDatabase::default();
+    sources
+        .bind_module(
+            "interface-authority.kgr",
+            ModuleIdentity {
+                package: PackageId("authority".into()),
+                path: vec![],
+            },
+        )
+        .unwrap();
     let baseline = compile_owner(
         &mut analysis,
         &mut sources,
-        "pub trait Counter { fn next(self) -> i32; } pub trait Sibling {}",
+        include_str!("../../../tests/fixtures/native/interface-authority-baseline.kgr"),
+        &[],
     );
     let owner = &baseline.program().modules[baseline.program().root.index()].identity;
     let seed = provider
@@ -80,6 +88,10 @@ fn fixture() -> (Runtime, VerifiedProgram, DefinitionId, DefinitionId) {
         &mut analysis,
         &mut sources,
         include_str!("../../../tests/fixtures/native/interface-authority.kgr"),
+        &[(
+            &provider,
+            include_str!("../../../tests/fixtures/providers/shared-trait.kgr"),
+        )],
     );
     let artifact =
         KbcArtifact::from_verified(bytecode, Default::default(), &Default::default()).unwrap();

@@ -1,0 +1,13 @@
+pub native host type Player;
+
+pub native fn make() -> Player;
+
+pub native fn index() -> i32;
+
+pub native fn rhs() -> i32;
+
+impl Player {
+    pub native fn read_score(self, index: i32) -> i32;
+
+    pub native fn add_score(self, index: i32, rhs: i32) -> i32;
+}

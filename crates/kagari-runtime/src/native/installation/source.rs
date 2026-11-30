@@ -429,6 +429,9 @@ fn seal_native_storage(
                 "Native storage differs from its checked source declaration",
             ));
         }
+        if let Some(schema) = storage.managed_schema() {
+            schema.check_parameter_fields(checked.generic_params.len())?;
+        }
         let owner = definitions.resolve(id).map_err(conflict)?.module();
         registry
             .catalog

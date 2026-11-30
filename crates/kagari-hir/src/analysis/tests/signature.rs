@@ -1,5 +1,5 @@
 use crate::analysis::*;
-use crate::tests::{common::import_facts, test_analysis};
+use crate::tests::common::import_facts;
 use kagari_common::identity::map::DefinitionContext;
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -12,7 +12,7 @@ fn snapshot(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnap
 }
 
 fn assert_fresh(file: &FileAnalysis, sources: &SourceDatabase) {
-    let fresh_snapshot = snapshot(&mut test_analysis(), sources);
+    let fresh_snapshot = snapshot(&mut AnalysisDatabase::default(), sources);
     let fresh = fresh_snapshot.file(file.source().id()).unwrap();
     file.signatures().as_ref().facts().assert_same_source_facts(
         file.definitions(),
@@ -66,7 +66,7 @@ fn signature_types_and_parameter_spans_follow_each_source_revision() {
     let id = sources
         .set("signatures.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let first = snapshot(&mut db, &sources);
     assert!(
         first.file(id).unwrap().result().diagnostics().is_empty(),
@@ -121,7 +121,7 @@ fn signature_and_body_errors_follow_their_current_source_sites() {
     let id = sources
         .set("errors.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let first = snapshot(&mut db, &sources);
     let edit = text
         .replace("missing;", "val note: String = \"中文😀\";")

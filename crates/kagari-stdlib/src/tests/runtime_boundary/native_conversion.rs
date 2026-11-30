@@ -1,6 +1,5 @@
-use crate::test_library;
-use crate::tests::runtime_boundary::support::compile_program;
 use crate::tests::support::bytecode::load_bytecode;
+use crate::{authored_standard, test_library};
 use kagari_common::identity::{
     DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, PackageId,
 };
@@ -39,18 +38,25 @@ fn fixture() -> (Runtime, ExecutableModule) {
     )
 }
 
-fn fixture_with(extra: Option<NativeModule>, source: &str) -> (Runtime, ExecutableModule) {
-    let mut modules = test_library::modules().unwrap();
-    modules.extend(extra);
-    let program = compile_program(&modules, "conversion.kgr", source);
-    let mut runtime = Runtime::new(RuntimeConfig {
+fn fixture_with(extra: Option<(&NativeModule, &str)>, source: &str) -> (Runtime, ExecutableModule) {
+    let program = authored_standard::compile_with(
+        "conversion.kgr",
+        source,
+        false,
+        extra.as_slice(),
+        &Default::default(),
+    )
+    .into_unverified();
+    let mut runtime = authored_standard::STANDARD.runtime(RuntimeConfig {
         gc: GcHeapConfig {
             collection_threshold: Some(1),
             ..Default::default()
         },
         ..Default::default()
     });
-    NativeModule::install_all(&modules, &mut runtime).unwrap();
+    if let Some((module, _)) = extra {
+        module.install(&mut runtime).unwrap();
+    }
     let loaded = load_bytecode(&mut runtime, "conversion", program).unwrap();
     let _loaded_program = loaded;
     let loaded = runtime.select_program(&_loaded_program).unwrap();
@@ -627,17 +633,16 @@ impl FromKagari for Node {
 
 #[test]
 fn owned_conversion_rejects_a_cycle_but_accepts_shared_noncyclic_children() {
-    let catalog = DeclarationCatalog::from_modules(
-        &test_library::modules().unwrap().iter().collect::<Vec<_>>(),
-    )
-    .unwrap();
-    let mut builder = ModuleBuilder::new("fixture::conversion", &catalog).unwrap();
+    let mut builder = ModuleBuilder::new("fixture::conversion", test_library::catalog()).unwrap();
     let mut node = builder.define_enum("Node").unwrap();
     let children = Type::array(node.self_type().unwrap()).unwrap();
     node.variant("Children", [children]).unwrap();
     node.finish().unwrap();
     let (mut runtime, owner) = fixture_with(
-        Some(builder.finish().unwrap()),
+        Some((
+            &builder.finish().unwrap(),
+            include_str!("../../../tests/fixtures/runtime_boundary/conversion-node-provider.kgr"),
+        )),
         include_str!("../../../tests/fixtures/runtime_boundary/conversion-node.kgr"),
     );
     let baseline = runtime.gc_stats();

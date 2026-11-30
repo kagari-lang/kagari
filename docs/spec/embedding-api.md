@@ -1,9 +1,10 @@
 # Kagari Embedding API Specification
 
 Engine construction starts with no optional Native providers. `builder`, `new`
-and `default` do not install a standard library. Hosts install an
-[authored provider batch](#authored-source-providers) or use the existing structured
-registration APIs. With the `stdlib` feature, `builder.install_standard_library(output, cancel)`
+and `default` do not install a standard library. For source compilation, hosts
+select an [authored provider batch](#authored-source-providers). Structured
+`NativeModule` installation remains available for execution, not source input.
+With the `stdlib` feature, `builder.install_standard_library(output, cancel)`
 checks and installs the bundled standard sources. Pass `None` to omit `std::io`,
 or pass `Some(kagari_stdlib::io::bindings(write))` with a real sink. A frontend-free
 host can use `kagari_stdlib::portable::installation` to prepare the same providers
@@ -57,34 +58,29 @@ MIR options. Export derives metadata from the exact seal, while editable/importe
 artifacts remain untrusted and independently validated. Caller cancellation is
 carried by lowering options through source checking and preparation admission.
 
-SDK compilation consumes legacy Native registrations structurally and authored
-providers as captured source. Neither path reads the editor export tree.
-`Compilation` retains immutable compilation inputs independently of an optional
-complete source package. Ordinary compilation and artifact export work without
-that package; `ArtifactOptions::retain_source = true`
-instead requires a complete compiler-captured manifest and returns
-`EmbeddingError::SourcePackage { error: SourcePackageError::MissingManifest }` when
-absent. Publishing navigation documents does not supply the missing manifest. Whole-file
-updates can still use the retained compilation inputs.
+SDK compilation checks captured authored documents with one `PackageEnvironment`,
+plus bundled core. It does not read the editor export tree. Source preparation
+records a manifest and retains immutable compilation inputs. Artifacts do not
+carry the source package by default. `ArtifactOptions::retain_source = true`
+requires the complete compiler-captured manifest; a product without it cannot
+acquire it by publishing navigation documents. Whole-file updates use retained
+compilation inputs, not the artifact's diagnostic attachments.
 
-[Declaration inputs](standard-declarations.md#declaration-analysis-inputs) share
-binding-free HIR facts and static checks, whether lowered from structured records
-or parsed from source. Native means externally implemented, not installed. An
-authored Native callable needs independent executable evidence at compiler admission;
-the compiler does not consume Rust callbacks. Loading/linking independently rejects
-missing demanded implementations, conflicting bindings and contract mismatches.
-`NativeBinding` values remain runtime installation data, never HIR authority.
+[Declaration inputs](standard-declarations.md#declaration-analysis-inputs) are
+binding-free. An authored Native callable needs independent executable evidence at
+compiler admission; the compiler does not consume Rust callbacks. Runtime loading
+independently rejects missing demanded implementations, conflicting bindings and
+contract mismatches. Installed trait pins are not compiler inputs, including for
+standalone preparation, artifact emission and detached updates; Runtime validates
+them against the executable closure before publication. See
+[Host trait contracts](host-interop.md#interaction-with-traits).
 
-[AnalysisInputs](../../crates/kagari-hir/src/analysis/inputs.rs) retains explicit
-[import scopes](../../crates/kagari-hir/src/imports/environment.rs) alongside declaration
-inputs for independent replay. It retains core documents and scoped registrations;
-project, authored provider and editor export documents belong to their respective
-`SourceSnapshot`s.
-`AnalysisDatabase::set_import_environment` replaces
-package alias, dependency and prelude selections for subsequent requests and resets
-the provider/settings fingerprint. An old snapshot keeps its original selections.
-Static metadata and these scopes do not bypass visibility, bounds, coherence or
-language-shape checks.
+[AnalysisInputs](../../crates/kagari-hir/src/analysis/inputs.rs) retains bundled core,
+the source root and query limits for independent replay. Authored project, provider
+and editor documents and their `PackageEnvironment` belong to the corresponding
+`SourceSnapshot`. Old snapshots keep their original selections. Import scopes do
+not bypass visibility, bounds, coherence or language-shape checks.
+
 Script defaults retain ordinary bodies and calls to declared helpers. Source-free
 origins and instruction-checked body records establish internal materialization
 provenance, not semantic authentication. [Runtime Script authentication](../../crates/kagari-runtime/src/native/registry/scripts.rs)
@@ -140,12 +136,11 @@ must have the same scopes (including selection fingerprints and dependency alias
 and the same physical module membership and bytes as the prepared capture. See
 [package capture rules](packages.md#authored-native-provider-captures).
 
-The builder accepts one authored provider batch, with no structured registrations
-or module import overrides. Existing `install`, `install_all` and `with_native_modules`
-remain available for structured callers on their own builder path. Structured
-source analysis takes package selections from the request, with explicit module
-import scopes taking precedence. See the
-[registration guide](../native-registration.md#authored-source-providers) for an example.
+The builder accepts one authored provider batch, or execution-only `NativeModule`
+values via `install` or `install_all`, not both. The latter
+APIs do not contribute documents, aliases or trait hints to source checking.
+See the [registration guide](../native-registration.md#choose-the-authoring-boundary)
+for source and Runtime-only examples.
 
 [`KagariEngine::native_installation()`](../../crates/kagari/src/engine.rs) returns
 `&NativeInstallation`, exposing the sealed runtime contracts and Rust bindings. An owned clone can outlive the engine, and
@@ -191,9 +186,9 @@ Compiler/SDK production targets do not depend on analyzer; lint owns its own pri
 
 A new analysis request computes the stages it needs from its supplied source
 snapshot and current analysis settings, even when the source is unchanged. It
-does not consult earlier source parses, lowerings or checked facts. Native
-registration preparation can retain validated metadata, but no presentation parse
-or prior HIR. Exported documents are parsed as part of the editor's request.
+does not consult earlier source parses, lowerings or checked facts. Authored
+provider preparation can retain documents and executable evidence, not a prior
+HIR result. Exported documents are parsed as part of the editor's request.
 Reading a retained analysis through `.queries()` is not a new analysis request. See the
 [HIR query contract](../architecture/hir.md#query-work-reuse-and-publication).
 
@@ -294,10 +289,10 @@ range. Hosts must reject stale ranges before applying editor actions. UTF-8 and
 UTF-16 editor coordinates are checked conversions through the source line index.
 
 `FileQueries::definition_at(byte_offset)` follows resolved expression or assignment
-names to a canonical declaration. `Declaration.origin` is either exact `Source(FileSpan)` or
-`Structured { declaration }`; `source_location()` returns `None` for structured attribution.
-Documentation can still come from retained registration metadata, without a written signature
-or invented navigation range. `FileQueries::visible_bindings(byte_offset)`
+names to a canonical declaration. `Declaration.origin` carries an exact
+`Source(FileSpan)` from the retained revision. Documentation comes from the matching
+syntax; a builtin without a declaration or an unresolved name has no invented
+navigation destination. `FileQueries::visible_bindings(byte_offset)`
 returns typed declarations from an analyzer-derived `ScopeIndex` over structure and canonical
 bindings, including match arm bindings and declaration-order shadowing. Neither query
 executes script or host code.
@@ -349,10 +344,10 @@ trait-owned type identity, distinct from an ordinary parameter named Self.
 Impl ABI types and interface validation
 consume type-reference facts instead of reinterpreting HIR type syntax.
 
-A `LoweredModule` retains either the authored source or a structured registration’s
-logical file key. Only the former supplies syntax and physical ranges. Analysis
-collects declarations before checking types; executable layouts and binding
-contracts are separate from these navigation facts.
+A `LoweredModule` retains its authored source. Declaration, signature and full-file
+analysis expose the matching logical `ModuleSyntax` directly, including for inline
+modules sharing a physical parse. Recovery can still omit individual syntax
+children. Executable layouts and binding contracts are separate from navigation facts.
 
 Script generic functions are templates, including public source-package functions. Calls infer their parameters structurally
 from argument types and check declared bounds. Missing arguments produce
@@ -378,20 +373,18 @@ requires this handle; editing its `into_unverified()` result requires `verify_mi
 again. The verification and linked-program boundaries are defined in
 [bytecode.md](bytecode.md#verified-mir-boundary).
 
-Host registration uses explicit ModuleDecl facts and ModuleBuilder declarations.
-`bind` checks one callback against its authored function or method; installing the
-finished NativeModule publishes the checked declaration/binding set atomically.
-Cold declarations can be read, encoded, adopted and compared without creating a
-runtime or executing a callback. Source-free loading verifies the required native
-contracts and installed schemas before script execution. See
-[the shared registration contract](host-interop.md#type-registration) and the
-[public source-trait binding example](../../crates/kagari/examples/host_interfaces.rs).
+Authored provider bindings are checked against captured source signatures.
+Alternatively, execution-only `ModuleBuilder` and `NativeModule` install explicit
+portable declarations and Rust bindings atomically, without making them source
+inputs. Source-free loading verifies the required contracts and installed schemas
+before executing script. See [Host registration](host-interop.md#type-registration)
+and the [public source-trait binding example](../../crates/kagari/examples/host_interfaces.rs).
 
 `FileQueries::field_at(offset)` returns the checked field identity for source and
 shared external fields in reads and assignment paths. Only the field name selects
 that identity; the receiver and `.` return `None`, including for a rejected write
 path. Resolve the identity through the snapshot's retained definition table and
-the owning field declaration. A structured field need not have a source location.
+the owning field declaration and its source location.
 This query does not select a storage path or invoke a callback.
 
 `FileQueries::definition_at(offset)` applies the same name-only rule to checked
@@ -731,9 +724,10 @@ replace_program(installed, prepared_candidate, reload_options) -> Result<(), Rel
 Convenience functions may combine these operations for CLI use, but the underlying phases remain separate.
 
 The current Rust facade uses `KagariEngine` for compile and artifact emission and
-`Runtime` for load, execute, reload and optional backend execution. Native
-declarations and bindings are installed through `KagariEngineBuilder` before engine
-construction; live object roots and scoped host access belong to the runtime.
+`Runtime` for load, execute, reload and optional backend execution. Authored
+provider contracts and bindings can be sealed through `KagariEngineBuilder`.
+Artifact-only hosts can install the matching Runtime providers independently.
+Live roots and scoped host access belong to Runtime.
 `Runtime::replace_program` stages and validates the candidate before publishing,
 following [module-activation.md](module-activation.md). Validation errors retain their
 reload codes.
@@ -861,8 +855,8 @@ for scoped calls with registered roots and typed paths.
 ## Typed native registration
 
 The adapters below also serve [authored source providers](#authored-source-providers).
-In structured registration, `ModuleBuilder::define_function` authors a `FunctionDecl` with explicit parameter
-names, semantic types, return type and Markdown documentation. `bind` attaches a
+For execution-only registration, `ModuleBuilder::define_function` authors a
+`FunctionDecl` with explicit parameter names, types, result and Markdown docs. `bind` attaches a
 raw/primitive binding, a flat call-context entry or an owned typed callback such as
 `|cx: &mut NativeContext<'_>, (text,): (String,)| -> NativeResult<Vec<String>>`.
 Instance callbacks may pass an owning receiver separately from the argument tuple.
@@ -1227,9 +1221,10 @@ acquisition provenance, compiler identity and preparation settings. They carry n
 installed Rust captures or mutable source database. `source_declarations` returns
 checked edit targets with exact executable revision identity; targets from another
 revision reject. Identity tokens retain no code or compilation inputs. Runtime
-source observations remain diagnostic, not portable edit authority. Whole-document replacements
-and additions use the retained inputs even when structured Native declarations prevent a complete
-source package. Function-splice edits and `source_declarations` require exact authored locations:
+source observations remain diagnostic, not portable edit authority. Whole-document
+replacements and additions use retained compilation inputs without needing a
+packaged copy of the source text. Function-splice edits and `source_declarations`
+require exact authored locations:
 missing manifests report `SourcePackage(MissingManifest)`, while an existing manifest whose text
 was stripped reports `SourceNotRetained`. These are typed `EmbeddingError` variants, distinct from
 `MissingCompilationContext` when no immutable compilation inputs exist.
@@ -1380,7 +1375,7 @@ Cross-isolate value sharing requires explicit serialization, host handles, or em
 The embedding API is complete when:
 
 - host applications can compile, load, execute, and reload modules through stable entry points
-- host registrations produce metadata used by checking, bytecode, runtime, reload, and JIT
+- source checking uses authored declarations; executable admission and linking check provider contracts
 - execution contexts preserve cancellation, VM-byte limits and Native-stack guards
 - errors and diagnostics are structured
 - bytecode artifacts and source modules can be loaded through the same module identity model

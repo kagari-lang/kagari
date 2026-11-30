@@ -71,8 +71,9 @@ impl<'runtime> ConversionContext<'runtime> {
         contract: NativeContract<'_>,
         data: T,
     ) -> NativeResult<RootedValue> {
-        let value = self.allocate_native_data(contract, data, None)?;
-        self.retain(&value)
+        let mut frame = self.scratch()?;
+        let value = frame.allocate_native_data(contract, data, None)?;
+        frame.retain(&value)
     }
 
     /// Fixed data has no script edges. Optional stored selections are admitted
@@ -125,8 +126,9 @@ impl<'runtime> ConversionContext<'runtime> {
             &mut NativeInit<'loan, 'source, 'gc>,
         ) -> Result<Gc<'gc, T>, GcError>,
     ) -> NativeResult<RootedValue> {
-        let value = self.allocate_native_with(contract, None, initialize)?;
-        self.retain(&value)
+        let mut frame = self.scratch()?;
+        let value = frame.allocate_native_with(contract, None, initialize)?;
+        frame.retain(&value)
     }
 
     /// Construct under a branded noncollecting interval and publish the header's

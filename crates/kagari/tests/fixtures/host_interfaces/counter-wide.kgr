@@ -1,0 +1,11 @@
+use interfaces::Reader;
+
+pub native host type Counter {}
+
+impl Reader for Counter {
+    type Item = i64;
+
+    native fn read(self, amount: i32) -> i64;
+}
+
+pub native fn make() -> Counter;

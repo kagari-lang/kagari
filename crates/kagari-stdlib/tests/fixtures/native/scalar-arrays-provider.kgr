@@ -1,0 +1,23 @@
+pub native fn check_Unit(values: [()]) -> bool;
+
+pub native fn check_Bool(values: [bool]) -> bool;
+
+pub native fn check_I8(values: [i8]) -> bool;
+
+pub native fn check_I16(values: [i16]) -> bool;
+
+pub native fn check_I32(values: [i32]) -> bool;
+
+pub native fn check_I64(values: [i64]) -> bool;
+
+pub native fn check_U8(values: [u8]) -> bool;
+
+pub native fn check_U16(values: [u16]) -> bool;
+
+pub native fn check_U32(values: [u32]) -> bool;
+
+pub native fn check_U64(values: [u64]) -> bool;
+
+pub native fn check_F32(values: [f32]) -> bool;
+
+pub native fn check_F64(values: [f64]) -> bool;

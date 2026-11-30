@@ -64,15 +64,13 @@ fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
         assert!(
             matches!(root_hit.target, ResolvedTarget::Namespace(NamespaceId::Module(ref unit)) if snapshot.module_graph().catalog.definitions().module_identity(unit.module).unwrap().path == ["m"])
         );
-        let child = snapshot
-            .queries()
+        let child = queries
             .source_target_at(root, offset + "m::".len())
             .unwrap();
         assert!(
             matches!(child.target, ResolvedTarget::Namespace(NamespaceId::Module(ref unit)) if snapshot.module_graph().catalog.definitions().module_identity(unit.module).unwrap().path == ["m", "nested"])
         );
-        let target = snapshot
-            .queries()
+        let target = queries
             .source_target_at(root, offset + "m::nested::".len())
             .unwrap();
         assert!(
@@ -131,8 +129,7 @@ fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
     }
     let grouped_root = text.find("pkg::m").unwrap() + "pkg::".len();
     assert!(
-        snapshot
-            .queries()
+        queries
             .module_documentation_at(root, grouped_root)
             .is_some()
     );

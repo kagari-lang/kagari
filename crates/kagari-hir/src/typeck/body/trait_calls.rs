@@ -10,7 +10,7 @@ use crate::{
     },
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::identity::table::DefinitionId;
+
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::language::Protocol;
 
@@ -19,7 +19,6 @@ pub(super) struct TraitCallSite {
     pub receiver_type: TypeId,
     pub name: String,
     pub interface: Option<NominalType>,
-    pub expected_member: Option<DefinitionId>,
 }
 
 impl BodyChecker<'_> {
@@ -249,35 +248,25 @@ impl BodyChecker<'_> {
         &mut self,
         callee: ExprId,
         env: &mut BodyTypeEnv,
-    ) -> Result<Option<TraitCallSite>, String> {
-        let site = match &self.lowered.module.expr(callee).kind {
+    ) -> Option<TraitCallSite> {
+        match &self.lowered.module.expr(callee).kind {
             ExprKind::Field { receiver, name } => Some(TraitCallSite {
                 receiver: Some(*receiver),
                 receiver_type: self.infer_expr_type(*receiver, env),
                 name: name.clone(),
                 interface: None,
-                expected_member: None,
             }),
             ExprKind::Name {
                 name,
                 explicit_type,
             } => {
-                let explicit = explicit_type.map(|id| &self.lowered.module.type_ref(id).kind);
-                let exact = match explicit {
-                    Some(TypeKind::Projection { member, .. }) => {
-                        member.definition().map(|id| (id, member.name()))
-                    }
-                    _ => None,
-                };
-                // An exact callee must not fall through to an ordinary value lookup.
-                let no_site = || exact.map_or(Ok(None), |(_, name)| Err(name.to_owned()));
-                if exact.is_none()
-                    && (self.names.expr_resolution(callee).is_some()
-                        || self.associated_owner_shadowed(callee)
-                        || self.associated_function(callee).is_some())
+                if self.names.expr_resolution(callee).is_some()
+                    || self.associated_owner_shadowed(callee)
+                    || self.associated_function(callee).is_some()
                 {
-                    return Ok(None);
+                    return None;
                 }
+                let explicit = explicit_type.map(|id| &self.lowered.module.type_ref(id).kind);
                 let context = TypeContext {
                     declarations: self.declarations,
                     generics: &env.generics,
@@ -301,15 +290,12 @@ impl BodyChecker<'_> {
                     }) if arguments.is_empty() => {
                         let receiver = resolve(*receiver, self.type_table);
                         let TypeId::Trait(interface) = resolve(*trait_ref, self.type_table) else {
-                            return no_site();
+                            return None;
                         };
                         (receiver, member.name().to_owned(), Some(interface))
                     }
-                    _ if exact.is_some() => return no_site(),
                     _ => {
-                        let Some((owner, member)) = name.rsplit_once("::") else {
-                            return Ok(None);
-                        };
+                        let (owner, member) = name.rsplit_once("::")?;
                         let receiver = if let Some(id) = explicit_type {
                             resolve(*id, self.type_table)
                         } else if owner == "Self" {
@@ -323,18 +309,16 @@ impl BodyChecker<'_> {
                 if receiver_type.is_unresolved()
                     || (interface.is_some() && matches!(receiver_type, TypeId::Trait(_)))
                 {
-                    return no_site();
+                    return None;
                 }
                 Some(TraitCallSite {
                     receiver: None,
                     receiver_type,
                     name,
                     interface,
-                    expected_member: exact.map(|(id, _)| id),
                 })
             }
             _ => None,
-        };
-        Ok(site)
+        }
     }
 }

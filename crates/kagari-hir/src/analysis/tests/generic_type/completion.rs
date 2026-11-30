@@ -1,6 +1,6 @@
 use super::*;
 use crate::tests::analyze_with_standard;
-use crate::{hir::expr::ExprKind, tests::test_analysis, typeck::table::CallTarget};
+use crate::{hir::expr::ExprKind, typeck::table::CallTarget};
 use kagari_source::diagnostic::DiagnosticKind;
 
 #[test]
@@ -725,7 +725,7 @@ fn terminating_callee_keeps_its_receiver_in_each_revision() {
     let root = sources
         .set("callee-reuse.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();

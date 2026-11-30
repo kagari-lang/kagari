@@ -1,4 +1,5 @@
 use super::compile_program;
+use crate::authored_standard;
 use crate::test_library;
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
@@ -28,8 +29,7 @@ impl MutationFixture {
     fn new(source: &str, policy: RuntimeLimits, retained_type: &str) -> Self {
         let retained: Arc<Mutex<Option<RootedValue>>> = Arc::default();
         let keep = retained.clone();
-        let mut module =
-            ModuleBuilder::new("test::roots", test_library::standard().catalog()).unwrap();
+        let mut module = ModuleBuilder::new("test::roots", test_library::catalog()).unwrap();
         let function = module.define_function(FunctionDecl::new("retain")).unwrap();
         module
             .function(&function, |function| {
@@ -51,16 +51,17 @@ impl MutationFixture {
         let source = format!(
             "{source} pub fn retained_is_empty(value: {retained_type}) -> bool {{ value.is_empty() }}"
         );
-        let program = compile_program(&source, Some(&module));
-        let mut runtime = Runtime::new(RuntimeConfig {
+        let program = compile_program(
+            &source,
+            Some((
+                &module,
+                include_str!("../../../../tests/fixtures/native/root-retain-provider.kgr"),
+            )),
+        );
+        let mut runtime = authored_standard::STANDARD.runtime(RuntimeConfig {
             limits: policy,
             ..Default::default()
         });
-        kagari_runtime::native::module::NativeModule::install_all(
-            &test_library::modules().unwrap(),
-            &mut runtime,
-        )
-        .unwrap();
         module.install(&mut runtime).unwrap();
         let loaded = load_bytecode(&mut runtime, "removal", program).unwrap();
         let _loaded_program = loaded;

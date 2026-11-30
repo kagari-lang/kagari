@@ -257,10 +257,13 @@ impl InterfaceBridges {
                 effects,
                 debug: MirFunctionDebugMetadata {
                     source: None,
-                    source_module: planner
-                        .source_module(origin)
-                        .source_surface()
-                        .map(|source| source.module_identity().clone()),
+                    source_module: Some(
+                        planner
+                            .source_module(origin)
+                            .source()
+                            .module_identity()
+                            .clone(),
+                    ),
                     source_span: span,
                     locals: params
                         .iter()
@@ -282,7 +285,7 @@ impl InterfaceBridges {
             };
             function.debug.source = capture_origin(
                 &function,
-                planner.source_module(origin).source_surface(),
+                Some(planner.source_module(origin).source()),
                 &planner.options.cancel,
             )?;
             classifications.push((

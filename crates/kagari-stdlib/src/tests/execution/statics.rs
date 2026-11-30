@@ -22,19 +22,20 @@ use kagari_runtime::{
     value::carriers::RootedValue,
 };
 
+use crate::tests::support::authored;
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
 
 use crate::tests::execution::{
     common::{
-        compile_native_test_bytecode, compile_print_test_bytecode, compile_test_bytecode,
-        print_module, round_trip_bytecode, standard_runtime,
+        compile_print_test_bytecode, compile_test_bytecode, output_runtime, round_trip_bytecode,
+        standard_runtime,
     },
     native_fixtures,
 };
 
 use kagari_bytecode::{instruction::ModuleSlot, program::BytecodeProgram};
-use kagari_common::identity::metadata::DefinitionMetadata;
+use kagari_common::{cancellation::CancellationToken, identity::metadata::DefinitionMetadata};
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -330,17 +331,15 @@ fn task_cancellation_leaves_unstarted_statics_cold_and_poisoned_attempts_durable
         "../../../tests/fixtures/execution/static-task-cancel.kgr"
     ));
     for before_start in [true, false] {
-        let mut runtime = standard_runtime(Default::default());
-        let options = runtime.execution_options();
-        let cancellation = options.cancellation.clone();
+        let cancellation = CancellationToken::default();
         let cancel_during_initializer = cancellation.clone();
-        print_module(move |cx, _, _| {
+        let mut runtime = output_runtime(Default::default(), move |cx, _, _| {
             cx.runtime_mut().collect_garbage().unwrap();
             cancel_during_initializer.cancel();
             Ok(())
-        })
-        .install(&mut runtime)
-        .unwrap();
+        });
+        let mut options = runtime.execution_options();
+        options.cancellation = cancellation.clone();
         let loaded = load_bytecode(
             &mut runtime,
             "task_static",
@@ -771,8 +770,7 @@ fn native_reentry_cannot_swallow_a_cycle_and_commit_success() {
     let code = compile_print_test_bytecode(source);
     let calls = Arc::new(AtomicUsize::new(0));
     let called = calls.clone();
-    let mut runtime = standard_runtime(Default::default());
-    print_module(move |cx, _, _| {
+    let mut runtime = output_runtime(Default::default(), move |cx, _, _| {
         called.fetch_add(1, Ordering::Relaxed);
         cx.runtime_mut().collect_garbage().unwrap();
         let root = cx.runtime().execution_root().unwrap();
@@ -783,9 +781,7 @@ fn native_reentry_cannot_swallow_a_cycle_and_commit_success() {
                 .is_err()
         );
         Ok(())
-    })
-    .install(&mut runtime)
-    .unwrap();
+    });
     let loaded = load_bytecode(&mut runtime, "reentry", round_trip_bytecode(code)).unwrap();
     let _loaded_program = loaded;
     let loaded = runtime.select_program(&_loaded_program).unwrap();
@@ -853,14 +849,16 @@ impl ExecutionObserver for InitializerObserver {
 
 #[test]
 fn managed_return_gc_observer_failure_and_cancellation_settle_initializer_frames() {
-    let code = compile_test_bytecode(include_str!(
+    let code = compile_scalar_static_bytecode(include_str!(
         "../../../tests/fixtures/execution/static-managed-observer.kgr"
     ));
     for mode in 0..3 {
-        let mut runtime = standard_runtime(RuntimeConfig {
+        let mut runtime = Runtime::new(RuntimeConfig {
             gc: GcHeapConfig {
                 collection_threshold: Some(1),
-                ..Default::default()
+                // Trigger incremental collection on the initializer's array backing buffer,
+                // not on an incidental count of installed library metadata objects.
+                retained_byte_threshold: 1,
             },
             ..Default::default()
         });
@@ -1000,11 +998,16 @@ fn indirect_native_future_construction_is_denied_without_provider_submission() {
         })
         .unwrap();
     let native = builder.finish().unwrap();
-    let program = compile_native_test_bytecode(
+    let program = authored::compile(
+        "test.kgr",
         include_str!("../../../tests/fixtures/execution/static-native-future.kgr"),
-        &[&native],
-    );
-    let mut runtime = standard_runtime(Default::default());
+        &[(
+            &native,
+            include_str!("../../../tests/fixtures/execution/static-native-future-provider.kgr"),
+        )],
+    )
+    .into_unverified();
+    let mut runtime = Runtime::default();
     native.install(&mut runtime).unwrap();
     let loaded = load_bytecode(&mut runtime, "native_future", program).unwrap();
     let _loaded_program = loaded;

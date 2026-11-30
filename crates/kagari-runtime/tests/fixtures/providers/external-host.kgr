@@ -1,0 +1,1 @@
+pub native host type External {}

@@ -1,0 +1,24 @@
+use core::ops::{ControlFlow, FromResidual, Try};
+
+/// An application-owned propagation carrier with traced payloads.
+pub enum Carrier<T> {
+    /// Continue with one application item.
+    Data(T),
+
+    /// Return without an item.
+    Stop
+}
+
+impl<T> FromResidual<Option<!>> for Carrier<T> {
+    native fn from_residual(residual: Option<!>) -> Self;
+}
+
+impl<T> Try for Carrier<T> {
+    type Output = T;
+    type Residual = Option<!>;
+
+    native fn from_output(output: T) -> Self;
+
+    /// Inspect the installed carrier once; preserve its traced item.
+    native fn branch(self) -> ControlFlow<Option<!>, T>;
+}

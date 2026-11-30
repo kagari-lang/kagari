@@ -1,0 +1,7 @@
+pub enum Event<T> {
+    Data(T)
+}
+
+pub enum Other {
+    Data(i32)
+}

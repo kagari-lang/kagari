@@ -204,7 +204,7 @@ pub(super) fn resolve_constraint(
     }
     // Every trait constraint retains its applied type arguments in its identity.
     let (name, applied) = match &lowered.module.type_ref(reference.ty).kind {
-        TypeKind::Generic { name, .. } | TypeKind::Definition { name, .. } => (name, true),
+        TypeKind::Generic { name, .. } => (name, true),
         TypeKind::Named(name) => (name, false),
         _ => unreachable!("trait references have a named base"),
     };
@@ -218,9 +218,7 @@ pub(super) fn resolve_constraint(
         ty::resolve_named_type(&lowered.module, name, context)
     };
     let mut reported_argument = false;
-    if let TypeKind::Generic { args, bindings, .. } | TypeKind::Definition { args, bindings, .. } =
-        &lowered.module.type_ref(reference.ty).kind
-    {
+    if let TypeKind::Generic { args, bindings, .. } = &lowered.module.type_ref(reference.ty).kind {
         for argument in args.iter().chain(bindings.iter().map(|(_, value)| value)) {
             if cancel.check().is_err() {
                 return;

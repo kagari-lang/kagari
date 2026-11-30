@@ -1,4 +1,4 @@
-use example::script_values::{Identity, invoke};
+use example::script_values::invoke;
 
 trait Read {
     fn read(self) -> i32;
@@ -11,12 +11,6 @@ trait Write {
 impl Read for Item {
     fn read(self) -> i32 {
         self.value
-    }
-}
-
-impl Identity for i32 {
-    fn identity<T>(self, value: T) -> T {
-        value
     }
 }
 

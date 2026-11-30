@@ -1,0 +1,3 @@
+pub native host type Counter;
+
+pub native fn make() -> Counter;

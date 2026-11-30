@@ -1,0 +1,7 @@
+use right::Item as Related;
+
+pub native host type Item {
+    pub val related: Related,
+}
+
+pub native fn make() -> Item;

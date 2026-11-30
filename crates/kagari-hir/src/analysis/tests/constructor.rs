@@ -1,6 +1,7 @@
 use crate::analysis::*;
+use crate::tests::with_standard_sources;
 use crate::types::*;
-use crate::{declarations::DeclarationId, hir::expr::ExprKind, tests::test_analysis};
+use crate::{declarations::DeclarationId, hir::expr::ExprKind};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -8,8 +9,11 @@ use kagari_source::{
 use kagari_types::scalar::BuiltinType;
 
 fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
-    db.snapshot(sources.snapshot(), &Default::default())
-        .unwrap()
+    db.snapshot(
+        with_standard_sources(sources.snapshot()),
+        &Default::default(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -19,7 +23,7 @@ fn struct_update_facts_remap_rebase_and_invalidate_with_their_base_and_fields() 
     let file = sources
         .set("update-reuse.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
     let authoring = old
         .file(file)
@@ -38,7 +42,11 @@ fn struct_update_facts_remap_rebase_and_invalidate_with_their_base_and_fields() 
     };
     let owner = *owner;
     let body = db
-        .body(sources.snapshot(), &owner, &Default::default())
+        .body(
+            with_standard_sources(sources.snapshot()),
+            &owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     assert!(body.diagnostics().is_empty());
@@ -58,13 +66,20 @@ fn struct_update_facts_remap_rebase_and_invalidate_with_their_base_and_fields() 
         .set("update-reuse.kgr", changed.clone(), SourceLayer::Overlay)
         .unwrap();
     let current = db
-        .body(sources.snapshot(), &owner, &Default::default())
+        .body(
+            with_standard_sources(sources.snapshot()),
+            &owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     assert!(current.type_table().struct_init(old_init).is_none());
-    let mut fresh_db = test_analysis();
+    let mut fresh_db = AnalysisDatabase::default();
     let declarations = fresh_db
-        .declarations(sources.snapshot(), &Default::default())
+        .declarations(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
         .unwrap();
     let path = body.definitions().resolve(owner).unwrap().to_path();
     let fresh_owner = declarations
@@ -75,7 +90,11 @@ fn struct_update_facts_remap_rebase_and_invalidate_with_their_base_and_fields() 
         .lookup(&path)
         .unwrap();
     let fresh = fresh_db
-        .body(sources.snapshot(), &fresh_owner, &Default::default())
+        .body(
+            with_standard_sources(sources.snapshot()),
+            &fresh_owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     current.type_table().assert_same_source_facts(
@@ -93,7 +112,11 @@ fn struct_update_facts_remap_rebase_and_invalidate_with_their_base_and_fields() 
             .set("update-reuse.kgr", text, SourceLayer::Overlay)
             .unwrap();
         let invalidated = db
-            .body(sources.snapshot(), &owner, &Default::default())
+            .body(
+                with_standard_sources(sources.snapshot()),
+                &owner,
+                &Default::default(),
+            )
             .unwrap()
             .unwrap();
         assert!(
@@ -134,7 +157,7 @@ fn independent_body_queries_rebase_constructor_targets_and_invalidate_payload_ch
     let file = sources
         .set("cache.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
     let authoring_old_facts = old
         .file(file)
@@ -152,7 +175,11 @@ fn independent_body_queries_rebase_constructor_targets_and_invalidate_payload_ch
         panic!("function")
     };
     let body = db
-        .body(sources.snapshot(), owner, &Default::default())
+        .body(
+            with_standard_sources(sources.snapshot()),
+            owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     assert!(body.diagnostics().is_empty());
@@ -172,13 +199,20 @@ fn independent_body_queries_rebase_constructor_targets_and_invalidate_payload_ch
         .set("cache.kgr", changed.clone(), SourceLayer::Overlay)
         .unwrap();
     let current = db
-        .body(sources.snapshot(), owner, &Default::default())
+        .body(
+            with_standard_sources(sources.snapshot()),
+            owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     assert!(current.type_table().enum_constructor(old_expr).is_none());
-    let mut fresh_db = test_analysis();
+    let mut fresh_db = AnalysisDatabase::default();
     let fresh_declarations = fresh_db
-        .declarations(sources.snapshot(), &Default::default())
+        .declarations(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
         .unwrap();
     let query = body.definitions().resolve(*owner).unwrap().to_path();
     let fresh_owner = fresh_declarations
@@ -189,7 +223,11 @@ fn independent_body_queries_rebase_constructor_targets_and_invalidate_payload_ch
         .lookup(&query)
         .unwrap();
     let fresh = fresh_db
-        .body(sources.snapshot(), &fresh_owner, &Default::default())
+        .body(
+            with_standard_sources(sources.snapshot()),
+            &fresh_owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     current.type_table().assert_same_source_facts(
@@ -207,7 +245,11 @@ fn independent_body_queries_rebase_constructor_targets_and_invalidate_payload_ch
         )
         .unwrap();
     let invalidated = db
-        .body(sources.snapshot(), owner, &Default::default())
+        .body(
+            with_standard_sources(sources.snapshot()),
+            owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     assert!(

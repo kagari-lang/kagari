@@ -120,11 +120,8 @@ fn inherited_generic_interface_bindings_require_checked_applications_and_keep_re
 fn generic_interface_constraints_keep_selected_operations_alive_through_gc_and_reload() {
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = calls.clone();
-    let mut builder = ModuleBuilder::new(
-        "example::interface_applications",
-        test_library::standard().catalog(),
-    )
-    .unwrap();
+    let mut builder =
+        ModuleBuilder::new("example::interface_applications", test_library::catalog()).unwrap();
     {
         let registered_function = builder
             .define_function(FunctionDecl::new("collect"))
@@ -144,7 +141,13 @@ fn generic_interface_constraints_keep_selected_operations_alive_through_gc_and_r
     let module = builder.finish().unwrap();
     let source =
         include_str!("../../../../../tests/fixtures/native/interface-application-reload.kgr");
-    let (mut vm, old) = fixture_without_foundation(source, Some(&module));
+    let (mut vm, old) = fixture_without_foundation(
+        source,
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/function-collect-provider.kgr"),
+        )),
+    );
     let _old_program = old;
     let old = vm.select_program(&_old_program).unwrap();
     let target: Interface = vm
@@ -182,7 +185,10 @@ fn generic_interface_constraints_keep_selected_operations_alive_through_gc_and_r
         Some("functions".into()),
         compile_without_foundation(
             &source.replace("self.value", "self.value + 1"),
-            Some(&module),
+            Some((
+                &module,
+                include_str!("../../../../../tests/fixtures/native/function-collect-provider.kgr"),
+            )),
         ),
     )
     .unwrap();
@@ -242,7 +248,10 @@ fn generic_interface_constraints_keep_selected_operations_alive_through_gc_and_r
         None,
         compile_without_foundation(
             &source.replace("self.value", "self.value + 1"),
-            Some(&module),
+            Some((
+                &module,
+                include_str!("../../../../../tests/fixtures/native/function-collect-provider.kgr"),
+            )),
         ),
     )
     .unwrap();

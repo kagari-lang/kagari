@@ -9,12 +9,12 @@ use crate::source::{
     program::lower_program_to_mir,
 };
 use crate::tests::common::compilation;
-use crate::tests::standard::standard_modules;
+use crate::tests::standard::capture;
 use kagari_abi::representation::ValueType;
 use kagari_contract::representation::semantic_representation;
 use kagari_hir::{
     analysis::AnalysisDatabase,
-    compile_input::{body::bindings::BindingId, program::CheckedCompilation},
+    compile_input::body::bindings::BindingId,
     program::CheckedProgram,
     typeck::scalar::ScalarValue,
     types::{TypeId, semantic::lower_type},
@@ -30,9 +30,8 @@ fn checked(text: &str) -> CheckedProgram {
         .set("elaborate.kgr", text.into(), SourceLayer::Base)
         .unwrap();
     let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(standard_modules());
     analysis
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap()
@@ -52,8 +51,8 @@ fn captured(x: i32) -> fn(i32) -> i32 { |y: i32| x + y }
 fn mutable(x: i32) -> fn() -> i32 { var x = x; || { x = x + 1; x } }
 "#,
     );
-    let mir = lower_program_to_mir(&compilation(&program), &MirLoweringOptions::default()).unwrap();
-    let compilation = CheckedCompilation::from_program(&program, &Default::default()).unwrap();
+    let compilation = compilation(&program);
+    let mir = lower_program_to_mir(&compilation, &MirLoweringOptions::default()).unwrap();
     let module = compilation
         .modules()
         .iter()
@@ -158,8 +157,8 @@ use self::data::VALUE as CURRENT;
 fn main() -> i32 { CURRENT += STEP; CURRENT }
 "#,
     );
-    let mir = lower_program_to_mir(&compilation(&program), &Default::default()).unwrap();
-    let compilation = CheckedCompilation::from_program(&program, &Default::default()).unwrap();
+    let compilation = compilation(&program);
+    let mir = lower_program_to_mir(&compilation, &Default::default()).unwrap();
     let module = compilation
         .modules()
         .iter()
@@ -274,8 +273,8 @@ fn main() -> i32 {
 }
 "#,
     );
-    let mir = lower_program_to_mir(&compilation(&program), &Default::default()).unwrap();
-    let compilation = CheckedCompilation::from_program(&program, &Default::default()).unwrap();
+    let compilation = compilation(&program);
+    let mir = lower_program_to_mir(&compilation, &Default::default()).unwrap();
     let module = compilation
         .modules()
         .iter()

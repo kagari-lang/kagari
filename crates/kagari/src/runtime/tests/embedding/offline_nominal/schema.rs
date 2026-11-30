@@ -1,19 +1,28 @@
-//! Shared nominal fixtures author external identities through the common catalog.
-use crate::engine::KagariEngine;
-use crate::test_support::standard::standard_library;
+//! Independent Host schema and adapters for authored nominal fixtures.
+use crate::{
+    BytecodeArtifact, CompileResult,
+    declaration_export::ModuleDecl,
+    engine::{
+        KagariEngine,
+        source_bindings::{NativeBindings, NativeTarget},
+    },
+    runtime::tests::embedding::providers::{bind_host, declaration},
+};
 use kagari_common::identity::{
-    DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata,
+    DefinitionKind, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
 };
 use kagari_runtime::{
-    host::{HostError, HostObjectId},
-    native::{
-        builder::ModuleBuilder, declarations::FunctionDecl, host, module::NativeModule,
-        types::TypeRef,
-    },
+    host::{HostError, HostObjectId, HostPathAdapter},
+    native::{host, installation::source::HostRegistrations},
+};
+use kagari_source::{
+    identity::FileId,
+    package::{PackageEnvironment, PackageScope},
+    source_database::{SourceLayer, SourceSnapshot},
 };
 use kagari_types::{
     declaration::{
-        FieldDef, TypeDeclaration,
+        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
         host::{
             HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostReflectionPolicy,
             HostTypeOwnership, HostTypePolicy, PathAccess,
@@ -27,217 +36,260 @@ use kagari_types::{
 use std::sync::{Arc, Mutex};
 
 pub(super) struct NominalSchema {
-    pub builder: ModuleBuilder,
-    pub providers: [NativeModule; 2],
-    pub item: TypeRef,
-    related: TypeRef,
+    declarations: [ModuleDecl; 3],
+    types: Vec<DefinitionMetadata<TypeDeclaration>>,
+    count: Option<DefinitionMetadata<HostPathDeclaration>>,
 }
 
 impl NominalSchema {
-    pub fn new() -> Self {
-        Self::build(None)
-    }
-
-    pub fn with_count(access: PathAccess) -> Self {
-        Self::build(Some(access))
-    }
-
-    fn build(count: Option<PathAccess>) -> Self {
-        let catalog = standard_library().declarations().catalog();
-        let policy = HostTypePolicy {
-            ownership: HostTypeOwnership::HostRoot,
-            reflection: HostReflectionPolicy::Hidden,
-            path_access: count.unwrap_or(PathAccess::ReadOnly),
-        };
-        let mut right = ModuleBuilder::new("right", catalog).unwrap();
-        let mut related = right.define_type("Item").unwrap();
-        related
-            .external(HostTypePolicy {
-                ownership: HostTypeOwnership::Opaque,
-                path_access: PathAccess::None,
-                ..policy
-            })
-            .unwrap();
-        if let Some(access) = count {
-            related
-                .field(
-                    DefinitionMetadata::checked(
-                        DefinitionContext::new().unwrap().snapshot(),
-                        FieldDef {
-                            host_policy: Some(HostFieldPolicy {
-                                readable: true,
-                                path_access: access,
-                            }),
-                            visibility: Visibility::Public,
-                            name: "count".into(),
-                            ty: Ty::Builtin(BuiltinType::I32),
-                            mutable: access == PathAccess::ReadWrite,
-                        },
-                        &Default::default(),
-                    )
-                    .unwrap(),
+    pub fn new(left: &str, count_access: Option<PathAccess>) -> Self {
+        let declarations = [
+            declaration("left", &[], left),
+            declaration(
+                "right",
+                &[],
+                match count_access {
+                    Some(PathAccess::ReadWrite) => include_str!(
+                        "../../../../../tests/fixtures/embedding/host/nominal-count-mutable-provider.kgr"
+                    ),
+                    Some(PathAccess::ReadOnly) => include_str!(
+                        "../../../../../tests/fixtures/embedding/host/nominal-count-provider.kgr"
+                    ),
+                    None => include_str!(
+                        "../../../../../tests/fixtures/embedding/host/nominal-related-provider.kgr"
+                    ),
+                    Some(other) => panic!("invalid count access: {other:?}"),
+                },
+            ),
+            declaration(
+                "unused",
+                &[],
+                include_str!(
+                    "../../../../../tests/fixtures/embedding/host/nominal-unused-provider.kgr"
+                ),
+            ),
+        ];
+        let context = DefinitionContext::new().unwrap();
+        let [item, related, other] = std::array::from_fn(|i| {
+            let owner = context.intern_root(declarations[i].identity()).unwrap();
+            context
+                .intern_child(
+                    owner,
+                    DefinitionKind::HostType,
+                    if i == 2 { "Other" } else { "Item" },
+                    0,
                 )
+                .unwrap()
+        });
+        let count = count_access.map(|access| {
+            let field = context
+                .intern_child(item, DefinitionKind::Field, "related", 0)
                 .unwrap();
-        }
-        let related = related.finish().unwrap();
-        let related_path = related
-            .definitions()
-            .resolve(related.id())
-            .unwrap()
-            .to_path();
-        let right = right.finish().unwrap();
-        let mut unused = ModuleBuilder::new("unused", catalog).unwrap();
-        let mut other = unused.define_type("Other").unwrap();
-        other
-            .external(HostTypePolicy {
-                ownership: HostTypeOwnership::Opaque,
-                path_access: PathAccess::None,
-                ..policy
-            })
-            .unwrap();
-        other.finish().unwrap();
-        let unused = unused.finish().unwrap();
-        let mut builder = ModuleBuilder::new("left", catalog)
-            .unwrap()
-            .with_modules(&[&right, &unused])
-            .unwrap();
-        let related = builder
-            .declarations()
-            .type_reference(&related_path)
-            .unwrap();
-        let mut item = builder.define_type("Item").unwrap();
-        item.external(policy).unwrap();
-        item.field(
+            let count = context
+                .intern_child(related, DefinitionKind::Field, "count", 0)
+                .unwrap();
             DefinitionMetadata::checked(
-                related.definitions().clone(),
-                FieldDef {
-                    host_policy: Some(HostFieldPolicy {
-                        readable: true,
-                        path_access: count.unwrap_or(PathAccess::None),
-                    }),
-                    visibility: Visibility::Public,
-                    name: "related".into(),
-                    ty: Ty::Host(related.id()),
-                    mutable: count == Some(PathAccess::ReadWrite),
+                context.snapshot(),
+                HostPathDeclaration {
+                    root: item,
+                    segments: vec![
+                        HostPathSegmentDeclaration::Field(field),
+                        HostPathSegmentDeclaration::Field(count),
+                    ],
+                    access,
+                    schema_epoch: if access == PathAccess::ReadOnly { 7 } else { 0 },
                 },
                 &Default::default(),
             )
-            .unwrap(),
-        )
-        .unwrap();
-        let item = item.finish().unwrap();
+            .unwrap()
+        });
+        let field = |name: &str, ty, path_access| FieldDef {
+            name: name.into(),
+            ty,
+            visibility: Visibility::Public,
+            mutable: path_access == PathAccess::ReadWrite,
+            host_policy: Some(HostFieldPolicy {
+                readable: true,
+                path_access,
+            }),
+        };
+        let related_field = field(
+            "related",
+            Ty::Host(related),
+            count_access.unwrap_or(PathAccess::None),
+        );
+        let count_field = field(
+            "count",
+            Ty::Builtin(BuiltinType::I32),
+            count_access.unwrap_or(PathAccess::None),
+        );
+        let types = [
+            (
+                item,
+                "Item",
+                HostTypeOwnership::HostRoot,
+                count_access.unwrap_or(PathAccess::ReadOnly),
+                vec![related_field],
+            ),
+            (
+                related,
+                "Item",
+                HostTypeOwnership::Opaque,
+                PathAccess::None,
+                count_access.map(|_| count_field).into_iter().collect(),
+            ),
+            (
+                other,
+                "Other",
+                HostTypeOwnership::Opaque,
+                PathAccess::None,
+                vec![],
+            ),
+        ]
+        .into_iter()
+        .map(|(declaration, name, ownership, path_access, fields)| {
+            DefinitionMetadata::checked(
+                context.snapshot(),
+                TypeDeclaration {
+                    declaration,
+                    definition: TypeDef {
+                        name: name.into(),
+                        fields,
+                        kind: TypeDefKind::Host(HostTypePolicy {
+                            ownership,
+                            reflection: HostReflectionPolicy::Hidden,
+                            path_access,
+                        }),
+                        generic_params: vec![],
+                        bounds: vec![],
+                        variants: vec![],
+                    },
+                },
+                &Default::default(),
+            )
+            .unwrap()
+        })
+        .collect();
         Self {
-            builder,
-            providers: [right, unused],
-            item,
-            related,
+            declarations,
+            types,
+            count,
         }
     }
 
-    pub fn count_path(
-        &mut self,
-        access: PathAccess,
-        schema_epoch: u64,
-    ) -> DefinitionMetadata<HostPathDeclaration> {
-        let definitions = self.item.definitions();
-        let related = definitions
-            .lookup_child(self.item.id(), DefinitionKind::Field, "related", 0)
-            .unwrap();
-        let count = definitions
-            .lookup_child(self.related.id(), DefinitionKind::Field, "count", 0)
-            .unwrap();
-        self.builder
-            .define_path(
-                DefinitionMetadata::checked(
-                    definitions.clone(),
-                    HostPathDeclaration {
-                        root: self.item.id(),
-                        segments: vec![
-                            HostPathSegmentDeclaration::Field(related),
-                            HostPathSegmentDeclaration::Field(count),
-                        ],
-                        access,
-                        schema_epoch,
+    pub fn bindings(&self) -> NativeBindings<'_> {
+        NativeBindings::new(&self.declarations[0])
+    }
+
+    fn packages(&self) -> PackageEnvironment {
+        PackageEnvironment::new(
+            [
+                (
+                    PackageId("left".into()),
+                    PackageScope {
+                        dependency_aliases: [("right".into(), PackageId("right".into()))].into(),
+                        ..Default::default()
                     },
-                    &Default::default(),
-                )
-                .unwrap(),
-            )
-            .unwrap()
-    }
-
-    pub fn make(&mut self, trace: Arc<Mutex<Vec<&'static str>>>, label: &'static str) {
-        let make_policy = HostCallPolicy {
-            passing: vec![],
-            effects: HostFunctionEffects {
-                may_allocate: true,
-                ..Default::default()
-            },
-        };
-        let make = self
-            .builder
-            .define_function(
-                FunctionDecl::new("make")
-                    .returns(self.item.apply([]).unwrap())
-                    .host_policy(make_policy.clone()),
-            )
-            .unwrap();
-        self.builder
-            .bind(
-                make,
-                host::callback(make_policy, move |cx, _| {
-                    trace.lock().unwrap().push(label);
-                    let root = cx.runtime().host().root(HostObjectId(7)).unwrap();
-                    let root = cx.runtime_mut().host_root_value(root).unwrap();
-                    cx.import(&root)
-                        .map_err(|error| HostError::new(error.to_string()))
-                }),
-            )
-            .unwrap();
-    }
-
-    pub fn engine(self) -> KagariEngine {
-        let [right, unused] = self.providers;
-        KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library()
-                .modules()
-                .unwrap()
-                .into_iter()
-                .chain(vec![right, unused, self.builder.finish().unwrap()])
-                .collect(),
+                ),
+                (PackageId("right".into()), PackageScope::default()),
+                (PackageId("unused".into()), PackageScope::default()),
+            ]
+            .into(),
         )
         .unwrap()
     }
 
+    pub fn engine(
+        &self,
+        bindings: NativeBindings<'_>,
+        adapter: Option<HostPathAdapter>,
+    ) -> CompileResult<KagariEngine> {
+        let mut builder = KagariEngine::builder().unwrap();
+        builder.install_source_providers(
+            &self.declarations,
+            self.packages(),
+            vec![bindings],
+            HostRegistrations {
+                types: self.types.clone(),
+                paths: adapter
+                    .map(|adapter| (self.count_path().clone(), adapter))
+                    .into_iter()
+                    .collect(),
+            },
+            &Default::default(),
+        )?;
+        builder.build()
+    }
+
+    pub fn source(&self, engine: &KagariEngine, file: FileId) -> SourceSnapshot {
+        let source = engine.source_snapshot();
+        let caller = source.file(file).unwrap().module_identity().package.clone();
+        let packages = self.packages();
+        let mut scopes = packages.scopes().clone();
+        scopes.insert(
+            caller,
+            PackageScope {
+                dependency_aliases: [("left".into(), PackageId("left".into()))].into(),
+                ..Default::default()
+            },
+        );
+        source.with_packages(PackageEnvironment::new(scopes).unwrap())
+    }
+
+    pub fn artifact(
+        &self,
+        engine: &KagariEngine,
+        filename: &str,
+        text: &str,
+    ) -> DefinitionMetadata<BytecodeArtifact> {
+        let file = engine
+            .set_source(filename, text.into(), SourceLayer::Base)
+            .unwrap();
+        let checked = engine
+            .compile_snapshot(self.source(engine, file), file, &Default::default())
+            .unwrap();
+        engine.emit_artifact(&checked, Default::default()).unwrap()
+    }
+
+    pub fn count_path(&self) -> &DefinitionMetadata<HostPathDeclaration> {
+        self.count.as_ref().unwrap()
+    }
+
     /// Expected transitive schemas omit the installed, unrelated Other type.
     pub fn required_types(&self, context: &DefinitionContext) -> Vec<TypeDeclaration> {
-        let left = self.builder.clone().finish().unwrap();
-        [&left, &self.providers[0]]
-            .into_iter()
-            .map(|module| {
-                let definition = module.declaration().types[0].clone();
-                let root = module
-                    .definitions()
-                    .lookup_root(&module.declaration().identity)
-                    .unwrap();
-                let declaration = module
-                    .definitions()
-                    .lookup_child(root, DefinitionKind::HostType, &definition.name, 0)
-                    .unwrap();
-                DefinitionMetadata::checked(
-                    module.definitions().clone(),
-                    TypeDeclaration {
-                        declaration,
-                        definition,
-                    },
-                    &Default::default(),
-                )
-                .unwrap()
-                .import_into(context, &Default::default())
-                .unwrap()
-                .into_records()
+        self.types[..2]
+            .iter()
+            .map(|ty| {
+                ty.import_into(context, &Default::default())
+                    .unwrap()
+                    .into_records()
             })
             .collect()
     }
+}
+
+pub(super) fn bind_make(
+    bindings: &mut NativeBindings<'_>,
+    trace: Arc<Mutex<Vec<&'static str>>>,
+    label: &'static str,
+) {
+    let policy = HostCallPolicy {
+        passing: vec![],
+        effects: HostFunctionEffects {
+            may_allocate: true,
+            ..Default::default()
+        },
+    };
+    bind_host(
+        bindings,
+        NativeTarget::Function { name: "make" },
+        policy.clone(),
+        host::callback(policy, move |cx, _| {
+            trace.lock().unwrap().push(label);
+            let root = cx.runtime().host().root(HostObjectId(7)).unwrap();
+            let root = cx.runtime_mut().host_root_value(root).unwrap();
+            cx.import(&root)
+                .map_err(|error| HostError::new(error.to_string()))
+        }),
+    );
 }

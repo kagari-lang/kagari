@@ -234,7 +234,8 @@ impl Context<'_> {
 mod tests {
     use super::*;
     use crate::{
-        tests::{analyze_with_standard, test_analysis},
+        analysis::AnalysisDatabase,
+        tests::{analyze_with_standard, with_standard_sources},
         types::NominalType,
     };
     use kagari_common::identity::{
@@ -273,8 +274,11 @@ mod tests {
     fn collection_context_infers_slots_across_native_and_declared_views() {
         let source = Arc::new(SourceFile::new("memory://views.kgr", "fn consume<T>() {}"));
         let id = source.id();
-        let snapshot = test_analysis()
-            .snapshot(SourceSnapshot::single_file(source), &Default::default())
+        let snapshot = AnalysisDatabase::default()
+            .snapshot(
+                with_standard_sources(SourceSnapshot::single_file(source)),
+                &Default::default(),
+            )
             .unwrap();
         let facts = snapshot
             .file(id)

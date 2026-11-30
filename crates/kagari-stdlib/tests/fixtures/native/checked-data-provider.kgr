@@ -1,0 +1,11 @@
+pub native type Player;
+
+pub native type ReadOnlyPayload<T>;
+
+impl<T> ReadOnlyPayload<T> {
+    pub native fn edit(self) -> i32;
+}
+
+pub native fn new() -> Player;
+
+pub native fn damage(player: Player, amount: i32) -> i32;

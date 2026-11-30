@@ -1,10 +1,10 @@
-use crate::test_library;
 use crate::tests::{
     execution::native_boundary::{
         compile_program, native_boundary_functions::fixture, support::round_trip_program,
     },
     support::bytecode::reload_bytecode,
 };
+use crate::{authored_standard, test_library};
 mod loans;
 use super::PlayerState;
 
@@ -24,12 +24,9 @@ use kagari_runtime::native::{
 use kagari_bytecode::program::verify_program;
 
 use kagari_hir::analysis::AnalysisDatabase;
-use kagari_source::{
-    diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceSnapshot,
-};
+use kagari_source::diagnostic::DiagnosticKind;
 
 use kagari_types::{reference::ReferenceAccess, scalar::BuiltinType};
-use std::sync::Arc;
 
 trait HostDescribe {
     fn describe(&self) -> String;
@@ -42,8 +39,7 @@ impl HostDescribe for PlayerState {
 }
 
 fn registration() -> (NativeModule, TypeRef, FunctionRef) {
-    let mut module =
-        ModuleBuilder::new("example::methods", test_library::standard().catalog()).unwrap();
+    let mut module = ModuleBuilder::new("example::methods", test_library::catalog()).unwrap();
     let mut declaration = module.define_type("Player").unwrap();
     declaration
         .native_storage(NativeStorage::data::<PlayerState>())
@@ -162,23 +158,23 @@ fn registration() -> (NativeModule, TypeRef, FunctionRef) {
     (module.finish().unwrap(), player, damage)
 }
 
+const PROVIDER: &str =
+    include_str!("../../../../../tests/fixtures/native/payload-methods-provider.kgr");
+
 const SOURCE: &str =
     include_str!("../../../../../tests/fixtures/native/payload-registered-methods.kgr");
 
 #[test]
 fn rust_trait_implementations_do_not_supply_implicit_script_traits() {
     let (module, _, _) = registration();
-    let mut providers = test_library::standard().declarations().to_vec();
-    providers.push(Arc::new(module.to_declaration()));
-    let source = Arc::new(SourceFile::new(
+    let (input, root) = authored_standard::capture(
         "reject.kgr",
-        "use example::methods::{Other, Describe};\n             fn need<T: Describe>(value: T) -> String { value.describe() }\n             fn reject(value: Other) -> String { need(value) }",
-    ));
-    let root = source.id();
-    let mut database = AnalysisDatabase::default();
-    database.set_native_modules(providers);
-    let snapshot = database
-        .snapshot(SourceSnapshot::single_file(source), &Default::default())
+        include_str!("../../../../../tests/fixtures/native/payload-methods-no-implicit-trait.kgr"),
+        false,
+        &[(&module, PROVIDER)],
+    );
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(input, &Default::default())
         .unwrap();
     let analysis = snapshot.file(root).unwrap().result();
     assert!(
@@ -195,7 +191,7 @@ fn rust_trait_implementations_do_not_supply_implicit_script_traits() {
 #[test]
 fn opaque_method_import_rejects_forged_receiver_access() {
     let (module, _, _) = registration();
-    let program = round_trip_program(compile_program(SOURCE, Some(&module)));
+    let program = round_trip_program(compile_program(SOURCE, Some((&module, PROVIDER))));
     let root = program.records().root.index();
     let mut forged = program.records().clone();
     let inspect = forged.modules[root]
@@ -218,7 +214,7 @@ fn opaque_method_import_rejects_forged_receiver_access() {
 #[test]
 fn native_inherent_members_support_prepared_calls_and_method_parameters() {
     let (module, declaration, damage_declaration) = registration();
-    let (mut vm, owner) = fixture(SOURCE, Some(&module));
+    let (mut vm, owner) = fixture(SOURCE, Some((&module, PROVIDER)));
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
     let runtime = &mut vm;
@@ -286,7 +282,7 @@ fn native_inherent_members_support_prepared_calls_and_method_parameters() {
         runtime,
         &_owner_program,
         Some("functions".into()),
-        compile_program(SOURCE, Some(&module)),
+        compile_program(SOURCE, Some((&module, PROVIDER))),
     )
     .unwrap();
     let _newer_program = _owner_program.clone();
@@ -303,7 +299,7 @@ fn native_inherent_members_support_prepared_calls_and_method_parameters() {
         .unwrap();
     assert_eq!(player.call(&mut cx, &newer_damage, (1,)).unwrap(), 69);
     assert_eq!(player.call(&mut cx, &damage, (1,)).unwrap(), 68);
-    let (mut foreign, foreign_owner) = fixture(SOURCE, Some(&module));
+    let (mut foreign, foreign_owner) = fixture(SOURCE, Some((&module, PROVIDER)));
     let _foreign_owner_program = foreign_owner;
     let foreign_owner = foreign.select_program(&_foreign_owner_program).unwrap();
     assert!(
@@ -344,11 +340,8 @@ fn native_inherent_members_support_prepared_calls_and_method_parameters() {
 
 #[test]
 fn generic_native_impl_groups_preserve_receiver_and_local_binders() {
-    let mut module = ModuleBuilder::new(
-        "example::generic_methods",
-        test_library::standard().catalog(),
-    )
-    .unwrap();
+    let mut module =
+        ModuleBuilder::new("example::generic_methods", test_library::catalog()).unwrap();
     let mut declaration = module.define_type("Holder").unwrap();
     declaration.type_parameter("Element").unwrap();
     declaration
@@ -415,7 +408,12 @@ fn generic_native_impl_groups_preserve_receiver_and_local_binders() {
     let module = module.finish().unwrap();
     let (mut vm, owner) = fixture(
         include_str!("../../../../../tests/fixtures/native/payload-generic-methods.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!(
+                "../../../../../tests/fixtures/native/payload-generic-methods-provider.kgr"
+            ),
+        )),
     );
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
@@ -482,11 +480,8 @@ fn generic_native_impl_groups_preserve_receiver_and_local_binders() {
 
 #[test]
 fn native_method_requirements_use_selected_generic_evidence() {
-    let mut module = ModuleBuilder::new(
-        "example::bounded_methods",
-        test_library::standard().catalog(),
-    )
-    .unwrap();
+    let mut module =
+        ModuleBuilder::new("example::bounded_methods", test_library::catalog()).unwrap();
     let mut contract = module.define_trait("Read").unwrap();
     contract
         .define_method(MethodDecl::instance("read").returns(Type::i32()))
@@ -540,15 +535,13 @@ fn native_method_requirements_use_selected_generic_evidence() {
         .unwrap();
     let module = module.finish().unwrap();
     let (mut vm, owner) = fixture(
-        r#"
-        use example::bounded_methods::{Holder, Read};
-        pub struct Item { pub val value: i32 }
-        impl Read for Item { fn read(self) -> i32 { self.value } }
-        pub fn make() -> Holder<Item> { Holder::new::<Item>() }
-        pub fn item() -> Item { Item { value: 77 } }
-        pub fn evidence() -> i32 { make().read(item()) }
-    "#,
-        Some(&module),
+        include_str!("../../../../../tests/fixtures/native/bounded-payload-methods.kgr"),
+        Some((
+            &module,
+            include_str!(
+                "../../../../../tests/fixtures/native/bounded-payload-methods-provider.kgr"
+            ),
+        )),
     );
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();

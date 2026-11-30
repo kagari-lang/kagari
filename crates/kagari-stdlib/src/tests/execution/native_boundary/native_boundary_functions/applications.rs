@@ -37,7 +37,10 @@ fn generic_function_binding_uses_closed_witnesses_and_rejects_missing_applicatio
     let declaration = declaration_query(&module, DefinitionKind::Function, "identity");
     let (mut vm, owner) = fixture(
         include_str!("../../../../../tests/fixtures/native/function-generic-witnesses.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/generic-identity-provider.kgr"),
+        )),
     );
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
@@ -107,7 +110,10 @@ fn generic_native_calls_return_retained_objects_tuples_and_closures() {
     let singleton_id = declaration_query(&module, DefinitionKind::Function, "singleton");
     let (mut vm, owner) = fixture(
         include_str!("../../../../../tests/fixtures/native/function-generic-retained-values.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/generic-identity-provider.kgr"),
+        )),
     );
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
@@ -165,11 +171,8 @@ fn generic_native_calls_return_retained_objects_tuples_and_closures() {
 
 #[test]
 fn generic_bindings_keep_type_evidence_without_pinning_ordinary_code() {
-    let mut builder = ModuleBuilder::new(
-        "example::generic_helper",
-        test_library::standard().catalog(),
-    )
-    .unwrap();
+    let mut builder =
+        ModuleBuilder::new("example::generic_helper", test_library::catalog()).unwrap();
     let identity = builder
         .define_function(FunctionDecl::new("identity"))
         .unwrap();
@@ -191,7 +194,13 @@ fn generic_bindings_keep_type_evidence_without_pinning_ordinary_code() {
     let declaration = declaration_query(&module, DefinitionKind::Function, "identity");
     let source =
         include_str!("../../../../../tests/fixtures/native/generic-binding-type-evidence.kgr");
-    let (mut vm, old) = fixture_without_foundation(source, Some(&module));
+    let (mut vm, old) = fixture_without_foundation(
+        source,
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/identity-provider.kgr"),
+        )),
+    );
     let _old_program = old;
     let old = vm.select_program(&_old_program).unwrap();
     let item = vm.bind_type(&_old_program.root(), "Item", &[]).unwrap();
@@ -228,7 +237,13 @@ fn generic_bindings_keep_type_evidence_without_pinning_ordinary_code() {
             &mut vm,
             &_old_program,
             Some("functions".into()),
-            compile_without_foundation(&new_source, Some(&module))
+            compile_without_foundation(
+                &new_source,
+                Some((
+                    &module,
+                    include_str!("../../../../../tests/fixtures/native/identity-provider.kgr")
+                ))
+            )
         )
         .is_err()
     );
@@ -239,7 +254,13 @@ fn generic_bindings_keep_type_evidence_without_pinning_ordinary_code() {
         &mut vm,
         &_old_program,
         Some("functions".into()),
-        compile_without_foundation(&new_source, Some(&module)),
+        compile_without_foundation(
+            &new_source,
+            Some((
+                &module,
+                include_str!("../../../../../tests/fixtures/native/identity-provider.kgr"),
+            )),
+        ),
     )
     .unwrap();
     let _new_program = _old_program.clone();
@@ -283,8 +304,7 @@ fn generic_bindings_keep_type_evidence_without_pinning_ordinary_code() {
 
 #[test]
 fn bound_native_application_uses_the_compilers_selected_trait_operation() {
-    let mut builder =
-        ModuleBuilder::new("example::bound", test_library::standard().catalog()).unwrap();
+    let mut builder = ModuleBuilder::new("example::bound", test_library::catalog()).unwrap();
     let mut step = builder.define_trait("Step").unwrap();
     step.define_method(
         MethodDecl::instance("step")
@@ -322,7 +342,10 @@ fn bound_native_application_uses_the_compilers_selected_trait_operation() {
     let module = builder.finish().unwrap();
     let (mut vm, owner) = fixture(
         include_str!("../../../../../tests/fixtures/native/function-bound-trait-operation.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/bound-step-provider.kgr"),
+        )),
     );
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
@@ -359,8 +382,7 @@ fn bound_native_application_uses_the_compilers_selected_trait_operation() {
 
 #[test]
 fn admitted_native_retains_its_frame_while_selected_callbacks_use_current_code() {
-    let mut builder =
-        ModuleBuilder::new("example::admitted", test_library::standard().catalog()).unwrap();
+    let mut builder = ModuleBuilder::new("example::admitted", test_library::catalog()).unwrap();
     let mut step = builder.define_trait("Step").unwrap();
     step.define_method(MethodDecl::instance("step").returns(Type::i32()))
         .unwrap();
@@ -402,7 +424,13 @@ fn admitted_native_retains_its_frame_while_selected_callbacks_use_current_code()
     let module = builder.finish().unwrap();
     let source =
         include_str!("../../../../../tests/fixtures/native/admitted-selected-current-callback.kgr");
-    let (mut vm, program) = fixture_without_foundation(source, Some(&module));
+    let (mut vm, program) = fixture_without_foundation(
+        source,
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/admitted-step-provider.kgr"),
+        )),
+    );
     let old = vm.select_program(&program).unwrap();
     vm.collect_garbage().unwrap();
     let baseline = vm.gc_stats();
@@ -431,7 +459,13 @@ fn admitted_native_retains_its_frame_while_selected_callbacks_use_current_code()
         .stage_reload_program(
             &program,
             None,
-            compile_without_foundation(&updated, Some(&module)),
+            compile_without_foundation(
+                &updated,
+                Some((
+                    &module,
+                    include_str!("../../../../../tests/fixtures/native/admitted-step-provider.kgr"),
+                )),
+            ),
         )
         .unwrap();
     {
@@ -447,7 +481,13 @@ fn admitted_native_retains_its_frame_while_selected_callbacks_use_current_code()
         assert_eq!(error.kind(), RuntimeErrorKind::ExecutionPhaseViolation);
     }
     drop(candidate);
-    let (mut foreign, foreign_program) = fixture_without_foundation(source, Some(&module));
+    let (mut foreign, foreign_program) = fixture_without_foundation(
+        source,
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/admitted-step-provider.kgr"),
+        )),
+    );
     let foreign_owner = foreign.select_program(&foreign_program).unwrap();
     let options = foreign.execution_options();
     let error = prepared
@@ -463,7 +503,13 @@ fn admitted_native_retains_its_frame_while_selected_callbacks_use_current_code()
         &mut vm,
         &program,
         None,
-        compile_without_foundation(&updated, Some(&module)),
+        compile_without_foundation(
+            &updated,
+            Some((
+                &module,
+                include_str!("../../../../../tests/fixtures/native/admitted-step-provider.kgr"),
+            )),
+        ),
     )
     .unwrap();
     let current = vm.select_program(&program).unwrap();

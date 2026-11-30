@@ -1,3 +1,4 @@
+use crate::test_support::authored;
 #[cfg(test)]
 use crate::test_support::bytecode::load_bytecode;
 use crate::test_support::bytecode::reload_bytecode;
@@ -7,7 +8,7 @@ use crate::{
     execution::{owned::DriveResult, reentry::reenter},
     frame::ExecutionStack,
     host::HostCallContext,
-    interpreter_tests::common::{compile_with_provider, test_runtime},
+    interpreter_tests::common::test_runtime,
     module::entry::ProgramEntry,
     native::{
         binding::NativeResult, builder::ModuleBuilder, conversion::context::ConversionContext,
@@ -53,10 +54,15 @@ fn submitted_arguments_and_resumed_frames_preserve_retained_and_current_calls() 
     let program = load_bytecode(
         &mut runtime,
         "current-calls",
-        compile_with_provider(
+        authored::compile(
+            "submitted-calls.kgr",
             include_str!("../../tests/fixtures/owned/submitted-calls.kgr"),
-            Some(&module),
-        ),
+            &[(
+                &module,
+                include_str!("../../tests/fixtures/providers/step.kgr"),
+            )],
+        )
+        .into_unverified(),
     )
     .unwrap();
     let old = runtime.select_program(&program).unwrap();
@@ -107,10 +113,15 @@ fn submitted_arguments_and_resumed_frames_preserve_retained_and_current_calls() 
         &mut vm,
         &program,
         None,
-        compile_with_provider(
+        authored::compile(
+            "submitted-calls.kgr",
             include_str!("../../tests/fixtures/owned/submitted-calls-next.kgr"),
-            Some(&module),
-        ),
+            &[(
+                &module,
+                include_str!("../../tests/fixtures/providers/step.kgr"),
+            )],
+        )
+        .into_unverified(),
     )
     .unwrap();
     vm.collect_garbage().unwrap();
@@ -168,25 +179,7 @@ fn async_owned_drive_contract() {
                 .host_policy(step_policy.clone()),
         )
         .unwrap();
-    let mut producer = builder.clone();
-    producer
-        .bind(
-            step.clone(),
-            callback(step_policy.clone(), |_: &mut HostCallContext<'_>, _| {
-                Ok(ValueView::unit())
-            }),
-        )
-        .unwrap();
-    let program = compile_with_provider(
-        include_str!("../../tests/fixtures/owned/owned-drive-state.kgr"),
-        Some(&producer.finish().unwrap()),
-    );
-    let ping = program.records().modules[program.records().root.index()]
-        .functions
-        .iter()
-        .find(|function| function.name == "ping")
-        .unwrap()
-        .id;
+
     let events = Arc::new(Mutex::new(Vec::new()));
     let received = events.clone();
     let mut runtime = test_runtime(RuntimeConfig {
@@ -203,6 +196,13 @@ fn async_owned_drive_contract() {
                 step_policy,
                 move |context: &mut HostCallContext<'_>, args| {
                     let root = context.runtime().execution_root().unwrap();
+                    let ping = root
+                        .bytecode
+                        .functions
+                        .iter()
+                        .find(|function| function.name == "ping")
+                        .unwrap()
+                        .id;
                     assert!(
                         context
                             .runtime_mut()
@@ -219,7 +219,17 @@ fn async_owned_drive_contract() {
             ),
         )
         .unwrap();
-    builder.finish().unwrap().install(&mut runtime).unwrap();
+    let provider = builder.finish().unwrap();
+    let program = authored::compile(
+        "owned-drive-state.kgr",
+        include_str!("../../tests/fixtures/owned/owned-drive-state.kgr"),
+        &[(
+            &provider,
+            include_str!("../../tests/fixtures/providers/owned-drive.kgr"),
+        )],
+    )
+    .into_unverified();
+    provider.install(&mut runtime).unwrap();
     let loaded = load_bytecode(&mut runtime, "owned", program).unwrap();
     let _loaded_program = loaded;
     let loaded = runtime.select_program(&_loaded_program).unwrap();

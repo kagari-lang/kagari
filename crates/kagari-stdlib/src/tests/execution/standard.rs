@@ -1,6 +1,6 @@
 use crate::tests::execution::common::{
     compile_print_test_bytecode, compile_test_bytecode, load_bytecode_program, load_test_module,
-    print_module, round_trip_bytecode, standard_runtime,
+    output_runtime, round_trip_bytecode,
 };
 use kagari_runtime::{
     RuntimeConfig, host::HostError, module::entry::ProgramEntry,
@@ -16,17 +16,14 @@ fn executes_explicitly_registered_print_and_println() {
     let messages = Arc::new(Mutex::new(Vec::<String>::new()));
     let sink = Arc::clone(&messages);
 
-    let mut runtime = standard_runtime(RuntimeConfig::default());
-    print_module(move |cx, message, suffix| {
+    let mut runtime = output_runtime(RuntimeConfig::default(), move |cx, message, suffix| {
         cx.read_string(message, |text| {
             sink.lock()
                 .expect("message sink should lock")
                 .push(format!("{text}{suffix}"));
         })
         .map_err(|error| HostError::new(error.to_string()))
-    })
-    .install(&mut runtime)
-    .expect("host function should register");
+    });
     let bytecode = compile_print_test_bytecode(include_str!(
         "../../../tests/fixtures/execution/std-io-output.kgr"
     ));

@@ -139,7 +139,28 @@ def write_consumer_manifest(output: Path, mode: str) -> Path:
     return manifest
 
 
+def emit_fixture(source: Path, name: str, *, provider_flag: str | None = None) -> Path:
+    # Never accept a stale product after a failed producer invocation.
+    artifact = ROOT / "target/fixtures" / name
+    artifact.unlink(missing_ok=True)
+    subprocess.run([
+        "cargo", "run", "--locked", "--offline", "-p", "kagari",
+        "--no-default-features", "--features", "source" if provider_flag == "--no-providers" else "stdlib",
+        "--example", "regenerate_feature_artifact", "--",
+        *([provider_flag] if provider_flag else []), str(source), str(artifact),
+    ], cwd=ROOT, check=True)
+    return artifact
+
+
+def emit_mixed_fixture() -> None:
+    emit_fixture(ROOT / "crates/kagari/tests/fixtures/feature_artifact.kgr",
+                 "feature_artifact.kbc", provider_flag="--fixture")
+
+
 def run(mode: str) -> None:
+    if mode == "emit-mixed":
+        emit_mixed_fixture()
+        return
     output = OUTPUT / mode if mode in {"core", "numeric"} else OUTPUT
     output.mkdir(parents=True, exist_ok=True)
     if mode in {"matrix", "async"}:
@@ -150,35 +171,21 @@ def run(mode: str) -> None:
     (output / "Cargo.lock").write_bytes((ROOT / "Cargo.lock").read_bytes())
     locked = tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]
     external = {(item["name"], item["version"]) for item in locked if "source" in item}
-    def emit_fixture(source: Path, name: str, *, providers: bool = True) -> Path:
-        # Never accept a stale product after a failed producer invocation.
-        artifact = ROOT / "target/fixtures" / name
-        artifact.unlink(missing_ok=True)
-        subprocess.run([
-            "cargo", "run", "--locked", "--offline", "-p", "kagari",
-            "--no-default-features", "--features", "stdlib" if providers else "source",
-            "--example", "regenerate_feature_artifact", "--",
-            *([] if providers else ["--no-providers"]), str(source), str(artifact),
-        ], cwd=ROOT, check=True)
-        return artifact
 
     test_env = os.environ.copy()
     if mode == "core":
         test_env["KAGARI_POINT_ARTIFACT"] = str(emit_fixture(
             ROOT / "crates/kagari/tests/fixtures/embedding/installation/authored-point.kgr",
-            "authored_point.kbc", providers=False))
+            "authored_point.kbc", provider_flag="--no-providers"))
     elif mode == "numeric":
         test_env["KAGARI_NUMERIC_ARTIFACT"] = str(emit_fixture(
             ROOT / "examples/numeric-sampling.kgr", "numeric_sampling.kbc"))
-    elif mode == "conversions":
+    if mode in {"mixed", "matrix"}:
+        emit_mixed_fixture()
+    if mode in {"conversions", "matrix"}:
         emit_fixture(ROOT / "crates/kagari/tests/fixtures/language/conversion_traits"
                      / "reverse-conversions-call-the-destination-implementation.kgr", "reverse_conversions.kbc")
-    elif mode == "matrix":
-        subprocess.run([
-            "cargo", "run", "--locked", "--offline", "-p", "kagari",
-            "--no-default-features", "--features", "stdlib",
-            "--example", "regenerate_feature_artifact",
-        ], cwd=ROOT, check=True)
+    if mode == "matrix":
         emit_fixture(ROOT / "crates/kagari/tests/fixtures/async_pairs.kgr", "async_pairs.kbc")
     if mode in {"matrix", "async"}:
         subprocess.run([
@@ -187,7 +194,7 @@ def run(mode: str) -> None:
             "--", str(ROOT / "target/fixtures/async_tasks.kbc"),
         ], cwd=ROOT, check=True)
     focused = mode != "matrix"
-    edges = "normal,build,dev" if mode in {"core", "conversions"} else "normal,build" if mode == "numeric" else "normal"
+    edges = "normal,build,dev" if mode in {"core", "conversions", "mixed"} else "normal,build" if mode == "numeric" else "normal"
     for features in ([""] if focused else ["", "source", "native", "source,native"]):
         label = features.replace(",", "-") or "artifact-only"
         args = ["--manifest-path", str(manifest), "--no-default-features"]
@@ -225,6 +232,9 @@ def run(mode: str) -> None:
         elif mode == "conversions":
             log_label += "-conversions"
             selected = ["--test", "artifact_features", "reverse_conversions::"]
+        elif mode == "mixed":
+            log_label += "-mixed"
+            selected = ["--test", "artifact_features", "--", "--skip", "async_tasks::", "--skip", "reverse_conversions::"]
         elif mode == "async":
             log_label += "-async"
             selected = ["--test", "artifact_features", "source_free_async_execution_contract"]
@@ -258,5 +268,9 @@ if __name__ == "__main__":
                       help="emit and execute only the numeric example in a source-free consumer")
     mode.add_argument("--conversions-only", dest="mode", action="store_const", const="conversions",
                       help="emit and verify the reverse conversion fixture in the frontend-free consumer")
+    mode.add_argument("--emit-mixed", dest="mode", action="store_const", const="emit-mixed",
+                      help="emit the mixed-provider feature fixture before workspace tests")
+    mode.add_argument("--mixed-only", dest="mode", action="store_const", const="mixed",
+                      help="emit and verify the mixed-provider fixture in the frontend-free consumer")
     parser.set_defaults(mode="matrix")
     run(parser.parse_args().mode)

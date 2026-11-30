@@ -48,11 +48,11 @@ struct Registration {
 }
 
 fn registration() -> Registration {
-    let language = test_library::standard();
-    let mut module = ModuleBuilder::new("example::managed", language.catalog()).unwrap();
+    let language = test_library::catalog();
+    let mut module = ModuleBuilder::new("example::managed", language).unwrap();
     let mut storage = ManagedStorage::<State>::new();
     let name = storage
-        .field::<String>("name", String::kagari_type(language.catalog()).unwrap())
+        .field::<String>("name", String::kagari_type(language).unwrap())
         .unwrap();
     assert!(storage.field::<String>("name", Type::i32()).is_err());
     let callback = storage
@@ -65,7 +65,7 @@ fn registration() -> Registration {
         .define_function(
             FunctionDecl::new("new")
                 .parameter("hp", Type::i32())
-                .parameter("name", String::kagari_type(language.catalog()).unwrap())
+                .parameter("name", String::kagari_type(language).unwrap())
                 .parameter("callback", Type::function([], Type::i32()).unwrap())
                 .returns(ty.apply([]).unwrap()),
         )
@@ -158,7 +158,13 @@ fn registered_payload_fields_support_aliases_reentry_and_rootless_callback_cycle
         name,
         callback,
     } = registration();
-    let (mut vm, owner) = fixture(SOURCE, Some(&module));
+    let (mut vm, owner) = fixture(
+        SOURCE,
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/managed-holder-provider.kgr"),
+        )),
+    );
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
     vm.collect_garbage().unwrap();
@@ -240,7 +246,13 @@ fn managed_construction_and_replacement_require_every_checked_field() {
         name,
         callback,
     } = registration();
-    let (mut vm, owner) = fixture(SOURCE, Some(&module));
+    let (mut vm, owner) = fixture(
+        SOURCE,
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/managed-holder-provider.kgr"),
+        )),
+    );
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
     let native_type = vm
@@ -321,7 +333,13 @@ fn managed_construction_and_replacement_require_every_checked_field() {
             .bind_field(cx.runtime_mut(), &other.name)
             .is_err()
     );
-    let (mut foreign, foreign_owner) = fixture(SOURCE, Some(&module));
+    let (mut foreign, foreign_owner) = fixture(
+        SOURCE,
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/managed-holder-provider.kgr"),
+        )),
+    );
     let _foreign_owner_program = foreign_owner;
     let foreign_owner = foreign.select_program(&_foreign_owner_program).unwrap();
     let callback: Callback = foreign
@@ -355,7 +373,13 @@ fn stored_callback_keeps_old_code_and_releases_the_old_program_with_its_cycle() 
     let Registration {
         module, callback, ..
     } = registration();
-    let (mut vm, old) = fixture(SOURCE, Some(&module));
+    let (mut vm, old) = fixture(
+        SOURCE,
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/managed-holder-provider.kgr"),
+        )),
+    );
     let _old_program = old;
     let old = vm.select_program(&_old_program).unwrap();
     vm.collect_garbage().unwrap();
@@ -368,7 +392,13 @@ fn stored_callback_keeps_old_code_and_releases_the_old_program_with_its_cycle() 
         &mut vm,
         &_old_program,
         Some("functions".into()),
-        compile_program(&SOURCE.replace("+ 1", "+ 2"), Some(&module)),
+        compile_program(
+            &SOURCE.replace("+ 1", "+ 2"),
+            Some((
+                &module,
+                include_str!("../../../../../tests/fixtures/native/managed-holder-provider.kgr"),
+            )),
+        ),
     )
     .unwrap();
     let _new_program = _old_program.clone();
@@ -461,14 +491,14 @@ impl IntoKagari for Converted {
 
 #[test]
 fn failed_converters_keep_prior_initializers_and_committed_fields_rooted() {
-    let language = test_library::standard();
-    let mut module = ModuleBuilder::new("example::managed", language.catalog()).unwrap();
+    let language = test_library::catalog();
+    let mut module = ModuleBuilder::new("example::managed", language).unwrap();
     let mut storage = ManagedStorage::<()>::new();
     let callback_token = storage
         .field::<Callback>("callback", Type::function([], Type::i32()).unwrap())
         .unwrap();
     let text_token = storage
-        .field::<Converted>("text", String::kagari_type(language.catalog()).unwrap())
+        .field::<Converted>("text", String::kagari_type(language).unwrap())
         .unwrap();
     let mut ty = module.define_type("Holder").unwrap();
     ty.native_storage(storage.finish()).unwrap();
@@ -482,7 +512,10 @@ fn failed_converters_keep_prior_initializers_and_committed_fields_rooted() {
     let wrong_ty = wrong_ty.finish().unwrap();
     let (mut vm, owner) = fixture(
         include_str!("../../../../../tests/fixtures/native/managed-converter-callback.kgr"),
-        Some(&module.finish().unwrap()),
+        Some((
+            &module.finish().unwrap(),
+            include_str!("../../../../../tests/fixtures/native/managed-conversion-provider.kgr"),
+        )),
     );
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
@@ -594,8 +627,7 @@ fn failed_converters_keep_prior_initializers_and_committed_fields_rooted() {
 #[test]
 fn generic_managed_fields_keep_their_argument_scope_across_native_calls_and_bindings() {
     type Boxed = Opaque<Managed<()>>;
-    let mut module =
-        ModuleBuilder::new("example::managed", test_library::standard().catalog()).unwrap();
+    let mut module = ModuleBuilder::new("example::managed", test_library::catalog()).unwrap();
     let mut ty = module.define_type("Boxed").unwrap();
     let parameter = ty.type_parameter("T").unwrap();
     let mut storage = ManagedStorage::<()>::new();
@@ -648,7 +680,13 @@ fn generic_managed_fields_keep_their_argument_scope_across_native_calls_and_bind
         .unwrap();
     let module = module.finish().unwrap();
     let source = include_str!("../../../../../tests/fixtures/native/generic-managed-field.kgr");
-    let (mut vm, old) = fixture(source, Some(&module));
+    let (mut vm, old) = fixture(
+        source,
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/managed-generic-provider.kgr"),
+        )),
+    );
     let _old_program = old;
     let _old = vm.select_program(&_old_program).unwrap();
     vm.collect_garbage().unwrap();
@@ -671,7 +709,13 @@ fn generic_managed_fields_keep_their_argument_scope_across_native_calls_and_bind
     let new = load_bytecode(
         &mut vm,
         "independent",
-        compile_program(&source.replace("i32", "i64"), Some(&module)),
+        compile_program(
+            &source.replace("i32", "i64"),
+            Some((
+                &module,
+                include_str!("../../../../../tests/fixtures/native/managed-generic-provider.kgr"),
+            )),
+        ),
     )
     .unwrap();
     let _new_program = new;

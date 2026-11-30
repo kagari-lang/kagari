@@ -1,13 +1,28 @@
 use super::fixture;
 use super::{compile_without_foundation, fixture_without_foundation};
-use crate::test_library;
-use kagari_runtime::native::{
-    binding::NativeResult, builder::ModuleBuilder, declarations::FunctionDecl,
-    interfaces::Interface, objects::Object, typed::NativeContext,
+use crate::tests::{
+    execution::native_boundary::support::round_trip_program,
+    support::{
+        bytecode::{load_bytecode, reload_bytecode},
+        checked_provider,
+    },
 };
-
-use crate::tests::support::bytecode::reload_bytecode;
-use kagari_common::cancellation::CancellationToken;
+use crate::{namespaces, test_library};
+use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_runtime::{
+    RuntimeConfig,
+    native::{
+        assembly::authoring::PendingBinding,
+        binding::{Codec, NativeBinding, NativeResult},
+        builder::ModuleBuilder,
+        declarations::FunctionDecl,
+        interfaces::Interface,
+        objects::Object,
+        typed::NativeContext,
+        types::Type,
+    },
+    value::view::ValueView,
+};
 
 use std::sync::{
     Arc,
@@ -80,28 +95,71 @@ fn prepared_interface_members_call_inherited_and_default_methods_on_multiple_rec
 
 #[test]
 fn interface_method_results_use_existing_native_and_inherited_adapters() {
-    let (mut vm, owner) = fixture(
-        include_str!("../../../../../tests/fixtures/native/interface-native-adapters.kgr"),
-        None,
+    let provider = namespaces::module("example", "interface_adapter");
+    let iter_calls = Arc::new(AtomicUsize::new(0));
+    let (installation, program) = checked_provider::compile(
+        provider.clone(),
+        include_str!(
+            "../../../../../tests/fixtures/native/authored-interface-adapter-provider.kgr"
+        ),
+        include_str!("../../../../../tests/fixtures/native/authored-interface-adapter-client.kgr"),
+        |definitions, target, signature| {
+            let name = definitions.resolve(target).unwrap().last().unwrap().name;
+            let (requirements, binding) = match name {
+                "len" => (
+                    vec![],
+                    NativeBinding::new(vec![Codec::Value], Codec::Exact(Type::u64()), |_| {
+                        Ok(ValueView::from(2u64))
+                    }),
+                ),
+                "iter" => {
+                    let root = definitions.lookup_root(&provider).unwrap();
+                    let source = definitions
+                        .lookup_child(root, DefinitionKind::Trait, "CursorSource", 0)
+                        .unwrap();
+                    let requirement = checked_provider::requirement(
+                        definitions,
+                        signature.params[0].ty.clone(),
+                        source,
+                        "cursor",
+                    );
+                    let observed = iter_calls.clone();
+                    (
+                        vec![requirement],
+                        NativeBinding::new(vec![Codec::Value], Codec::Value, move |cx| {
+                            observed.fetch_add(1, Ordering::Relaxed);
+                            let receiver = cx.argument(0)?;
+                            cx.call_values(cx.selected_at(0)?, &[receiver])
+                        }),
+                    )
+                }
+                _ => panic!("unexpected Native method {name}"),
+            };
+            (requirements, PendingBinding::implementation_send(binding))
+        },
     );
-    let _owner_program = owner;
+    let definitions = program.definitions();
+    let root = definitions.lookup_root(&provider).unwrap();
+    let view = definitions
+        .lookup_child(root, DefinitionKind::Trait, "SequenceView", 0)
+        .unwrap();
+    let len = definitions
+        .lookup_child(view, DefinitionKind::Method, "len", 0)
+        .unwrap();
+    let len_path = definitions.resolve(len).unwrap().to_path();
+    let mut config = RuntimeConfig::default();
+    config.gc.collection_threshold = Some(1);
+    let mut vm = installation.runtime(config);
+    let _owner_program =
+        load_bytecode(&mut vm, "interface-adapter", round_trip_program(program)).unwrap();
     let owner = vm.select_program(&_owner_program).unwrap();
     vm.collect_garbage().unwrap();
     let baseline = vm.gc_stats();
     let list: Interface = vm
         .execute_typed(&_owner_program, "make", (), &Default::default())
         .unwrap();
-    let registered = test_library::standard().list().method("len").unwrap();
     let direct = vm
-        .interface_member_declaration(
-            &owner,
-            list.type_argument(),
-            &registered
-                .definitions()
-                .resolve(registered.id())
-                .unwrap()
-                .to_path(),
-        )
+        .interface_member_declaration(&owner, list.type_argument(), &len_path)
         .unwrap();
     let len = vm.bind_interface_method::<(), usize>(&direct).unwrap();
     let iter_member = list.member(&mut vm, "iter").unwrap();
@@ -111,6 +169,7 @@ fn interface_method_results_use_existing_native_and_inherited_adapters() {
     let mut cx = vm.context(&owner).unwrap();
     assert_eq!(list.call(&mut cx, &len, ()).unwrap(), 2);
     let iterator = list.call(&mut cx, &iter, ()).unwrap();
+    assert_eq!(iter_calls.load(Ordering::Relaxed), 1);
     let member = iterator.member(cx.runtime_mut(), "next").unwrap();
     let next = cx
         .runtime_mut()
@@ -188,11 +247,8 @@ fn interface_calls_preserve_associated_object_outputs_and_public_access() {
 fn interface_dispatch_collects_during_reentry_and_selects_current_default_code() {
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = calls.clone();
-    let mut builder = ModuleBuilder::new(
-        "example::interface_methods",
-        test_library::standard().catalog(),
-    )
-    .unwrap();
+    let mut builder =
+        ModuleBuilder::new("example::interface_methods", test_library::catalog()).unwrap();
     {
         let registered_function = builder
             .define_function(FunctionDecl::new("collect"))
@@ -215,7 +271,13 @@ fn interface_dispatch_collects_during_reentry_and_selects_current_default_code()
         "use example::interface_methods::collect;\n{}",
         SOURCE.replace("self.get() - amount", "collect(); self.get() - amount")
     );
-    let (mut vm, old) = fixture_without_foundation(&source, Some(&module));
+    let (mut vm, old) = fixture_without_foundation(
+        &source,
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/function-collect-provider.kgr"),
+        )),
+    );
     let _old_program = old;
     let old = vm.select_program(&_old_program).unwrap();
     let player: Interface = vm
@@ -231,7 +293,10 @@ fn interface_dispatch_collects_during_reentry_and_selects_current_default_code()
         Some("functions".into()),
         compile_without_foundation(
             &source.replace("self.get() - amount", "self.get() - amount - 1"),
-            Some(&module),
+            Some((
+                &module,
+                include_str!("../../../../../tests/fixtures/native/function-collect-provider.kgr"),
+            )),
         ),
     )
     .unwrap();

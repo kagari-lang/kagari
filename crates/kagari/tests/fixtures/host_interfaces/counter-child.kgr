@@ -1,0 +1,13 @@
+use interfaces::{Child, Reader};
+
+pub native host type Counter {}
+
+impl Reader for Counter {
+    type Item = i32;
+
+    native fn read(self, amount: i32) -> i32;
+}
+
+impl Child for Counter {}
+
+pub native fn make() -> Counter;

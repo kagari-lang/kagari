@@ -87,9 +87,7 @@ pub fn project_provider_modules<'a>(
             let file = snapshot
                 .file(id)
                 .ok_or(invalid("missing provider signature file"))?;
-            if file.lowered().source_surface().is_none() {
-                return Err(invalid("provider projection requires ordinary source"));
-            }
+
             if !owners.insert(file.source().module_identity()) {
                 return Err(invalid("duplicate provider module"));
             }

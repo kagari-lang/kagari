@@ -1,0 +1,60 @@
+use core::iter::{Iterable, Iterator};
+
+use core::option::{None, Option, Some};
+
+pub trait SequenceView: Iterable<Item = i32> {
+    fn len(self) -> u64;
+}
+
+struct Sequence {
+    val first: i32,
+    val second: i32,
+}
+
+struct Cursor {
+    val source: Sequence,
+    var index: u64,
+}
+
+trait CursorSource {
+    fn cursor(self) -> Cursor;
+}
+
+impl CursorSource for Sequence {
+    fn cursor(self) -> Cursor {
+        Cursor { source: self, index: 0 }
+    }
+}
+
+impl Iterable for Sequence {
+    type Item = i32;
+    type Iter = Cursor;
+
+    native fn iter(self) -> Cursor;
+}
+
+impl SequenceView for Sequence {
+    native fn len(self) -> u64;
+}
+
+impl Iterator for Cursor {
+    type Item = i32;
+
+    fn next(self) -> Option<i32> {
+        match self.index {
+            0 => {
+                self.index = 1;
+                Some(self.source.first)
+            },
+            1 => {
+                self.index = 2;
+                Some(self.source.second)
+            },
+            _ => None,
+        }
+    }
+}
+
+pub fn values() -> SequenceView {
+    Sequence { first: 20, second: 22 }
+}

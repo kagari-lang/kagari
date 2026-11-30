@@ -26,10 +26,6 @@ pub(super) struct BundledImports {
 }
 
 impl BundledImports {
-    pub(super) fn dependencies(&self, importer: &ModuleHandle) -> &BTreeSet<ModuleHandle> {
-        self.special.get(importer).unwrap_or(&self.all)
-    }
-
     pub(super) fn allows(
         &self,
         catalog: &NamespaceCatalog,
@@ -138,6 +134,16 @@ impl NamespaceCatalog {
         Ok(())
     }
 
+    pub(in crate::imports) fn bundled_dependencies(
+        &self,
+        importer: &ModuleHandle,
+    ) -> &BTreeSet<ModuleHandle> {
+        self.bundled
+            .special
+            .get(importer)
+            .unwrap_or(&self.bundled.all)
+    }
+
     pub(in crate::imports) fn source_prelude(&self, importer: ModuleHandle) -> Option<SourceUnit> {
         self.bundled
             .std_prelude
@@ -157,7 +163,7 @@ impl NamespaceCatalog {
                 continue;
             }
             let unit = SourceUnit::of(module, &self.definitions);
-            if module.source_surface().is_some() && self.modules[&unit.module].len() == 1 {
+            if self.modules[&unit.module].len() == 1 {
                 return Ok(unit);
             }
             break;

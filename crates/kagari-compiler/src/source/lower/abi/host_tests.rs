@@ -1,6 +1,5 @@
 use super::collect_module_abi;
-use crate::tests::common::compilation;
-use crate::tests::standard::standard_modules;
+use crate::tests::{common::compilation_with, provider, standard::capture};
 use crate::{
     bytecode::lower_program_to_bytecode,
     source::{
@@ -17,8 +16,7 @@ use kagari_bytecode::{
     program::verified::VerifiedBytecodeProgram,
 };
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext,
-    metadata::DefinitionMetadata, table::DefinitionId,
+    DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, table::DefinitionId,
 };
 use kagari_contract::types::{PublicItem, verify};
 use kagari_hir::{
@@ -32,59 +30,89 @@ use kagari_mir::{
     instruction::{CallTarget, Instruction, Terminator},
     program::verify_program as verify_mir_program,
 };
+use kagari_runtime::native::installation::{NativeInstallation, source::HostRegistrations};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     declaration::{
-        FieldDef, TypeDef, TypeDefKind,
+        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
         host::{
             HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
         },
-        module::ModuleDecl,
         path::{HostPathDeclaration, HostPathSegmentDeclaration},
     },
     scalar::BuiltinType,
     ty::Ty,
     visibility::Visibility,
 };
-use std::sync::Arc;
 
 #[test]
-fn registered_host_type_does_not_authorize_a_new_native_entry() {
+fn sealed_host_type_does_not_authorize_a_new_native_entry() {
     let cancel = Default::default();
-    let context = DefinitionContext::new().unwrap();
-    let mut provider = ModuleDecl::new(ModuleIdentity {
-        package: PackageId("game".into()),
-        path: vec![],
-    });
-    provider.types.push(TypeDef {
-        name: "Player".into(),
-        kind: TypeDefKind::Host(HostTypePolicy {
-            ownership: HostTypeOwnership::Opaque,
-            reflection: HostReflectionPolicy::Hidden,
-            path_access: PathAccess::None,
-        }),
-        generic_params: vec![],
-        bounds: vec![],
-        fields: vec![],
-        variants: vec![],
-    });
-    let definitions = provider.collect_definitions(&context).unwrap();
-    let mut database = AnalysisDatabase::default();
-    database.set_native_modules(vec![Arc::new(
-        DefinitionMetadata::checked(definitions, provider, &cancel).unwrap(),
-    )]);
     let mut sources = SourceDatabase::default();
     let root = sources
         .set(
             "bounce.kgr",
-            "use game::Player; native fn bounce(p: Player) -> Player;".into(),
+            include_str!("../../../../tests/fixtures/host-evidence-only.kgr").into(),
             SourceLayer::Base,
         )
         .unwrap();
-    let snapshot = database.snapshot(sources.snapshot(), &cancel).unwrap();
+    let mut database = AnalysisDatabase::default();
+    let source = sources.snapshot();
+    let signatures = database.signatures(source.clone(), &cancel).unwrap();
+    let game = signatures
+        .declaration_snapshot()
+        .files()
+        .find(|file| file.source().module_identity().path == ["game"])
+        .unwrap()
+        .source();
+    let catalog = provider::catalog(&signatures, [game.id()]);
+    let definitions = signatures.file(game.id()).unwrap().definitions();
+    let owner = definitions.lookup_module(game.module_identity()).unwrap();
+    let player = definitions
+        .lookup_child(owner.definition(), DefinitionKind::HostType, "Player", 0)
+        .unwrap();
+    let schema = provider::scoped(
+        definitions,
+        TypeDeclaration {
+            declaration: player,
+            definition: TypeDef {
+                name: "Player".into(),
+                kind: TypeDefKind::Host(HostTypePolicy {
+                    ownership: HostTypeOwnership::Opaque,
+                    reflection: HostReflectionPolicy::Hidden,
+                    path_access: PathAccess::None,
+                }),
+                generic_params: vec![],
+                bounds: vec![],
+                fields: vec![],
+                variants: vec![],
+            },
+        },
+    );
+    let installation = NativeInstallation::prepare_checked_source(
+        &[],
+        catalog,
+        [],
+        HostRegistrations {
+            types: vec![schema],
+            paths: vec![],
+        },
+        &cancel,
+    )
+    .unwrap();
+    let snapshot = database.snapshot(source, &cancel).unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
+    let owner = checked
+        .root()
+        .definitions()
+        .lookup_module(game.module_identity())
+        .unwrap();
     let Err(AdmissionError::MissingNativeEvidence(entry)) =
-        CheckedCompilation::from_program(&checked, &cancel)
+        CheckedCompilation::from_program_with_provider_evidence(
+            &checked,
+            &[(owner, &installation.executable_modules()[0])],
+            &cancel,
+        )
     else {
         panic!("a Host schema cannot authorize an authored Native callable")
     };
@@ -121,12 +149,51 @@ fn relay_instructions(function: &MirFunction, stop: bool) -> Vec<&Instruction> {
 
 #[test]
 fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = ModuleDecl::new(ModuleIdentity {
+    let cancel = Default::default();
+    let caller_owner = ModuleIdentity {
+        package: PackageId("relay".into()),
+        path: vec![],
+    };
+    let provider_owner = ModuleIdentity {
         package: PackageId("example".into()),
         path: vec!["roots".into()],
-    });
-    module.types.push(TypeDef {
+    };
+    let mut sources = SourceDatabase::default();
+    let root = provider::document(
+        &mut sources,
+        "external-abi.kgr",
+        &caller_owner,
+        include_str!("../../../../tests/fixtures/registered-field-path.kgr"),
+    );
+    let api = provider::document(
+        &mut sources,
+        "field-path-provider.kgr",
+        &provider_owner,
+        include_str!("../../../../tests/fixtures/field-path-provider.kgr"),
+    );
+    let source = capture(provider::with_dependency(
+        sources.snapshot(),
+        &caller_owner,
+        "example",
+        &provider_owner,
+    ));
+    let mut database = AnalysisDatabase::default();
+    let signatures = database.signatures(source.clone(), &cancel).unwrap();
+    let source_defs = signatures.file(api).unwrap().definitions();
+    let player = source_defs
+        .lookup_child(
+            source_defs.lookup_root(&provider_owner).unwrap(),
+            DefinitionKind::HostType,
+            "Player",
+            0,
+        )
+        .unwrap();
+    let field = |name| {
+        source_defs
+            .lookup_child(player, DefinitionKind::Field, name, 0)
+            .unwrap()
+    };
+    let schema = TypeDef {
         name: "Player".into(),
         kind: TypeDefKind::Host(HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
@@ -135,103 +202,103 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
         }),
         generic_params: vec![],
         bounds: vec![],
-        fields: vec![FieldDef {
-            name: "hp".into(),
-            ty: Ty::Builtin(BuiltinType::I32),
-            visibility: Visibility::Public,
-            mutable: true,
+        variants: vec![],
+        fields: [
+            (
+                "hp",
+                Ty::Builtin(BuiltinType::I32),
+                Visibility::Public,
+                true,
+                PathAccess::ReadWrite,
+            ),
+            (
+                "parent",
+                Ty::Host(player),
+                Visibility::Private,
+                false,
+                PathAccess::ReadOnly,
+            ),
+            (
+                "baseline",
+                Ty::Host(player),
+                Visibility::Public,
+                false,
+                PathAccess::ReadOnly,
+            ),
+        ]
+        .into_iter()
+        .map(|(name, ty, visibility, mutable, path_access)| FieldDef {
+            name: name.into(),
+            ty,
+            visibility,
+            mutable,
             host_policy: Some(HostFieldPolicy {
                 readable: true,
-                path_access: PathAccess::ReadWrite,
+                path_access,
             }),
-        }],
-        variants: vec![],
-    });
-    module.collect_definitions(&context).unwrap();
-    let player = module
-        .definition(DefinitionKind::HostType, "Player", &context.snapshot())
-        .unwrap();
-    let hp = context
-        .snapshot()
-        .lookup_child(player, DefinitionKind::Field, "hp", 0)
-        .unwrap();
-
-    module.types[0].fields.push(FieldDef {
-        name: "parent".into(),
-        ty: Ty::Host(player),
-        visibility: Visibility::Private,
-        mutable: false,
-        host_policy: Some(HostFieldPolicy {
-            readable: true,
-            path_access: PathAccess::ReadOnly,
-        }),
-    });
-    let mut baseline = module.types[0].fields[1].clone();
-    baseline.name = "baseline".into();
-    baseline.visibility = Visibility::Public;
-    module.types[0].fields.push(baseline);
-    module.collect_definitions(&context).unwrap();
-    let baseline = context
-        .snapshot()
-        .lookup_child(player, DefinitionKind::Field, "baseline", 0)
-        .unwrap();
+        })
+        .collect(),
+    };
     // Only the complete path has an adapter: reading an intermediate view is not equivalent.
-    module.paths.push(HostPathDeclaration {
+    let path = HostPathDeclaration {
         root: player,
-        segments: vec![
-            HostPathSegmentDeclaration::Field(baseline),
-            HostPathSegmentDeclaration::Field(hp),
-        ],
+        segments: [field("baseline"), field("hp")]
+            .map(HostPathSegmentDeclaration::Field)
+            .into(),
         access: PathAccess::ReadWrite,
         schema_epoch: 17,
-    });
-    let metadata = Arc::new(
-        DefinitionMetadata::checked(context.snapshot(), module, &Default::default()).unwrap(),
-    );
-    let mut providers = standard_modules();
-    providers.push(metadata.clone());
-    let mut database = AnalysisDatabase::default();
-    database.set_native_modules(providers);
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set(
-            "external-abi.kgr",
-            include_str!("../../../../tests/fixtures/registered-field-path.kgr").into(),
-            SourceLayer::Base,
+    };
+    let install = |path: HostPathDeclaration| {
+        NativeInstallation::prepare_checked_source(
+            &[],
+            provider::catalog(&signatures, [api]),
+            [],
+            HostRegistrations {
+                types: vec![provider::scoped(
+                    source_defs,
+                    TypeDeclaration {
+                        declaration: player,
+                        definition: schema.clone(),
+                    },
+                )],
+                paths: vec![(
+                    provider::scoped(source_defs, path),
+                    provider::i32_path(false),
+                )],
+            },
+            &cancel,
         )
-        .unwrap();
-    let snapshot = database
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let input = compilation(&checked);
+        .unwrap()
+    };
+    let installation = install(path.clone());
+    let snapshot = database.snapshot(source, &cancel).unwrap();
+    let checked = snapshot.check_program(root, &cancel).unwrap();
+    let input = compilation_with(&checked, installation.executable_modules());
     let provider = input
         .modules()
         .iter()
-        .find(|module| module.source().module_identity() == &metadata.records().identity)
+        .find(|module| module.source().module_identity() == &provider_owner)
         .unwrap();
+    let context = DefinitionContext::new().unwrap();
     let definitions = provider.environment().definitions();
     let abi = collect_module_abi(provider).unwrap();
     let [PublicItem::Type(ty)] = abi.public_items.as_slice() else {
         panic!("external type ABI")
     };
-    assert_eq!(ty.kind, metadata.records().types[0].kind);
-    assert_eq!(ty.fields[0], metadata.records().types[0].fields[0]);
-    assert_eq!(
-        ty.fields[1].host_policy,
-        metadata.records().types[0].fields[1].host_policy
-    );
+    assert_eq!(ty.kind, schema.kind);
+    assert_eq!(ty.fields[0], schema.fields[0]);
+    assert_eq!(ty.fields[1].host_policy, schema.fields[1].host_policy);
     assert_eq!(ty.fields[1].visibility, Visibility::Private);
     let Ty::Host(parent) = ty.fields[1].ty else {
         panic!("nominal external member")
     };
     assert_eq!(
         definitions.resolve(parent).unwrap().to_path(),
-        metadata.definitions().resolve(player).unwrap().to_path()
+        source_defs.resolve(player).unwrap().to_path()
     );
     verify::validate(
         &abi.public_items,
-        &metadata.records().identity,
+        &provider_owner,
         &Default::default(),
         definitions,
     )
@@ -239,10 +306,10 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
     // This exercises the previously failing recursive external dependency through
     // both portable products and rejects schema copies that disagree with providers.
     let mir = lower_program_to_mir(&input, &Default::default()).unwrap();
-    let registered = metadata
-        .import_into(&input.definition_context(), &Default::default())
-        .unwrap();
-    let expected = &registered.records().paths[0];
+    let expected = &provider::scoped(source_defs, path.clone())
+        .import_into(&input.definition_context(), &cancel)
+        .unwrap()
+        .into_records();
     let expanded = |owner: DefinitionId, fields: &[(DefinitionId, TypeId)]| {
         assert_eq!(owner, expected.root);
         assert_eq!(
@@ -434,19 +501,12 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
     assert!(VerifiedBytecodeProgram::new(forged_bytecode, &context, &Default::default()).is_err());
 
     // A valid adapter for the same leaf on a different chain cannot implement this operation.
-    let mut wrong_chain = metadata.records().clone();
-    wrong_chain.paths[0].segments.remove(0);
-    let mut providers = standard_modules();
-    providers.push(Arc::new(
-        DefinitionMetadata::checked(context.snapshot(), wrong_chain, &Default::default()).unwrap(),
-    ));
-    database.set_native_modules(providers);
-    let snapshot = database
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
+    let mut wrong_chain = path;
+    wrong_chain.segments.remove(0);
+    let wrong_installation = install(wrong_chain);
+    let admitted = compilation_with(&checked, wrong_installation.executable_modules());
     assert!(matches!(
-        lower_program_to_mir(&compilation(&checked), &Default::default()),
+        lower_program_to_mir(&admitted, &Default::default()),
         Err(SourceProgramError::Lowering {
             error: MirLoweringError::MissingBinding("no registered path for checked Host fields"),
             ..

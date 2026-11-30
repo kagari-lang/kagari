@@ -1,16 +1,22 @@
 //! Repeated dispatch must not copy metadata for unused interface methods.
-use crate::bytecode_fixture::load_bytecode;
-use crate::standard_library::STANDARD;
+use crate::{authored_standard, bytecode_fixture::load_bytecode, checked_provider, namespaces};
 
 use super::native_allocations_counter::{measured, verify_counter};
-use kagari_bytecode::instruction::{BytecodeInstruction, CallTarget};
+use kagari_bytecode::{
+    instruction::{BytecodeInstruction, CallTarget},
+    module::CallableTarget,
+};
 use kagari_common::identity::DefinitionKind;
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
+use kagari_contract::callable::witness::OperationWitness;
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
 use kagari_runtime::{
     Runtime, RuntimeConfig,
     module::{ExecutableModule, InstalledProgram},
-    native::module::NativeModule,
+    native::{
+        assembly::authoring::PendingBinding, binding::NativeBinding, declarations::SelectedCall,
+        value_handle::ScriptValue,
+    },
     value::carriers::RootedValue,
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -62,7 +68,6 @@ fn unused_interface_methods_do_not_increase_repeated_dispatch_allocations() {
             }
         )));
         let mut runtime = dispatch_runtime();
-        NativeModule::install_all(&STANDARD.modules().unwrap(), &mut runtime).unwrap();
         let loaded = load_bytecode(&mut runtime, "interface-width", program).unwrap();
         let _loaded_program = loaded;
         let installed = _loaded_program.clone();
@@ -210,34 +215,68 @@ fn inherited_closed_dispatch_cost_does_not_scale_with_unused_methods() {
 
 #[test]
 fn cached_native_receiver_defaults_release_their_program_and_gc_values() {
-    let (mut vm, installed, loaded) = load(include_str!(
-        "../fixtures/native/allocation-native-receiver-default.kgr"
-    ));
+    let provider = namespaces::module("example", "snapshots");
+    let (installation, program) = checked_provider::compile(
+        provider.clone(),
+        include_str!("../fixtures/native/allocation-receiver-provider.kgr"),
+        include_str!("../fixtures/native/allocation-native-receiver-default.kgr"),
+        |definitions, _, signature| {
+            assert_eq!(signature.name, "snapshot");
+            let required = checked_provider::receiver_requirement(definitions, signature, "copy");
+            let callback = PendingBinding::implementation_with_send(|view| {
+                let selected = SelectedCall::at_slot(view.declaration(), 0)?;
+                Ok(NativeBinding::declared(
+                    view.declaration(),
+                    move |cx, (receiver,): (ScriptValue,)| {
+                        cx.selected_method::<(ScriptValue,), ScriptValue>(&selected)?
+                            .call(cx, (receiver,))
+                    },
+                ))
+            });
+            (vec![required], callback)
+        },
+    );
+    let mut vm = installation.runtime(dispatch_config());
+    let installed = load_bytecode(&mut vm, "native-interface-cache", program).unwrap();
+    let loaded = vm.select_program(&installed).unwrap();
+    let definitions = loaded.definitions();
+    let owner = definitions.lookup_module(&provider).unwrap().definition();
+    let method = |interface, name| {
+        let interface = definitions
+            .lookup_child(owner, DefinitionKind::Trait, interface, 0)
+            .unwrap();
+        definitions
+            .lookup_child(interface, DefinitionKind::Method, name, 0)
+            .unwrap()
+    };
+    let snapshot = method("Snapshot", "snapshot");
+    let value = method("Payload", "value");
+    let (owner, target) = loaded
+        .members()
+        .find_map(|owner| {
+            let target = owner
+                .bytecode
+                .interface_tables
+                .iter()
+                .flat_map(|table| &table.methods)
+                .find(|slot| slot.method == snapshot)?
+                .target;
+            Some((owner, target))
+        })
+        .unwrap();
+    let CallableTarget::Native(target) = target else {
+        panic!("expected Native default in the interface table");
+    };
+    let import = &owner.bytecode.native_imports[target.index()];
+    // A concrete selection would succeed without building the receiver cache.
+    assert!(
+        matches!(&import.callables[..], [OperationWitness::Forward(required)]
+        if required.member == method("Snapshot", "copy")
+            && import.signature.params.first() == Some(&required.receiver))
+    );
+
     vm.collect_garbage().unwrap();
     let published = vm.gc_stats();
-    let methods = ["reversed", "len"].map(|name| {
-        loaded
-            .members()
-            .find_map(|member| {
-                member
-                    .bytecode
-                    .interface_tables
-                    .iter()
-                    .flat_map(|table| &table.methods)
-                    .find(|slot| {
-                        let view = member.definitions().resolve(slot.method).unwrap();
-                        let segments = view.segments().collect::<Vec<_>>();
-                        segments.last().is_some_and(|part| part.name == name)
-                            && segments
-                                .iter()
-                                .rev()
-                                .nth(1)
-                                .is_some_and(|part| part.name == "List")
-                    })
-                    .map(|slot| slot.method)
-            })
-            .unwrap()
-    });
     let generations = loaded
         .members()
         .map(|member| member.key())
@@ -246,18 +285,38 @@ fn cached_native_receiver_defaults_release_their_program_and_gc_values() {
         .execute(&installed, "make", &[], &Default::default())
         .unwrap()
         .return_value;
-    for _ in 0..3 {
-        let reversed = vm
-            .invoke_interface_method(&receiver, &methods[0], &[])
+    vm.collect_garbage().unwrap();
+    let cold = vm.gc_stats();
+    let mut prepared = None;
+    for expected in 3..=5 {
+        let copy = vm
+            .invoke_interface_method(&receiver, &snapshot, &[])
             .unwrap();
+        let growth = vm.gc_stats().allocation_growth_bytes;
         vm.collect_garbage().unwrap();
         assert_eq!(
-            vm.invoke_interface_method(&reversed, &methods[1], &[])
+            vm.invoke_interface_method(&copy, &value, &[])
                 .unwrap()
-                .as_u64(),
-            Some(3)
+                .as_i32(),
+            Some(expected)
         );
-        drop(reversed);
+        drop(copy);
+        vm.collect_garbage().unwrap();
+        let stats = vm.gc_stats();
+        assert_eq!(stats.root_registrations, cold.root_registrations);
+        if let Some((objects, first_growth)) = prepared {
+            assert_eq!(stats.objects, objects);
+            assert!(
+                growth < first_growth,
+                "warm dispatch allocated {growth} bytes; cold allocated {first_growth}"
+            );
+        } else {
+            assert!(
+                stats.objects > cold.objects,
+                "first call should retain receiver preparation"
+            );
+            prepared = Some((stats.objects, growth));
+        }
     }
     drop(receiver);
     retire_preparation(&mut vm, &installed);
@@ -283,26 +342,10 @@ fn retire_preparation(runtime: &mut Runtime, installed: &InstalledProgram) {
 }
 
 fn load(source: &str) -> (Runtime, InstalledProgram, ExecutableModule) {
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set("interface-cache.kgr", source.into(), SourceLayer::Base)
-        .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(STANDARD.declarations().declarations().to_vec());
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let mir = lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
-    let program = lower_program_to_bytecode(&mir, &Default::default())
-        .map(|program| program.into_unverified())
-        .unwrap();
+    let program =
+        authored_standard::compile("interface-cache.kgr", source, false, &Default::default())
+            .into_unverified();
     let mut runtime = dispatch_runtime();
-    NativeModule::install_all(&STANDARD.modules().unwrap(), &mut runtime).unwrap();
     let loaded = load_bytecode(&mut runtime, "interface-cache", program).unwrap();
     let _loaded_program = loaded;
     let _installed = _loaded_program.clone();
@@ -311,10 +354,14 @@ fn load(source: &str) -> (Runtime, InstalledProgram, ExecutableModule) {
 }
 
 fn dispatch_runtime() -> Runtime {
+    authored_standard::STANDARD.runtime(dispatch_config())
+}
+
+fn dispatch_config() -> RuntimeConfig {
     // Isolate repeated dispatch from whole-program metadata collection. Wider
     // declarations legitimately make a GC traversal larger; explicit collections
     // below still verify that dispatch leaves no wrappers or roots behind.
     let mut config = RuntimeConfig::default();
     config.gc.collection_threshold = None;
-    Runtime::new(config)
+    config
 }

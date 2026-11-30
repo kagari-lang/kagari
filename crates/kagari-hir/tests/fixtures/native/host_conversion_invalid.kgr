@@ -1,0 +1,11 @@
+use core::convert::From;
+
+use host::Player;
+
+struct Lookup {}
+
+impl From<Lookup> for Player {
+    fn from(value: Lookup) -> Self {
+        7i32
+    }
+}

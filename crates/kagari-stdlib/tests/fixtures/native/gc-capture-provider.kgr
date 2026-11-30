@@ -1,0 +1,1 @@
+pub native fn capture<T>(value: T);

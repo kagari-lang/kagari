@@ -1,0 +1,1 @@
+pub native fn get_field() -> i32;

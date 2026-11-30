@@ -1,75 +1,84 @@
+use super::providers::{bind_host, check, declaration, dependency, provider_engine};
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
-use crate::test_support::standard::standard_library;
 use crate::{
     context::{ExecutionContext, JitPolicy},
-    engine::{KagariEngine, source::ArtifactOptions},
+    engine::{
+        KagariEngine,
+        source::ArtifactOptions,
+        source_bindings::{NativeBindings, NativeTarget},
+    },
     program::Compilation,
     runtime::LoadOptions,
 };
 use kagari_bytecode::artifact::KbcArtifact;
-use kagari_common::identity::{ModuleIdentity, PackageId, map::DefinitionContext};
-use kagari_runtime::module::entry::ProgramEntry;
-use kagari_runtime::{
-    host::HostError,
-    native::{
-        builder::ModuleBuilder, declarations::FunctionDecl, host, module::NativeModule, types::Type,
-    },
-    value::view::ValueView,
+use kagari_common::identity::{
+    DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, table::DefinitionId,
 };
-use kagari_source::{source::SourceFile, source_database::SourceLayer};
-use kagari_types::declaration::host::{HostCallPolicy, HostPassingStyle};
+use kagari_contract::types::PublicItem;
+use kagari_runtime::module::entry::ProgramEntry;
+use kagari_runtime::{host::HostError, native::host, value::view::ValueView};
+use kagari_source::source_database::SourceLayer;
+use kagari_types::{
+    callable::CallableImplementation,
+    declaration::host::{HostCallPolicy, HostPassingStyle},
+    scalar::BuiltinType,
+    ty::Ty,
+};
 use std::sync::{Arc, Mutex};
 
-fn echo_module(result: Type, calls: Arc<Mutex<Vec<i32>>>) -> NativeModule {
-    let returns_bool = result.abi() == Type::bool().abi();
-    let mut builder =
-        ModuleBuilder::new("demo", standard_library().declarations().catalog()).unwrap();
+fn echo_engine(returns_bool: bool, calls: Arc<Mutex<Vec<i32>>>) -> KagariEngine {
+    let source = if returns_bool {
+        include_str!("../../../../tests/fixtures/embedding/host/echo-incompatible-provider.kgr")
+    } else {
+        include_str!("../../../../tests/fixtures/embedding/host/echo-provider.kgr")
+    };
+    let decl = declaration("demo", &[], source);
+    let mut bindings = NativeBindings::new(&decl);
     let echo_policy = HostCallPolicy {
         passing: vec![HostPassingStyle::Owned],
         effects: Default::default(),
     };
-    let echo = builder
-        .define_function(
-            FunctionDecl::new("echo")
-                .parameter("value", Type::i32())
-                .returns(result)
-                .host_policy(echo_policy.clone()),
-        )
+    bind_host(
+        &mut bindings,
+        NativeTarget::Function { name: "echo" },
+        echo_policy.clone(),
+        host::callback(echo_policy, move |_, args| {
+            let value = args[0]
+                .as_i32()
+                .ok_or_else(|| HostError::new("expected i32"))?;
+            calls.lock().unwrap().push(value);
+            Ok(if returns_bool {
+                ValueView::from(true)
+            } else {
+                ValueView::from(value + 1)
+            })
+        }),
+    );
+    provider_engine(
+        Default::default(),
+        vec![bindings],
+        Default::default(),
+        false,
+    )
+}
+
+fn echo_declaration(context: &DefinitionContext) -> DefinitionId {
+    let owner = context
+        .intern_root(&ModuleIdentity {
+            package: PackageId("demo".into()),
+            path: vec![],
+        })
         .unwrap();
-    builder
-        .bind(
-            echo,
-            host::callback(echo_policy, move |_, args| {
-                let value = args[0]
-                    .as_i32()
-                    .ok_or_else(|| HostError::new("expected i32"))?;
-                calls.lock().unwrap().push(value);
-                Ok(if returns_bool {
-                    ValueView::from(true)
-                } else {
-                    ValueView::from(value + 1)
-                })
-            }),
-        )
-        .unwrap();
-    builder.finish().unwrap()
+    context
+        .intern_child(owner, DefinitionKind::Function, "echo", 0)
+        .unwrap()
 }
 
 #[test]
 fn offline_host_facades_preserve_linking_and_backend_call_traces() {
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let module = echo_module(Type::i32(), calls.clone());
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library()
-            .modules()
-            .unwrap()
-            .into_iter()
-            .chain(vec![module.clone()])
-            .collect(),
-    )
-    .unwrap();
+    let engine = echo_engine(false, calls.clone());
     let mut root = None;
     for (name, source) in [
         ("facade", "pub use demo::echo as call; pub use demo as api;"),
@@ -100,7 +109,13 @@ fn offline_host_facades_preserve_linking_and_backend_call_traces() {
     }
 
     let checked = engine
-        .compile_snapshot(engine.source_snapshot(), root.unwrap(), &Default::default())
+        .compile_snapshot(
+            engine
+                .source_snapshot()
+                .with_packages(dependency(&PackageId("pkg".into()), "demo")),
+            root.unwrap(),
+            &Default::default(),
+        )
         .unwrap();
     let artifact = engine
         .emit_artifact(&checked, ArtifactOptions::default())
@@ -109,14 +124,7 @@ fn offline_host_facades_preserve_linking_and_backend_call_traces() {
     let artifact = artifact
         .import_into(&comparison, &Default::default())
         .unwrap();
-    let declaration = module
-        .to_declaration()
-        .import_into(&comparison, &Default::default())
-        .unwrap();
-    let expected = declaration
-        .records()
-        .native_declarations(declaration.definitions())
-        .unwrap();
+    let expected = echo_declaration(&comparison);
     assert_eq!(
         artifact
             .records()
@@ -131,14 +139,29 @@ fn offline_host_facades_preserve_linking_and_backend_call_traces() {
     for module in &artifact.records().program.modules {
         if module.identity.path == ["root"] {
             assert_eq!(module.native_imports.len(), 1);
-            assert_eq!(
-                module.native_imports[0].instance.declaration,
-                expected[0].declaration
-            );
+            assert_eq!(module.native_imports[0].instance.declaration, expected);
         } else if module.identity.package.0 == "pkg" {
             assert!(module.native_imports.is_empty());
         } else if module.identity.package.0 == "demo" {
-            assert_eq!(module.native_declarations, expected);
+            assert_eq!(module.native_declarations.len(), 1);
+            let entry = &module.native_declarations[0];
+            assert_eq!(entry.declaration, expected);
+            let function = &entry.function;
+            assert_eq!(
+                function.implementation,
+                CallableImplementation::Native(expected)
+            );
+            assert!(
+                module
+                    .public_items
+                    .contains(&PublicItem::Function(function.clone()))
+            );
+            assert_eq!(function.return_type, Ty::Builtin(BuiltinType::I32));
+            assert_eq!(function.params.len(), 1);
+            assert_eq!(function.params[0].ty, Ty::Builtin(BuiltinType::I32));
+            let policy = function.host_policy.as_ref().unwrap();
+            assert_eq!(policy.passing, [HostPassingStyle::Owned]);
+            assert_eq!(policy.effects, Default::default());
         }
     }
     for (encoded, jit) in [(false, false), (true, false), (true, true)] {
@@ -158,16 +181,7 @@ fn offline_host_facades_preserve_linking_and_backend_call_traces() {
         };
         calls.lock().unwrap().clear();
         let wrong_calls = Arc::new(Mutex::new(Vec::new()));
-        let incompatible_engine = KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library()
-                .modules()
-                .unwrap()
-                .into_iter()
-                .chain(vec![echo_module(Type::bool(), wrong_calls.clone())])
-                .collect(),
-        )
-        .unwrap();
+        let incompatible_engine = echo_engine(true, wrong_calls.clone());
         let mut incompatible = incompatible_engine.runtime(context.clone());
         assert!(
             incompatible
@@ -184,12 +198,7 @@ fn offline_host_facades_preserve_linking_and_backend_call_traces() {
                 .is_err()
         );
         assert!(wrong_calls.lock().unwrap().is_empty());
-        let mut missing = KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library().modules().unwrap(),
-        )
-        .unwrap()
-        .runtime(context.clone());
+        let mut missing = KagariEngine::default().runtime(context.clone());
         assert!(
             missing
                 .load_program(
@@ -239,34 +248,20 @@ fn offline_host_facades_preserve_linking_and_backend_call_traces() {
 #[test]
 fn offline_declarations_compile_without_a_runtime_then_link_and_execute() {
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let module = echo_module(Type::i32(), calls.clone());
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library()
-            .modules()
-            .unwrap()
-            .into_iter()
-            .chain(vec![module.clone()])
-            .collect(),
-    )
-    .unwrap();
-    let artifact = engine.compile_to_artifact(SourceFile::new("host.kgr", "use demo::echo as call; use demo as api; fn main() -> i32 { call(api::echo(api::echo(39))) }"),  ArtifactOptions::default()).unwrap();
+    let engine = echo_engine(false, calls.clone());
+    let checked = check(&engine, "demo", "host.kgr", "use demo::echo as call; use demo as api; fn main() -> i32 { call(api::echo(api::echo(39))) }").unwrap();
+    let artifact = engine
+        .emit_artifact(&checked, ArtifactOptions::default())
+        .unwrap();
     let comparison = DefinitionContext::new().unwrap();
     let artifact = artifact
         .import_into(&comparison, &Default::default())
         .unwrap();
-    let declaration = module
-        .to_declaration()
-        .import_into(&comparison, &Default::default())
-        .unwrap();
-    let expected = declaration
-        .records()
-        .native_declarations(declaration.definitions())
-        .unwrap();
+    let expected = echo_declaration(&comparison);
     let imports =
         &artifact.records().program.modules[artifact.records().program.root.index()].native_imports;
     assert_eq!(imports.len(), 1);
-    assert_eq!(imports[0].instance.declaration, expected[0].declaration);
+    assert_eq!(imports[0].instance.declaration, expected);
     assert!(calls.lock().unwrap().is_empty());
     let artifact =
         KbcArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
@@ -274,12 +269,7 @@ fn offline_declarations_compile_without_a_runtime_then_link_and_execute() {
     let context = ExecutionContext {
         ..Default::default()
     };
-    let mut missing = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap()
-    .runtime(context.clone());
+    let mut missing = KagariEngine::default().runtime(context.clone());
     assert!(
         missing
             .load_program(
@@ -316,28 +306,22 @@ fn offline_declarations_compile_without_a_runtime_then_link_and_execute() {
 #[test]
 fn declared_host_calls_compile_but_cannot_run_in_scalar_constants() {
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library()
-            .modules()
-            .unwrap()
-            .into_iter()
-            .chain(vec![echo_module(Type::i32(), calls.clone())])
-            .collect(),
-    )
-    .unwrap();
+    let engine = echo_engine(false, calls.clone());
     assert!(
-        engine
-            .compile_source(SourceFile::new(
-                "host.kgr",
-                "use demo; fn main() -> i32 { demo::echo(7) }"
-            ))
-            .is_ok()
+        check(
+            &engine,
+            "demo",
+            "host.kgr",
+            "use demo; fn main() -> i32 { demo::echo(7) }"
+        )
+        .is_ok()
     );
-    let constant = engine.compile_source(SourceFile::new(
+    let constant = check(
+        &engine,
+        "demo",
         "const.kgr",
         "use demo; const N: i32 = demo::echo(7); fn main() -> i32 { N }",
-    ));
+    );
     assert!(constant.is_err());
     assert!(calls.lock().unwrap().is_empty());
 }

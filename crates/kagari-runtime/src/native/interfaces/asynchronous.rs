@@ -197,14 +197,9 @@ mod tests {
             types::Type,
         },
         scheduler::ScheduledWork,
-        test_support::future,
+        test_support::{authored, future},
         value::carriers::RootedValue,
     };
-    use kagari_compiler::{
-        bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir,
-    };
-    use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
-    use kagari_source::source_database::{SourceDatabase, SourceLayer};
     use std::{
         slice,
         sync::{Arc, Weak},
@@ -233,27 +228,6 @@ mod tests {
             )
             .unwrap();
         builder.finish().unwrap()
-    }
-
-    fn compile(source: &str, provider: &NativeModule) -> VerifiedProgram {
-        let mut sources = SourceDatabase::default();
-        let root = sources
-            .set("queued-interface.kgr", source.into(), SourceLayer::Base)
-            .unwrap();
-        let mut analysis = AnalysisDatabase::default();
-        analysis.set_native_modules(vec![Arc::new(provider.to_declaration())]);
-        let snapshot = analysis
-            .snapshot(sources.snapshot(), &Default::default())
-            .unwrap();
-        let checked = snapshot.check_program(root, &Default::default()).unwrap();
-        let mir = lower_program_to_mir(
-            &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-            &Default::default(),
-        )
-        .unwrap();
-        VerifiedProgram::from_bytecode(
-            lower_program_to_bytecode(&mir, &Default::default()).unwrap(),
-        )
     }
 
     fn interface(runtime: &mut Runtime, owner: &ExecutableModule) -> Interface {
@@ -327,9 +301,20 @@ mod tests {
 
     #[test]
     fn queued_interface_admission_is_exact_while_retained_method_handles_stay_live() {
-        let source = include_str!("../../../tests/fixtures/metadata/interface-queue.kgr");
         let ready = ready_provider();
-        let prepared = compile(source, &ready);
+        let compile = |source| {
+            VerifiedProgram::from_bytecode(authored::compile(
+                "queued-interface.kgr",
+                source,
+                &[(
+                    &ready,
+                    include_str!("../../../tests/fixtures/providers/queue.kgr"),
+                )],
+            ))
+        };
+        let prepared = compile(include_str!(
+            "../../../tests/fixtures/metadata/interface-queue.kgr"
+        ));
         let mut runtime = Runtime::default();
         ready.install(&mut runtime).unwrap();
         let program = runtime
@@ -370,7 +355,9 @@ mod tests {
             .stage_reload_verified_program(
                 &program,
                 None,
-                compile(&source.replace("ready(1)", "ready(2)"), &ready),
+                compile(include_str!(
+                    "../../../tests/fixtures/metadata/interface-queue-reloaded.kgr"
+                )),
             )
             .unwrap();
         runtime.publish_staged_reload(candidate).unwrap();

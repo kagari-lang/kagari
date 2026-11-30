@@ -32,4 +32,7 @@ mod offline_nominal;
 mod scoped_calls;
 
 #[cfg(feature = "source")]
+mod providers;
+
+#[cfg(feature = "source")]
 mod async_execution;

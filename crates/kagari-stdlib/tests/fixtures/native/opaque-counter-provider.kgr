@@ -1,0 +1,11 @@
+pub native type Counter;
+
+pub native type Other;
+
+pub native type Edge<T>;
+
+pub native fn new(value: i32) -> Counter;
+
+pub native fn read(counter: Counter) -> i32;
+
+pub native fn wrap_payload<T>(value: T) -> Edge<T>;

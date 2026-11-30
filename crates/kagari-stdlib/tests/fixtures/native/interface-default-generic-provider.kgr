@@ -1,0 +1,7 @@
+pub trait Identity<Item> {
+    native fn identity<T>(self, value: T) -> T;
+}
+
+impl Identity<i32> for i32 {
+    native fn identity<T>(self, value: T) -> T;
+}

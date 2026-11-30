@@ -1,0 +1,15 @@
+use core::option::Option;
+
+pub struct Leaf {
+    pub val value: i32
+}
+
+pub struct Tree {
+    pub var leaf: Leaf,
+    pub var children: Option<Tree>
+}
+
+pub enum Choice {
+    Empty,
+    Leaf(Leaf)
+}

@@ -1,0 +1,11 @@
+use witness::cell::Cell;
+
+pub fn answer() -> i32 {
+    val cell = Cell::new(0);
+    cell.set(42);
+    if cell.contains(42) && !cell.contains(0) {
+        42
+    } else {
+        0
+    }
+}

@@ -1,5 +1,5 @@
 #![cfg(feature = "source")]
-use crate::test_support::standard::standard_library;
+use super::providers::{check, declaration, provider_engine};
 #[path = "../../../../tests/support/provider_contracts.rs"]
 mod contracts;
 mod external;
@@ -9,7 +9,10 @@ mod library;
 mod provider;
 use crate::{
     context::ExecutionContext,
-    engine::{EngineConfig, KagariEngine},
+    engine::{
+        EngineConfig, KagariEngine,
+        source_bindings::{NativeBindings, NativeTarget},
+    },
     program::Program,
     test_support::cancellation::CancelAt,
 };
@@ -23,38 +26,51 @@ use kagari_gc::heap::HeapStats;
 use kagari_runtime::{
     Runtime,
     module::{InstalledProgram, entry::ProgramEntry},
-    native::{
-        binding::NativeResult, builder::ModuleBuilder, context::NativeCall,
-        declarations::FunctionDecl, types::Type,
-    },
+    native::{binding::NativeResult, context::NativeCall},
 };
-use kagari_source::source::SourceFile;
 use kagari_types::{declaration::FnDecl, scalar::BuiltinType, ty::Ty};
 
 fn engine(config: EngineConfig) -> KagariEngine {
-    {
-        let mut builder = KagariEngine::builder().unwrap();
-        builder
-            .install_all(standard_library().modules().unwrap())
-            .unwrap();
-        builder.config(config);
-        builder
-            .install(provider::module(builder.declarations(), Default::default()))
-            .unwrap();
-        builder.build().unwrap()
-    }
+    let decl = declaration(
+        "external",
+        &["fixture"],
+        include_str!("../../../../tests/fixtures/feature_providers/fixture.kgr"),
+    );
+    let mut bindings = NativeBindings::new(&decl);
+    bindings
+        .bind_storage("Handler", provider::handler_storage())
+        .unwrap();
+    bindings
+        .bind(NativeTarget::Function { name: "from_fn" }, provider::fill)
+        .unwrap();
+    bindings
+        .bind(
+            NativeTarget::Function { name: "hold" },
+            provider::hold_binding(Default::default()),
+        )
+        .unwrap();
+    bindings
+        .bind(
+            NativeTarget::ImplMethod {
+                header: "impl<T> Handler<T>",
+                method: "apply",
+            },
+            provider::apply,
+        )
+        .unwrap();
+    provider_engine(config, vec![bindings], Default::default(), true)
 }
 
 fn artifact(source: &str) -> DefinitionMetadata<KbcArtifact> {
-    engine(EngineConfig::default())
-        .compile_to_artifact(
-            SourceFile::new(
-                "memory://provider-reset.kgr",
-                format!("use external::fixture as provider;\n{source}"),
-            ),
-            Default::default(),
-        )
-        .unwrap()
+    let engine = engine(EngineConfig::default());
+    let checked = check(
+        &engine,
+        "external",
+        "memory://provider-reset.kgr",
+        &format!("use external::fixture as provider;\n{source}"),
+    )
+    .unwrap();
+    engine.emit_artifact(&checked, Default::default()).unwrap()
 }
 
 /// Retire warmed publication preparation before comparing the cold provider graph.
@@ -178,7 +194,7 @@ fn main() -> i32 {
 
 #[test]
 fn structural_agreement_does_not_authorize_an_unknown_or_wrong_native_entry() {
-    let baseline = artifact("fn main() -> u64 { [1, 2].len() }");
+    let baseline = artifact("fn main() -> i32 { provider::from_fn(1u64, |i| { 42 }); 42 }");
     for change in 0..3 {
         let context = DefinitionContext::new().unwrap();
         let mut original = baseline
@@ -186,7 +202,11 @@ fn structural_agreement_does_not_authorize_an_unknown_or_wrong_native_entry() {
             .unwrap()
             .into_records();
         alter_bindings(&mut original, &context, |id| {
-            *id = altered_binding(&context, *id, change)
+            let definitions = context.snapshot();
+            let owner = definitions.resolve(*id).unwrap();
+            if owner.module().package.0 == "external" {
+                *id = altered_binding(&context, *id, change);
+            }
         });
         // Consistent unsigned contract assertions remain structurally checkable.
         let forged = KbcArtifact::from_program(
@@ -220,30 +240,29 @@ fn a_forged_source_signature_cannot_change_the_installed_native_signature() {
             function.return_type = Ty::Builtin(BuiltinType::U16);
         }
     }
-    let mut builder = KagariEngine::builder().unwrap();
-    builder
-        .install_all(standard_library().modules().unwrap())
-        .unwrap();
-    let mut module = ModuleBuilder::new("fixture", builder.declarations()).unwrap();
-    let function = module
-        .define_function(FunctionDecl::new("number").returns(Type::scalar(BuiltinType::U8)))
-        .unwrap();
-    module
-        .bind(function, |_: &mut NativeCall<'_>| -> NativeResult<u8> {
-            Ok(0)
-        })
-        .unwrap();
-    builder.install(module.finish().unwrap()).unwrap();
-    let engine = builder.build().unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let mut original = engine
-        .compile_to_artifact(
-            SourceFile::new(
-                "forged-signature.kgr",
-                "fn main() -> u8 { fixture::number() }",
-            ),
-            Default::default(),
+    let decl = declaration(
+        "fixture",
+        &[],
+        include_str!("../../../../tests/fixtures/embedding/host/number-provider.kgr"),
+    );
+    let mut binding = NativeBindings::new(&decl);
+    binding
+        .bind(
+            NativeTarget::Function { name: "number" },
+            |_: &mut NativeCall<'_>| -> NativeResult<u8> { Ok(0) },
         )
+        .unwrap();
+    let engine = provider_engine(Default::default(), vec![binding], Default::default(), false);
+    let context = DefinitionContext::new().unwrap();
+    let checked = check(
+        &engine,
+        "fixture",
+        "forged-signature.kgr",
+        "fn main() -> u8 { fixture::number() }",
+    )
+    .unwrap();
+    let mut original = engine
+        .emit_artifact(&checked, Default::default())
         .unwrap()
         .import_into(&context, &Default::default())
         .unwrap()
@@ -469,7 +488,7 @@ fn altered_binding(context: &DefinitionContext, id: DefinitionId, change: usize)
             if change == 1 {
                 format!("{}-unknown", segment.name)
             } else {
-                "is_empty".to_owned()
+                "hold".to_owned()
             }
         } else {
             segment.name.to_owned()

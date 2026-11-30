@@ -1,4 +1,3 @@
-use crate::test_library;
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
 use crate::tests::support::bytecode::reload_bytecode;
@@ -11,7 +10,6 @@ use kagari_runtime::{
     jit_abi::jit_poll_execution,
     module::{ExecutableModule, InstalledProgram, entry::ProgramEntry},
     native::conversion::context::ConversionContext,
-    native::module::NativeModule,
     resource::RuntimeLimits,
 };
 
@@ -32,9 +30,9 @@ use kagari_contract::{
     ids::FunctionRef,
     native::{ExecutableFunctionArtifact, NativeCompilationProduct},
 };
+
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-
 use rstest::rstest;
 use std::sync::Arc;
 
@@ -43,7 +41,7 @@ fn compile(source: &str, optimize: bool) -> DefinitionMetadata<BytecodeProgram> 
     let root = sources
         .set("test.kgr", source.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analysis_database()
+    let snapshot = AnalysisDatabase::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let checked = snapshot.check_program(root, &Default::default()).unwrap();
@@ -56,8 +54,8 @@ fn compile(source: &str, optimize: bool) -> DefinitionMetadata<BytecodeProgram> 
     )
     .unwrap();
     lower_program_to_bytecode(&mir, &Default::default())
-        .map(|program| program.into_unverified())
         .unwrap()
+        .into_unverified()
 }
 
 fn setup(bytecode: DefinitionMetadata<BytecodeProgram>) -> (Runtime, InstalledProgram) {
@@ -67,7 +65,7 @@ fn setup(bytecode: DefinitionMetadata<BytecodeProgram>) -> (Runtime, InstalledPr
         },
         ..Default::default()
     });
-    NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
+
     let loaded = load_bytecode(&mut runtime, "test", bytecode).unwrap();
     (runtime, loaded)
 }
@@ -248,18 +246,26 @@ fn optimized_execution_preserves_results_traps_and_source_origins(#[case] source
         let b = after.select_program(&_b_program).unwrap();
         before.collect_garbage().unwrap();
         after.collect_garbage().unwrap();
-        let roots = after.gc_stats().root_registrations;
-        let a = before.execute_module(&a, ProgramEntry::Main, before.execution_options());
-        let b = after.execute_module(&b, ProgramEntry::Main, after.execution_options());
-        match (a, b) {
-            (Ok(a), Ok(b)) => {
-                let left = (a.return_value.as_i32(), a.return_value.as_u64());
-                let right = (b.return_value.as_i32(), b.return_value.as_u64());
-                assert!(
-                    left.0.is_some() || left.1.is_some(),
-                    "scalar optimization fixture"
-                );
-                assert_eq!(left, right, "{source}");
+        let baseline = [&before, &after].map(|vm| (vm.resources().counters(), vm.gc_stats()));
+        let original_result =
+            before.execute_module(&a, ProgramEntry::Main, before.execution_options());
+        let optimized_result =
+            after.execute_module(&b, ProgramEntry::Main, after.execution_options());
+        match (original_result, optimized_result) {
+            (Ok(original), Ok(optimized)) => {
+                if let Some(value) = original.return_value.as_i32() {
+                    assert_eq!(optimized.return_value.as_i32(), Some(value), "{source}");
+                } else {
+                    let original = ConversionContext::new(&mut before, &a)
+                        .unwrap()
+                        .decode::<u8>(&original.return_value)
+                        .unwrap();
+                    let optimized = ConversionContext::new(&mut after, &b)
+                        .unwrap()
+                        .decode::<u8>(&optimized.return_value)
+                        .unwrap();
+                    assert_eq!(original, optimized, "{source}");
+                }
             }
             (Err(a), Err(b)) => {
                 let describe = |error: &RuntimeError| (error.kind(), error.to_string());
@@ -277,8 +283,23 @@ fn optimized_execution_preserves_results_traps_and_source_origins(#[case] source
             }
             (a, b) => panic!("execution differs for {source}: {a:?}, {b:?}"),
         }
-        assert_eq!(before.resources().counters(), after.resources().counters());
-        assert_eq!(after.gc_stats().root_registrations, roots);
+        assert_eq!(
+            before.resources().counters().peak_call_depth,
+            after.resources().counters().peak_call_depth
+        );
+        // Optimization changes the size of published executable metadata, not the
+        // obligation for either execution to release its frames and heap roots.
+        for (vm, (counters, heap)) in [&mut before, &mut after].into_iter().zip(baseline) {
+            vm.collect_garbage().unwrap();
+            let actual = vm.resources().counters();
+            assert_eq!(actual.current_call_depth, 0);
+            assert_eq!(actual.current_heap_units, counters.current_heap_units);
+            assert_eq!(
+                actual.current_retained_bytes,
+                counters.current_retained_bytes
+            );
+            assert_eq!(vm.gc_stats().root_registrations, heap.root_registrations);
+        }
     }
 }
 
@@ -355,10 +376,4 @@ fn preparation_from_an_old_version_cannot_execute_as_a_new_version() {
         .status,
         JitExecutionStatus::Native
     );
-}
-
-fn analysis_database() -> AnalysisDatabase {
-    let mut database = AnalysisDatabase::default();
-    database.set_native_modules(test_library::standard().declarations().to_vec());
-    database
 }

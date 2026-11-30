@@ -1,0 +1,5 @@
+use example::results::wrong;
+
+fn main() -> i32 {
+    wrong().value()
+}

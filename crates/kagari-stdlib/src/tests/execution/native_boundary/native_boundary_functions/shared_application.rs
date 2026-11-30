@@ -1,17 +1,12 @@
 //! A portable producer may emit a closed use of a shared native template. Keep
 //! this source-free binding path covered independently of source specialization.
-use crate::test_library;
+use crate::authored_standard;
 use crate::tests::execution::native_boundary::{
     compile_program,
     native_boundary_interfaces::generic_identity_module,
     support::{declaration_query, round_trip_program},
 };
-use kagari_runtime::{
-    Runtime,
-    native::{
-        conversion::context::ConversionContext, function_handle::Function, module::NativeModule,
-    },
-};
+use kagari_runtime::native::{conversion::context::ConversionContext, function_handle::Function};
 
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
@@ -31,7 +26,10 @@ fn source_free_closed_shared_application_retains_and_releases_its_environment() 
     let declaration = declaration_query(&module, DefinitionKind::Function, "identity");
     let program = compile_program(
         include_str!("../../../../../tests/fixtures/native/function-shared-application.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/generic-identity-provider.kgr"),
+        )),
     );
     let (definitions, mut program) = program.into_parts();
     let scoped = definitions.lookup(&declaration).unwrap();
@@ -117,8 +115,7 @@ fn source_free_closed_shared_application_retains_and_releases_its_environment() 
     let decoded = round_trip_program(
         DefinitionMetadata::checked(definitions, program, &Default::default()).unwrap(),
     );
-    let mut runtime = Runtime::default();
-    NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
+    let mut runtime = authored_standard::STANDARD.runtime(Default::default());
     module.install(&mut runtime).unwrap();
     let owner = load_bytecode(&mut runtime, "shared-application", decoded).unwrap();
     let _owner_program = owner;

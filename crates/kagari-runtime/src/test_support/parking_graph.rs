@@ -1,7 +1,7 @@
 //! Real Native providers expose private alias mutation and scan containment.
+use crate::test_support::authored;
 use crate::{
     Runtime,
-    interpreter_tests::common::compile_with_provider,
     module::{ExecutableModule, InstalledProgram},
     native::{
         builder::ModuleBuilder,
@@ -168,10 +168,15 @@ impl Graphs {
     }
 
     pub(crate) fn interface(&self, runtime: &mut Runtime, receiver: &RootedValue) -> RootedValue {
-        let code = compile_with_provider(
+        let code = authored::compile(
+            "host-interface-receiver.kgr",
             include_str!("../../tests/fixtures/metadata/host-interface-receiver.kgr"),
-            Some(&self.provider),
-        );
+            &[(
+                &self.provider,
+                include_str!("../../tests/fixtures/providers/external-native.kgr"),
+            )],
+        )
+        .into_unverified();
         let program = load_bytecode(runtime, "parking-receiver", code).unwrap();
         let owner = runtime.select_program(&program).unwrap();
         runtime.make_interface(&owner, 0, receiver).unwrap()

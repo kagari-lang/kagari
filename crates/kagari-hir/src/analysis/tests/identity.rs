@@ -1,6 +1,6 @@
 use crate::analysis::core_source::packaged_modules;
 use crate::analysis::*;
-use crate::{collections::HashSet, declarations::DeclarationId, tests::test_analysis};
+use crate::{collections::HashSet, declarations::DeclarationId};
 use kagari_common::{
     identity::{DefinitionKind, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity, PackageId},
     span::Span,
@@ -122,7 +122,7 @@ fn semantic_diagnostic_budget_invalidates_cached_results_without_changing_old_sn
     let id = sources
         .set("diagnostic-budget.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let original = snapshot(&mut db, &sources);
     assert!(original.file(id).unwrap().result().diagnostics().len() >= 2);
 

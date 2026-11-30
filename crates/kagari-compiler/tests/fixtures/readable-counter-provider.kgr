@@ -1,0 +1,7 @@
+use super::Readable;
+
+pub native host type Counter;
+
+impl Readable<i32> for Counter {
+    native fn get(self) -> i32;
+}

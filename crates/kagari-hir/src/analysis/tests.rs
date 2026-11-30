@@ -1,5 +1,5 @@
 use super::*;
-use crate::{tests::test_analysis, typeck::table::CallTarget, types::TypeId};
+use crate::{typeck::table::CallTarget, types::TypeId};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -13,7 +13,7 @@ fn full_body_checks_follow_current_signatures_without_changing_old_facts() {
     let file = sources
         .set("body.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let token = CancellationToken::default();
     let old = db.snapshot(sources.snapshot(), &token).unwrap();
     let check_call = |snapshot: &AnalysisSnapshot, return_type| {
@@ -42,7 +42,7 @@ fn full_body_checks_follow_current_signatures_without_changing_old_facts() {
         )
         .unwrap();
     let current = db.snapshot(sources.snapshot(), &token).unwrap();
-    let fresh = test_analysis()
+    let fresh = AnalysisDatabase::default()
         .snapshot(sources.snapshot(), &token)
         .unwrap();
     for snapshot in [&current, &fresh] {
@@ -94,7 +94,6 @@ mod payload;
 mod prelude;
 mod scoped_identity;
 mod signature;
-mod standard_query;
 mod statics;
 mod trait_catalog;
 mod trait_identity;

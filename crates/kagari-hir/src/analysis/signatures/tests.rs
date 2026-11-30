@@ -1,5 +1,5 @@
 use super::*;
-use crate::{declarations::DeclarationId, tests::test_analysis, types::TypeId};
+use crate::{declarations::DeclarationId, types::TypeId};
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -15,12 +15,12 @@ fn query(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> SignatureSnapsh
 
 #[test]
 fn applied_bounds_are_signature_diagnostics_and_rebase_without_body_analysis() {
-    let text = "use std::hash::{Hash};\nfn before() {} struct Key<T: Hash> { val value: T } struct Holder { val key: Key<f32> } enum Packet { Data(Key<f32>) } fn bad(x: Key<f32>) {} fn unresolved(x: Absent) {} fn good() -> i32 { 7 }";
+    let text = "use core::hash::{Hash};\nfn before() {} struct Key<T: Hash> { val value: T } struct Holder { val key: Key<f32> } enum Packet { Data(Key<f32>) } fn bad(x: Key<f32>) {} fn unresolved(x: Absent) {} fn good() -> i32 { 7 }";
     let mut sources = SourceDatabase::default();
     let id = sources
         .set("applications.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let original = query(&mut db, &sources);
     let file = original.file(id).unwrap();
     assert_eq!(file.diagnostics().len(), 4, "{:?}", file.diagnostics());
@@ -37,7 +37,7 @@ fn applied_bounds_are_signature_diagnostics_and_rebase_without_body_analysis() {
         .set("applications.kgr", edit.clone(), SourceLayer::Overlay)
         .unwrap();
     let changed = query(&mut db, &sources);
-    let fresh = query(&mut test_analysis(), &sources);
+    let fresh = query(&mut AnalysisDatabase::default(), &sources);
     assert_eq!(
         changed.file(id).unwrap().diagnostics(),
         fresh.file(id).unwrap().diagnostics()
@@ -120,14 +120,14 @@ fn imported_applied_bound_changes_invalidate_signature_diagnostics() {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let original = query(&mut db, &sources);
     assert!(original.file(id).unwrap().diagnostics().is_empty());
 
     sources
         .set(
             "mem://types",
-            "use std::hash::Hash; pub struct Key<T: Hash> { val value: T }".into(),
+            "use core::hash::Hash; pub struct Key<T: Hash> { val value: T }".into(),
             SourceLayer::Overlay,
         )
         .unwrap();
@@ -139,7 +139,7 @@ fn imported_applied_bound_changes_invalidate_signature_diagnostics() {
         "KG_TYPE_GENERIC_BOUND_NOT_SATISFIED"
     );
     assert!(original.file(id).unwrap().diagnostics().is_empty());
-    let fresh = query(&mut test_analysis(), &sources);
+    let fresh = query(&mut AnalysisDatabase::default(), &sources);
     assert_eq!(
         changed.file(id).unwrap().diagnostics(),
         fresh.file(id).unwrap().diagnostics()
@@ -168,11 +168,11 @@ fn signatures_own_constraints_for_shadowed_parameters_before_body_analysis() {
         "impl<T> HashSet<T> where T: Eq + Hash",
     ] {
         let text = format!(
-            "use std::collections::HashSet; use std::hash::Hash; trait Get {{ fn get(self) -> i32; }} {header} {{ fn size<T: Get>(self, value: T) -> i32 {{ value.get() }} }} fn bad() {{ missing }}"
+            "use std::collections::HashSet; use core::hash::Hash; trait Get {{ fn get(self) -> i32; }} {header} {{ fn size<T: Get>(self, value: T) -> i32 {{ value.get() }} }} fn bad() {{ missing }}"
         );
         let mut sources = SourceDatabase::default();
         let id = sources.set("bounds.kgr", text, SourceLayer::Base).unwrap();
-        let mut db = test_analysis();
+        let mut db = AnalysisDatabase::default();
         let snapshot = query(&mut db, &sources);
         let file = snapshot.file(id).unwrap();
         assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
@@ -227,12 +227,12 @@ fn signatures_own_constraints_for_shadowed_parameters_before_body_analysis() {
 
 #[test]
 fn signature_bounds_stay_stable_across_body_edits_and_govern_calls() {
-    let text = "use std::hash::{Hash};\ntrait Get { fn get(self) -> i32; } fn pass<T: Eq + Hash>(x: T) -> T { x } fn main() -> i32 { pass(7) }";
+    let text = "use core::cmp::Eq; use core::hash::Hash;\ntrait Get { fn get(self) -> i32; } fn pass<T: Eq + Hash>(x: T) -> T { x } fn main() -> i32 { pass(7) }";
     let mut sources = SourceDatabase::default();
     let id = sources
         .set("bound-edit.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = query(&mut db, &sources);
     let original = old
         .file(id)
@@ -294,7 +294,7 @@ fn signature_bounds_stay_stable_across_body_edits_and_govern_calls() {
             .iter()
             .any(|d| d.kind.code() == "KG_TYPE_GENERIC_BOUND_NOT_SATISFIED")
     );
-    let fresh = query(&mut test_analysis(), &sources);
+    let fresh = query(&mut AnalysisDatabase::default(), &sources);
     changed
         .file(id)
         .unwrap()
@@ -331,7 +331,7 @@ fn independent_signature_query_preserves_errors_without_body_analysis() {
     let id = sources
         .set("signatures.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let signatures = query(&mut db, &sources);
     let file = signatures.file(id).unwrap();
     let declarations = signatures.declaration_snapshot().file(id).unwrap();
@@ -447,7 +447,7 @@ fn older_or_cancelled_signature_requests_preserve_each_revisions_facts() {
         )
         .unwrap();
     let old_source = sources.snapshot();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let original = query(&mut db, &sources);
     sources
         .set(

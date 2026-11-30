@@ -1,6 +1,5 @@
-//! Source-only projections and their independent registration oracles.
+//! Authored cross-package declaration checks without executable bindings.
 
-mod equivalence;
-pub(crate) mod foundation;
+mod foundation;
 mod host;
 mod tests;

@@ -1,11 +1,10 @@
 //! Cold nominal schemas and explicit trait contracts use common declarations and KBC.
-use crate::test_library;
-use crate::tests::support::{bytecode::load_bytecode, lower_for_installation};
+use crate::tests::support::bytecode::load_bytecode;
+use crate::{authored_standard, test_library};
 use kagari_bytecode::{artifact::KbcArtifact, program::BytecodeProgram};
 use kagari_common::identity::{
     DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
 };
-use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::{
     Runtime,
     error::{RuntimeError, RuntimeErrorKind, reason::ErrorReason},
@@ -16,7 +15,6 @@ use kagari_runtime::{
     },
     value::view::ValueView,
 };
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     callable::{CallableImplementation, MethodPolicy},
     declaration::{
@@ -32,7 +30,7 @@ use kagari_types::{
     ty::{NominalTy, Ty},
     visibility::Visibility,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 fn field(name: &str, ty: Ty, writable: bool) -> FieldDef {
     FieldDef {
@@ -156,11 +154,8 @@ fn bound(
     declarations: DefinitionMetadata<ModuleDecl>,
     policy: HostCallPolicy,
 ) -> Result<NativeModule, RuntimeError> {
-    let mut builder = ModuleBuilder::from_declaration(
-        declarations,
-        test_library::standard().catalog(),
-        BTreeMap::new(),
-    )?;
+    let mut builder =
+        ModuleBuilder::from_declaration(declarations, test_library::catalog(), BTreeMap::new())?;
     let method = builder.declared_method(0, "add_score")?;
     assert!(builder.declared_method(1, "add_score").is_err());
     assert!(builder.declared_method(0, "missing").is_err());
@@ -179,33 +174,28 @@ fn bound(
 }
 
 fn program(
-    installation: &[NativeModule],
-    declaration: DefinitionMetadata<ModuleDecl>,
+    module: &NativeModule,
+    provider: &str,
     text: &str,
 ) -> DefinitionMetadata<BytecodeProgram> {
-    // Compilation sees immutable schemas only; all runtime fixtures load decoded bytes.
-    let mut modules = test_library::standard().declarations().to_vec();
-    modules.push(Arc::new(declaration));
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(modules);
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set("offline-types.kgr", text.into(), SourceLayer::Base)
-        .unwrap();
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let bytecode = lower_for_installation(&checked, installation);
-    let context = DefinitionContext::new().unwrap();
-    let bytecode = bytecode.import_into(&context, &Default::default()).unwrap();
-    let artifact = KbcArtifact::from_program(
-        bytecode.into_records(),
-        Default::default(),
-        &context,
+    let bytecode = authored_standard::compile_with(
+        "offline-types.kgr",
+        text,
+        false,
+        &[(module, provider)],
         &Default::default(),
     )
-    .unwrap();
+    .into_unverified();
+    let context = DefinitionContext::new().unwrap();
+    let mut bytecode = bytecode
+        .import_into(&context, &Default::default())
+        .unwrap()
+        .into_records();
+    // This fixture compares cold loader contracts, not source-package attachment evidence.
+    bytecode.update_evidence.source_manifest = None;
+    let artifact =
+        KbcArtifact::from_program(bytecode, Default::default(), &context, &Default::default())
+            .unwrap();
     let decoded =
         KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap()).unwrap();
     let decoded = decoded.import_into(&context, &Default::default()).unwrap();
@@ -218,13 +208,11 @@ fn program(
 }
 
 fn providers(model: NativeModule) -> Vec<NativeModule> {
-    let mut modules = test_library::modules().unwrap();
-    modules.push(model);
-    modules
+    vec![model]
 }
 
 fn install(modules: &[NativeModule]) -> Runtime {
-    let mut runtime = Runtime::default();
+    let mut runtime = authored_standard::STANDARD.runtime(Default::default());
     NativeModule::install_all(modules, &mut runtime).unwrap();
     runtime
 }
@@ -244,7 +232,7 @@ fn assert_load_rejected(
 }
 
 fn trait_module(implementation: Option<HostPassingStyle>) -> NativeModule {
-    let mut module = ModuleBuilder::new("model", test_library::standard().catalog()).unwrap();
+    let mut module = ModuleBuilder::new("model", test_library::catalog()).unwrap();
     let mut counter = module.define_type("Counter").unwrap();
     counter.external(policy()).unwrap();
     let counter = counter.finish().unwrap();
@@ -282,21 +270,18 @@ fn trait_module(implementation: Option<HostPassingStyle>) -> NativeModule {
 fn host_trait_table_requires_bound_method_callbacks_before_linking() {
     let module = trait_module(Some(HostPassingStyle::SharedBorrow));
     let contract = module.to_declaration();
-    let unbound = ModuleBuilder::from_declaration(
-        contract.clone(),
-        test_library::standard().catalog(),
-        BTreeMap::new(),
-    )
-    .unwrap();
+    let unbound =
+        ModuleBuilder::from_declaration(contract.clone(), test_library::catalog(), BTreeMap::new())
+            .unwrap();
     assert_eq!(
         unbound.finish().unwrap_err().reason(),
         &ErrorReason::MetadataConflict("missing native implementation binding".into())
     );
     let modules = providers(module);
     let program = program(
-        &modules,
-        contract,
-        "use model::Counter; use model::Readable; pub fn read(c: Counter) -> i32 { c.get() }",
+        &modules[0],
+        include_str!("../../../tests/fixtures/runtime_boundary/host-trait-provider.kgr"),
+        include_str!("../../../tests/fixtures/runtime_boundary/host-trait-client.kgr"),
     );
     let mut missing = install(&providers(trait_module(None)));
     assert_load_rejected(
@@ -362,9 +347,9 @@ fn offline_members_generate_runtime_metadata_and_resolve_mutual_references() {
         .unwrap()
     );
     let program = program(
-        &modules,
-        declaration,
-        "use model::Player; pub fn add(p: Player) { p.add_score(1); }",
+        &modules[0],
+        include_str!("../../../tests/fixtures/runtime_boundary/host-method-provider.kgr"),
+        include_str!("../../../tests/fixtures/runtime_boundary/host-method-client.kgr"),
     );
     load_bytecode(&mut runtime, "mutual", program).unwrap();
 }
@@ -406,8 +391,10 @@ fn type_contract_changes_reject_artifacts_before_publication_but_documentation_d
     let module = bound(original.clone(), add_score_policy()).unwrap();
     let modules = providers(module);
     let mut runtime = install(&modules);
-    let source = "use model::Player; pub fn add(p: Player) { p.add_score(1); }";
-    let baseline = program(&modules, original.clone(), source);
+    let source = include_str!("../../../tests/fixtures/runtime_boundary/host-method-client.kgr");
+    let provider =
+        include_str!("../../../tests/fixtures/runtime_boundary/host-method-provider.kgr");
+    let baseline = program(&modules[0], provider, source);
     for change in 0..4 {
         let (definitions, mut declaration) = original.clone().into_parts();
         match change {
@@ -444,7 +431,12 @@ fn type_contract_changes_reject_artifacts_before_publication_but_documentation_d
             .host_policy
             .clone()
             .unwrap();
-        bound(changed.clone(), candidate_policy).unwrap();
+        let candidate = bound(changed, candidate_policy).unwrap();
+        let changed_source = match change {
+            0 => provider.replace("score: i32", "score: i64"),
+            1 => provider.replace("var score", "val score"),
+            _ => provider.to_owned(),
+        };
         let expected = match change {
             0 | 1 => "registered value schema differs from its installed contract",
             _ => "native declaration differs from its installed contract",
@@ -452,7 +444,7 @@ fn type_contract_changes_reject_artifacts_before_publication_but_documentation_d
         assert_load_rejected(
             &mut runtime,
             "types",
-            program(&modules, changed, source),
+            program(&candidate, &changed_source, source),
             expected,
         );
     }
@@ -471,7 +463,8 @@ fn type_contract_changes_reject_artifacts_before_publication_but_documentation_d
     }
     let documented =
         DefinitionMetadata::checked(definitions, documented, &Default::default()).unwrap();
-    let documented = program(&modules, documented, source);
+    let documented = bound(documented, add_score_policy()).unwrap();
+    let documented = program(&documented, provider, source);
     assert!(baseline.records().update_evidence.source_manifest.is_none());
     assert!(
         documented

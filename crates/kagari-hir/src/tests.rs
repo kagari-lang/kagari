@@ -2,6 +2,7 @@ pub(crate) mod cancellation;
 pub(crate) mod common;
 mod local_functions;
 mod lower;
+mod native;
 mod patterns;
 mod recovery;
 mod resolver;
@@ -16,15 +17,17 @@ mod ui;
 #[path = "../../kagari-source/tests/support/diagnostics.rs"]
 mod ui_diagnostics;
 
-pub(crate) mod native;
-
 use crate::{
     AnalysisResult, AnalyzedModule,
     analysis::{AnalysisDatabase, error::AnalysisError},
-    tests::{standard::standard_modules, standard_sources::StandardSources},
+    tests::standard_sources::StandardSources,
 };
-use kagari_common::identity::metadata::DefinitionMetadata;
-use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
+use kagari_common::identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata};
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source::SourceFile,
+    source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
+};
 use std::sync::{Arc, LazyLock};
 
 pub(crate) fn with_standard_sources(source: SourceSnapshot) -> SourceSnapshot {
@@ -47,51 +50,50 @@ pub(crate) fn analyze_with_standard(
         .map_err(AnalysisError::from)
 }
 
-/// Legacy setup for callers still using structured records or per-module import scopes.
-pub(crate) fn test_analysis() -> AnalysisDatabase {
-    let mut database = AnalysisDatabase::default();
-    database.set_native_modules(standard_modules());
-    database
-}
-
 mod language_contracts;
 
-/// Legacy input for tests that still exercise structured records or mix them with stdlib.
-pub(crate) mod standard {
-    use kagari_bytecode::artifact::KbcArtifact;
-    use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
-    use kagari_runtime::native::catalog::DeclarationCatalog;
-    use kagari_stdlib::{StandardLibrary, declarations::StandardDeclarations};
-    use kagari_types::declaration::module::ModuleDecl;
-    use std::sync::{Arc, LazyLock};
-
-    pub(crate) fn standard_modules() -> Vec<Arc<DefinitionMetadata<ModuleDecl>>> {
-        static STANDARD: LazyLock<StandardDeclarations> = LazyLock::new(|| {
-            // Regenerate with `cargo run -p kagari-compiler --example export_core_fixture -- crates/kagari-hir/tests/support/core.kbc`.
-            let context = DefinitionContext::new().unwrap();
-            let cancel = Default::default();
-            let program = KbcArtifact::from_bytes(include_bytes!("../tests/support/core.kbc"))
-                .unwrap()
-                .import_into(&context, &cancel)
-                .unwrap()
-                .into_records()
-                .into_verified(&Default::default(), &context, &cancel)
-                .unwrap()
-                .into_bytecode();
-            let owners = program
-                .program()
-                .modules
-                .iter()
-                .map(|module| &module.identity);
-            let seed = DeclarationCatalog::default()
-                .with_verified_modules(&program, owners)
-                .unwrap();
-            StandardLibrary::new(&seed).unwrap().declarations().clone()
-        });
-        STANDARD.declarations().to_vec()
+/// Captures authored fixtures and importer-local package aliases without binding Native code.
+pub(crate) fn authored_sources<'a>(
+    documents: &mut SourceDatabase,
+    files: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+    aliases: &[(&str, &str, &str)],
+) -> SourceSnapshot {
+    let mut scopes = std::collections::BTreeMap::new();
+    let files = files
+        .into_iter()
+        .map(|(package, module, text)| {
+            let package_id = PackageId(package.into());
+            scopes
+                .entry(package_id.clone())
+                .or_insert_with(PackageScope::default);
+            let key = format!("fixture://{package}/{module}.kgr");
+            CapturedSource {
+                display_name: key.clone(),
+                key,
+                module: ModuleIdentity {
+                    package: package_id,
+                    path: module
+                        .split("::")
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
+                },
+                text: text.into(),
+            }
+        })
+        .collect();
+    for &(importer, alias, provider) in aliases {
+        scopes
+            .get_mut(&PackageId(importer.into()))
+            .unwrap()
+            .dependency_aliases
+            .insert(alias.into(), PackageId(provider.into()));
     }
+    documents
+        .replace_captured(
+            files,
+            PackageEnvironment::from_projection(scopes).unwrap(),
+            &Default::default(),
+        )
+        .unwrap()
 }
-
-// Shared declaration-only preparation also serves analyzer tests; it has no HIR dependencies.
-#[path = "../tests/support/native.rs"]
-pub(crate) mod native_fixture;

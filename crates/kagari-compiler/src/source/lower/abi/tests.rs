@@ -1,7 +1,7 @@
 use super::{collect_module_abi, const_abi_value};
 use crate::source::lower::support::lower_scalar;
 use crate::tests::common::compilation;
-use crate::tests::standard::standard_modules;
+use crate::tests::standard::capture;
 use kagari_common::identity::{DefinitionKind, map::DefinitionContext};
 use kagari_contract::{
     types as abi,
@@ -103,8 +103,8 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
     sources
         .set("native-abi.kgr", "fn main() {}".into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analysis_database()
-        .snapshot(sources.snapshot(), &Default::default())
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap();
 
     let language_types = [
@@ -256,8 +256,8 @@ fn installed_trait_contracts_and_defaults_lower_from_checked_source() {
     let root = sources
         .set("trait-abi.kgr", "fn main() {}".into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analysis_database()
-        .snapshot(sources.snapshot(), &Default::default())
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap();
     let root = snapshot
         .file(root)
@@ -421,8 +421,8 @@ fn every_installed_callable_and_public_contract_passes_portable_validation() {
             SourceLayer::Base,
         )
         .unwrap();
-    let snapshot = analysis_database()
-        .snapshot(sources.snapshot(), &Default::default())
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap();
     for declared in snapshot.declaration_snapshot().files() {
         let analyzed = snapshot.file(declared.source().id()).unwrap();
@@ -488,10 +488,4 @@ fn every_installed_callable_and_public_contract_passes_portable_validation() {
             analyzed.definitions()
         ));
     }
-}
-
-fn analysis_database() -> AnalysisDatabase {
-    let mut database = AnalysisDatabase::default();
-    database.set_native_modules(standard_modules());
-    database
 }

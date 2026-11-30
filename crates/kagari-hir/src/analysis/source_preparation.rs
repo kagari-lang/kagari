@@ -33,69 +33,39 @@ pub(super) struct SourcePreparer<'a> {
 /// A logical view paired with the exact immutable parse that owns its locator.
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedModule {
-    input: ParsedInput,
+    physical: Arc<Parse>,
+    location: ModuleLocation,
     diagnostics: Arc<[usize]>,
 }
 
-#[derive(Debug, Clone)]
-enum ParsedInput {
-    Source {
-        physical: Arc<Parse>,
-        location: ModuleLocation,
-    },
-    Structured,
-}
-
 impl ParsedModule {
-    pub(crate) fn root(parsed: Parse) -> Self {
+    /// Isolated recovery has no sibling views to own the other parser diagnostics.
+    pub(super) fn with_all_diagnostics(parsed: Parse, location: ModuleLocation) -> Self {
         Self {
             diagnostics: (0..parsed.diagnostics().len()).collect(),
-            input: ParsedInput::Source {
-                location: parsed.module().location(),
-                physical: Arc::new(parsed),
-            },
+            physical: Arc::new(parsed),
+            location,
         }
     }
 
-    pub(super) fn structured() -> Self {
-        Self {
-            diagnostics: Arc::default(),
-            input: ParsedInput::Structured,
-        }
-    }
-
-    pub(crate) fn syntax(&self) -> Option<ModuleSyntax> {
-        match &self.input {
-            ParsedInput::Source { physical, location } => {
-                Some(location.resolve(physical).expect("retained module locator"))
-            }
-            ParsedInput::Structured => None,
-        }
+    pub(super) fn syntax(&self) -> ModuleSyntax {
+        self.location
+            .resolve(self.physical())
+            .expect("retained module locator")
     }
 
     pub(crate) fn diagnostics(&self) -> impl ExactSizeIterator<Item = &Diagnostic> {
-        self.diagnostics.iter().map(|index| {
-            &self
-                .physical()
-                .expect("source diagnostic owner")
-                .diagnostics()[*index]
-        })
+        self.diagnostics
+            .iter()
+            .map(|index| &self.physical_diagnostics()[*index])
     }
 
-    pub(crate) fn physical(&self) -> Option<&Parse> {
-        self.shared_parse().map(Arc::as_ref)
+    pub(crate) fn physical(&self) -> &Parse {
+        &self.physical
     }
 
-    pub(crate) fn physical_diagnostics(&self) -> &[Diagnostic] {
-        self.physical()
-            .map_or(&[], |parsed| parsed.diagnostics().as_slice())
-    }
-
-    fn shared_parse(&self) -> Option<&Arc<Parse>> {
-        match &self.input {
-            ParsedInput::Source { physical, .. } => Some(physical),
-            ParsedInput::Structured => None,
-        }
+    pub(super) fn physical_diagnostics(&self) -> &[Diagnostic] {
+        self.physical.diagnostics().as_slice()
     }
 }
 
@@ -114,7 +84,7 @@ impl PreparedSyntax {
     /// Lowers this logical view from its physical parse.
     fn lower(self, cancel: &CancellationToken) -> Result<PreparedSource, AnalysisError> {
         cancel.check()?;
-        let syntax = self.parsed.syntax().expect("prepared source syntax");
+        let syntax = self.parsed.syntax();
         let lowered = lower_module_controlled(self.source, &syntax, cancel);
         cancel.check()?;
         Ok(PreparedSource {
@@ -147,8 +117,7 @@ pub(super) fn prepare(
 /// Prepares an owned manifest of supplied sources and their discovered inline modules.
 ///
 /// Physical parses are shared; logical sources retain original byte coordinates and
-/// their assigned parser diagnostics. No HIR is constructed. Native declarations
-/// remain on the separate registration input path.
+/// their assigned parser diagnostics. No HIR is constructed.
 ///
 /// Returns an error for cancellation or an invalid supplied inline range, without
 /// returning a partial manifest.
@@ -168,10 +137,8 @@ pub(super) fn prepare_syntax(
             cancel.check()?;
             let file = logical.source.id();
             let parsed = ParsedModule {
-                input: ParsedInput::Source {
-                    physical: physical.clone(),
-                    location: logical.syntax.location(),
-                },
+                physical: physical.clone(),
+                location: logical.syntax.location(),
                 diagnostics: logical.diagnostics.into(),
             };
             let prepared = PreparedSyntax {

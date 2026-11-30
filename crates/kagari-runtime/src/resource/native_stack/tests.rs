@@ -1,8 +1,9 @@
 //! Actual Native -> script -> Native recursion and root reuse after exhaustion.
+use crate::test_support::authored;
 use crate::{
     Runtime, RuntimeConfig,
     error::reason::ErrorReason,
-    interpreter_tests::common::{compile_with_provider, round_trip_bytecode},
+    interpreter_tests::common::round_trip_bytecode,
     module::{ExecutableModule, InstalledProgram, entry::ProgramEntry},
     native::{
         binding::NativeResult, builder::ModuleBuilder, callable::CallableHandle,
@@ -59,10 +60,17 @@ impl Fixture {
             )
             .unwrap();
         let module = module.finish().unwrap();
-        let code = round_trip_bytecode(compile_with_provider(
-            include_str!("../../../tests/fixtures/execution/native-stack.kgr"),
-            Some(&module),
-        ));
+        let code = round_trip_bytecode(
+            authored::compile(
+                "native-stack.kgr",
+                include_str!("../../../tests/fixtures/execution/native-stack.kgr"),
+                &[(
+                    &module,
+                    include_str!("../../../tests/fixtures/providers/native-stack.kgr"),
+                )],
+            )
+            .into_unverified(),
+        );
         let mut runtime = Runtime::new(RuntimeConfig {
             limits: RuntimeLimits {
                 max_native_depth: NonZeroUsize::new(depth).unwrap(),

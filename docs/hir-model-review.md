@@ -66,9 +66,9 @@ or storage redesign is implied.
 
 **Decision for follow-up:** HIR hands off checked facts and their immutable `DefinitionTable`
 for the admitted dependency closure, not a handle to its writer. Today the facts and their
-retained tables are already immutable, but [`CheckedCompilation::definition_context`](../crates/kagari-hir/src/compile_input/program.rs#L475)
+retained tables are already immutable, but [`CheckedCompilation::definition_context`](../crates/kagari-hir/src/compile_input/program.rs#L572)
 and [`CheckedAnalysis::definition_context`](../crates/kagari-hir/src/lib.rs#L220) also expose the
-shared append-only allocator. [`lower_program`](../crates/kagari-compiler/src/source/program.rs#L69)
+shared append-only allocator. [`lower_program_with_demands`](../crates/kagari-compiler/src/source/program.rs#L75)
 passes that allocator to lowering, so newly generated compiler identities share HIR's writer.
 Removing this dependency does not by itself remove the lock from other `DefinitionContext` users.
 
@@ -106,7 +106,7 @@ results, retained facts and query views without consistently identifying those r
 The conceptual full-analysis path is:
 
 ```text
-Prepare structure     source AST / structured declarations -> LoweredModule per module
+Prepare structure     authored AST -> LoweredModule per module
 Build declarations    module namespaces + imports + declaration identities/conflicts
 Analyze signatures    semantic types, generics, bounds and aggregate contracts
 Analyze bodies        constant prerequisites, lexical resolution, types and selected operations
@@ -144,10 +144,12 @@ source-free input, scoped identities, checked admission and snapshot retention.
 This is not authorization to redesign storage, introduce a pipeline framework or change semantics.
 
 
-### Proposed: a single input contract before import solving
+### Single input contract before import solving
 
-The [HIR import input design](hir-import-input-design.md) owns this proposal, including the
-field-by-field migration, preparation sequence and acceptance criteria.
+Each request supplies authored source and one package projection in `SourceSnapshot`.
+The [HIR architecture](architecture/hir.md#analysis-flow-from-source-to-checked-facts)
+explains the input boundary. The [roadmap](implementation-roadmap.md#native-model-replacement)
+records verification and remaining independent work.
 
 ### Language protocol shapes and member selection (deferred)
 
@@ -165,7 +167,7 @@ For `for x in xs`, two pieces of code must agree on what `next` means:
 
 **Proposed direction (deferred): one contract per language protocol, one shared validator.**
 Compiler code would declare what each language feature requires. The validator would compare that
-contract with the actual `TraitSignature` from `.kgr` or structured input. The declaration being
+contract with the actual `TraitSignature` from `.kgr`. The declaration being
 checked does not supply its own expected shape. Each required member's spelling and signature
 belong together in the contract; the comparison rules should not repeat names such as `"next"`.
 
@@ -246,7 +248,7 @@ These are separate substitutions, neither of which proves the impl's bounds.
 | Finding | Code evidence and consequence |
 | --- | --- |
 | Equality ownership is hard to trace | `qualified_projection` can replace its local qualifier with the matching caller bound and reduce immediately. Other routes carry equalities on `Projection.interface`, on the interface value, or in search assumptions. The same source expression does not necessarily reach all consumers in the same representation. |
-| Normalization and proof have different impl-selection rules | `normalize_type`'s ordinary fallback calls [`match_implementation`](../crates/kagari-hir/src/typeck/table.rs#L830), which matches headers and compares substituted associated equalities but does not itself prove candidate impl bounds. `normalize_for_search` uses `explicit_applications` and proves those bounds. Thus two locally similar lookups have different guarantees; audit callers before classifying any divergence as a language bug. |
+| Normalization and proof have different impl-selection rules | `normalize_type`'s ordinary fallback calls [`match_implementation`](../crates/kagari-hir/src/typeck/table.rs#L502), which matches headers and compares substituted associated equalities but does not itself prove candidate impl bounds. `normalize_for_search` uses `explicit_applications` and proves those bounds. Thus two locally similar lookups have different guarantees; audit callers before classifying any divergence as a language bug. |
 | Protocol logic overlaps general lookup | `normalize_type` tries primitive/iteration outputs before its interface and impl branches. [`iteration_outputs`](../crates/kagari-hir/src/language/semantics.rs#L410) can itself search parent interfaces and explicit impls, then reenter `normalize_type` with an `Iterator` projection. The interface branch can return `None` without reaching the ordinary impl scan. These are not four independent fallback providers; do not move branches purely for readability. |
 | The two walks have different failure contracts | `associated::normalize` uses its own node/depth limits and an `Option` lookup. Exact search has a shared work budget, active-goal tracking and typed errors. Some `normalize_type` callback paths start fresh searches or convert errors to `None`. A symbolic generic projection, ambiguous evidence and an exhausted/cancelled pass must not become interchangeable at a checked boundary. |
 | The applied call signature is calculated twice | In the ordinary call route, `check_function_arguments` and `record_callable_application` in [body calls](../crates/kagari-hir/src/typeck/body/calls.rs#L330) instantiate and normalize parameter types from the finalized substitution. Review sharing that result, not dropping operand/coercion validation. Compiler bounded substitution and source-free `Ty` are separate boundary work, not candidates for deleting checks. |
@@ -342,14 +344,13 @@ include one source-free contract regression. This is a proposed validation set, 
 
 ## LoweredModule boundary remediation
 
-[Native input implementation](architecture/hir.md#native-declaration-inputs-and-origins) supports
-direct lowering and parsed inputs with common binding-free HIR and checking regardless of
-LSP/execution intent. A–F were implemented in `4e6cc2d3a`. `LoweredModule` owns the source and module, and
-`Module.nodes` holds `HirNodes`. SO02 moves the remaining origins onto the records. Common import scopes and actual
-declarations own static facts, not registration attachment maps. Native implementations are matched
-at linking, outside HIR. The [boundary contracts](native-model-design.md#9-frontend-and-linking-boundary-remediation)
-describe these owners and preserved validations, not pending migration. Broader provider/prebuild
-products stay deferred.
+[Native input implementation](architecture/hir.md#native-declaration-inputs-and-origins) uses
+binding-free HIR lowered from authored source for both tooling and compilation. `LoweredModule`
+owns the retained source and module; `Module.nodes` holds `HirNodes`, and records own their
+origins. The graph derives import scopes from the captured source and package projection,
+not registration attachments. Admission checks independent executable evidence; Runtime matches
+actual implementations. The [boundary contracts](native-model-design.md#9-frontend-and-linking-boundary-remediation)
+describe the owners and preserved validations. Broader provider/prebuild products stay deferred.
 
 ## Deferred HIR reverse lookup
 
@@ -365,16 +366,15 @@ No module storage migration is selected.
 
 ## HIR visibility follow-up
 
-Origin validation follows the IDs carried by each record, not the owning module's input
-kind. This is scoped identity validation; it does not define a new mixed-origin policy. The
-remaining visibility candidates are separate from the origin fix:
+Origin validation follows the IDs carried by each record. This is scoped identity
+validation. The remaining visibility candidates are separate from the origin fix:
 
 - **Internal helpers:** `CheckedAnalysis::to_unverified` has only HIR admission test callers; keep `FileAnalysis::to_unverified` separate because analyzer/compiler
   tests use it. `ModuleSignatures::type_bounds` and `statics` have only HIR callers.
 - **ID construction:** make plain local HIR ID constructors crate-visible after moving
   the analyzer test from `StructId::new(0)` to the ID of the actual lowered declaration.
   Keep public ID types and accessors. Plain IDs still require the matching module.
-- **Coupled storage:** keep `LoweredModule` source, input kind and module together. Give
+- **Coupled storage:** keep `LoweredModule` source and module together. Give
   consumers shared access to `Module` declaration slices and node lookup, not writable
   vectors or independent replacement of `HirNodes`. Keep record origins/name ranges,
   IDs, binder lists and body/initializer roots writable only on the construction side.
@@ -399,8 +399,9 @@ record implemented ownership alongside explicitly deferred whole-stack discussio
 
 - Ordinary HIR declares Required/Script/Native functions, fields, methods/associated functions
   and trait impls. Rust implementation code stays outside HIR; no general trait receiver loans.
-- Compilation consumes structured Rust declarations directly; analyzer parses exported .kgr into
-  the same unchecked input and uses common analysis with user source and exact navigation origins.
+- Compilation and analyzer lower authored `.kgr` with the selected package edges. The editor
+  reads exported documents with exact navigation origins; export does not generate or rewrite
+  declarations. Runtime-only structured registration does not enter HIR.
 - Native field names/types, var/val and ordinary child-object handles are frontend requirements.
   New Rust field adapters/execution are deferred after scope narrowing, not implied by type checks.
 - 9G removes script reference wrappers. Neither same-named user types nor ordinary
@@ -419,36 +420,25 @@ while preventing a HIR cleanup from silently becoming a whole Runtime migration.
 
 ## Unified declaration input review
 
-Review of `341662b37` against its parent; numbering matches the discussion. Items 1–3 below
-describe the original reproductions, addressed by the P0/P1 implementation. Items 4–9 remain
-open and were traced in code, not confirmed by execution in the original review.
+Review of `341662b37` against its parent; numbering matches the discussion. Items 1–2 no
+longer apply after replacing the structured frontend and renderer. Item 3 was fixed in the
+language. The remaining findings were traced in code, not confirmed by execution in the
+original review; the input replacement does not close them.
 
 ### Reproduced: publishing the script interface
 
-For these items, compare the **same client** against the registration and against only the
-published `.kgr` plus its import scopes. A generated file that parses, or even type-checks in
-isolation, need not give that client the same signature.
-
-1. **P1 — Signature uses a private defining path.** The [renderer](../crates/kagari-hir/src/native/render.rs)
-   spells a foreign type by its defining module. The [existing visibility case](../crates/kagari-hir/src/native/api/tests/exact.rs)
-   resolves `Secret` through the public re-export `exact::api::Exposed`; publication instead
-   writes `exact::api::hidden::Secret`, giving the editor `UnknownType`. Both routes must select
-   the same declaration without making `hidden` public. See the [agreed repair](#item-1-publish-a-visible-reference).
-2. **P1 — Generated binder shadows a nominal type.** In a module declaring `struct T`, the
-   [renderer](../crates/kagari-hir/src/native/render.rs) writes `pick<T>(x: T, y: T) -> T`
-   even when only `y` is generic. The document checks in isolation. With `x: api::T`, however,
-   the editor expects `i32` for `x` in `pick::<i32>(x, 1)` and infers an `i32` result. Both
-   routes should accept the call and return `api::T`. See the [spelling rule](#item-2-qualify-only-when-needed).
-3. **P2 — Struct syntax lacks trailing `where` for parameter bounds.** The [type renderer](../crates/kagari-hir/src/native/render.rs)
-   emits `struct Wrap<T> where T: Marker {}`. At the reviewed commit the [grammar](kagari.ebnf) and
-   [struct parser](../crates/kagari-syntax/src/parser/grammar/items.rs) expected `{` immediately
-   after `<T>`, so [SDK publication](../crates/kagari/src/engine/declarations.rs) stops on the
-   parse error. Treat this as a language gap, not a renderer workaround: authored and generated
-   source should both accept this spelling and enforce the same bound as `Wrap<T: Marker>`.
-   Check that both accept a type implementing `Marker` and reject one that does not. The
-   [structured header](../crates/kagari-hir/src/native/structured/types.rs) already represents
-   a bound on `T`; predicates on other types (such as `where Box<T>: Marker`) and changes to
-   other declaration kinds are separate scope decisions.
+1. **P1 — Private defining path in a published signature: resolved by replacement.** The old
+   renderer could spell `exact::api::Exposed` as `exact::api::hidden::Secret`, inaccessible to
+   the editor. The [SDK exporter](../crates/kagari/src/declaration_export.rs) copies authored
+   source; it does not choose a defining path for a type, call, or `pub use` target. Ordinary
+   resolution checks the written name in its namespace and still enforces visibility.
+2. **P1 — Generated binder captures a nominal type: resolved by replacement.** The old
+   renderer could write `pick<T>(x: T, y: T) -> T` when only `y` was generic. The author now
+   writes the intended `pick<T>(x: self::T, y: T) -> self::T`, and the exporter preserves the
+   spelling. This removes generated capture, not ordinary source shadowing.
+3. **P2 — Trailing `where` on structs: fixed in syntax and checking.** `struct Wrap<T> where
+   T: Marker {}` is valid [authored syntax](spec/syntax.md) and the bound is checked. Deleting
+   the renderer did not itself fix this gap.
 
 ### Code-traced: compiler, runtime and editor behavior
 
@@ -464,9 +454,10 @@ isolation, need not give that client the same signature.
    during build; it did not produce a diagnostic.
 6. **P2 — Rust trait implementations must copy positional parameter names.** For trait method
    `get(self, amount: i32)`, naming the argument `delta` in the registered impl changes no call.
-   [Registration](../crates/kagari-types/src/declaration/module/implementation.rs) compares the
-   entire `FnDecl`, including the name; [source checking](../crates/kagari-hir/src/typeck/check.rs)
-   distinguishes the receiver but does not require ordinary parameter names to match.
+   [Source checking](../crates/kagari-hir/src/typeck/check.rs) does not require ordinary
+   parameter names to match, so the old frontend discrepancy is gone for authored inputs.
+   The [Runtime-only registration path](../crates/kagari-types/src/declaration/module/implementation.rs)
+   still compares the entire `FnDecl`, including the name; that part remains open.
 7. **P2 — A pinned public trait can disappear from its owner unnoticed.** Install a provider
    that pins `Marker`, then load the defining module without the importer. The [existing test](../crates/kagari-runtime/src/native/registry/tests.rs)
    covers making `Marker` private. Deleting or renaming it instead leaves no matching entry for
@@ -483,57 +474,3 @@ isolation, need not give that client the same signature.
    captured `v1` at open and only removes the overlay at close. A fresh analysis of an importing
    file should see saved `v2`; closing *without* saving should still reveal `v1`. Neither action
    should change a previously retained snapshot.
-
-### Item 1: publish a visible reference
-
-**Implemented:** Resolve the reference from the module whose `.kgr` is being
-published, not from the module that defines the type. At the [publication boundary](../crates/kagari-hir/src/native/render/publication.rs),
-use the selected `DefinitionExposure`, or obtain it through the [existing catalog lookup](../crates/kagari-hir/src/imports/catalog/definitions.rs)
-with the target identity in the snapshot's definition context and the appropriate namespace.
-Spell the selected module using the [importer's package bindings](../crates/kagari-hir/src/native/paths.rs)
-and append the **selected path** (`Exposed`), not the defining name (`Secret`). Do not introduce
-a second visibility rule, global alias map or editor sidecar. If ordinary source cannot name
-the intended declaration unambiguously, report a publication error; do not guess a name.
-
-**Acceptance:** Extend the existing `exact` visibility case through publication and source-only
-analysis. With the same imports, `inspect`'s parameter must resolve to the same defining
-`Secret` in both runs, through the accessible `Exposed` route. Compare the logical declaration
-(module and declaration path), not raw IDs from independent snapshots. The private defining
-path must remain inaccessible. Item 2 separately covers a spelling captured by a local binder.
-
-**Related sites (code inspection, not additional reproductions):**
-
-- The [type renderer](../crates/kagari-hir/src/native/render.rs) already funnels fields, enum
-  payloads, parameters, returns, generic arguments, trait bounds, supertraits and `impl` headers
-  through `nominal_spelling` when they reference a named type. The shared reference spelling
-  now also handles the [exact constructors](../crates/kagari-hir/src/native/structured/types.rs)
-  for `String` and ranges; primitive keywords such as `i32` have no path to resolve.
-- A registered Script body can refer to a **value** by identity (`ScriptExpr::Definition`).
-  Publication now uses the value namespace when spelling this reference, but
-  [structured lowering](../crates/kagari-hir/src/native/structured/items.rs) still starts with
-  a defining path. Probe a call to a function available only through a public re-export:
-  unlike item 1, this route may already fail before publication.
-- Registered `pub use` targets also start from a defining path in structured lowering. Probe a
-  registration that re-exports a declaration from behind a public facade. Publication already
-  [checks the solved export in both namespaces](../crates/kagari-hir/src/native/render/publication.rs);
-  preserve that check. It cannot repair a path rejected earlier during import resolution.
-- Published trait headers retain their predicates. The [header parity test](../crates/kagari-hir/src/native/api/tests/header_predicates.rs)
-  compares structured and published inputs on a client that violates the bound.
-
-### Item 2: qualify only when needed
-
-**Implemented:** Prefer a short type name if it resolves uniquely to the
-intended declaration **at that position** in the generated source, including enclosing and
-method-local generic parameters. Otherwise use an unambiguous, accessible path as in
-[item 1](#item-1-publish-a-visible-reference). Do not add `use` directives or invent aliases
-just to shorten names. This is a publication rule, not a change to name resolution in user code.
-
-```text
-pub native fn heal<T>(player: Player, amount: T) -> Player;
-pub native fn pick<T>(x: self::T, y: T) -> self::T;
-```
-
-**Acceptance:** With local structs `Player` and `T`, keep `Player` unqualified in `heal`.
-In `pick`, qualify only the struct, not the generic parameter. On both input routes,
-`pick::<i32>(obj, 1)` with `obj: self::T` in the defining module must return that struct,
-not `i32`.

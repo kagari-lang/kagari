@@ -61,7 +61,7 @@ pub mod constraints;
 pub(crate) mod inference;
 pub mod members;
 pub mod scalar;
-pub(crate) mod script_types;
+
 mod solver;
 mod state;
 

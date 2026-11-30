@@ -1,0 +1,9 @@
+use right::Item as Related;
+
+pub native host type Item {
+    pub var related: Related,
+}
+
+pub native fn make() -> Item;
+
+pub native fn rhs() -> i32;

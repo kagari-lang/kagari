@@ -1,13 +1,14 @@
-use crate::AnalyzerQueries;
+use crate::{
+    AnalyzerQueries,
+    query_tests::{fixture_module, native::insert_bindings, project_packages, set_fixture},
+};
 use kagari_common::span::Span;
 use kagari_hir::{analysis::*, types::*};
 use kagari_hir::{
     hir::expr::ExprKind, resolver::resolved::ResolvedName, typeck::table::CallTarget,
 };
 use kagari_source::{
-    diagnostic::DiagnosticKind,
-    identity::FileId,
-    source_database::{SourceDatabase, SourceLayer},
+    diagnostic::DiagnosticKind, identity::FileId, source_database::SourceDatabase,
 };
 use kagari_types::scalar::BuiltinType;
 
@@ -15,11 +16,18 @@ const FORMER_HELPERS: [&str; 4] = ["type_of", "get_field", "set_field", "set_ind
 
 fn analyze(text: &str) -> (AnalysisSnapshot, FileId) {
     let mut sources = SourceDatabase::default();
-    let file = sources
-        .set("prelude.kgr", text.into(), SourceLayer::Base)
-        .unwrap();
-    let result = crate::query_tests::native::database()
-        .snapshot(sources.snapshot(), &Default::default())
+    let file = set_fixture(
+        &mut sources,
+        "prelude.kgr",
+        fixture_module("pkg", &[]),
+        text,
+    );
+    insert_bindings(&mut sources);
+    let result = AnalysisDatabase::default()
+        .snapshot(
+            project_packages(sources.snapshot(), &[("pkg", "demo", "demo")]),
+            &Default::default(),
+        )
         .unwrap();
     (result, file)
 }

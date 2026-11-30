@@ -24,7 +24,7 @@ use crate::hir::{
 /// field/index and writeability facts before the compiler emits mutation steps.
 #[derive(Debug, Clone)]
 pub struct PlaceData {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Root or projection of a potential assignment destination.
     pub kind: PlaceKind,

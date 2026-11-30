@@ -1,0 +1,6 @@
+mod hidden {
+    pub trait Parent {}
+    pub trait Child: Parent {}
+}
+
+pub use self::hidden::Child as Exposed;

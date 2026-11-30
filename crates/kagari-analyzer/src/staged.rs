@@ -26,7 +26,6 @@ impl<'a> SignatureQueries<'a> {
 
     /// Checked signature names and declaration sites only.
     pub fn definition_at(&self, offset: usize) -> Option<&'a Declaration> {
-        self.analysis.syntax()?;
         DeclarationQueries::new(self.analysis.lowered(), self.analysis.declarations())
             .site_at(offset)
             .or_else(|| {
@@ -49,7 +48,6 @@ impl<'a> SignatureQueries<'a> {
 
     /// Body annotations have no facts until a selected/full body query checks them.
     pub fn type_at(&self, offset: usize) -> Option<TypeId> {
-        self.analysis.syntax()?;
         type_at_in(
             self.analysis.lowered(),
             self.analysis.signatures().facts().type_table(),
@@ -72,9 +70,6 @@ impl<'a> FunctionQueries<'a> {
 
     fn contains(&self, offset: usize) -> bool {
         let lowered = self.analysis.lowered();
-        if lowered.source_surface().is_none() {
-            return false;
-        }
         let function = &lowered.module.functions[self.analysis.function().index()];
         assert_eq!(
             function.id,

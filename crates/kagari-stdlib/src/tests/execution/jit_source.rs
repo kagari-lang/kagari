@@ -29,9 +29,14 @@ fn source_artifact_and_jit_fallback_resolve_imports_to_registered_slots() {
             } else {
                 bytecode.clone()
             };
-            let mut runtime = standard_runtime(RuntimeConfig {
-                ..Default::default()
-            });
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let called = calls.clone();
+            let mut runtime =
+                common::output_runtime(RuntimeConfig::default(), move |cx, message, _| {
+                    cx.read_string(message, |text| called.lock().unwrap().push(text.to_owned()))
+                        .unwrap();
+                    Ok(())
+                });
             let mut unrelated = ModuleBuilder::new("fixture", &Default::default()).unwrap();
             let entry = unrelated
                 .define_function(FunctionDecl::new("unrelated"))
@@ -42,15 +47,7 @@ fn source_artifact_and_jit_fallback_resolve_imports_to_registered_slots() {
                 })
                 .unwrap();
             unrelated.finish().unwrap().install(&mut runtime).unwrap();
-            let calls = Arc::new(Mutex::new(Vec::new()));
-            let called = calls.clone();
-            common::print_module(move |cx, message, _| {
-                cx.read_string(message, |text| called.lock().unwrap().push(text.to_owned()))
-                    .unwrap();
-                Ok(())
-            })
-            .install(&mut runtime)
-            .unwrap();
+
             let loaded = load_bytecode(&mut runtime, "linked", module).unwrap();
             let _loaded_program = loaded;
             let loaded = runtime.select_program(&_loaded_program).unwrap();
@@ -77,7 +74,7 @@ fn source_artifact_and_jit_fallback_resolve_imports_to_registered_slots() {
 #[test]
 fn jit_fallback_executes_foundation_bindings_deterministically() {
     let module = common::compile_test_bytecode(include_str!(
-        "../../../tests/fixtures/execution/vec-fallback.kgr"
+        "../../../tests/fixtures/execution/foundation-fallback.kgr"
     ));
     let (runtime, loaded) = common::load_bytecode_program_with_runtime(
         standard_runtime(Default::default()),

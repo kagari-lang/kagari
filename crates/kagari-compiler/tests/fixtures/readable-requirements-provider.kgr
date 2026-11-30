@@ -1,0 +1,11 @@
+use super::{BoundOnly, Readable};
+
+pub native host type Counter;
+
+pub struct Bounded<T: BoundOnly> {}
+
+impl Readable<i32> for Counter {
+    native fn get(self) -> i32;
+}
+
+pub native fn check_value(value: i32) -> i32;

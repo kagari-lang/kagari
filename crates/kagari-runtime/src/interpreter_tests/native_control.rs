@@ -1,8 +1,8 @@
 //! Cooperative Native polling and post-call cancellation use one root session.
+use crate::test_support::authored;
 use crate::{
     Runtime,
     error::RuntimeErrorKind,
-    interpreter_tests::common::compile_native_test_bytecode,
     module::entry::ProgramEntry,
     native::{
         binding::NativeResult, builder::ModuleBuilder, context::NativeCall,
@@ -42,10 +42,15 @@ fn native_poll_observes_cancellation_and_return_cannot_swallow_it() {
             })
             .unwrap();
         let native = native.finish().unwrap();
-        let program = compile_native_test_bytecode(
+        let program = authored::compile(
+            "native-control-poll.kgr",
             include_str!("../../tests/fixtures/native/native-control-poll.kgr"),
-            &[&native],
-        );
+            &[(
+                &native,
+                include_str!("../../tests/fixtures/providers/polling.kgr"),
+            )],
+        )
+        .into_unverified();
         let mut runtime = Runtime::default();
         native.install(&mut runtime).unwrap();
         let loaded = load_bytecode(&mut runtime, "native-poll", program).unwrap();

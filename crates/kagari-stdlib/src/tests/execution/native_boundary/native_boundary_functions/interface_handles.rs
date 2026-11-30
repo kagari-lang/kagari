@@ -1,12 +1,21 @@
 use super::{fixture, fixture_without_foundation};
-use crate::test_library;
 use crate::tests::{
     execution::native_boundary::compile_without_foundation, support::bytecode::reload_bytecode,
 };
-use kagari_runtime::native::{
-    binding::NativeResult, builder::ModuleBuilder, catalog::DeclarationCatalog,
-    conversion::KagariType, declarations::FunctionDecl, interfaces::Interface,
-    typed::NativeContext, types::Type,
+use crate::{namespaces, test_library};
+use kagari_common::identity::{DefinitionKind, DefinitionPath, DefinitionPathSegment};
+use kagari_runtime::{
+    error::RuntimeErrorKind,
+    native::{
+        binding::NativeResult,
+        builder::ModuleBuilder,
+        catalog::DeclarationCatalog,
+        conversion::KagariType,
+        declarations::{FunctionDecl, MethodDecl},
+        interfaces::Interface,
+        typed::NativeContext,
+        types::Type,
+    },
 };
 
 use std::sync::{
@@ -63,15 +72,19 @@ fn retained_interface_round_trips_preserve_application_and_aliases() {
     );
 }
 
-struct IntList;
+struct ReadonlyInt;
 
-impl KagariType for IntList {
+impl KagariType for ReadonlyInt {
     fn kagari_type(catalog: &DeclarationCatalog) -> NativeResult<Type> {
-        Ok(test_library::standard()
-            .list()
-            .apply([i32::kagari_type(catalog)?])
-            .unwrap()
-            .ty())
+        let contract = catalog.trait_reference(&DefinitionPath {
+            module: namespaces::module("example", "interface_handles"),
+            path: vec![DefinitionPathSegment {
+                kind: DefinitionKind::Trait,
+                name: "Readonly".into(),
+                occurrence: 0,
+            }],
+        })?;
+        Ok(contract.apply([i32::kagari_type(catalog)?])?.ty())
     }
 }
 
@@ -79,80 +92,94 @@ impl KagariType for IntList {
 fn typed_native_interfaces_keep_readonly_views_and_survive_collection() {
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = calls.clone();
-    let mut builder = ModuleBuilder::new(
-        "example::interface_handles",
-        test_library::standard().catalog(),
-    )
-    .unwrap();
-    {
-        let registered_function = builder
-            .define_function(
-                FunctionDecl::new("retain")
-                    .parameter(
-                        "value",
-                        <Interface<IntList>>::kagari_type(builder.declarations()).unwrap(),
-                    )
-                    .returns(<Interface<IntList>>::kagari_type(builder.declarations()).unwrap()),
-            )
-            .unwrap();
-        builder
-            .bind(
-                registered_function.clone(),
-                move |cx: &mut NativeContext<'_>,
-                      (value,): (Interface<IntList>,)|
-                      -> NativeResult<Interface<IntList>> {
-                    observed.fetch_add(1, Ordering::Relaxed);
-                    cx.collect_garbage()?;
-                    Ok(value)
-                },
-            )
-            .map(|()| registered_function)
-    }
-    .unwrap();
+    let mut builder =
+        ModuleBuilder::new("example::interface_handles", test_library::catalog()).unwrap();
+    let mut declaration = builder.define_trait("Readonly").unwrap();
+    let item = declaration.type_parameter("T").unwrap();
+    declaration
+        .define_method(MethodDecl::instance("get").returns(item.ty()))
+        .unwrap();
+    let contract = declaration.finish().unwrap();
+    let readonly = contract.apply([Type::i32()]).unwrap().ty();
+    let retain = builder
+        .define_function(
+            FunctionDecl::new("retain")
+                .parameter("value", readonly.clone())
+                .returns(readonly),
+        )
+        .unwrap();
+    builder
+        .bind(
+            retain,
+            move |cx: &mut NativeContext<'_>,
+                  (value,): (Interface<ReadonlyInt>,)|
+                  -> NativeResult<Interface<ReadonlyInt>> {
+                observed.fetch_add(1, Ordering::Relaxed);
+                cx.collect_garbage()?;
+                Ok(value)
+            },
+        )
+        .unwrap();
     let module = builder.finish().unwrap();
-    let (mut vm, owner) = fixture(
-        include_str!("../../../../../tests/fixtures/native/interface-readonly-handles.kgr"),
-        Some(&module),
+    let (mut vm, _owner_program) = fixture_without_foundation(
+        include_str!(
+            "../../../../../tests/fixtures/native/authored-interface-readonly-handles.kgr"
+        ),
+        Some((
+            &module,
+            include_str!(
+                "../../../../../tests/fixtures/native/authored-interface-readonly-provider.kgr"
+            ),
+        )),
     );
-    let _owner_program = owner;
     let _owner = vm.select_program(&_owner_program).unwrap();
     vm.collect_garbage().unwrap();
     let baseline = vm.gc_stats();
-    let list: Interface<IntList> = vm
+    let readonly: Interface<ReadonlyInt> = vm
         .execute_typed(&_owner_program, "make", (), &Default::default())
         .unwrap();
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     vm.collect_garbage().unwrap();
-    assert!(
-        vm.execute_typed::<_, ()>(
+    let typed_error = vm
+        .execute_typed::<_, i32>(
             &_owner_program,
             "write",
-            (list.clone(),),
-            &Default::default()
+            (readonly.clone(),),
+            &Default::default(),
         )
-        .is_err()
-    );
+        .unwrap_err();
+    assert_eq!(typed_error.kind(), RuntimeErrorKind::ModuleValidation);
     assert_eq!(
-        vm.execute_typed::<_, i32>(&_owner_program, "read", (list,), &Default::default())
+        vm.execute_typed::<_, i32>(&_owner_program, "read", (readonly,), &Default::default())
             .unwrap(),
         42
     );
     let dynamic: Interface = vm
         .execute_typed(&_owner_program, "make", (), &Default::default())
         .unwrap();
-    assert!(
-        vm.execute_typed::<_, ()>(
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    let dynamic_error = vm
+        .execute_typed::<_, i32>(
             &_owner_program,
             "write",
             (dynamic.clone(),),
-            &Default::default()
+            &Default::default(),
         )
-        .is_err()
-    );
+        .unwrap_err();
+    assert_eq!(dynamic_error.kind(), RuntimeErrorKind::ModuleValidation);
+    assert!(dynamic_error.to_string().contains("interface view differs"));
     assert_eq!(
         vm.execute_typed::<_, i32>(&_owner_program, "read", (dynamic,), &Default::default())
             .unwrap(),
         42
+    );
+    let mutable: Interface = vm
+        .execute_typed(&_owner_program, "make_mutable", (), &Default::default())
+        .unwrap();
+    assert_eq!(
+        vm.execute_typed::<_, i32>(&_owner_program, "write", (mutable,), &Default::default())
+            .unwrap(),
+        0
     );
     vm.collect_garbage().unwrap();
     assert_eq!(vm.gc_stats().objects, baseline.objects);

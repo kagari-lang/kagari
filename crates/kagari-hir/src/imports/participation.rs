@@ -4,7 +4,7 @@ use crate::{
         expr::ExprKind,
         pattern::{PatternBound, PatternKind},
         place::PlaceKind,
-        ty::{DefinitionExposure, TypeKind},
+        ty::TypeKind,
     },
     imports::{
         BindingOrigin, ModuleImportFacts, NamespaceId, ResolvedTarget, catalog::NamespaceCatalog,
@@ -14,16 +14,10 @@ use crate::{
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{
-        PackageId,
-        table::{DefinitionId, module::ModuleHandle},
-    },
+    identity::{PackageId, table::module::ModuleHandle},
 };
 use kagari_types::declaration::names::NameNamespace;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    iter,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn add_references(
     module: &LoweredModule,
@@ -32,7 +26,7 @@ pub(super) fn add_references(
     members: &BTreeMap<PackageId, Vec<ModuleHandle>>,
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
-    // A rootless declaration package has a namespace but no physical root node.
+    // A rootless package has a namespace but no physical root node.
     for target in facts.directives.iter().flat_map(|d| d.resolution.targets()) {
         if let ResolvedTarget::Namespace(NamespaceId::InstalledPrefix(prefix)) = target {
             facts
@@ -40,8 +34,7 @@ pub(super) fn add_references(
                 .push(members[&catalog.identity(*prefix).package][0]);
         }
     }
-    let references = references(module, cancel)?;
-    for (path, lookup) in references.paths {
+    for (path, lookup) in qualified_paths(module, cancel)? {
         cancel.check()?;
         let mut hit = match lookup {
             PathLookup::Name(namespace) => catalog
@@ -71,35 +64,7 @@ pub(super) fn add_references(
             }
         }
     }
-    // Default registration edges already include the packages used by exact
-    // references. A replacement scope can instead expose them by alias only.
-    if references.exact.is_empty() {
-        return Ok(());
-    }
-    let importer = facts.scope.source_unit().expect("source unit").module;
-    let linked: BTreeSet<_> = facts
-        .dependencies
-        .iter()
-        .map(|m| &catalog.identity(*m).package)
-        .chain(iter::once(&module.source.module_identity().package))
-        .collect();
-    if catalog
-        .package_aliases(importer)
-        .all(|(_, package)| linked.contains(package))
-    {
-        return Ok(());
-    }
-    let mut seen = BTreeSet::new();
-    for (declaration, exposure) in references.exact {
-        cancel.check()?;
-        if (exposure.is_some() || seen.insert(declaration))
-            && let Some(owner) =
-                catalog.referenced_exposure(importer, declaration, exposure, cancel)?
-            && !linked.contains(&catalog.identity(owner).package)
-        {
-            facts.dependencies.push(owner);
-        }
-    }
+
     Ok(())
 }
 
@@ -109,16 +74,10 @@ enum PathLookup {
     NamedFields,
 }
 
-struct References<'a> {
-    paths: BTreeSet<(&'a str, PathLookup)>,
-    exact: Vec<(DefinitionId, Option<&'a DefinitionExposure>)>,
-}
-
-fn references<'a>(
+fn qualified_paths<'a>(
     module: &'a LoweredModule,
     cancel: &CancellationToken,
-) -> Result<References<'a>, Cancelled> {
-    let mut exact = Vec::new();
+) -> Result<BTreeSet<(&'a str, PathLookup)>, Cancelled> {
     let mut paths = BTreeSet::new();
     let mut record = |name: &'a str, category| {
         if name.contains("::") {
@@ -128,16 +87,8 @@ fn references<'a>(
     let nodes = &module.module.nodes;
     for (_, ty) in nodes.types() {
         cancel.check()?;
-        match &ty.kind {
-            TypeKind::Named(name) | TypeKind::Generic { name, .. } => {
-                record(name, PathLookup::Name(NameNamespace::Type))
-            }
-            TypeKind::Definition {
-                declaration,
-                exposure,
-                ..
-            } => exact.push((*declaration, exposure.as_ref())),
-            _ => {}
+        if let TypeKind::Named(name) | TypeKind::Generic { name, .. } = &ty.kind {
+            record(name, PathLookup::Name(NameNamespace::Type));
         }
     }
     for (_, expr) in nodes.expressions() {
@@ -171,5 +122,5 @@ fn references<'a>(
             _ => {}
         }
     }
-    Ok(References { paths, exact })
+    Ok(paths)
 }

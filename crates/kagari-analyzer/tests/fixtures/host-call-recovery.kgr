@@ -1,0 +1,9 @@
+pub native host type Item {
+    pub val score: i32,
+}
+
+pub native fn make(amount: i32) -> Item;
+
+impl Item {
+    pub native fn next(self, amount: i32) -> Item;
+}

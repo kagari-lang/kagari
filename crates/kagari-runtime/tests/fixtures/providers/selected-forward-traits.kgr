@@ -1,0 +1,7 @@
+pub trait Base {
+    fn base(self) -> i32;
+}
+
+pub trait Answer {
+    fn answer(self) -> i32;
+}

@@ -1,6 +1,6 @@
 use crate::AnalyzerQueries;
 
-use crate::query_tests::native_fixture;
+use crate::query_tests::{fixture_module, native::insert_bindings, project_packages, set_fixture};
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_hir::{analysis::*, types::*};
 use kagari_hir::{
@@ -10,11 +10,10 @@ use kagari_hir::{
     typeck::{scalar::ScalarValue, table::CallTarget},
 };
 use kagari_source::identity::*;
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use kagari_source::source_database::{SourceDatabase, SourceLayer, SourceSnapshot};
 use kagari_types::{
     declaration::names::NameNamespace,
     scalar::{BuiltinType, IntegerType},
-    ty::Ty,
 };
 
 fn setup(text: &str) -> (SourceDatabase, AnalysisDatabase, FileId) {
@@ -47,25 +46,22 @@ fn setup(text: &str) -> (SourceDatabase, AnalysisDatabase, FileId) {
     let file = sources
         .set("root.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
-    db.set_native_modules(vec![
-        native_fixture::module(),
-        native_fixture::function_module(
-            ModuleIdentity {
-                package: PackageId("demo".into()),
-                path: vec![],
-            },
-            "number",
-            vec![],
-            Ty::Builtin(BuiltinType::I32),
-        ),
-    ]);
-    (sources, db, file)
+    insert_bindings(&mut sources);
+    set_fixture(
+        &mut sources,
+        "exports/demo.kgr",
+        fixture_module("demo", &[]),
+        include_str!("../../tests/fixtures/native-number.kgr"),
+    );
+    (sources, AnalysisDatabase::default(), file)
 }
 
 fn snapshot(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
-    db.snapshot(sources.snapshot(), &Default::default())
-        .unwrap()
+    db.snapshot(inputs(sources), &Default::default()).unwrap()
+}
+
+fn inputs(sources: &SourceDatabase) -> SourceSnapshot {
+    project_packages(sources.snapshot(), &[("pkg", "demo", "demo")])
 }
 
 #[test]
@@ -163,7 +159,7 @@ fn imported_constant_edits_invalidate_value_facts_without_retargeting_aliases() 
         ))
         .unwrap();
     let selected_old = db
-        .body(sources.snapshot(), &owner, &Default::default())
+        .body(inputs(&sources), &owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(
@@ -205,7 +201,7 @@ fn imported_constant_edits_invalidate_value_facts_without_retargeting_aliases() 
         original
     );
     let selected_new = db
-        .body(sources.snapshot(), &owner, &Default::default())
+        .body(inputs(&sources), &owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(

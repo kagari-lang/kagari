@@ -1,0 +1,9 @@
+pub native type Holder;
+
+pub native fn new(hp: i32, name: String, callback: fn() -> i32) -> Holder;
+
+pub native fn read(holder: Holder) -> i32;
+
+pub native fn install(holder: Holder, callback: fn() -> i32);
+
+pub native fn invoke(holder: Holder) -> i32;

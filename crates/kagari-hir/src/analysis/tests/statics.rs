@@ -1,3 +1,4 @@
+use crate::analysis::AnalysisDatabase;
 use crate::tests::analyze_with_standard;
 use crate::{
     AnalysisResult, AnalyzedModule,
@@ -9,7 +10,6 @@ use crate::{
         item::Item,
     },
     resolver::resolved::ResolvedName,
-    tests::test_analysis,
     types::TypeId,
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId};
@@ -222,7 +222,7 @@ fn imported_static_mutability_visibility_and_duplicates_use_value_namespace() {
         "duplicate",
         "static val x: i32 = 1; fn x() {} ",
     );
-    let snapshot = test_analysis()
+    let snapshot = AnalysisDatabase::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     assert!(
@@ -259,7 +259,7 @@ fn selected_body_queries_check_all_static_initializers_without_checking_neighbor
     let mut sources = SourceDatabase::default();
     let text = "static val state: i32 = { fn helper() -> i32 { true } helper() }; static val wrong: i32 = true; fn neighbor() -> i32 { missing } fn good() -> i32 { 1 }";
     let file = insert(&mut sources, "selected", text);
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let declarations = db
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();
@@ -303,7 +303,7 @@ fn imported_static_contract_edits_invalidate_cached_body_facts() {
         "root",
         "use pkg::state::value; fn run() -> i32 { value = 2; value }",
     );
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let first = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
@@ -360,7 +360,7 @@ fn static_initializer_binding_usage_retains_positive_evidence() {
         "usage",
         "static val good: i32 = { val used = 2; used }; static val bad: i32 = true;",
     );
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     db.set_max_semantic_diagnostics(0);
     let snapshot = db
         .snapshot(sources.snapshot(), &Default::default())

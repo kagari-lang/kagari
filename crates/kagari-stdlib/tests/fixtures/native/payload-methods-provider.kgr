@@ -1,0 +1,21 @@
+pub native type Player;
+
+pub native type Other;
+
+pub trait Describe {
+    fn describe(self) -> String;
+}
+
+impl Describe for Player {
+    native fn describe(self) -> String;
+}
+
+impl Player {
+    pub native fn new(hp: i32) -> Player;
+
+    pub native fn damage(self, amount: i32) -> i32;
+
+    pub native fn inspect(self) -> String;
+
+    pub native fn echo<Output>(self, value: Output) -> Output;
+}

@@ -67,19 +67,21 @@ Borrow-boundary management decides how Rust-owned data may be accessed safely du
 
 ## Type Registration
 
-Portable type, function, method and impl facts belong to `ModuleDecl` and the
-shared declaration types. `ModuleBuilder` authors these facts explicitly, `bind`
-checks callbacks against the declared signature and access policy, and
+For structured Runtime authoring, portable type, function, method and impl facts
+belong to `ModuleDecl` and the shared declaration types. `ModuleBuilder` authors
+these facts explicitly, `bind` checks the callback signature and access policy, and
 `NativeModule` installs the checked records transactionally. A reusable
 `NativeInstallation` produces independent runtimes with their own heap, roots,
 borrow tables and physical metadata slots. Rust callbacks may share captured state
-only when the application chooses to capture shared state.
+only when the application chooses to capture shared state. Source analysis instead
+uses authored documents and one `PackageEnvironment`.
 
 `TypeBuilder::external` declares an external object identity. Its Kagari spelling
 is `native host type Player;`, or a field-bearing declaration if the builder adds
-fields. Each `field` adds a `FieldDef` with `HostFieldPolicy`. The exported field
-shows its Kagari type, visibility and `val`/`var`, not that policy. Neither the
-text nor the schema contains a Rust pointer to a live player. External root metadata, inherent methods and explicitly declared
+fields. Each `field` adds a `FieldDef` with `HostFieldPolicy` for execution. Authored
+`.kgr` fields spell their Kagari type, visibility and `val`/`var`, not that policy.
+Neither the text nor the schema contains a Rust pointer to a live player. External
+root metadata, inherent methods and explicitly declared
 Kagari trait impls use the same native module and callable installation as ordinary
 registered APIs. A Rust struct's methods or trait impls are never inferred from a
 data schema. Runtime-owned `Opaque<T>` storage and external Host roots and paths
@@ -258,8 +260,8 @@ immutable configuration access and candidate initialization across reload.
 Run `cargo run -p kagari-runtime --example offline_host`.
 
 `NativeModule::to_declaration` produces cold, address-free `ModuleDecl` metadata
-for analysis and tooling. It retains its definition table and imports IDs
-explicitly when combined with another scope. KBC and portable MIR serialize their
+for executable authoring and validation, not HIR. It retains its definition table;
+combining it with another scope requires explicitly importing its IDs. KBC and portable MIR serialize their
 common native, external schema and path contracts through the codec-owned records.
 The standalone host declaration format and its reader are removed.
 
@@ -282,27 +284,23 @@ bit does not override any other forbidden effect.
 
 Text output is opt-in. Source-enabled SDK hosts can pass `Some(kagari_stdlib::io::bindings(write))`
 to `install_standard_library`; source-disabled hosts pass the same bindings to
-`kagari_stdlib::portable::installation`. A low-level structured host can still
-construct [`kagari_stdlib::io::module`](../../crates/kagari-stdlib/src/io.rs)
-with the engine's declaration catalog and the host's sink, then install the
-returned `NativeModule`. It can be installed without the rest of stdlib. Its
-`std::io::{print, println}` functions each take a `String` and call the sink
-once with a protected view of the message and a suffix (`""` or `"\n"`). The
-sink writes both in order. It may stream or copy within host limits; a sink
-error is an ordinary host failure. No sink runs during authoring or compilation.
+`kagari_stdlib::portable::installation`. Passing `None` omits `std::io`. The
+`std::io::{print, println}` functions take a `String` and call the sink once with
+a protected view of the message and a suffix (`""` or `"\n"`). The sink writes
+both in order. It may stream or copy within host limits; sink errors are ordinary
+host failures. No sink runs during authoring or compilation.
 
 Source uses ordinary imports or qualified calls. Neither function is an implicit
-name, and the compiler does not inject a provider. Standalone analysis may use
-cold declarations without executing a host. An executable artifact that requires
+name. Standalone analysis can check the authored declarations without a sink. An executable artifact that requires
 `std::io` still needs a matching installed binding before publication; its own
 metadata cannot supply the sink.
 
-The compiler consumes immutable common ModuleDecl metadata. Standalone compiler
-users supply cold declarations through AnalysisDatabase::set_native_modules.
-SDK users bind and install NativeModule values through KagariEngineBuilder::install
-or install_all, then build an engine with a sealed declaration and binding closure.
-That engine can compile before creating a runtime; authoring and compilation do not
-execute callbacks.
+The compiler checks authored Native signatures. Source-enabled SDK hosts prepare
+matching Rust adapters and callback-free evidence through the
+[authored provider API](embedding-api.md#authored-source-providers).
+`KagariEngineBuilder::install` and `install_all` retain structured, execution-only
+`NativeModule` values; they do not contribute declarations or aliases to HIR.
+Compilation and executable admission do not run the Native callbacks.
 Source may call demo::echo directly, import demo::echo with an optional alias, use
 a nested import group, or import demo as a module alias. Source paths use double
 colons; the module identity and its actual declaration IDs select the binding.
@@ -310,17 +308,17 @@ The std namespace is reserved. Ambiguous function/module paths and unspellable
 declaration paths are rejected. Unknown imports and duplicate import aliases
 produce source diagnostics instead of disappearing during lowering.
 
-Validated Native registration metadata can be shared across requests, not a
-presentation parse or prior lowering. Each request lowers and checks the declarations it
-needs against current inputs. Snapshots retain their checked declarations,
+Authored provider documents and separately checked executable evidence can be
+shared across requests, not a prior parse or lowering. Each request lowers and
+checks the declarations it needs against current inputs. Snapshots retain their checked declarations,
 signatures, documentation and scoped definition IDs; a definition from another
 context cannot resolve by coincident index.
 Analyzer's `FileQueries::source_function_at`, opened with `file.queries()` after importing
 `kagari_analyzer::AnalyzerQueries`, returns the ordinary callable target at a
 free-function callee or import without executing code, including through source
 facades. Definition and member queries use the same checked declaration identities.
-New analysis uses the current catalog and parses ordinary source afresh, even if
-its text is unchanged. Correct neighboring functions remain queryable after import
+New analysis uses the current source snapshot and parses its documents afresh, even
+if the text is unchanged. Correct neighboring functions remain queryable after import
 or call errors. Host calls require installed bindings and are excluded from scalar
 constant evaluation.
 
@@ -766,9 +764,8 @@ storable, and synchronous reentry retains borrow validation and cleanup.
 The [trait table example](../../crates/kagari-stdlib/examples/host_trait_table.rs)
 registers runtime-owned `Opaque<Counter>` separately from a Kagari `Readable` trait
 and its explicit impl. The bound `get` callback takes a checked shared loan and calls
-Rust's `RustReadable::read`. It then compiles and decodes KBC, installs the common
-module, checks the linked trait table and invokes that native application with an
-Opaque root. Run `cargo run -p kagari-stdlib --example host_trait_table`.
+Rust's `RustReadable::read`. The example compiles authored source, decodes KBC,
+checks the linked trait table and invokes the Native method with an Opaque root. Run `cargo run -p kagari-stdlib --example host_trait_table`.
 
 To pin a script trait for a native installation, select its defining module from
 an independently compiled, verified program with `DeclarationCatalog::with_verified_modules`.
@@ -778,38 +775,40 @@ requirement for the importer; it does not define the trait or grant access to a
 private declaration. Native adapters, reserved protocols and duplicate pins
 cannot be introduced through this API.
 
-The host declares each implemented method's own signature and callback with
+When authoring a Runtime-only implementation, the host declares each method's
+signature and callback with
 `MethodsBuilder::define_method` (or `define_method_with` for method-local
 parameters, bounds or requirements). For example, a `Counter` implementation of
 `Reader<Item = i32>` declares `read(self: Counter, amount: i32) -> i32`.
 `associated_type` binds `Item`; omitting a source default leaves its body with
-the trait owner. Binding checks the adapter against the authored method. When the
-application is compiled, the impl must also match the actual visible trait after
-substitution. Changing only the owner's `amount` type does not change what the
-host has declared.
+the trait owner. Binding checks the adapter against the declared method. The
+authored impl independently must match the visible trait after substitution.
+Changing only the owner's `amount` type does not update the installed contract.
 
-A structured identity and a written path obey the same reachability and
-visibility rules. Dependencies resolve in the importer's scope; they create no
-global aliases. A missing owner or inaccessible trait cannot supply an impl.
-MIR and bytecode carry the checked owner's trait ABI separately from its uses.
-At source-free load, every mandatory identity and ABI must match the installed
-importer's independent pin, even if no method was called. The compiler may carry
-additional requirements inferred from checked uses; these too must match the
-reachable defining module. Comparison covers unused members, associated output
-contracts and which methods have defaults. A changed source default body
-with the same ABI remains subject to frozen declaration, independent executable
-and retained-demand checks, not transitive body protection. If admitted,
-ordinary calls select its current implementation; retained computation bodies remain
-exact as specified by [module activation](module-activation.md).
+Source resolution uses only authored declarations and importer-package scopes.
+An installed pin neither creates a dependency alias nor tells the compiler to
+emit a trait reference. The compiler emits references from checked uses and
+executable requirements, including checked declaration requirements where no
+method is called. Portable verification checks each carried reference against
+its reachable defining module. At load or reload, Runtime independently checks
+installed requirements in the importing module's reachable executable closure.
+An authored installation's independently recorded requirements are checked even
+without an emitted reference; an explicit `ModuleBuilder::reference_trait` pin
+also requires a matching carried reference. Selecting only the trait owner is
+not the same as selecting the importer. An unrelated, unselected importer does
+not impose its requirements on the program.
 
-The [portable source-trait contract fixture](../../crates/kagari/src/runtime/tests/embedding/offline_nominal/traits.rs)
-demonstrates explicit binding, an associated output, a script default and exact
-ABI rejection.
+Comparison covers the exact public identity, unused members, associated outputs
+and which methods have defaults. An otherwise valid artifact can therefore load
+in an unpinned Runtime and fail before publication in a pinned Runtime. Default
+body changes with the same ABI still obey the separate executable, installed
+body-authentication and [reload contracts](module-activation.md); a trait pin is
+not a transitive freeze of ordinary bodies. See the
+[portable trait pin fixture](../../crates/kagari/src/engine/tests/package_inputs.rs).
 
-A Kagari `impl` for a Host type can come from script or from registration; both
-follow the [same trait and protocol rules](traits.md#standard-protocol-identities).
-For a registered impl, `ImplBuilder` names the trait application, receiver and
-associated outputs. Rust code can supply callbacks for declared Native members,
+An authored Host `impl` follows the [trait and protocol rules](traits.md#standard-protocol-identities).
+Separately, a Runtime-only `ImplBuilder` can record the portable contract for the
+trait application, receiver and associated outputs. Rust code can supply callbacks for declared Native members,
 but Rust trait membership never creates a Kagari impl. Ordinary DTO schema registration
 also creates no methods or trait impls.
 
@@ -835,7 +834,8 @@ Run `cargo run -p kagari --features stdlib --example host_interfaces` for
 It pins the public `Reader` contract, binds `Item` and declares and binds `read`,
 then uses the same installation for static calls and boxed
 interface dispatch after KBC decoding. Its runtime-local Counter root remains
-host-owned. Compilation imports cold declarations without executing callbacks.
+host-owned. Compilation uses authored declarations; Runtime matches the installed
+contracts without executing callbacks at admission.
 
 Trait-system behavior is defined in [traits.md](traits.md).
 

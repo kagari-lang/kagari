@@ -8,7 +8,6 @@ use crate::{
     declaration_export::{ModuleDecl as SourceModuleDecl, export_declarations},
     engine::{
         KagariEngine,
-        builder::KagariEngineBuilder,
         source_bindings::{NativeBindings, NativeTarget},
     },
     error::EmbeddingError,
@@ -16,19 +15,8 @@ use crate::{
 };
 use kagari_analyzer::{AnalyzerQueries, workspace::EditorWorkspace};
 use kagari_common::identity::{ModuleIdentity, PackageId};
-use kagari_hir::{
-    analysis::AnalysisSnapshot,
-    declarations::DeclarationId,
-    imports::environment::{ImportEnvironment, ModuleScope},
-};
-
-use kagari_runtime::{
-    module::entry::ProgramEntry,
-    native::{
-        builder::ModuleBuilder, context::NativeCall, declarations::FunctionDecl,
-        module::NativeModule, typed::NativeContext, types::Type,
-    },
-};
+use kagari_hir::{analysis::AnalysisSnapshot, declarations::DeclarationId};
+use kagari_runtime::{module::entry::ProgramEntry, native::typed::NativeContext};
 use kagari_source::{
     declaration_tree::DEFAULT_DIRECTORY,
     identity::FileId,
@@ -168,7 +156,7 @@ fn typed_authored_provider_exports_docs_to_distinct_files() {
         module_doc.documentation,
         "# Text tools\n\nOwned Unicode text conversions."
     );
-    assert_eq!(module_doc.location.unwrap().file, target.id());
+    assert_eq!(module_doc.location.file, target.id());
     let range = target
         .local_range(doc.declaration.source_location().unwrap())
         .unwrap();
@@ -365,69 +353,82 @@ fn callback_package_reexports_through_its_own_dependency_name() {
     );
 }
 
-// Authored selection has package aliases, but no per-module project prelude or
-// deferred module edge. Keep this witness until that participation model is retired.
 #[test]
-fn registered_importers_wait_for_project_preludes_and_deferred_packages() {
-    let mut builder = KagariEngine::builder().unwrap();
-    let support = ModuleBuilder::new("support::api", builder.declarations())
-        .unwrap()
-        .finish()
-        .unwrap();
-    let app = application(&builder, DOC);
-    let support_id = support.declaration().identity.clone();
-    let app_id = app.declaration().identity.clone();
-    let rules = ModuleIdentity::single_file("rules");
-    let mut app_scope = ModuleScope::default();
-    app_scope
-        .packages
-        .dependency_aliases
-        .insert("selected".into(), support_id.package.clone());
-    let support_scope = ModuleScope {
-        preludes: [rules.clone()].into(),
+fn importer_resolves_its_selected_package_when_the_document_arrives() {
+    let engine = KagariEngine::default();
+    let [app, support, rules] = ["app", "support", "rules-v1"].map(|name| ModuleIdentity {
+        package: PackageId(name.into()),
+        path: vec![],
+    });
+    let insert = |name, owner, text: &str| {
+        engine.bind_module(name, owner).unwrap();
+        engine
+            .set_source(name, text.into(), SourceLayer::Base)
+            .unwrap()
+    };
+    let root = insert(
+        "memory://deferred-caller.kgr",
+        app.clone(),
+        include_str!("../../../tests/fixtures/embedding/registration-sources/deferred-caller.kgr"),
+    );
+    let importer = insert(
+        "memory://deferred-importer.kgr",
+        support.clone(),
+        include_str!(
+            "../../../tests/fixtures/embedding/registration-sources/deferred-importer.kgr"
+        ),
+    );
+    let alias = |name: &str, target: &ModuleIdentity| PackageScope {
+        dependency_aliases: [(name.into(), target.package.clone())].into(),
         ..Default::default()
     };
-    let imports = ImportEnvironment {
-        modules: [(app_id, app_scope), (support_id.clone(), support_scope)].into(),
-    };
-    builder.install_all([app, support]).unwrap();
-    builder.import_environment(imports.clone());
-    let engine = builder.build().unwrap().new_session(Default::default());
-    assert!(
-        matches!(engine.declarations(engine.source_snapshot(), &Default::default()),
-        Err(EmbeddingError::Source { message }) if message.contains(&format!("missing dependency {rules} of {support_id}")))
-    );
-    engine.bind_module("rules.kgr", rules).unwrap();
-    engine
-        .set_source("rules.kgr", String::new(), SourceLayer::Base)
-        .unwrap();
-    let snapshot = engine
-        .declarations(engine.source_snapshot(), &Default::default())
-        .unwrap();
-    assert_eq!(snapshot.native_modules().len(), 2);
-    for (owner, scope) in imports.modules {
-        assert_eq!(
-            snapshot.import_environment().modules.get(&owner),
-            Some(&scope)
+    let packages = PackageEnvironment::new(
+        [
+            (app.package, alias("selected", &support)),
+            (support.package, alias("rules", &rules)),
+            (rules.package.clone(), PackageScope::default()),
+        ]
+        .into(),
+    )
+    .unwrap();
+    let missing = engine.source_snapshot().with_packages(packages.clone());
+    let cancel = Default::default();
+    let assert_missing = || {
+        let error = engine
+            .compile_snapshot(missing.clone(), root, &cancel)
+            .unwrap_err();
+        assert!(
+            matches!(&error, EmbeddingError::Diagnostics { diagnostics }
+            if diagnostics.iter().any(|diagnostic| diagnostic.message.contains("rules")
+                && diagnostic.span.is_some_and(|span| span.file == importer))),
+            "{error:?}"
         );
-    }
-}
-
-fn application(builder: &KagariEngineBuilder, doc: &str) -> NativeModule {
-    let mut module = ModuleBuilder::new("application::api", builder.declarations()).unwrap();
-    module.documentation(doc);
-
-    let function = module
-        .define_function(
-            FunctionDecl::new("answer")
-                .documentation(doc)
-                .returns(Type::i32()),
+    };
+    assert_missing();
+    insert(
+        "memory://deferred-rules.kgr",
+        rules,
+        include_str!("../../../tests/fixtures/embedding/registration-sources/deferred-rules.kgr"),
+    );
+    let checked = engine
+        .compile_snapshot(
+            engine.source_snapshot().with_packages(packages),
+            root,
+            &cancel,
         )
         .unwrap();
-    module
-        .bind(function, |_cx: &mut NativeCall<'_>| Ok(42i32))
+    assert_missing();
+    let program = engine.prepare(&checked, Default::default()).unwrap();
+    let mut runtime = engine.runtime(ExecutionContext::default());
+    let loaded = runtime
+        .load_program(program.program(), Default::default())
         .unwrap();
-    module.finish().unwrap()
+    assert_eq!(
+        runtime
+            .execute_typed::<(), i32>(&loaded, ProgramEntry::Main, (), &Default::default())
+            .unwrap(),
+        42
+    );
 }
 
 #[test]
@@ -490,7 +491,7 @@ fn task_navigation_uses_canonical_authored_members_and_docs() {
         let range = source.local_range(location).unwrap();
         assert_eq!(&source.text()[range.start..range.end], name);
         assert!(documentation.documentation.starts_with(expected_docs));
-        let written = documentation.written_signature.unwrap();
+        let written = documentation.written_signature;
         assert!(written.contains(signature), "{name}: {written}");
     }
     let future = snapshot

@@ -1,8 +1,11 @@
-use crate::test_library;
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
 use crate::tests::{
     execution::native_boundary::support::round_trip_program, support::bytecode::reload_bytecode,
+};
+use crate::{
+    authored_standard::{self, Provider},
+    test_library,
 };
 mod applications;
 mod interface_applications;
@@ -33,7 +36,6 @@ use kagari_runtime::{
         },
         declarations::FunctionDecl,
         function_handle::Function,
-        module::NativeModule,
         objects::Object,
         typed::NativeContext,
         types::Type,
@@ -56,33 +58,42 @@ use std::{
 
 type ScalarCallback = Function<(i32,), i32>;
 
-pub(super) fn fixture(source: &str, module: Option<&NativeModule>) -> (Runtime, InstalledProgram) {
-    let mut modules = test_library::modules().unwrap();
-    modules.extend(module.cloned());
-    fixture_program(compile_program(source, module), modules.iter())
+pub(super) fn fixture(source: &str, provider: Option<Provider<'_>>) -> (Runtime, InstalledProgram) {
+    fixture_program(compile_program(source, provider), provider, true)
 }
 
 pub(super) fn fixture_without_foundation(
     source: &str,
-    module: Option<&NativeModule>,
+    provider: Option<Provider<'_>>,
 ) -> (Runtime, InstalledProgram) {
-    fixture_program(compile_without_foundation(source, module), module)
+    fixture_program(
+        compile_without_foundation(source, provider),
+        provider,
+        false,
+    )
 }
 
-fn fixture_program<'a>(
+fn fixture_program(
     program: DefinitionMetadata<BytecodeProgram>,
-    modules: impl IntoIterator<Item = &'a NativeModule>,
+    provider: Option<Provider<'_>>,
+    standard: bool,
 ) -> (Runtime, InstalledProgram) {
     let program = round_trip_program(program);
-    let mut runtime = Runtime::new(RuntimeConfig {
+    let config = RuntimeConfig {
         gc: GcHeapConfig {
             collection_threshold: Some(1),
             ..Default::default()
         },
         ..Default::default()
-    });
-    let modules = modules.into_iter().cloned().collect::<Vec<_>>();
-    NativeModule::install_all(&modules, &mut runtime).unwrap();
+    };
+    let mut runtime = if standard {
+        authored_standard::STANDARD.runtime(config)
+    } else {
+        Runtime::new(config)
+    };
+    if let Some((module, _)) = provider {
+        module.install(&mut runtime).unwrap();
+    }
     let owner = load_bytecode(&mut runtime, "functions", program).unwrap();
     (runtime, owner)
 }
@@ -90,8 +101,7 @@ fn fixture_program<'a>(
 #[test]
 fn bound_entries_check_visibility_signature_and_return_retained_objects() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let mut module =
-        ModuleBuilder::new("example::functions", test_library::standard().catalog()).unwrap();
+    let mut module = ModuleBuilder::new("example::functions", test_library::catalog()).unwrap();
     let observed = calls.clone();
     {
         let registered_function = module.define_function(FunctionDecl::new("tick")).unwrap();
@@ -108,7 +118,7 @@ fn bound_entries_check_visibility_signature_and_return_retained_objects() {
     .unwrap();
     let (mut vm, owner) = fixture(
         include_str!("../../../../tests/fixtures/native/function-bound-object-entries.kgr"),
-        Some(&module.finish().unwrap()),
+        Some((&module.finish().unwrap(), "pub native fn tick();")),
     );
     let _owner_program = owner;
     vm.collect_garbage().unwrap();
@@ -151,7 +161,7 @@ fn bound_entries_check_visibility_signature_and_return_retained_objects() {
 
 #[test]
 fn typed_closures_reenter_native_and_retain_captures_until_last_handle() {
-    let catalog = test_library::standard().catalog();
+    let catalog = test_library::catalog();
     let remembered: Arc<Mutex<Option<ScalarCallback>>> = Arc::default();
     let mut module = ModuleBuilder::new("example::functions", catalog).unwrap();
     let saved = remembered.clone();
@@ -202,7 +212,10 @@ fn typed_closures_reenter_native_and_retain_captures_until_last_handle() {
     .unwrap();
     let (mut vm, owner) = fixture(
         include_str!("../../../../tests/fixtures/native/function-captured-reentry.kgr"),
-        Some(&module.finish().unwrap()),
+        Some((
+            &module.finish().unwrap(),
+            include_str!("../../../../tests/fixtures/native/function-reentry-provider.kgr"),
+        )),
     );
     let _owner_program = owner;
     vm.collect_garbage().unwrap();
@@ -356,8 +369,7 @@ fn public_script_function_handles_can_be_passed_back_as_callable_values() {
 
 #[test]
 fn typed_reentry_traps_cancellation_and_depth_exhaustion_release_execution_state() {
-    let mut module =
-        ModuleBuilder::new("example::functions", test_library::standard().catalog()).unwrap();
+    let mut module = ModuleBuilder::new("example::functions", test_library::catalog()).unwrap();
     {
         let registered_function = module
             .define_function(
@@ -382,7 +394,10 @@ fn typed_reentry_traps_cancellation_and_depth_exhaustion_release_execution_state
     .unwrap();
     let (mut vm, owner) = fixture(
         include_str!("../../../../tests/fixtures/native/function-reentry-failures.kgr"),
-        Some(&module.finish().unwrap()),
+        Some((
+            &module.finish().unwrap(),
+            include_str!("../../../../tests/fixtures/native/function-apply-provider.kgr"),
+        )),
     );
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
@@ -498,8 +513,7 @@ impl FromKagari for MappedScalar {
 
 #[test]
 fn native_declaration_handles_bind_checked_installed_entries_directly() {
-    let mut module =
-        ModuleBuilder::new("example::functions", test_library::standard().catalog()).unwrap();
+    let mut module = ModuleBuilder::new("example::functions", test_library::catalog()).unwrap();
     let add = {
         let registered_function = module
             .define_function(
@@ -521,7 +535,10 @@ fn native_declaration_handles_bind_checked_installed_entries_directly() {
     .unwrap();
     let (mut vm, owner) = fixture(
         include_str!("../../../../tests/fixtures/native/function-native-declaration.kgr"),
-        Some(&module.finish().unwrap()),
+        Some((
+            &module.finish().unwrap(),
+            include_str!("../../../../tests/fixtures/native/function-add-provider.kgr"),
+        )),
     );
     let _owner_program = owner;
     SCALAR_EFFECTS.set((0, 0, 0));

@@ -1,6 +1,6 @@
-use crate::test_library;
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
+use crate::{authored_standard, test_library};
 use kagari_analyzer::AnalyzerQueries;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::{
@@ -21,9 +21,6 @@ use kagari_runtime::{
 
 use kagari_bytecode::program::BytecodeProgram;
 use kagari_common::identity::metadata::DefinitionMetadata;
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
-use kagari_hir::compile_input::program::CheckedCompilation;
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use std::sync::Arc;
 use std::sync::{
     Mutex,
@@ -33,41 +30,16 @@ use std::sync::{
 mod library_mapping;
 mod list_failures;
 
-fn program(text: &str, modules: &[&NativeModule]) -> DefinitionMetadata<BytecodeProgram> {
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(
-        test_library::modules()
-            .unwrap()
-            .iter()
-            .filter(|installed| {
-                modules
-                    .iter()
-                    .all(|module| module.declaration().identity != installed.declaration().identity)
-            })
-            .chain(modules.iter().copied())
-            .map(|module| Arc::new(module.to_declaration()))
-            .collect(),
-    );
-    compile(&mut analysis, text)
-}
+const PROBE: &str =
+    include_str!("../../../tests/fixtures/collections/collection-probe-provider.kgr");
 
-fn compile(analysis: &mut AnalysisDatabase, text: &str) -> DefinitionMetadata<BytecodeProgram> {
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set("main.kgr", text.into(), SourceLayer::Base)
-        .unwrap();
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let mir = lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
-    lower_program_to_bytecode(&mir, &Default::default())
-        .map(|program| program.into_unverified())
-        .unwrap()
+fn program(text: &str, probes: &[&NativeModule]) -> DefinitionMetadata<BytecodeProgram> {
+    let providers = probes
+        .iter()
+        .map(|&module| (module, PROBE))
+        .collect::<Vec<_>>();
+    authored_standard::compile_with("main.kgr", text, false, &providers, &Default::default())
+        .into_unverified()
 }
 
 // Deferred library algorithms are observed through checked script methods, not
@@ -103,18 +75,10 @@ fn array_i32(vm: &mut Runtime, owner: &ExecutableModule, root: &RootedValue) -> 
 }
 
 fn run<T: FromKagari>(text: &str) -> T {
-    let library = test_library::modules()
-        .unwrap()
-        .into_iter()
-        .find(|module| {
-            module.declaration().identity == crate::namespaces::module("std", "collections")
-        })
-        .unwrap();
     let mut config = RuntimeConfig::default();
     config.gc.collection_threshold = Some(1);
-    let mut runtime = Runtime::new(config);
-    NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
-    let loaded = load_bytecode(&mut runtime, "sort", program(text, &[&library])).unwrap();
+    let mut runtime = authored_standard::STANDARD.runtime(config);
+    let loaded = load_bytecode(&mut runtime, "sort", program(text, &[])).unwrap();
     let _loaded_program = loaded;
     let loaded = runtime.select_program(&_loaded_program).unwrap();
     let mut vm = runtime;
@@ -150,8 +114,7 @@ struct Probe {
 
 impl Probe {
     fn new() -> Self {
-        let mut module =
-            ModuleBuilder::new("test::probe", test_library::standard().catalog()).unwrap();
+        let mut module = ModuleBuilder::new("test::probe", test_library::catalog()).unwrap();
         let retained = Arc::new(Mutex::new(None));
         let calls = Arc::new(AtomicUsize::new(0));
         let keep = module.define_function(FunctionDecl::new("keep")).unwrap();
@@ -197,25 +160,17 @@ impl Probe {
 #[test]
 fn comparator_failure_stops_callbacks_and_preserves_original_elements() {
     let probe = Probe::new();
-    let library = test_library::modules()
-        .unwrap()
-        .into_iter()
-        .find(|module| {
-            module.declaration().identity == crate::namespaces::module("std", "collections")
-        })
-        .unwrap();
     let source = include_str!("../../../tests/fixtures/collections/sort-comparator-failure.kgr");
     let mut config = RuntimeConfig::default();
     config.gc.collection_threshold = Some(1);
-    let mut runtime = Runtime::new(config);
-    NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
+    let mut runtime = authored_standard::STANDARD.runtime(config);
     probe.module.install(&mut runtime).unwrap();
     let loaded = load_bytecode(
         &mut runtime,
         "sort",
         program(
             &format!("{source} {}", after_failure_source("Item", 4)),
-            &[&library, &probe.module],
+            &[&probe.module],
         ),
     )
     .unwrap();
@@ -277,22 +232,14 @@ fn callback_alias_writes_and_nested_edits_are_rejected_without_changing_slots() 
         include_str!("../../../tests/fixtures/collections/sort-guard-nested.kgr"),
     ] {
         let probe = Probe::new();
-        let library = test_library::modules()
-            .unwrap()
-            .into_iter()
-            .find(|module| {
-                module.declaration().identity == crate::namespaces::module("std", "collections")
-            })
-            .unwrap();
-        let mut runtime = Runtime::default();
-        NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
+        let mut runtime = authored_standard::STANDARD.runtime(Default::default());
         probe.module.install(&mut runtime).unwrap();
         let loaded = load_bytecode(
             &mut runtime,
             "sort",
             program(
                 &format!("{source} {}", after_failure_source("i32", 3)),
-                &[&library, &probe.module],
+                &[&probe.module],
             ),
         )
         .unwrap();
@@ -330,33 +277,14 @@ fn primitive_selection_covers_unsigned_bounds_and_string_ordering() {
 
 #[test]
 fn scalar_ord_overrides_are_rejected_before_native_selection() {
-    let library = test_library::modules()
-        .unwrap()
-        .into_iter()
-        .find(|module| {
-            module.declaration().identity == crate::namespaces::module("std", "collections")
-        })
-        .unwrap();
-    let mut sources = SourceDatabase::default();
-    let file = sources
-        .set(
-            "invalid.kgr",
-            include_str!("../../../tests/fixtures/collections/invalid-scalar-ord.kgr").into(),
-            SourceLayer::Base,
-        )
-        .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(
-        test_library::standard()
-            .declarations()
-            .to_vec()
-            .into_iter()
-            .filter(|installed| installed.records().identity != library.declaration().identity)
-            .chain([Arc::new(library.to_declaration())])
-            .collect(),
+    let (input, file) = authored_standard::capture(
+        "invalid.kgr",
+        include_str!("../../../tests/fixtures/collections/invalid-scalar-ord.kgr"),
+        false,
+        &[],
     );
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(input, &Default::default())
         .unwrap();
     let error = snapshot
         .check_program(file, &Default::default())
@@ -367,14 +295,9 @@ fn scalar_ord_overrides_are_rejected_before_native_selection() {
 #[test]
 fn adapter_navigation_resolves_authored_docs_and_signatures() {
     let text = include_str!("../../../tests/fixtures/collections/mapped-navigation.kgr");
-    let mut sources = SourceDatabase::default();
-    let file = sources
-        .set("tooling.kgr", text.into(), SourceLayer::Base)
-        .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(test_library::standard().declarations().to_vec());
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
+    let (input, file) = authored_standard::capture("tooling.kgr", text, false, &[]);
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(input, &Default::default())
         .unwrap();
     let offset = text.find("map(|value|").unwrap();
     let target = snapshot.queries().definition_at(file, offset).unwrap();
@@ -389,20 +312,8 @@ fn adapter_navigation_resolves_authored_docs_and_signatures() {
     );
     let documentation = snapshot.queries().documentation_at(file, offset).unwrap();
     assert!(!documentation.documentation.is_empty());
-    assert!(
-        documentation
-            .written_signature
-            .as_deref()
-            .unwrap()
-            .contains("MapIterator")
-    );
-    assert!(
-        documentation
-            .written_signature
-            .as_deref()
-            .unwrap()
-            .contains("Self")
-    );
+    assert!(documentation.written_signature.contains("MapIterator"));
+    assert!(documentation.written_signature.contains("Self"));
     let owner = snapshot
         .declaration_snapshot()
         .file(target.source_location().unwrap().file)

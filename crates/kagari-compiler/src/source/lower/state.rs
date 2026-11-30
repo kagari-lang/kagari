@@ -57,7 +57,7 @@ pub(crate) struct LoopScope {
 
 pub(crate) struct FunctionLowerer<'a, 'p> {
     pub(crate) environment: CheckedEnvironment<'a>,
-    pub(crate) source: Option<&'a SourceFile>,
+    pub(crate) source: &'a SourceFile,
     /// Generated adapters have no authored operation tree.
     pub(crate) body: Option<CheckedBody>,
     pub(crate) instance: Instance,
@@ -123,9 +123,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
             effects: EffectSet::default(),
             debug: MirFunctionDebugMetadata {
                 source: None,
-                source_module: module
-                    .source_surface()
-                    .map(|source| source.module_identity().clone()),
+                source_module: Some(module.source().module_identity().clone()),
                 source_span: span,
                 locals: Vec::new(),
                 captured_bindings: Vec::new(),
@@ -199,7 +197,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
             planner.implementation_bounds(scope_bounds, &instance.substitution)?;
         Ok(Self {
             environment: module.environment(),
-            source: module.source_surface(),
+            source: module.source(),
             body,
             instance,
             implementation_bounds,
@@ -238,8 +236,11 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
 
     pub(crate) fn finish(mut self) -> Result<MirFunction, MirLoweringError> {
         self.function.effects = self.effects;
-        self.function.debug.source =
-            capture_origin(&self.function, self.source, &self.planner.options.cancel)?;
+        self.function.debug.source = capture_origin(
+            &self.function,
+            Some(self.source),
+            &self.planner.options.cancel,
+        )?;
         Ok(self.function)
     }
 

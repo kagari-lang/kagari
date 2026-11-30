@@ -1,4 +1,3 @@
-use crate::test_support::standard::standard_library;
 use crate::{
     engine::{
         KagariEngine,
@@ -9,7 +8,6 @@ use crate::{
     runtime::{ReloadOptions, Runtime},
     update::Update,
 };
-use kagari_bytecode::source_package::SourcePackageError;
 use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_contract::source::AuthoredKind;
 use kagari_hir::analysis::AnalysisDatabase;
@@ -32,7 +30,7 @@ use std::{sync::Arc, thread};
 fn engine() -> KagariEngine {
     let mut builder = KagariEngine::builder().unwrap();
     builder
-        .install_all(standard_library().modules().unwrap())
+        .install_standard_library(None, &Default::default())
         .unwrap();
     builder.source_root("/source-updates").unwrap();
     builder.build().unwrap()
@@ -601,7 +599,7 @@ fn generic_alias_retargeting_compares_binders_bounds_and_results_without_instanc
 }
 
 #[test]
-fn standard_foundation_accepts_file_updates_without_complete_source_and_preserves_state() {
+fn authored_standard_foundation_retains_source_and_preserves_state_across_updates() {
     let engine = engine();
     let mut prepared = engine
         .compile(
@@ -616,21 +614,18 @@ fn standard_foundation_accepts_file_updates_without_complete_source_and_preserve
     let program = runtime
         .load_program(prepared.program(), Default::default())
         .unwrap();
-    assert!(prepared.program().bytecode().source_package().is_none());
+    assert!(prepared.program().bytecode().source_package().is_some());
     let function = runtime
         .bind_function::<(), i32>(&program.root(), "answer")
         .unwrap();
     assert_eq!(runtime.call(&function, ()).unwrap(), 1);
     assert_eq!(call(&mut runtime, &program, "bump"), 1);
     let token = runtime.publication_token(&program).unwrap();
-    let mut unsupported = Update::new();
-    unsupported.replace_function("answer", "pub fn answer() -> i32 { 2 }");
-    assert!(matches!(
-        prepared.prepare_update(unsupported),
-        Err(EmbeddingError::SourcePackage {
-            error: SourcePackageError::MissingManifest
-        })
-    ));
+    let mut splice = Update::new();
+    splice.replace_function("answer", "pub fn answer() -> i32 { 3 }");
+    let candidate = prepared.prepare_update(splice).unwrap();
+    assert!(candidate.program().expects_base(prepared.program()));
+    drop(candidate);
     assert_eq!(runtime.publication_token(&program).unwrap(), token);
     let next = include_str!("../../../tests/fixtures/embedding/source-updates/direct-v2.kgr");
     let mut changed_initializer = Update::new();
@@ -647,7 +642,7 @@ fn standard_foundation_accepts_file_updates_without_complete_source_and_preserve
     update.replace_file("app.kgr", next);
     publish_update(&mut runtime, &program, &mut prepared, update).unwrap();
     assert_ne!(runtime.publication_token(&program).unwrap(), token);
-    assert!(prepared.program().bytecode().source_package().is_none());
+    assert!(prepared.program().bytecode().source_package().is_some());
     assert_eq!(runtime.call(&function, ()).unwrap(), 2);
     assert_eq!(call(&mut runtime, &program, "bump"), 2);
 }

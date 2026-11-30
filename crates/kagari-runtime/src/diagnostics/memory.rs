@@ -1,6 +1,5 @@
 //! Manual retained-memory probes: checked inputs, no script execution or VM frames.
-#[cfg(test)]
-use crate::test_support::bytecode::load_bytecode;
+use crate::test_support::{authored, bytecode::load_bytecode};
 mod applications;
 mod execution;
 mod layouts;
@@ -24,34 +23,11 @@ use crate::{
 };
 use kagari_bytecode::{instruction::NativeImportId, program::BytecodeProgram};
 use kagari_common::identity::metadata::DefinitionMetadata;
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_gc::heap::HeapStats;
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
-use std::sync::Arc;
 
-fn compile(source: &str, provider: Option<&NativeModule>) -> DefinitionMetadata<BytecodeProgram> {
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set("memory.kgr", source.into(), SourceLayer::Base)
-        .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    if let Some(provider) = provider {
-        analysis.set_native_modules(vec![Arc::new(provider.to_declaration())]);
-    }
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let mir = lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
-    lower_program_to_bytecode(&mir, &Default::default())
-        .map(|program| program.into_unverified())
-        .unwrap()
+fn compile(source: &str) -> DefinitionMetadata<BytecodeProgram> {
+    authored::compile("memory.kgr", source, &[]).into_unverified()
 }
 
 fn provider() -> NativeModule {
@@ -307,15 +283,15 @@ fn native_lifecycle(
 #[ignore = "manual descriptor allocation accounting; run release with --nocapture"]
 fn native_descriptor_retention() {
     let provider = provider();
-    let code = compile(
-        r#"
-        use test::memory::{read, pass};
-        trait Forward { fn forward<T>(self, value: T) -> T { pass(value) } }
-        impl Forward for i32 {}
-        fn main() -> i32 { val f: Forward = 0; f.forward(read()) }
-        "#,
-        Some(&provider),
-    );
+    let code = authored::compile(
+        "memory.kgr",
+        include_str!("../../tests/fixtures/metadata/native-descriptor-retention.kgr"),
+        &[(
+            &provider,
+            include_str!("../../tests/fixtures/providers/memory.kgr"),
+        )],
+    )
+    .into_unverified();
     // Initialize process/thread state before either side of the comparison.
     native_lifecycle(&provider, &code, 1, true);
     for applications in [0, 1, 4, 160] {

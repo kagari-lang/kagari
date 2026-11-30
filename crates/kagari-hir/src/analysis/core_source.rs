@@ -30,7 +30,8 @@ fn module_identity(resource: &ModuleSource) -> ModuleIdentity {
     }
 }
 
-pub(super) fn identity(name: &str) -> ModuleIdentity {
+#[cfg(test)]
+fn identity(name: &str) -> ModuleIdentity {
     module_identity(
         MODULES
             .iter()
@@ -147,7 +148,7 @@ mod tests {
         imports::{ResolvedTarget, SourceItem},
         program::ProgramCheckError,
         resolver::resolved::ResolvedName,
-        tests::{common::definition, native_fixture::function_module},
+        tests::common::definition,
         typeck::table::ResolvedTypeTarget,
         types::TypeId,
     };
@@ -159,7 +160,6 @@ mod tests {
     use kagari_types::{
         language::{binding, role::LangRole},
         scalar::BuiltinType,
-        ty::Ty,
     };
     use std::{collections::BTreeMap, sync::Arc};
 
@@ -343,7 +343,6 @@ mod tests {
             .find(|m| m.module_identity() == &identity("cmp"))
             .unwrap();
         let checked = core.check_program(cmp.id(), &cancel).unwrap();
-        assert!(core.inputs().native_modules().is_empty());
         assert_eq!(core.files().count(), MODULES.len());
         let graph = core.declaration_snapshot().module_graph();
         let module = |name| {
@@ -390,7 +389,6 @@ mod tests {
                 .unwrap();
             let id = member.lowered.source.id();
             let replayed = snapshot.file(id).unwrap();
-            assert!(replayed.syntax().is_some());
             assert_eq!(replayed.source().module_identity(), &owner);
             assert_eq!(
                 replayed.source().name(),
@@ -427,7 +425,7 @@ mod tests {
             "PartialEq"
         );
         assert!(source.text()[..location.range.start].ends_with("pub trait "));
-        let syntax = snapshot.file(location.file).unwrap().syntax().unwrap();
+        let syntax = snapshot.file(location.file).unwrap().syntax();
         assert_eq!(
             syntax.module_documentation(),
             "Equality and ordering for values of the same type."
@@ -504,7 +502,7 @@ mod tests {
     }
 
     #[test]
-    fn packaged_core_rejects_competing_source_and_native_owners() {
+    fn packaged_core_rejects_a_competing_authored_owner() {
         let mut db = AnalysisDatabase::default();
         let cmp = packaged_modules()
             .iter()
@@ -513,15 +511,6 @@ mod tests {
         let cancel = Default::default();
         assert!(
             matches!(db.declarations(SourceSnapshot::single_file(cmp.clone()), &cancel), Err(AnalysisError::NativeApi(e)) if e.0.contains("source conflicts with library declaration input"))
-        );
-        db.set_native_modules(vec![function_module(
-            identity("cmp"),
-            "number",
-            vec![],
-            Ty::Builtin(BuiltinType::I32),
-        )]);
-        assert!(
-            matches!(db.declarations(SourceSnapshot::default(), &cancel), Err(AnalysisError::NativeApi(e)) if e.0.contains("bundled module conflicts with registered provider"))
         );
     }
 }

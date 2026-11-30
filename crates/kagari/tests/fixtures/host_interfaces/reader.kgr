@@ -1,0 +1,11 @@
+use core::cmp::Eq;
+
+use core::hash::Hash;
+
+pub trait Reader {
+    type Item: Eq + Hash;
+
+    fn read(self, amount: i32) -> Self::Item;
+}
+
+pub trait Child: Reader<Item = i32> {}

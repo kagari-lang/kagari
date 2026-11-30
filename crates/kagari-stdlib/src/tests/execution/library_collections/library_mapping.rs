@@ -1,11 +1,11 @@
-use super::{Probe, compile, program, run};
+use super::{Probe, program, run};
 use super::{after_failure_source, array_i32, inspect_retained};
-use crate::test_library;
+use crate::authored_standard;
 use kagari_analyzer::AnalyzerQueries;
 use kagari_common::identity::table::DefinitionId;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::{
-    Runtime, RuntimeConfig,
+    RuntimeConfig,
     module::{ExecutableModule, entry::ProgramEntry},
     native::conversion::context::ConversionContext,
 };
@@ -14,7 +14,6 @@ use kagari_runtime::{
 use crate::tests::support::bytecode::load_bytecode;
 use crate::tests::support::bytecode::reload_bytecode;
 
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{declaration::module::ModuleDecl, language::Protocol};
 use std::sync::atomic::Ordering;
 
@@ -49,12 +48,7 @@ fn break_allows_source_writes_and_dynamic_views_preserve_shared_progress() {
 fn wrapped_sources_commit_edits_then_fail_before_the_next_read() {
     let probe = Probe::new();
     let source = include_str!("../../../../tests/fixtures/collections/wrapped-source-failure.kgr");
-    let mut runtime = Runtime::default();
-    kagari_runtime::native::module::NativeModule::install_all(
-        &test_library::modules().unwrap(),
-        &mut runtime,
-    )
-    .unwrap();
+    let mut runtime = authored_standard::STANDARD.runtime(Default::default());
     probe.module.install(&mut runtime).unwrap();
     let loaded = load_bytecode(
         &mut runtime,
@@ -90,12 +84,7 @@ fn wrapped_sources_commit_edits_then_fail_before_the_next_read() {
 fn callback_failure_consumes_once_and_releases_callback_and_iteration_scopes() {
     let probe = Probe::new();
     let source = include_str!("../../../../tests/fixtures/collections/mapped-callback-failure.kgr");
-    let mut runtime = Runtime::default();
-    kagari_runtime::native::module::NativeModule::install_all(
-        &test_library::modules().unwrap(),
-        &mut runtime,
-    )
-    .unwrap();
+    let mut runtime = authored_standard::STANDARD.runtime(Default::default());
     probe.module.install(&mut runtime).unwrap();
     let loaded = load_bytecode(&mut runtime, "map", program(source, &[&probe.module])).unwrap();
     let _loaded_program = loaded;
@@ -135,12 +124,7 @@ fn callback_failure_consumes_once_and_releases_callback_and_iteration_scopes() {
 fn map_invokes_the_selected_custom_source_and_releases_its_roots() {
     let mut config = RuntimeConfig::default();
     config.gc.collection_threshold = Some(1);
-    let mut runtime = Runtime::new(config);
-    kagari_runtime::native::module::NativeModule::install_all(
-        &test_library::modules().unwrap(),
-        &mut runtime,
-    )
-    .unwrap();
+    let mut runtime = authored_standard::STANDARD.runtime(config);
     let loaded = load_bytecode(
         &mut runtime,
         "map",
@@ -180,8 +164,8 @@ fn map_invokes_the_selected_custom_source_and_releases_its_roots() {
 #[test]
 fn nested_next_shares_progress_and_unreachable_capture_cycles_are_collected() {
     let source = include_str!("../../../../tests/fixtures/collections/mapped-recursive-next.kgr");
-    let mut runtime = Runtime::default();
-    let bytecode = compile(&mut AnalysisDatabase::default(), source);
+    let mut runtime = authored_standard::STANDARD.runtime(Default::default());
+    let bytecode = program(source, &[]);
     let loaded = load_bytecode(&mut runtime, "map", bytecode).unwrap();
     let _loaded_program = loaded;
     let loaded = runtime.select_program(&_loaded_program).unwrap();
@@ -204,12 +188,7 @@ fn nested_next_shares_progress_and_unreachable_capture_cycles_are_collected() {
 #[test]
 fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
     let source = include_str!("../../../../tests/fixtures/collections/retained-custom-zip.kgr");
-    let mut runtime = Runtime::default();
-    kagari_runtime::native::module::NativeModule::install_all(
-        &test_library::modules().unwrap(),
-        &mut runtime,
-    )
-    .unwrap();
+    let mut runtime = authored_standard::STANDARD.runtime(Default::default());
     let old = load_bytecode(&mut runtime, "map", program(source, &[])).unwrap();
     let _old_program = old;
     let old = runtime.select_program(&_old_program).unwrap();
@@ -276,14 +255,9 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
 fn adapter_completion_navigates_to_its_authored_next_method() {
     let text =
         "fn inspect(source: Iterator<Item = i32>) { val cursor = source.map(|x| x); cursor. }";
-    let mut sources = SourceDatabase::default();
-    let file = sources
-        .set("completion.kgr", text.into(), SourceLayer::Base)
-        .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(test_library::standard().declarations().to_vec());
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
+    let (input, file) = authored_standard::capture("completion.kgr", text, false, &[]);
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(input, &Default::default())
         .unwrap();
     let candidates = snapshot
         .file(file)

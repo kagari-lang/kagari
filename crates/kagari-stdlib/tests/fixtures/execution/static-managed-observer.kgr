@@ -1,5 +1,9 @@
+use core::result::Result;
+
+use core::result::Result::{Err, Ok};
+
 static val value: [i32] = {
-    val first = [7, 8];
+    val first = [7; 4096];
     first
 };
 

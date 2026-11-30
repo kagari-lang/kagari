@@ -1,0 +1,13 @@
+use right::Item as Related;
+
+pub native host type Item {
+    pub val related: Related,
+}
+
+pub native fn make() -> Item;
+
+pub native fn rhs() -> i32;
+
+impl Item {
+    pub native fn add(self, amount: i32) -> i32;
+}

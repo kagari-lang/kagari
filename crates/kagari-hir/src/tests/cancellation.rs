@@ -1,9 +1,10 @@
 //! Deterministic interruption after work begins, without thread timing or sleeps.
 
 use crate::{
-    analysis::{AnalysisSnapshot, eligibility::BodyEligibility, error::AnalysisError},
+    analysis::{
+        AnalysisDatabase, AnalysisSnapshot, eligibility::BodyEligibility, error::AnalysisError,
+    },
     declarations::DeclarationId,
-    tests::test_analysis,
     typeck::scalar::ScalarValue,
 };
 use kagari_common::cancellation::CancellationToken;
@@ -69,7 +70,7 @@ fn interrupted_analysis_returns_no_result_and_preserves_readable_snapshots() {
         .set("cancel.kgr", text.clone(), SourceLayer::Base)
         .unwrap();
     let original = sources.snapshot();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = db.snapshot(original, &Default::default()).unwrap();
     assert!(old.file(file).unwrap().result().diagnostics().is_empty());
     let check_start = |snapshot: &AnalysisSnapshot, value| {

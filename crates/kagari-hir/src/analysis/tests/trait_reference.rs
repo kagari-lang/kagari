@@ -1,6 +1,6 @@
 use crate::analysis::*;
+use crate::declarations::DeclarationId;
 use crate::types::*;
-use crate::{declarations::DeclarationId, tests::test_analysis};
 use kagari_common::{
     identity::{DefinitionKind, ModuleIdentity, PackageId},
     span::Span,
@@ -27,7 +27,7 @@ fn generic_binders_and_explicit_traits_use_ordinary_constraint_names() {
                 SourceLayer::Base,
             )
             .unwrap();
-        let snapshot = analyze(&mut test_analysis(), &sources);
+        let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
         let result = snapshot.file(file).unwrap().result();
         assert!(result.diagnostics().iter().any(|diagnostic| matches!(
             &diagnostic.kind,
@@ -41,7 +41,7 @@ fn generic_binders_and_explicit_traits_use_ordinary_constraint_names() {
         "fn bad<Eq, T: Eq>(x: T) {}",
         "fn bad<OrderedNumber, T: OrderedNumber>(x: T) {}",
         "fn bad<SignedNumber, T: SignedNumber>(x: T) {}",
-        "struct Point {} impl Eq for Point {}",
+        "use core::cmp::Eq; struct Point {} impl Eq for Point {}",
         "trait View {} struct Point {} impl View<> for Point {}",
         "trait View<T> {} struct Point {} impl View for Point {}",
     ] {
@@ -49,7 +49,7 @@ fn generic_binders_and_explicit_traits_use_ordinary_constraint_names() {
         let file = sources
             .set("bad.kgr", text.into(), SourceLayer::Base)
             .unwrap();
-        let snapshot = analyze(&mut test_analysis(), &sources);
+        let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
         let analysis = snapshot.file(file).unwrap();
         assert!(
             analysis.result().diagnostics().iter().any(|d| matches!(
@@ -66,7 +66,7 @@ fn generic_binders_and_explicit_traits_use_ordinary_constraint_names() {
     let file = sources
         .set("valid.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut test_analysis(), &sources);
+    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let facts = snapshot.file(file).unwrap().result();
     assert!(facts.diagnostics().is_empty(), "{:?}", facts.diagnostics());
     let function = facts
@@ -125,7 +125,7 @@ fn imported_supertraits_resolve_authored_associated_members_from_source_facts() 
         )
         .unwrap();
     let root = sources.set("root", text.into(), SourceLayer::Base).unwrap();
-    let snapshot = analyze(&mut test_analysis(), &sources);
+    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let file = snapshot.file(root).unwrap();
     assert!(
         file.result().diagnostics().is_empty(),
@@ -202,7 +202,7 @@ fn imported_applied_trait_methods_validate_and_resolve_bound_calls() {
             root = Some(file);
         }
     }
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let snapshot = analyze(&mut db, &sources);
     let root = root.unwrap();
     let analysis = snapshot.file(root).unwrap();
@@ -285,7 +285,7 @@ fn imported_trait_parameter_bounds_reject_invalid_implementations() {
     for (name, text) in [
         (
             "api",
-            "use std::hash::Hash; pub trait Echo<T: Eq + Hash> { fn get(self) -> i32; }",
+            "use core::cmp::Eq; use core::hash::Hash; pub trait Echo<T: Eq + Hash> { fn get(self) -> i32; }",
         ),
         (
             "root",
@@ -306,7 +306,7 @@ fn imported_trait_parameter_bounds_reject_invalid_implementations() {
             root = Some(file);
         }
     }
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let snapshot = analyze(&mut db, &sources);
     let analysis = snapshot.file(root.unwrap()).unwrap();
     assert!(
@@ -347,7 +347,7 @@ fn imported_generic_method_accepts_interface_calls() {
             root = Some(file);
         }
     }
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let snapshot = analyze(&mut db, &sources);
     let analysis = snapshot.file(root.unwrap()).unwrap();
     assert!(
@@ -364,7 +364,7 @@ fn impl_trait_references_belong_to_their_own_lowering() {
     let file = sources
         .set("cache.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
     let authoring_old_facts = old
         .file(file)
@@ -386,7 +386,7 @@ fn impl_trait_references_belong_to_their_own_lowering() {
     let authoring_facts = new_file.to_unverified(&Default::default()).unwrap();
     let facts = authoring_facts.records().facts();
     assert!(facts.typed.type_table.type_ref(old_ref).is_none());
-    let fresh = analyze(&mut test_analysis(), &sources);
+    let fresh = analyze(&mut AnalysisDatabase::default(), &sources);
     let authoring_fresh = fresh
         .file(file)
         .unwrap()
@@ -454,7 +454,7 @@ fn imported_interface_eligibility_checks_method_bounds() {
                 root = Some(file);
             }
         }
-        let mut db = test_analysis();
+        let mut db = AnalysisDatabase::default();
         let snapshot = analyze(&mut db, &sources);
         let analysis = snapshot.file(root.unwrap()).unwrap();
         assert_eq!(
@@ -470,6 +470,7 @@ fn imported_interface_eligibility_checks_method_bounds() {
 #[test]
 fn callable_facts_match_fresh_checking_after_a_neighbor_edit() {
     let text = r#"
+use core::ops::Fn;
 struct Add {val value:i32}
 impl Fn<(i32,)> for Add {type Output=i32; fn call(self,args:(i32,))->i32 {self.value+args[0]}}
 fn apply<F: Fn(i32)->i32>(f:F)->i32 {f(1)}
@@ -480,7 +481,7 @@ fn untouched()->i32 {1}
     let file = sources
         .set("callables.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
     assert!(old.file(file).unwrap().result().diagnostics().is_empty());
 
@@ -492,7 +493,7 @@ fn untouched()->i32 {1}
         )
         .unwrap();
     let updated = analyze(&mut db, &sources);
-    let fresh = analyze(&mut test_analysis(), &sources);
+    let fresh = analyze(&mut AnalysisDatabase::default(), &sources);
     let authoring_facts = updated
         .file(file)
         .unwrap()

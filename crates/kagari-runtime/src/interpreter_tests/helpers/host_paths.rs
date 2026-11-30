@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::authored;
 #[cfg(test)]
 use crate::test_support::bytecode::load_bytecode;
 use crate::{
@@ -15,7 +16,7 @@ use crate::{
 use crate::{
     execution::{fixtures::FixtureExecution, native::PreparedNativeEntry, reentry::reenter},
     interpreter_tests::{
-        common::{compile_native_test_bytecode, module_program, round_trip_bytecode},
+        common::{module_program, round_trip_bytecode},
         native_fixtures,
     },
 };
@@ -190,10 +191,15 @@ fn typed_path_callbacks_reenter_the_root_session_before_commit() {
                 )
                 .unwrap();
             let entered = entered.finish().unwrap();
-            let bytecode = compile_native_test_bytecode(
+            let bytecode = authored::compile(
+                "path-reentry.kgr",
                 include_str!("../../../tests/fixtures/host/path-reentry.kgr"),
-                &[&entered],
-            );
+                &[(
+                    &entered,
+                    include_str!("../../../tests/fixtures/providers/host-effects.kgr"),
+                )],
+            )
+            .into_unverified();
             let compute = bytecode.records().modules[bytecode.records().root.index()]
                 .functions
                 .iter()

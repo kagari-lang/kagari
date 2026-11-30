@@ -1,0 +1,5 @@
+pub native fn fail() -> String;
+
+pub native fn enter();
+
+pub native fn effect();

@@ -1,6 +1,6 @@
 //! Match executable provider evidence to authored, checked declarations.
 
-use super::{AdmissionError, registration::ExecutionRegistration};
+use super::AdmissionError;
 use crate::{
     CheckedAnalysis, DiagnosticBuffer,
     analysis::core_source,
@@ -37,8 +37,15 @@ use kagari_types::{
 
 use std::slice;
 
-impl ExecutionRegistration {
-    pub(super) fn project_source(
+#[derive(Default)]
+pub(super) struct ProviderEvidence {
+    pub(super) host_schemas: Vec<TypeDeclaration>,
+    pub(super) host_paths: Vec<HostPathDeclaration>,
+    pub(super) natives: HashMap<DefinitionId, NativeDeclaration>,
+}
+
+impl ProviderEvidence {
+    pub(super) fn admit(
         module: &CheckedAnalysis,
         provider: Option<&DefinitionMetadata<ExecutableModule>>,
         cancel: &CancellationToken,
@@ -73,13 +80,12 @@ impl ExecutionRegistration {
             &records.native_declarations,
             cancel,
         )?;
-        let source_natives = match_callables(module, records.native_declarations, cancel)?;
+        let natives = match_callables(module, records.native_declarations, cancel)?;
         match_storage(module, records.native_storage, cancel)?;
         Ok(Self {
             host_schemas,
             host_paths: records.host_paths,
-            source_natives,
-            ..Self::default()
+            natives,
         })
     }
 }
@@ -413,7 +419,6 @@ fn match_callables(
         declarations: &module.declarations,
         catalog: &module.aggregates,
         cancel,
-        legacy_implicit_self: false,
     };
     let mut result = HashMap::default();
     for mut native in callables {

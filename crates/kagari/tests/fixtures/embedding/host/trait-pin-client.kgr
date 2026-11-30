@@ -1,0 +1,11 @@
+use demo::counter::make;
+
+use pkg::api::Readable;
+
+pub fn read<T: Readable<Output = i32>>(value: T) -> i32 {
+    value.again()
+}
+
+pub fn main() -> i32 {
+    read(make())
+}

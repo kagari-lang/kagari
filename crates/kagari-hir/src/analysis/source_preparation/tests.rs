@@ -1,21 +1,12 @@
 use super::*;
-use crate::{
-    analysis::{
-        AnalysisDatabase, AnalysisSnapshot, FileAnalysis, declarations::DeclarationSnapshot,
-    },
-    hir::item::function::FunctionImplementation,
-    semantic::signatures::FunctionImplementation as CheckedImplementation,
-    tests::{native_fixture::function_module, test_analysis},
+use crate::analysis::{
+    AnalysisDatabase, AnalysisSnapshot, FileAnalysis, declarations::DeclarationSnapshot,
 };
-use kagari_common::{
-    identity::{ModuleIdentity, metadata::DefinitionMetadata},
-    span::Span,
-};
+use kagari_common::span::Span;
 use kagari_source::{
     source::SourceExtent,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 fn source_preparer(db: &mut AnalysisDatabase) -> SourcePreparer<'_> {
     SourcePreparer {
@@ -41,7 +32,7 @@ fn inline_views_share_each_requests_parse_and_retain_original_offsets() {
     let root = sources
         .set("inline.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let first = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
@@ -83,14 +74,11 @@ fn inline_views_share_each_requests_parse_and_retain_original_offsets() {
     assert_eq!(nested_source.span(range), physical.source().span(range));
 
     assert_eq!(user_files(&first, root).count(), 3);
-    let child_location = child.syntax().unwrap().location();
-    assert_ne!(physical.syntax().unwrap().location(), child_location);
+    let child_location = child.syntax().location();
+    assert_ne!(physical.syntax().location(), child_location);
     for file in user_files(&first, root) {
         let parsed = &first_declarations.file(file.source().id()).unwrap().parsed;
-        assert!(std::ptr::eq(
-            parsed.physical().unwrap(),
-            physical.parsed.physical().unwrap()
-        ));
+        assert!(std::ptr::eq(parsed.physical(), physical.parsed.physical()));
         assert_eq!(
             file.source().text().as_ptr(),
             physical.source().text().as_ptr()
@@ -143,16 +131,12 @@ fn inline_views_share_each_requests_parse_and_retain_original_offsets() {
     );
 
     let declarations = second.declaration_snapshot();
-    assert!(
-        child_location
-            .resolve(physical.parsed.physical().unwrap())
-            .is_some()
-    );
-    let physical = declarations.file(root).unwrap().parsed.physical().unwrap();
+    assert!(child_location.resolve(physical.parsed.physical()).is_some());
+    let physical = declarations.file(root).unwrap().parsed.physical();
     assert!(child_location.resolve(physical).is_none());
     for file in user_files(&second, root) {
         let parsed = &declarations.file(file.source().id()).unwrap().parsed;
-        assert!(std::ptr::eq(parsed.physical().unwrap(), physical));
+        assert!(std::ptr::eq(parsed.physical(), physical));
     }
     assert!(declarations.file(nested_source.id()).is_some());
     drop(db);
@@ -177,7 +161,7 @@ fn inline_recovery_diagnostics_have_one_owner_and_block_child_codegen() {
         let root = sources
             .set("broken.kgr", text.into(), SourceLayer::Base)
             .unwrap();
-        let mut db = test_analysis();
+        let mut db = AnalysisDatabase::default();
         let snapshot = db
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();
@@ -187,7 +171,6 @@ fn inline_recovery_diagnostics_have_one_owner_and_block_child_codegen() {
             .unwrap()
             .parsed
             .physical()
-            .unwrap()
             .diagnostics()
             .to_vec();
         assert!(!expected.is_empty());
@@ -247,7 +230,7 @@ fn inline_recovery_does_not_restart_a_physical_parser_budget() {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let unrestricted = db
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();
@@ -355,81 +338,11 @@ fn syntax_diagnostics_use_the_supplied_copy_mapping_even_for_the_same_revision()
     let sources = SourceSnapshot::single_file(mapped);
     let second =
         prepare_syntax(&mut source_preparer(&mut db), &sources, &Default::default()).unwrap();
-    let old = first[&original.id()].parsed.physical().unwrap();
-    let new = second[&original.id()].parsed.physical().unwrap();
+    let old = first[&original.id()].parsed.physical();
+    let new = second[&original.id()].parsed.physical();
     assert_eq!(old.diagnostics(), new.diagnostics());
     let span = new.diagnostics()[0].span.unwrap();
     assert_eq!(old.source().span(span), original.span(span));
     assert_eq!(new.source().span(span), authored.span(span));
     assert_ne!(new.source().span(span), old.source().span(span));
-}
-
-#[test]
-fn registration_policy_changes_reach_only_the_selected_owner_and_snapshot() {
-    let source = Arc::new(SourceFile::new(
-        "/vendor/defaults.kgr",
-        include_str!("../../../tests/fixtures/analysis/external/inline_native.kgr"),
-    ));
-    let id = source.id();
-    let sources = SourceSnapshot::single_file(source);
-    let owner = ModuleIdentity::single_file("provider");
-    let provider = function_module(owner.clone(), "get", vec![], Ty::Builtin(BuiltinType::I32));
-    let policy = provider.records().functions[0]
-        .host_policy
-        .as_ref()
-        .unwrap();
-    let mut plain = provider.records().clone();
-    plain.functions[0].host_policy = None;
-    let cancel = CancellationToken::default();
-    let mut db = AnalysisDatabase::default();
-    db.set_native_modules(vec![Arc::new(
-        DefinitionMetadata::checked(provider.definitions().clone(), plain, &cancel).unwrap(),
-    )]);
-    let before = db.snapshot(sources.clone(), &cancel).unwrap();
-    let child = before
-        .declaration_snapshot()
-        .files()
-        .find(|file| file.source().origin_id() == id && file.source().id() != id)
-        .unwrap()
-        .source()
-        .id();
-    db.set_native_modules(vec![provider.clone()]);
-    let after = db.snapshot(sources, &cancel).unwrap();
-    for (snapshot, expected) in [(&before, None), (&after, Some(policy))] {
-        let registered = snapshot
-            .files()
-            .find(|file| file.source().module_identity() == &owner)
-            .unwrap();
-        for (file, expected) in [
-            (registered, expected),
-            (snapshot.file(id).unwrap(), None),
-            (snapshot.file(child).unwrap(), None),
-        ] {
-            assert!(
-                file.result().diagnostics().is_empty(),
-                "{:?}",
-                file.result().diagnostics()
-            );
-            let facts = file.result().facts();
-            let function = &facts.lowered.module.functions[0];
-            let FunctionImplementation::Native(contract) = &function.implementation else {
-                panic!("expected native declaration")
-            };
-            assert_eq!(contract.host_policy.as_ref(), expected);
-            let CheckedImplementation::Native(contract) = &facts
-                .typed
-                .signatures()
-                .function(function.id)
-                .unwrap()
-                .implementation
-            else {
-                panic!("expected checked native declaration")
-            };
-            assert_eq!(contract.host_policy.as_ref(), expected);
-        }
-    }
-    assert_eq!(
-        before.file(id).unwrap().source().revision(),
-        after.file(id).unwrap().source().revision()
-    );
 }

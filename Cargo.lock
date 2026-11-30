@@ -562,7 +562,6 @@ name = "kagari-analyzer"
 version = "0.1.0"
 dependencies = [
  "kagari-common",
- "kagari-contract",
  "kagari-hir",
  "kagari-package",
  "kagari-source",
@@ -730,11 +729,8 @@ dependencies = [
  "bincode",
  "blake3",
  "kagari-analyzer",
- "kagari-bytecode",
  "kagari-common",
- "kagari-contract",
  "kagari-core-source",
- "kagari-runtime",
  "kagari-source",
  "kagari-stdlib",
  "kagari-syntax",
@@ -766,10 +762,10 @@ dependencies = [
  "kagari",
  "kagari-bytecode",
  "kagari-codegen-cranelift",
+ "kagari-common",
  "kagari-gc",
  "kagari-runtime",
  "kagari-source",
- "kagari-stdlib",
  "mlua",
 ]
 

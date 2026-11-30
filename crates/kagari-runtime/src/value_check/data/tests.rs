@@ -1,3 +1,4 @@
+use crate::test_support::authored;
 use crate::{
     Runtime,
     closure::ClosureMode,
@@ -15,19 +16,15 @@ use crate::{
     value_check::data::{DataWalk, async_scoped},
 };
 use kagari_abi::representation::ValueType;
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_gc::{
     access::{EdgeField, Scope},
     error::GcError,
     object::{AnyObject, Edge, Gc, GcObject},
     scan::{EdgeVisitor, ScanBudget, ScanKind, ScanStatus},
 };
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::declaration::host::{
     HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
 };
-use std::sync::Arc;
 
 /// An unknown physical payload can hide descendants without a registered schema.
 /// This is the data-walk owner, not a substitute Native invocation harness.
@@ -149,29 +146,14 @@ fn async_execution_checks_receiver_data_owned_only_by_an_admitted_computation() 
         .unwrap();
     external.finish().unwrap();
     let provider = builder.finish().unwrap();
-    let mut sources = SourceDatabase::default();
-    let source = sources
-        .set(
-            "host-receiver.kgr",
-            include_str!("../../../tests/fixtures/metadata/host-interface-receiver.kgr").into(),
-            SourceLayer::Base,
-        )
-        .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(vec![Arc::new(provider.to_declaration())]);
-    let checked = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap()
-        .check_program(source, &Default::default())
-        .unwrap();
-    let mir = lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
-    let program = VerifiedProgram::from_bytecode(
-        lower_program_to_bytecode(&mir, &Default::default()).unwrap(),
-    );
+    let program = VerifiedProgram::from_bytecode(authored::compile(
+        "host-receiver.kgr",
+        include_str!("../../../tests/fixtures/metadata/host-interface-receiver.kgr"),
+        &[(
+            &provider,
+            include_str!("../../../tests/fixtures/providers/external-host.kgr"),
+        )],
+    ));
     let mut runtime = Runtime::default();
     provider.install(&mut runtime).unwrap();
     let installed = runtime

@@ -1,6 +1,6 @@
 //! Shared HIR construction state, synchronized allocation and source-range helpers.
 
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionId, span::Span};
+use kagari_common::{cancellation::CancellationToken, span::Span};
 use kagari_syntax::ast::{borrow::AstNode, expr::BinaryOp as AstBinaryOp};
 use std::mem;
 
@@ -19,7 +19,7 @@ use crate::hir::{
     ty::{TypeData, TypeKind},
 };
 
-/// Construction state for the active HIR owner and structured declaration.
+/// Construction state for the active HIR owner.
 ///
 /// Allocated records belong to the matching module and carry their own origins.
 pub(crate) struct Lowerer {
@@ -30,7 +30,7 @@ pub(crate) struct Lowerer {
     /// Cancellation observed by traversal loops; publication callers reject cancelled work.
     pub(crate) cancel: CancellationToken,
     owner: HirOwner,
-    structured_owner: Option<DefinitionId>,
+
     /// Declarations and node rows being built; unresolved until later analysis.
     pub(crate) module: Module,
 }
@@ -43,7 +43,7 @@ impl Lowerer {
             current_block: None,
             cancel,
             owner: HirOwner::Declaration,
-            structured_owner: None,
+
             module: Module::default(),
         }
     }
@@ -66,24 +66,6 @@ impl Lowerer {
         mem::replace(&mut self.owner, owner)
     }
 
-    pub(crate) fn set_structured_origin(
-        &mut self,
-        declaration: DefinitionId,
-    ) -> Option<DefinitionId> {
-        self.structured_owner.replace(declaration)
-    }
-
-    pub(crate) fn restore_structured_origin(&mut self, owner: Option<DefinitionId>) {
-        self.structured_owner = owner;
-    }
-
-    pub(crate) fn origin(&self, span: Span) -> NodeOrigin {
-        match self.structured_owner {
-            Some(declaration) => NodeOrigin::Structured { declaration },
-            None => NodeOrigin::Source(span),
-        }
-    }
-
     /// Reserves a function slot before lowering its children.
     pub(crate) fn reserve_function(&mut self) -> FunctionId {
         let id = FunctionId::new(self.functions.len());
@@ -99,7 +81,7 @@ impl Lowerer {
     }
 
     pub(crate) fn alloc_block(&mut self, span: Span, tail_expr: Option<ExprId>) -> BlockId {
-        let origin = self.origin(span);
+        let origin = NodeOrigin::Source(span);
         let owner = self.owner;
         let nodes = &mut self.module.nodes;
         let id = BlockId::new(nodes.arena(), owner, nodes.blocks.len());
@@ -115,7 +97,7 @@ impl Lowerer {
     }
 
     pub(crate) fn alloc_stmt(&mut self, span: Span, kind: StmtKind) -> StmtId {
-        let origin = self.origin(span);
+        let origin = NodeOrigin::Source(span);
         let owner = self.owner;
         let nodes = &mut self.module.nodes;
         let id = StmtId::new(nodes.arena(), owner, nodes.stmts.len());
@@ -124,7 +106,7 @@ impl Lowerer {
     }
 
     pub(crate) fn alloc_expr(&mut self, span: Span, kind: ExprKind) -> ExprId {
-        let origin = self.origin(span);
+        let origin = NodeOrigin::Source(span);
         let owner = self.owner;
         let nodes = &mut self.module.nodes;
         let id = ExprId::new(nodes.arena(), owner, nodes.exprs.len());
@@ -133,7 +115,7 @@ impl Lowerer {
     }
 
     pub(crate) fn alloc_pattern(&mut self, span: Span, kind: PatternKind) -> PatternId {
-        let origin = self.origin(span);
+        let origin = NodeOrigin::Source(span);
         let owner = self.owner;
         let nodes = &mut self.module.nodes;
         let id = PatternId::new(nodes.arena(), owner, nodes.patterns.len());
@@ -149,7 +131,7 @@ impl Lowerer {
 
     /// Allocates an authoritative name record for a provisional local.
     pub(crate) fn alloc_local(&mut self, span: Span, name: String) -> LocalId {
-        let origin = self.origin(span);
+        let origin = NodeOrigin::Source(span);
         let nodes = &mut self.module.nodes;
         let owner = self.owner;
         let id = LocalId::new(nodes.arena(), owner, nodes.locals.len());
@@ -158,7 +140,7 @@ impl Lowerer {
     }
 
     pub(crate) fn alloc_place(&mut self, span: Span, kind: PlaceKind) -> PlaceId {
-        let origin = self.origin(span);
+        let origin = NodeOrigin::Source(span);
         let owner = self.owner;
         let nodes = &mut self.module.nodes;
         let id = PlaceId::new(nodes.arena(), owner, nodes.places.len());
@@ -167,7 +149,7 @@ impl Lowerer {
     }
 
     pub(crate) fn alloc_type(&mut self, span: Span, kind: TypeKind) -> TypeRefId {
-        let origin = self.origin(span);
+        let origin = NodeOrigin::Source(span);
         let owner = self.owner;
         let nodes = &mut self.module.nodes;
         let id = TypeRefId::new(nodes.arena(), owner, nodes.types.len());

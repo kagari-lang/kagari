@@ -87,7 +87,7 @@ impl InstancePlanner<'_> {
             declaration: *declaration,
             arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
         };
-        let parameters = self.native_parameters(&instance.arguments)?;
+        let parameters = self.native_parameters(&instance)?;
         let mut substitution = TypeSubstitution::default();
         for (param, argument) in declared
             .function
@@ -138,8 +138,14 @@ impl InstancePlanner<'_> {
         Ok(import)
     }
 
-    fn native_parameters(&self, arguments: &[Ty]) -> Result<Vec<GenericParam>, MirLoweringError> {
-        let mut pending: Vec<_> = arguments.iter().collect();
+    fn native_parameters(
+        &self,
+        instance: &ConcreteFunctionIdentity,
+    ) -> Result<Vec<GenericParam>, MirLoweringError> {
+        if let Some(parameters) = self.specialized_native_method_parameters(instance) {
+            return Ok(parameters);
+        }
+        let mut pending: Vec<_> = instance.arguments.iter().collect();
         let mut parameters = vec![];
         let mut remaining = self.options.max_type_nodes;
         while let Some(ty) = pending.pop() {
@@ -202,6 +208,35 @@ impl InstancePlanner<'_> {
         // its owner's complete scope, including unused P0, without rebinding P1.
         parameters.sort_by_key(|parameter| parameter.position);
         Ok(parameters)
+    }
+
+    fn specialized_native_method_parameters(
+        &self,
+        instance: &ConcreteFunctionIdentity,
+    ) -> Option<Vec<GenericParam>> {
+        let owner = self.definitions().parent(instance.declaration).ok()??;
+        let outer = self
+            .catalog
+            .implementation_signature(&owner)?
+            .generic_params
+            .len();
+        let (receiver, method) = instance.arguments.split_at_checked(outer)?;
+        if receiver.is_empty() || method.is_empty() || !receiver.iter().all(Ty::is_concrete) {
+            return None;
+        }
+        // A receiver-specialized table entry binds only its method suffix. The
+        // suffix is renumbered from zero, independently of the full declaration.
+        method
+            .iter()
+            .enumerate()
+            .map(|(position, ty)| {
+                let parameter = GenericParam {
+                    owner: instance.declaration,
+                    position,
+                };
+                (ty == &parameter.as_type()).then_some(parameter)
+            })
+            .collect()
     }
 
     fn native_parameter_scope(

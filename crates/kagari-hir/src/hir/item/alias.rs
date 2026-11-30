@@ -23,7 +23,7 @@ use kagari_types::visibility::Visibility;
 /// target is retained for malformed-source recovery and rejected by checking.
 #[derive(Debug, Clone)]
 pub struct TypeAlias {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Exact written name when available.
     pub name_span: Option<Span>,

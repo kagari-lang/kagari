@@ -22,7 +22,7 @@ use crate::hir::{
 /// decide bindings and constructor meanings; allocation alone is not validation.
 #[derive(Debug, Clone)]
 pub struct PatternData {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Pattern structure and binding IDs, before constructor/type resolution.
     pub kind: PatternKind,

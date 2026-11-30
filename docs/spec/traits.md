@@ -1082,7 +1082,11 @@ not declare the trait or grant access to private members. Each output is keyed b
 its trait-owned member identity and has a portable `Ty`. Every declared output must appear
 exactly once, even when no method is called. Signature analysis and artifact
 verification check output bounds and substitute outputs, trait inputs and `Self`
-into the full method contract. Host projections normalize at compile time.
+into the full method contract. Host projections normalize at compile time. An
+independently installed source-trait pin does not change these checked facts or
+supply a compiler reference. Runtime validates the pin against the selected
+executable closure before publication, as specified by
+[Host trait admission](host-interop.md#interaction-with-traits).
 
 A host receiver can satisfy a static generic bound or be converted to a fully
 bound interface such as `Reader<Item = i32>`. The compiler emits a concrete

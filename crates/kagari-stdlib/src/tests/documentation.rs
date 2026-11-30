@@ -1,110 +1,49 @@
-use crate::test_library;
-use kagari_common::identity::DefinitionKind;
+use crate::{authored_standard, source};
+use kagari_analyzer::AnalyzerQueries;
 use kagari_hir::analysis::AnalysisDatabase;
-use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
-use kagari_types::declaration::module::ModuleDecl;
-use std::{collections::BTreeSet, sync::Arc};
+use std::collections::BTreeSet;
 
 #[test]
-fn standard_documentation_covers_the_registered_api_and_examples_analyze() {
-    let providers = test_library::standard().declarations().to_vec();
+fn standard_documentation_examples_check_against_the_authored_library() {
+    let cancel = Default::default();
+    let (input, _) = authored_standard::capture("documentation.kgr", "", false, &[]);
+    let mut analysis = AnalysisDatabase::default();
+    let snapshot = analysis.declarations(input, &cancel).unwrap();
+    let queries = snapshot.queries();
     let mut examples = BTreeSet::new();
-    let mut traits = 0;
-    for provider in &providers {
-        let module = provider.records();
-        let definitions = provider.definitions();
+    for module in source::modules() {
+        let documentation = queries.module_documentation(&module.identity).unwrap();
         assert!(
-            !module.module_documentation.is_empty(),
+            !documentation.documentation.is_empty(),
             "{}",
             module.identity
         );
-        for ty in &module.types {
-            let owner = module
-                .definition(ty.kind.definition_kind(), &ty.name, definitions)
-                .unwrap();
-            assert!(
-                module.documentation[&owner].contains("```kgr"),
-                "{}::{}",
-                module.identity,
-                ty.name
-            );
-            for variant in &ty.variants {
-                let id = ModuleDecl::variant_id(owner, &variant.name, definitions).unwrap();
-                assert!(!module.documentation[&id].is_empty());
-            }
-        }
-        for (index, implementation) in module.implementations.iter().enumerate() {
-            let owner = module.implementation_id(index, definitions).unwrap();
-            for method in &implementation.methods {
-                let id = ModuleDecl::method_id(owner, &method.name, definitions).unwrap();
-                assert!(
-                    module
-                        .documentation
-                        .get(&id)
-                        .is_some_and(|text| !text.is_empty()),
-                    "{}::{}",
-                    module.identity,
-                    method.name
-                );
-            }
-        }
-        for contract in &module.traits {
-            traits += 1;
-            let owner = module
-                .definition(DefinitionKind::Trait, &contract.name, definitions)
-                .unwrap();
-            assert!(module.documentation[&owner].contains("```kgr"), "{owner:?}");
-            for method in &contract.methods {
-                assert!(
-                    !module.documentation
-                        [&ModuleDecl::method_id(owner, &method.name, definitions).unwrap()]
-                        .is_empty()
-                );
-            }
-            for member in &contract.associated_types {
-                assert!(!module.documentation[&member.declaration].is_empty());
-            }
-        }
-        for text in
-            std::iter::once(&module.module_documentation).chain(module.documentation.values())
-        {
+        let file = snapshot
+            .files()
+            .find(|file| file.source().module_identity() == &module.identity)
+            .unwrap();
+        assert_eq!(documentation.location.file, file.source().id());
+        assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+        let comments = file.declarations().iter().filter_map(|declaration| {
+            queries
+                .documentation(&declaration.id)
+                .map(|doc| doc.documentation)
+        });
+        for text in std::iter::once(documentation.documentation).chain(comments) {
             for block in text.split("```kgr\n").skip(1) {
-                examples.insert(block.split("```").next().unwrap().to_string());
+                examples.insert(block.split_once("```").unwrap().0.to_owned());
             }
         }
     }
-    assert_eq!(traits, 15); // The other 26 traits carry documentation in authored core.
-    let mut baseline = AnalysisDatabase::default();
-    baseline.set_native_modules(providers);
-    let native = baseline
-        .snapshot(SourceSnapshot::default(), &Default::default())
-        .unwrap();
-    for declaration in native.declaration_snapshot().files() {
-        let file = native.file(declaration.source().id()).unwrap();
-        assert!(
-            file.result().diagnostics().is_empty(),
-            "{:?}",
-            file.result().diagnostics()
-        );
-    }
-    drop(native);
+    assert!(!examples.is_empty());
     let mut failures = Vec::new();
     for (index, example) in examples.iter().enumerate() {
-        let source = Arc::new(SourceFile::new(
-            format!("standard-example-{index}.kgr"),
-            example,
-        ));
-        // Start from the sealed provider inputs, never another example's sources.
-        let snapshot = baseline
-            .clone()
-            .snapshot(
-                SourceSnapshot::single_file(source.clone()),
-                &Default::default(),
-            )
-            .unwrap();
-        let analyzed = snapshot.file(source.id()).unwrap().result();
-        if !analyzed.diagnostics().is_empty() {
-            failures.push(format!("{example}\n{:?}", analyzed.diagnostics()));
+        let (input, root) =
+            authored_standard::capture(&format!("doc-{index}.kgr"), example, false, &[]);
+        let snapshot = analysis.snapshot(input, &cancel).unwrap();
+        let result = snapshot.file(root).unwrap().result();
+        if !result.diagnostics().is_empty() {
+            failures.push(format!("{example}\n{:?}", result.diagnostics()));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));

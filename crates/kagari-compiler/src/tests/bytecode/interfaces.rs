@@ -1,5 +1,5 @@
 use crate::tests::common::compilation;
-use crate::tests::standard::standard_modules;
+use crate::tests::standard::capture;
 use crate::{source::program::lower_program_to_mir, tests::bytecode::*};
 use kagari_bytecode::instruction::ConstructionTarget as BytecodeConstruction;
 use kagari_bytecode::{
@@ -40,7 +40,7 @@ fn erased_iterator_identity_uses_only_next_from_the_cursor_vtable() {
         )
         .unwrap();
     let snapshot = AnalysisDatabase::default()
-        .snapshot(sources.snapshot(), &cancel)
+        .snapshot(capture(sources.snapshot()), &cancel)
         .unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
     let mir = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
@@ -486,8 +486,8 @@ fn source_interface_coercion_links_an_imported_implementation_table() {
             root = Some(revision);
         }
     }
-    let snapshot = analysis_database()
-        .snapshot(sources.snapshot(), &Default::default())
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap();
     let checked = snapshot
         .check_program(root.unwrap(), &Default::default())
@@ -699,10 +699,4 @@ fn private_interface_tables_must_match_their_trait_contract() {
             "{corruption}"
         );
     }
-}
-
-fn analysis_database() -> AnalysisDatabase {
-    let mut database = AnalysisDatabase::default();
-    database.set_native_modules(standard_modules());
-    database
 }

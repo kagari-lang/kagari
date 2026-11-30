@@ -221,12 +221,12 @@ fn nested_inherent_arguments_retain_nominal_results_and_selected_bounds() {
     drop(object);
     cx.runtime_mut().collect_garbage().unwrap();
     assert_eq!(result.get(&mut cx, &value).unwrap(), 43);
-    drop((result, item, first, read, value));
-    publish_unused_version(cx.runtime_mut(), &_owner_program);
-    cx.runtime_mut().collect_garbage().unwrap();
-    assert_eq!(cx.runtime().gc_stats().objects, baseline.objects);
+    drop((result, item, first, read, value, cx));
+    publish_unused_version(runtime, &_owner_program);
+    runtime.collect_garbage().unwrap();
+    assert_eq!(runtime.gc_stats().objects, baseline.objects);
     assert_eq!(
-        cx.runtime().gc_stats().root_registrations,
+        runtime.gc_stats().root_registrations,
         baseline.root_registrations
     );
 }

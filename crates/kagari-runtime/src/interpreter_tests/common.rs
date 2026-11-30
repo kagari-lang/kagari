@@ -4,7 +4,6 @@ use crate::test_support::native::program::ProgramFixture;
 use crate::{
     Runtime, RuntimeConfig,
     module::{InstalledProgram, VerifiedProgram},
-    native::module::NativeModule,
 };
 use kagari_abi::representation::ValueType;
 use kagari_bytecode::{
@@ -21,7 +20,7 @@ use kagari_compiler::{
 use kagari_contract::ids::FunctionRef;
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use std::{iter, sync::Arc};
+use std::iter;
 
 pub fn load_bytecode_module(
     name: &str,
@@ -96,7 +95,7 @@ pub fn load_bytecode_program_with_runtime(
 }
 
 pub fn load_test_module(source_text: &str) -> (Runtime, InstalledProgram) {
-    let program = compile_native_test_bytecode_with_options(source_text, &[], &Default::default());
+    let program = compile(source_text, &Default::default());
     let mut runtime = test_runtime(Default::default());
     let loaded = runtime
         .load_verified_program(
@@ -108,42 +107,22 @@ pub fn load_test_module(source_text: &str) -> (Runtime, InstalledProgram) {
 }
 
 pub fn compile_test_bytecode(source_text: &str) -> DefinitionMetadata<BytecodeProgram> {
-    compile_native_test_bytecode(source_text, &[])
-}
-
-/// Compile common native declarations without reading runtime registration state.
-pub fn compile_native_test_bytecode(
-    source_text: &str,
-    modules: &[&NativeModule],
-) -> DefinitionMetadata<BytecodeProgram> {
-    compile_native_test_bytecode_with_options(source_text, modules, &Default::default())
-        .into_unverified()
+    compile_test_bytecode_with_options(source_text, &Default::default())
 }
 
 pub fn compile_test_bytecode_with_options(
     source_text: &str,
     options: &MirLoweringOptions,
 ) -> DefinitionMetadata<BytecodeProgram> {
-    compile_native_test_bytecode_with_options(source_text, &[], options).into_unverified()
+    compile(source_text, options).into_unverified()
 }
 
-fn compile_native_test_bytecode_with_options(
-    source_text: &str,
-    modules: &[&NativeModule],
-    options: &MirLoweringOptions,
-) -> VerifiedBytecodeProgram {
+fn compile(source_text: &str, options: &MirLoweringOptions) -> VerifiedBytecodeProgram {
     let mut sources = SourceDatabase::default();
     let root = sources
         .set("test.kgr", source_text.into(), SourceLayer::Base)
         .unwrap();
     let mut analysis = AnalysisDatabase::default();
-    let mut declarations = Vec::new();
-    declarations.extend(
-        modules
-            .iter()
-            .map(|module| Arc::new(module.to_declaration())),
-    );
-    analysis.set_native_modules(declarations);
     let snapshot = analysis
         .snapshot(sources.snapshot(), &Default::default())
         .expect("analysis snapshot should succeed");
@@ -234,11 +213,4 @@ pub fn unique_types(types: impl IntoIterator<Item = ValueType>) -> Vec<ValueType
 /// Empty Runtime for generic execution fixtures; providers are explicit per case.
 pub fn test_runtime(config: RuntimeConfig) -> Runtime {
     Runtime::new(config)
-}
-
-pub fn compile_with_provider(
-    text: &str,
-    module: Option<&NativeModule>,
-) -> DefinitionMetadata<BytecodeProgram> {
-    compile_native_test_bytecode(text, &module.into_iter().collect::<Vec<_>>())
 }

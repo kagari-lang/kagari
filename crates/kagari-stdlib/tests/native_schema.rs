@@ -1,8 +1,9 @@
 //! Nominal DTO schemas share ordinary declarations and transactional installation.
 // Shared preparation keeps verifier and linker failures observable.
 mod standard_library;
-use crate::standard_library::STANDARD;
-use kagari_stdlib::StandardLibrary;
+use crate::standard_library::catalog;
+#[path = "../../kagari-runtime/tests/support/authored.rs"]
+mod authored;
 #[path = "../../kagari-runtime/tests/support/bytecode.rs"]
 mod bytecode_fixture;
 use crate::bytecode_fixture::load_bytecode;
@@ -10,10 +11,7 @@ mod native_schema_derive;
 mod native_schema_serde;
 use kagari_bytecode::{artifact::KbcArtifact, program::BytecodeProgram};
 use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_derive::KagariValue;
-use kagari_hir::compile_input::program::CheckedCompilation;
-use kagari_hir::{analysis::AnalysisDatabase, native::render::declaration_source};
 use kagari_runtime::{
     Runtime, RuntimeConfig,
     error::context::ErrorLocation,
@@ -33,7 +31,6 @@ use kagari_runtime::{
     },
     value::{carriers::RootedValue, view::ValueView},
 };
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::ty::Ty;
 #[path = "../../kagari-runtime/tests/support/schema_leaf.rs"]
 mod leaf;
@@ -43,7 +40,6 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::Arc,
 };
 
 #[derive(Debug, Clone, PartialEq, KagariValue)]
@@ -59,7 +55,7 @@ enum Choice {
 }
 
 fn module(name: &str) -> NativeModule {
-    let providers = STANDARD.declarations().catalog();
+    let providers = catalog();
     let mut builder = ModuleBuilder::new(name, providers).unwrap();
     builder.register_type::<Tree>().unwrap();
     builder.register_type::<Choice>().unwrap();
@@ -68,13 +64,42 @@ fn module(name: &str) -> NativeModule {
 }
 
 #[test]
-fn offline_schemas_reserve_recursive_headers_and_render_ordinary_writable_fields() {
+fn offline_schemas_reserve_recursive_headers_and_keep_ordinary_writable_fields() {
     let module = module("game::data");
-    let metadata = Arc::new(module.to_declaration());
-    let source = declaration_source(&metadata, std::slice::from_ref(&metadata)).unwrap();
-    assert!(source.text.contains("pub struct Tree"));
-    assert!(source.text.contains("pub var leaf: Leaf"));
-    assert!(source.text.contains("pub enum Choice"));
+    let tree = module
+        .declaration()
+        .types
+        .iter()
+        .find(|ty| ty.name == "Tree")
+        .unwrap();
+    let leaf = tree
+        .fields
+        .iter()
+        .find(|field| field.name == "leaf")
+        .unwrap();
+    assert!(leaf.mutable);
+    assert!(
+        matches!(&leaf.ty, Ty::Struct(reference) if module.definitions().resolve(reference.declaration).unwrap().last().is_some_and(|part| part.name == "Leaf"))
+    );
+    let children = tree
+        .fields
+        .iter()
+        .find(|field| field.name == "children")
+        .unwrap();
+    let Ty::Enum(option) = &children.ty else {
+        panic!("recursive Option")
+    };
+    let [Ty::Struct(recursive)] = option.arguments.as_slice() else {
+        panic!("recursive Tree")
+    };
+    assert!(
+        module
+            .definitions()
+            .resolve(recursive.declaration)
+            .unwrap()
+            .last()
+            .is_some_and(|part| part.name == "Tree")
+    );
     assert_eq!(module.declaration().types.len(), 3);
     assert!(module.declaration().functions.is_empty());
     assert!(module.declaration().implementations.is_empty());
@@ -102,44 +127,30 @@ fn catalog_local_rust_identity_rejects_duplicate_module_install_atomically() {
     };
     assert_ne!(owner(&first_type), owner(&second_type));
     let mut runtime = Runtime::default();
-    let providers = STANDARD.modules().unwrap();
-    NativeModule::install_all(&providers, &mut runtime).unwrap();
     assert!(NativeModule::install_all(&[first.clone(), second], &mut runtime).is_err());
     // The rejected batch did not install the first module either.
     first.install(&mut runtime).unwrap();
 }
 
 fn program(module: &NativeModule) -> DefinitionMetadata<BytecodeProgram> {
-    program_for_source(module, include_str!("fixtures/native/schema_tree.kgr"))
+    program_for_source(
+        module,
+        include_str!("fixtures/native/schema_tree.kgr"),
+        include_str!("fixtures/native/schema-tree-provider.kgr"),
+    )
 }
 
-fn program_for_source(module: &NativeModule, text: &str) -> DefinitionMetadata<BytecodeProgram> {
-    let mut declarations = STANDARD.declarations().declarations().to_vec();
-    declarations.push(Arc::new(module.to_declaration()));
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(declarations);
-    let mut sources = SourceDatabase::default();
-    let file = sources
-        .set("schema.kgr", text.into(), SourceLayer::Base)
-        .unwrap();
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(file, &Default::default()).unwrap();
+fn program_for_source(
+    module: &NativeModule,
+    text: &str,
+    provider: &str,
+) -> DefinitionMetadata<BytecodeProgram> {
     let context = DefinitionContext::new().unwrap();
-    let bytecode = lower_program_to_bytecode(
-        &lower_program_to_mir(
-            &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-            &Default::default(),
-        )
-        .unwrap(),
-        &Default::default(),
-    )
-    .map(|program| program.into_unverified())
-    .unwrap()
-    .import_into(&context, &Default::default())
-    .unwrap()
-    .into_records();
+    let bytecode = authored::compile("schema.kgr", text, &[(module, provider)])
+        .into_unverified()
+        .import_into(&context, &Default::default())
+        .unwrap()
+        .into_records();
     let artifact =
         KbcArtifact::from_program(bytecode, Default::default(), &context, &Default::default())
             .unwrap();
@@ -160,14 +171,12 @@ fn source_free_loading_checks_registered_schema_without_native_calls() {
     let module = module("game::data");
     let program = program(&module);
     let mut runtime = Runtime::default();
-    let mut modules = STANDARD.modules().unwrap();
-    modules.push(module);
-    NativeModule::install_all(&modules, &mut runtime).unwrap();
+    module.install(&mut runtime).unwrap();
     load_bytecode(&mut runtime, "valid", program.clone()).unwrap();
     // Compile a separately valid provider with the same identity but a changed
     // field capability. This reaches installed-contract validation rather than
     // only proving that bytecode rejects an internally inconsistent layout.
-    let metadata = modules.last().unwrap().to_declaration();
+    let metadata = module.to_declaration();
     let definitions = metadata.definitions().clone();
     let mut declaration = metadata.into_records();
     declaration
@@ -177,7 +186,7 @@ fn source_free_loading_checks_registered_schema_without_native_calls() {
         .unwrap()
         .fields[0]
         .mutable = false;
-    let providers = STANDARD.declarations().catalog();
+    let providers = catalog();
     let altered = ModuleBuilder::from_declaration(
         DefinitionMetadata::checked(definitions, declaration, &Default::default()).unwrap(),
         providers,
@@ -186,7 +195,16 @@ fn source_free_loading_checks_registered_schema_without_native_calls() {
     .unwrap()
     .finish()
     .unwrap();
-    let failure = load_bytecode(&mut runtime, "corrupt", self::program(&altered)).unwrap_err();
+    let failure = load_bytecode(
+        &mut runtime,
+        "corrupt",
+        program_for_source(
+            &altered,
+            include_str!("fixtures/native/schema_tree.kgr"),
+            include_str!("fixtures/native/schema-tree-readonly-provider.kgr"),
+        ),
+    )
+    .unwrap_err();
     assert!(
         failure.to_string().contains("registered value schema"),
         "{failure}"
@@ -241,9 +259,7 @@ fn conversion_fixture() -> (Runtime, kagari_runtime::module::ExecutableModule) {
         },
         ..Default::default()
     });
-    let mut modules = STANDARD.modules().unwrap();
-    modules.push(module);
-    NativeModule::install_all(&modules, &mut runtime).unwrap();
+    module.install(&mut runtime).unwrap();
     let owner_program = load_bytecode(&mut runtime, "dto", program).unwrap();
     let owner = runtime.select_program(&owner_program).unwrap();
     runtime.collect_garbage().unwrap();

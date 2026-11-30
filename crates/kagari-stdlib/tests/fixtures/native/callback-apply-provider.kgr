@@ -1,0 +1,3 @@
+pub native fn apply(callback: fn(i32) -> i32, value: i32, count: u64) -> i32;
+
+pub native fn step(value: i32, offset: i32) -> [i32];

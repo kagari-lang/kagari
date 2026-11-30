@@ -16,7 +16,6 @@ use kagari_runtime::{
         conversion::context::ConversionContext,
         declarations::{FunctionDecl, MethodDecl},
         host,
-        installation::NativeInstallation,
         types::Type,
     },
     session::{DeterministicInputs, ExecutionPhase, TraceValue},
@@ -45,7 +44,7 @@ use std::sync::{
 
 #[test]
 fn host_policy_uses_native_entry_with_rooted_inputs_and_execution_session() {
-    let catalog = test_library::standard().catalog();
+    let catalog = test_library::catalog();
     let mut builder = ModuleBuilder::new("example::services", catalog).unwrap();
     let echo_policy = HostCallPolicy {
         passing: vec![HostPassingStyle::SharedBorrow],
@@ -144,7 +143,10 @@ fn host_policy_uses_native_entry_with_rooted_inputs_and_execution_session() {
     let module = builder.finish().unwrap();
     let (mut vm, owner) = source_free_vm(
         include_str!("../../../../../tests/fixtures/native/host-policy-trace.kgr"),
-        &module,
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/host-policy-provider.kgr"),
+        )),
     );
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
@@ -249,7 +251,7 @@ fn host_policy_uses_native_entry_with_rooted_inputs_and_execution_session() {
 
 #[test]
 fn shared_root_registration_runs_native_methods_and_explicit_traits_source_free() {
-    let catalog = test_library::standard().catalog();
+    let catalog = test_library::catalog();
     let mut builder = ModuleBuilder::new("example::roots", catalog).unwrap();
     let mut player = builder.define_type("Player").unwrap();
     player
@@ -414,10 +416,14 @@ fn shared_root_registration_runs_native_methods_and_explicit_traits_source_free(
         .unwrap();
     let module = builder.finish().unwrap();
     let source = include_str!("../../../../../tests/fixtures/native/host-root-methods.kgr");
-    let program = round_trip_program(compile_program(source, Some(&module)));
-    let mut modules = test_library::modules().unwrap();
-    modules.push(module.clone());
-    let installation = NativeInstallation::prepare(&modules).unwrap();
+    let program = round_trip_program(compile_program(
+        source,
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/host-path-methods-provider.kgr"),
+        )),
+    ));
+    let installation = &crate::authored_standard::STANDARD;
     let mut runtime = installation.runtime(RuntimeConfig {
         gc: GcHeapConfig {
             collection_threshold: Some(1),
@@ -425,6 +431,7 @@ fn shared_root_registration_runs_native_methods_and_explicit_traits_source_free(
         },
         ..Default::default()
     });
+    module.install(&mut runtime).unwrap();
     let type_id = runtime
         .types()
         .get_by_name("example::roots::Player")
@@ -528,6 +535,7 @@ fn shared_root_registration_runs_native_methods_and_explicit_traits_source_free(
         .unwrap();
     drop(scope);
     let mut other = installation.runtime(Default::default());
+    module.install(&mut other).unwrap();
     let foreign = other
         .register_host_root(HostObjectId(17), type_id, HostSchemaEpoch::new(3))
         .unwrap();
@@ -555,7 +563,7 @@ fn shared_root_registration_runs_native_methods_and_explicit_traits_source_free(
 
 #[test]
 fn host_argument_pack_rolls_back_partial_loans_without_rolling_back_callback_writes() {
-    let catalog = test_library::standard().catalog();
+    let catalog = test_library::catalog();
     let mut builder = ModuleBuilder::new("example::host_pairs", catalog).unwrap();
     let mut account = builder.define_type("Account").unwrap();
     account
@@ -611,7 +619,10 @@ fn host_argument_pack_rolls_back_partial_loans_without_rolling_back_callback_wri
         .unwrap();
     let (mut vm, program) = source_free_vm(
         include_str!("../../../../../tests/fixtures/native/host-pair-loans.kgr"),
-        &builder.finish().unwrap(),
+        Some((
+            &builder.finish().unwrap(),
+            include_str!("../../../../../tests/fixtures/native/host-pair-loans-provider.kgr"),
+        )),
     );
     let owner = vm.select_program(&program).unwrap();
     let ty = vm

@@ -39,7 +39,26 @@ pub(crate) struct ManagedSchema {
 #[derive(Debug)]
 struct FieldDeclaration {
     name: String,
-    ty: Type,
+    ty: FieldTypeSource,
+}
+
+#[derive(Debug)]
+enum FieldTypeSource {
+    Scoped(Type),
+    TypeParameter(usize),
+}
+
+impl ManagedSchema {
+    pub(crate) fn check_parameter_fields(&self, arity: usize) -> NativeResult<()> {
+        if self.fields.iter().any(
+            |field| matches!(field.ty, FieldTypeSource::TypeParameter(index) if index >= arity),
+        ) {
+            return Err(RuntimeError::metadata_conflict(
+                "managed field type parameter is outside the storage owner's arity",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -104,7 +123,25 @@ impl<T: NativeData> ManagedStorage<T> {
         name: impl Into<String>,
         ty: Type,
     ) -> NativeResult<Field<V>> {
-        let name = name.into();
+        self.add_field(name.into(), FieldTypeSource::Scoped(ty))
+    }
+
+    /// Use the zero-based type parameter of the Native type that owns this storage.
+    /// This does not declare a parameter or expose the field to script. Checked
+    /// source installation verifies the index against the owner's declared arity.
+    pub fn type_parameter_field<V: KagariType>(
+        &mut self,
+        name: impl Into<String>,
+        index: usize,
+    ) -> NativeResult<Field<V>> {
+        self.add_field(name.into(), FieldTypeSource::TypeParameter(index))
+    }
+
+    fn add_field<V: KagariType>(
+        &mut self,
+        name: String,
+        ty: FieldTypeSource,
+    ) -> NativeResult<Field<V>> {
         if name.is_empty() || self.schema.fields.iter().any(|field| field.name == name) {
             return Err(RuntimeError::metadata_conflict(
                 "duplicate or empty managed field name",

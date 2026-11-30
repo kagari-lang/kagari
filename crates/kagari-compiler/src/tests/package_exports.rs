@@ -1,6 +1,6 @@
 //! Public-path evidence survives source-free MIR/KBC decoding and identity adoption.
 
-use crate::tests::common::compilation;
+use crate::tests::{common::compilation_with, provider};
 use crate::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_bytecode::{
     artifact::KbcArtifact,
@@ -12,7 +12,6 @@ use kagari_common::{
     identity::{
         DefinitionKind, ModuleIdentity, PackageId,
         map::DefinitionContext,
-        metadata::DefinitionMetadata,
         table::{DefinitionId, DefinitionTable},
     },
 };
@@ -26,97 +25,101 @@ use kagari_mir::{
     program::{ProgramErrorKind, VerifiedMirProgram, records::MirProgram, verify_program},
     verify::{MirVerificationError, MirVerificationErrorKind},
 };
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use kagari_runtime::native::{
+    installation::{
+        NativeInstallation,
+        source::{HostRegistrations, NativeStorageRegistrations, SourceRegistrations},
+    },
+    storage::NativeStorage,
+};
+use kagari_source::source_database::SourceDatabase;
 use kagari_types::{
     declaration::{
-        TypeDef, TypeDefKind,
+        TypeDeclaration, TypeDef, TypeDefKind,
         host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
-        module::ModuleDecl,
-        native::NativeStorageLayout,
     },
     scalar::BuiltinType,
     ty::Ty,
 };
-use std::sync::Arc;
 
 fn compiled() -> VerifiedMirProgram {
-    let mut source = SourceDatabase::default();
-    let root = source
-        .set(
-            "exports.kgr",
-            r#"
-        mod hidden {
-            pub fn calculate(value: i32) -> i32 { value }
-            fn secret() -> i32 { 2 }
-            pub fn main() -> i32 { 3 }
-            pub struct User { pub val value: i32 }
-            pub struct Cell<T> { val value: T }
-            pub type IntCell = Cell<i32>;
-            pub enum Packet<T> { Data(T) }
-            pub trait Marker {}
-            pub type Alias = User;
-            pub type Erased<T> = User;
-        }
-        pub mod api { pub fn tick() -> i32 { 4 } }
-        pub use crate::hidden::calculate as damage;
-        pub use crate::hidden::{User as Model, Packet, Marker, Alias, IntCell, Erased};
-        pub use host::api::{Token, Payload};
-        pub type Count = i32;
-        pub type Pair = (i32, bool);
-        pub type Message = hidden::Packet<i32>;
-        pub type Interface = hidden::Marker;
-        pub type Handle = Token;
-        pub type Value = Payload;
-        pub use crate as again;
-        pub fn api() -> bool { true }
-        pub fn generic<T>(value: T) -> T { value }
-        pub fn unused<T>(value: T) -> T { value }
-        pub use crate::unused as unused_alias;
-        fn private_generic<T>(value: T) -> T { value }
-        pub fn wrapper() -> i32 { generic(5) }
-        fn main() -> i32 { 6 }
-    "#
-            .into(),
-            SourceLayer::Base,
-        )
-        .unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let mut native = ModuleDecl::new(ModuleIdentity {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let application = ModuleIdentity {
+        package: PackageId("app".into()),
+        path: vec![],
+    };
+    let owner = ModuleIdentity {
         package: PackageId("host".into()),
         path: vec!["api".into()],
-    });
-    native.types.push(TypeDef {
-        name: "Token".into(),
-        kind: TypeDefKind::Host(HostTypePolicy {
-            ownership: HostTypeOwnership::Opaque,
-            reflection: HostReflectionPolicy::Hidden,
-            path_access: PathAccess::None,
-        }),
-        generic_params: vec![],
-        bounds: vec![],
-        fields: vec![],
-        variants: vec![],
-    });
-    native.types.push(TypeDef {
-        name: "Payload".into(),
-        kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
-        generic_params: vec![],
-        bounds: vec![],
-        fields: vec![],
-        variants: vec![],
-    });
-    native.collect_definitions(&context).unwrap();
-    let native = Arc::new(
-        DefinitionMetadata::checked(context.snapshot(), native, &Default::default()).unwrap(),
+    };
+    let root = provider::document(
+        &mut sources,
+        "exports.kgr",
+        &application,
+        include_str!("../../tests/fixtures/package-exports.kgr"),
     );
+    let api = provider::document(
+        &mut sources,
+        "exports-provider.kgr",
+        &owner,
+        include_str!("../../tests/fixtures/package-exports-provider.kgr"),
+    );
+    let source = provider::with_dependency(sources.snapshot(), &application, "host", &owner);
     let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(vec![native]);
-    let checked = analysis
-        .snapshot(source.snapshot(), &Default::default())
-        .unwrap()
-        .check_program(root, &Default::default())
+    let signatures = analysis.signatures(source.clone(), &cancel).unwrap();
+    let catalog = provider::catalog(&signatures, [api]);
+    let definitions = signatures.file(api).unwrap().definitions();
+    let token = definitions
+        .lookup_child(
+            definitions.lookup_root(&owner).unwrap(),
+            DefinitionKind::HostType,
+            "Token",
+            0,
+        )
         .unwrap();
-    lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap()
+    let schema = provider::scoped(
+        definitions,
+        TypeDeclaration {
+            declaration: token,
+            definition: TypeDef {
+                name: "Token".into(),
+                kind: TypeDefKind::Host(HostTypePolicy {
+                    ownership: HostTypeOwnership::Opaque,
+                    reflection: HostReflectionPolicy::Hidden,
+                    path_access: PathAccess::None,
+                }),
+                generic_params: vec![],
+                bounds: vec![],
+                fields: vec![],
+                variants: vec![],
+            },
+        },
+    );
+    let payload = catalog.named_type(&owner, "Payload").unwrap();
+    let installation = NativeInstallation::prepare_checked_source(
+        &[],
+        catalog,
+        [],
+        SourceRegistrations {
+            host: HostRegistrations {
+                types: vec![schema],
+                paths: vec![],
+            },
+            storage: NativeStorageRegistrations {
+                types: vec![(payload, NativeStorage::data::<i32>())],
+            },
+        },
+        &cancel,
+    )
+    .unwrap();
+    let checked = analysis
+        .snapshot(source, &cancel)
+        .unwrap()
+        .check_program(root, &cancel)
+        .unwrap();
+    let admitted = compilation_with(&checked, installation.executable_modules());
+    lower_program_to_mir(&admitted, &Default::default()).unwrap()
 }
 
 fn function(program: &MirProgram, module: &[&str], name: &str) -> DefinitionId {

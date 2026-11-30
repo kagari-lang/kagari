@@ -1,0 +1,7 @@
+impl i32 {
+    pub native fn identity(self) -> i32;
+}
+
+impl i64 {
+    pub native fn identity(self) -> i64;
+}

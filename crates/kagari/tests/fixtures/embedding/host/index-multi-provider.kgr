@@ -1,0 +1,21 @@
+pub native host type Player;
+
+pub native host type Child {
+    pub var score: i32,
+}
+
+pub native fn make() -> Player;
+
+pub native fn first() -> i32;
+
+pub native fn second() -> i32;
+
+pub native fn rhs() -> i32;
+
+impl Player {
+    pub native fn read_score(self, first: i32, second: i32) -> i32;
+
+    pub native fn add_score(self, first: i32, second: i32, rhs: i32) -> i32;
+
+    pub native fn set_score(self, first: i32, second: i32, rhs: i32);
+}

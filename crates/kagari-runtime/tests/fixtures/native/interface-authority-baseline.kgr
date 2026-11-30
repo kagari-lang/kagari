@@ -1,0 +1,5 @@
+pub trait Counter {
+    fn next(self) -> i32;
+}
+
+pub trait Sibling {}

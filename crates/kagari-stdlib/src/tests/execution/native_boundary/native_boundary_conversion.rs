@@ -1,3 +1,4 @@
+use crate::authored_standard;
 use crate::test_library;
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
@@ -23,7 +24,6 @@ use kagari_runtime::{
             context::{ConversionContext, ConversionLimits},
         },
         declarations::{FunctionDecl, MethodDecl},
-        module::NativeModule,
         objects::Object,
         payload::Opaque,
         typed::NativeContext,
@@ -45,13 +45,9 @@ use std::sync::{
 
 #[test]
 fn conversion_limits_terminate_only_active_sessions_and_release_scratch_roots() {
-    let module = ModuleBuilder::new("example::typed", test_library::standard().catalog())
-        .unwrap()
-        .finish()
-        .unwrap();
     let (mut vm, owner) = source_free_vm(
         include_str!("../../../../tests/fixtures/native/typed-empty-entry.kgr"),
-        &module,
+        None,
     );
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
@@ -131,14 +127,9 @@ fn conversion_limits_terminate_only_active_sessions_and_release_scratch_roots() 
 
 #[test]
 fn script_objects_cross_typed_entries_without_exposing_heap_ids() {
-    let catalog = test_library::standard().catalog();
-    let module = ModuleBuilder::new("example::typed", catalog)
-        .unwrap()
-        .finish()
-        .unwrap();
     let (mut vm, loaded) = source_free_vm(
         include_str!("../../../../tests/fixtures/native/typed-object-entries.kgr"),
-        &module,
+        None,
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
@@ -211,7 +202,7 @@ fn typed_instance_method_receives_its_receiver_separately_from_tuple_arguments()
             Ok(Self(text))
         }
     }
-    let catalog = test_library::standard().catalog();
+    let catalog = test_library::catalog();
     let mut module = ModuleBuilder::new("example::typed", catalog).unwrap();
     let mut label = module.define_enum("Label").unwrap();
     label
@@ -243,7 +234,10 @@ fn typed_instance_method_receives_its_receiver_separately_from_tuple_arguments()
     let module = module.finish().unwrap();
     let (mut vm, loaded) = source_free_vm(
         include_str!("../../../../tests/fixtures/native/typed-label-receiver.kgr"),
-        &module,
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/label-conversion-provider.kgr"),
+        )),
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
@@ -260,18 +254,22 @@ fn typed_instance_method_receives_its_receiver_separately_from_tuple_arguments()
     );
 }
 
-fn source_free_vm(source: &str, module: &NativeModule) -> (Runtime, InstalledProgram) {
-    let program = compile_program(source, Some(module));
+fn source_free_vm(
+    source: &str,
+    provider: Option<authored_standard::Provider<'_>>,
+) -> (Runtime, InstalledProgram) {
+    let program = compile_program(source, provider);
     let program = round_trip_program(program);
-    let mut runtime = Runtime::new(RuntimeConfig {
+    let mut runtime = authored_standard::STANDARD.runtime(RuntimeConfig {
         gc: GcHeapConfig {
             collection_threshold: Some(1),
             ..Default::default()
         },
         ..Default::default()
     });
-    NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
-    module.install(&mut runtime).unwrap();
+    if let Some((module, _)) = provider {
+        module.install(&mut runtime).unwrap();
+    }
     let loaded = load_bytecode(&mut runtime, "typed-native", program).unwrap();
     runtime.collect_garbage().unwrap();
     (runtime, loaded)
@@ -279,7 +277,7 @@ fn source_free_vm(source: &str, module: &NativeModule) -> (Runtime, InstalledPro
 
 #[test]
 fn owned_native_arguments_and_business_results_survive_gc_and_source_free_loading() {
-    let catalog = test_library::standard().catalog();
+    let catalog = test_library::catalog();
     let mut module = ModuleBuilder::new("example::typed", catalog).unwrap();
     {
         let registered_function = module
@@ -348,7 +346,10 @@ fn owned_native_arguments_and_business_results_survive_gc_and_source_free_loadin
     let module = module.finish().unwrap();
     let (mut vm, loaded) = source_free_vm(
         include_str!("../../../../tests/fixtures/native/typed-business-results.kgr"),
-        &module,
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/business-conversion-provider.kgr"),
+        )),
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
@@ -373,7 +374,7 @@ fn owned_native_arguments_and_business_results_survive_gc_and_source_free_loadin
 #[test]
 fn typed_concrete_result_uses_the_compiler_selected_interface_adapter() {
     kagari_runtime::native_data! { struct FieldCount { len: u64 } }
-    let catalog = test_library::standard().catalog();
+    let catalog = test_library::catalog();
     let mut module = ModuleBuilder::new("example::typed", catalog).unwrap();
     let fields = module.register_type::<Opaque<FieldCount>>().unwrap();
     let mut counted = module.define_trait("Counted").unwrap();
@@ -424,7 +425,10 @@ fn typed_concrete_result_uses_the_compiler_selected_interface_adapter() {
         .unwrap();
     let (mut vm, program) = source_free_vm(
         include_str!("../../../../tests/fixtures/native/typed_concrete_payload.kgr"),
-        &module.finish().unwrap(),
+        Some((
+            &module.finish().unwrap(),
+            include_str!("../../../../tests/fixtures/native/concrete-conversion-provider.kgr"),
+        )),
     );
     let _owner = vm.select_program(&program).unwrap();
     assert_eq!(
@@ -453,7 +457,7 @@ fn failed_output_preserves_callback_effects_and_traps_release_conversion_roots()
             Ok(ValueView::from(true))
         }
     }
-    let catalog = test_library::standard().catalog();
+    let catalog = test_library::catalog();
     let mut module = ModuleBuilder::new("example::typed", catalog).unwrap();
     let effects = Arc::new(AtomicUsize::new(0));
     let observed = effects.clone();
@@ -490,7 +494,10 @@ fn failed_output_preserves_callback_effects_and_traps_release_conversion_roots()
     let module = module.finish().unwrap();
     let (mut vm, loaded) = source_free_vm(
         include_str!("../../../../tests/fixtures/native/typed-invalid-output.kgr"),
-        &module,
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/invalid-conversion-provider.kgr"),
+        )),
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
@@ -546,13 +553,9 @@ fn typed_host_entries_convert_composites_and_retain_returned_handles() {
             cx.retain(value).map(Self)
         }
     }
-    let module = ModuleBuilder::new("example::typed", test_library::standard().catalog())
-        .unwrap()
-        .finish()
-        .unwrap();
     let (mut vm, loaded) = source_free_vm(
         include_str!("../../../../tests/fixtures/native/typed-host-composites.kgr"),
-        &module,
+        None,
     );
     let _loaded_program = loaded;
     let _loaded = vm.select_program(&_loaded_program).unwrap();
@@ -621,8 +624,7 @@ fn typed_entry_signature_rejection_precedes_effects_and_data_failure_preserves_t
             ))
         }
     }
-    let mut module =
-        ModuleBuilder::new("example::typed", test_library::standard().catalog()).unwrap();
+    let mut module = ModuleBuilder::new("example::typed", test_library::catalog()).unwrap();
     let effects = Arc::new(AtomicUsize::new(0));
     let observed = effects.clone();
     {
@@ -641,7 +643,10 @@ fn typed_entry_signature_rejection_precedes_effects_and_data_failure_preserves_t
     let module = module.finish().unwrap();
     let (mut vm, loaded) = source_free_vm(
         include_str!("../../../../tests/fixtures/native/typed-output-effects.kgr"),
-        &module,
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/effect-conversion-provider.kgr"),
+        )),
     );
     let _loaded_program = loaded;
     let _loaded = vm.select_program(&_loaded_program).unwrap();
@@ -681,13 +686,9 @@ fn typed_entry_signature_rejection_precedes_effects_and_data_failure_preserves_t
 
 #[test]
 fn moving_a_result_out_of_its_report_keeps_it_rooted_without_manual_registration() {
-    let module = ModuleBuilder::new("example::typed", test_library::standard().catalog())
-        .unwrap()
-        .finish()
-        .unwrap();
     let (mut vm, loaded) = source_free_vm(
         include_str!("../../../../tests/fixtures/native/typed-report-result.kgr"),
-        &module,
+        None,
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
@@ -711,7 +712,7 @@ fn moving_a_result_out_of_its_report_keeps_it_rooted_without_manual_registration
             Some(42)
         );
     }
-    let mut other = Runtime::default();
+    let mut other = authored_standard::STANDARD.runtime(Default::default());
     assert_eq!(
         other
             .host_scope(std::slice::from_ref(&clone))
@@ -736,8 +737,7 @@ fn native_collect_polls_between_iterator_steps_and_releases_the_failed_call() {
     let steps = Arc::new(AtomicUsize::new(0));
     let observed = steps.clone();
     let cancel = cancellation.clone();
-    let mut module =
-        ModuleBuilder::new("example::typed", test_library::standard().catalog()).unwrap();
+    let mut module = ModuleBuilder::new("example::typed", test_library::catalog()).unwrap();
     {
         let registered_function = module
             .define_function(FunctionDecl::new("gather").returns(Type::i32()))
@@ -760,7 +760,10 @@ fn native_collect_polls_between_iterator_steps_and_releases_the_failed_call() {
     let module = module.finish().unwrap();
     let (mut vm, loaded) = source_free_vm(
         include_str!("../../../../tests/fixtures/native/typed-native-collect.kgr"),
-        &module,
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/collect-conversion-provider.kgr"),
+        )),
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();

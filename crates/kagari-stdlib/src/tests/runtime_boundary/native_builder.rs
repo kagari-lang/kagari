@@ -1,8 +1,7 @@
 use crate::namespaces;
 use crate::test_library;
-use kagari_common::identity::{ModuleIdentity, map::DefinitionContext};
-use kagari_hir::analysis::core_source::packaged_modules;
-use kagari_hir::native::render::declaration_source_with_core;
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
+
 use kagari_runtime::{
     Runtime,
     native::{
@@ -25,8 +24,7 @@ fn add(_cx: &mut NativeCall<'_>, left: i32, right: i32) -> NativeResult<i32> {
 
 #[test]
 fn ordinary_rust_binding_keeps_explicit_kagari_signature() {
-    let language = test_library::standard();
-    let mut module = ModuleBuilder::new("example::math", language.catalog()).unwrap();
+    let mut module = ModuleBuilder::new("example::math", test_library::catalog()).unwrap();
     let function = module
         .define_function(
             FunctionDecl::new("add")
@@ -38,16 +36,21 @@ fn ordinary_rust_binding_keeps_explicit_kagari_signature() {
     module.bind(function, add).unwrap();
     let module = module.finish().unwrap();
     module.install(&mut Runtime::default()).unwrap();
-    let text = declaration_source_with_core(
-        &module.to_declaration(),
-        test_library::standard().declarations(),
-        packaged_modules(),
-    )
-    .unwrap()
-    .text;
-    assert!(
-        text.contains("fn add(left: i32, right: i32) -> i32"),
-        "{text}"
+    let [function] = module.declaration().functions.as_slice() else {
+        panic!("one registered function")
+    };
+    assert_eq!(function.name, "add");
+    assert_eq!(function.return_type, Ty::Builtin(BuiltinType::I32));
+    assert_eq!(
+        function
+            .params
+            .iter()
+            .map(|param| (param.name.as_str(), &param.ty))
+            .collect::<Vec<_>>(),
+        [
+            ("left", &Ty::Builtin(BuiltinType::I32)),
+            ("right", &Ty::Builtin(BuiltinType::I32))
+        ],
     );
 }
 
@@ -93,8 +96,7 @@ fn builtin_inherent_methods_require_the_language_owner_even_for_raw_declarations
             .is_err()
     );
 
-    let mut foreign =
-        ModuleBuilder::new("example::foreign", test_library::standard().catalog()).unwrap();
+    let mut foreign = ModuleBuilder::new("example::foreign", test_library::catalog()).unwrap();
     let error = foreign
         .implement(Type::scalar(BuiltinType::String), |group| {
             group.inherent_impl(|_| Ok(()))
@@ -105,8 +107,7 @@ fn builtin_inherent_methods_require_the_language_owner_even_for_raw_declarations
 
 #[test]
 fn trait_groups_bind_declared_members_and_associated_outputs() {
-    let language = test_library::standard();
-    let mut module = ModuleBuilder::new("example::traits", language.catalog()).unwrap();
+    let mut module = ModuleBuilder::new("example::traits", test_library::catalog()).unwrap();
     let mut trait_builder = module.define_trait("Measure").unwrap();
     let output = trait_builder.associated_type("Output", []).unwrap();
     trait_builder
@@ -131,14 +132,21 @@ fn trait_groups_bind_declared_members_and_associated_outputs() {
     let mut runtime = Runtime::default();
     module.install(&mut runtime).unwrap();
     assert!(module.install(&mut runtime).is_err());
-    assert!(
-        declaration_source_with_core(
-            &module.to_declaration(),
-            test_library::standard().declarations(),
-            packaged_modules(),
+    let [implementation] = module.declaration().implementations.as_slice() else {
+        panic!("one registered implementation")
+    };
+    let interface = implementation.trait_type.as_ref().unwrap();
+    let member = module
+        .definitions()
+        .lookup_child(
+            interface.declaration,
+            DefinitionKind::AssociatedType,
+            "Output",
+            0,
         )
-        .unwrap()
-        .text
-        .contains("type Output = u64")
+        .unwrap();
+    assert_eq!(
+        interface.associated_types[&member],
+        Ty::Builtin(BuiltinType::U64)
     );
 }

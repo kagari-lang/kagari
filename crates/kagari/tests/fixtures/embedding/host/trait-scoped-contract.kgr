@@ -1,0 +1,3 @@
+trait Marker {}
+
+pub trait Visible {}

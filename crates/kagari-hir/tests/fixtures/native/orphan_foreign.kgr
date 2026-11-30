@@ -1,0 +1,3 @@
+use game::api::Convert;
+
+impl Convert<bool> for i32 {}

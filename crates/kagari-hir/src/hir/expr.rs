@@ -34,7 +34,7 @@ use smallvec::SmallVec;
 /// lookup and physical storage.
 #[derive(Debug, Clone)]
 pub struct ExprData {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Expression form and stored child IDs, before semantic checking.
     pub kind: ExprKind,

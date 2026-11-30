@@ -8,6 +8,9 @@ mod api {
 
         native fn sample(self) -> i32;
     }
+    pub trait Unrelated {
+        fn baseline(self) -> i32;
+    }
     pub struct Override {}
     impl Read for Override {
         fn baseline(self) -> i32 {

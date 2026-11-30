@@ -1,12 +1,12 @@
 //! Retained control-boundary behavior using ordinary synchronous application natives.
-use crate::test_library;
 use crate::tests::{
     execution::{
-        common::{compile_native_test_bytecode, print_module, round_trip_bytecode},
+        common::{output_runtime, round_trip_bytecode},
         native_boundary::{publish_unused_version, support::CancelAt},
     },
     support::bytecode::reload_bytecode,
 };
+use crate::{authored_standard, io, portable};
 
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
@@ -17,14 +17,15 @@ use kagari_runtime::{
     error::RuntimeErrorKind,
     execution::memory::GcHeapConfig,
     execution::reentry::reenter,
+    host::{HostCallContext, HostError},
     module::entry::ProgramEntry,
     native::{
         binding::NativeResult, builder::ModuleBuilder, callable::CallableHandle,
         context::NativeCall, conversion::context::ConversionContext, declarations::FunctionDecl,
-        installation::NativeInstallation, module::NativeModule, types::Type,
+        module::NativeModule, types::Type,
     },
     resource::RuntimeLimits,
-    value::carriers::RootedValue,
+    value::{carriers::RootedValue, view::ValueView},
 };
 
 use kagari_bytecode::{
@@ -62,21 +63,42 @@ fn module() -> NativeModule {
 
 fn compile_test_bytecode(text: &str) -> DefinitionMetadata<BytecodeProgram> {
     let native = module();
-    let output = print_module(|_, _, _| Ok(()));
-    compile_native_test_bytecode(text, &[&native, &output])
+    authored_standard::compile_with(
+        "test.kgr",
+        text,
+        true,
+        &[(
+            &native,
+            include_str!("../../../../tests/fixtures/native/native-control-provider.kgr"),
+        )],
+        &Default::default(),
+    )
+    .into_unverified()
 }
 
-fn runtime(limits: RuntimeLimits) -> Runtime {
-    let mut runtime = Runtime::new(RuntimeConfig {
+fn config(limits: RuntimeLimits) -> RuntimeConfig {
+    RuntimeConfig {
         gc: GcHeapConfig {
             collection_threshold: Some(1),
             ..Default::default()
         },
-
         limits,
         ..Default::default()
-    });
-    NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
+    }
+}
+
+fn runtime(
+    limits: RuntimeLimits,
+    write: impl for<'call> Fn(
+        &mut HostCallContext<'call>,
+        &ValueView<'call>,
+        &'static str,
+    ) -> Result<(), HostError>
+    + Send
+    + Sync
+    + 'static,
+) -> Runtime {
+    let mut runtime = output_runtime(config(limits), write);
     module().install(&mut runtime).unwrap();
     runtime
 }
@@ -104,18 +126,18 @@ fn callback_native_stack_exhaustion_precedes_effects_and_cleans_roots() {
             "use std::io::print; use test::boundary; fn main() -> i32 {{ boundary::choose({input}, || {{ print(\"effect\"); 42 }}) }}"
         ));
         for encoded in [false, true] {
-            let mut runtime = runtime(RuntimeLimits {
-                max_native_depth: NonZeroUsize::new(1).unwrap(),
-                ..Default::default()
-            });
             let effects = Arc::new(Mutex::new(0));
             let sink = effects.clone();
-            print_module(move |_, _, _| {
-                *sink.lock().unwrap() += 1;
-                Ok(())
-            })
-            .install(&mut runtime)
-            .unwrap();
+            let mut runtime = runtime(
+                RuntimeLimits {
+                    max_native_depth: NonZeroUsize::new(1).unwrap(),
+                    ..Default::default()
+                },
+                move |_, _, _| {
+                    *sink.lock().unwrap() += 1;
+                    Ok(())
+                },
+            );
             let loaded =
                 load_bytecode(&mut runtime, "native-control", route(&program, encoded)).unwrap();
             let _loaded_program = loaded;
@@ -157,14 +179,11 @@ fn cancellation_in_callback_keeps_the_effect_and_is_sticky_only_in_its_session()
         let cancel = token.clone();
         let effects = Arc::new(Mutex::new(0));
         let sink = effects.clone();
-        let mut runtime = runtime(Default::default());
-        print_module(move |_, _, _| {
+        let mut runtime = runtime(Default::default(), move |_, _, _| {
             *sink.lock().unwrap() += 1;
             cancel.cancel();
             Ok(())
-        })
-        .install(&mut runtime)
-        .unwrap();
+        });
         let loaded =
             load_bytecode(&mut runtime, "native-control", route(&program, encoded)).unwrap();
         let _loaded_program = loaded;
@@ -230,15 +249,12 @@ fn callback_trap_preserves_the_public_caller_origin_and_debug_frames() {
         })
         .unwrap();
     for (encoded, observed) in [(false, true), (true, true), (true, false)] {
-        let mut runtime = runtime(Default::default());
         let effects = Arc::new(Mutex::new(0));
         let sink = effects.clone();
-        print_module(move |_, _, _| {
+        let mut runtime = runtime(Default::default(), move |_, _, _| {
             *sink.lock().unwrap() += 1;
             Ok(())
-        })
-        .install(&mut runtime)
-        .unwrap();
+        });
         let loaded =
             load_bytecode(&mut runtime, "native-control", route(&program, encoded)).unwrap();
         let _loaded_program = loaded;
@@ -333,8 +349,7 @@ fn host_reentry_returns_to_the_synchronous_native_caller() {
     for encoded in [false, true] {
         let effects = Arc::new(Mutex::new(Vec::new()));
         let sink = effects.clone();
-        let mut runtime = runtime(Default::default());
-        print_module(move |context, message, _| {
+        let mut runtime = runtime(Default::default(), move |context, message, _| {
             let text = context.read_string(message, str::to_owned).unwrap();
             sink.lock().unwrap().push(text.clone());
             let root = context.runtime().execution_root().unwrap();
@@ -360,9 +375,7 @@ fn host_reentry_returns_to_the_synchronous_native_caller() {
             }
             context.runtime_mut().collect_garbage().unwrap();
             Ok(())
-        })
-        .install(&mut runtime)
-        .unwrap();
+        });
         let loaded =
             load_bytecode(&mut runtime, "native-control", route(&program, encoded)).unwrap();
         let _loaded_program = loaded;
@@ -418,8 +431,7 @@ fn main() -> i32 {{ print("invoke"); 0 }}
         let callback = retained.clone();
         let observed = Arc::new(Mutex::new(Vec::new()));
         let sink = observed.clone();
-        let mut runtime = runtime(Default::default());
-        print_module(move |context, _, _| {
+        let mut runtime = runtime(Default::default(), move |context, _, _| {
             let value = callback.lock().unwrap().as_ref().unwrap().clone();
             let value = context.import(&value).unwrap();
             let root = context.runtime().execution_root().unwrap();
@@ -428,9 +440,7 @@ fn main() -> i32 {{ print("invoke"); 0 }}
             sink.lock().unwrap().push(result.as_i32().unwrap());
             context.runtime_mut().collect_garbage().unwrap();
             Ok(())
-        })
-        .install(&mut runtime)
-        .unwrap();
+        });
         let old =
             load_bytecode(&mut runtime, "native-control", route(&old_program, encoded)).unwrap();
         let _old_program = old;
@@ -495,28 +505,23 @@ fn cancellation_at_observed_boundaries_cleans_callback_scopes() {
         "../../../../tests/fixtures/native/native-control-observed-cancellation.kgr"
     ));
     let decoded = round_trip_bytecode(program.clone());
-    let mut modules = test_library::modules().unwrap();
-    modules.push(module());
-    let installation = NativeInstallation::prepare(&modules).unwrap();
-
+    let native = module();
+    let effects = Arc::new(Mutex::new(0));
+    let sink = effects.clone();
+    let installation = portable::installation(
+        Some(io::bindings(move |_, _, _| {
+            *sink.lock().unwrap() += 1;
+            Ok(())
+        })),
+        &Default::default(),
+    )
+    .unwrap();
     for program in [&program, &decoded] {
         let mut cancellations = 0;
         for at in 0..80 {
-            let mut runtime = installation.runtime(RuntimeConfig {
-                gc: GcHeapConfig {
-                    collection_threshold: Some(1),
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
-            let effects = Arc::new(Mutex::new(0));
-            let sink = effects.clone();
-            print_module(move |_, _, _| {
-                *sink.lock().unwrap() += 1;
-                Ok(())
-            })
-            .install(&mut runtime)
-            .unwrap();
+            *effects.lock().unwrap() = 0;
+            let mut runtime = installation.runtime(config(Default::default()));
+            native.install(&mut runtime).unwrap();
             let loaded = load_bytecode(&mut runtime, "native-control", program.clone()).unwrap();
             let _loaded_program = loaded;
             let loaded = runtime.select_program(&_loaded_program).unwrap();

@@ -33,7 +33,7 @@ use kagari_types::{declaration::VariantShape, visibility::Visibility};
 /// declarations have a separate alias owner and create no Native identity.
 #[derive(Debug, Clone)]
 pub struct NativeTypeDeclaration {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Exact written name when available.
     pub name_span: Option<Span>,
@@ -90,7 +90,7 @@ impl NativeTypeDeclaration {
 /// This vector must not be read as a complete list of associated implementations.
 #[derive(Debug, Clone)]
 pub struct Struct {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Exact written name when available.
     pub name_span: Option<Span>,
@@ -127,7 +127,7 @@ pub struct Struct {
 /// Checking determines field layout/access; missing type syntax becomes a placeholder.
 #[derive(Debug, Clone)]
 pub struct Field {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Exact written name when available.
     pub name_span: Option<Span>,
@@ -173,7 +173,7 @@ impl Field {
 /// aggregate/executable metadata determines representation, not this source row.
 #[derive(Debug, Clone)]
 pub struct Enum {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Exact written name when available.
     pub name_span: Option<Span>,
@@ -210,7 +210,7 @@ pub struct Enum {
 #[derive(Debug, Clone)]
 pub struct Variant {
     pub shape: VariantShape,
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Exact written name when available.
     pub name_span: Option<Span>,

@@ -1,12 +1,10 @@
 use super::*;
-use crate::tests::standard::standard_modules;
 use crate::{
     analysis::{AnalysisSnapshot, eligibility::BodyEligibility},
     declarations::DeclarationId,
-    hir::item::function::FunctionImplementation,
     imports::solver::ImportSolveError,
     resolver::resolved::ResolvedName,
-    tests::test_analysis,
+    tests::with_standard_sources,
 };
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_source::{
@@ -14,7 +12,7 @@ use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase, SourceLayer},
 };
-use kagari_types::{declaration::names::NameNamespace, scalar::BuiltinType, ty::Ty};
+use kagari_types::declaration::names::NameNamespace;
 
 fn query(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> DeclarationSnapshot {
     db.declarations(sources.snapshot(), &Default::default())
@@ -77,184 +75,11 @@ fn authored_projection_accepts_the_bundled_core_binding_but_rejects_a_replacemen
         "{:?}",
         client.diagnostics()
     );
-    assert!(snapshot.import_environment().modules.is_empty());
-    assert!(db.native_files.get().is_none());
     assert!(matches!(
         db.declarations(input(&other), &cancel),
         Err(AnalysisError::Imports(ImportSolveError::Packages(message)))
             if message.contains("conflicting package binding core of app")
     ));
-}
-
-#[test]
-fn registrations_retain_metadata_but_not_hir_across_requests() {
-    let mut sources = SourceDatabase::default();
-    sources
-        .set("main.kgr", "fn main() {}".into(), SourceLayer::Base)
-        .unwrap();
-    let mut db = test_analysis();
-    let first = query(&mut db, &sources);
-    let file = first
-        .files()
-        .find(|file| {
-            file.source().module_identity()
-                == &kagari_stdlib::namespaces::module("std", "collections")
-        })
-        .unwrap();
-    let id = file.source().id();
-    let owner = file.source().module_identity().clone();
-    assert!(file.syntax().is_none());
-    let list = file
-        .declarations()
-        .iter()
-        .find(|item| item.name == "List")
-        .unwrap();
-    assert!(list.source_location().is_none());
-    let arena = file.declared.lowered.module.nodes.arena();
-    let method_count = file
-        .declared
-        .lowered
-        .module
-        .traits
-        .iter()
-        .map(|item| item.methods.len())
-        .sum::<usize>();
-    assert!(method_count > 0);
-    let old_type = file.declared.lowered.module.functions[0].params[0].ty;
-    let old_parameter = file.declared.lowered.module.functions[0].params[0].id;
-    let old_lowering = Arc::downgrade(&file.declared.lowered);
-    sources
-        .set(
-            "main.kgr",
-            "fn main() { val changed = 1; }".into(),
-            SourceLayer::Overlay,
-        )
-        .unwrap();
-    let second = query(&mut db, &sources);
-    let file = second.file(id).unwrap();
-    assert!(file.syntax().is_none());
-    assert_eq!(
-        file.declarations()
-            .iter()
-            .find(|item| item.name == "List")
-            .unwrap()
-            .id,
-        list.id
-    );
-    let lowered = &file.declared.lowered;
-    assert_ne!(lowered.module.nodes.arena(), arena);
-    assert_eq!(
-        lowered
-            .module
-            .traits
-            .iter()
-            .map(|item| item.methods.len())
-            .sum::<usize>(),
-        method_count
-    );
-    for method in &lowered.module.traits[0].methods {
-        assert_eq!(
-            lowered.module.functions[method.function.index()].name,
-            method.name
-        );
-    }
-    assert_ne!(lowered.module.functions[0].params[0].ty, old_type);
-    assert!(std::panic::catch_unwind(|| lowered.module.parameter(old_parameter)).is_err());
-    for function in &lowered.module.functions {
-        for (index, parameter) in function.params.iter().enumerate() {
-            assert_eq!(parameter.id.index(), index);
-            assert!(std::ptr::eq(
-                lowered.module.parameter(parameter.id),
-                parameter
-            ));
-        }
-    }
-
-    let core = &second
-        .files()
-        .find(|file| {
-            file.source().module_identity() == &kagari_stdlib::namespaces::module("core", "iter")
-        })
-        .unwrap()
-        .declared
-        .lowered;
-    let iterator = core
-        .module
-        .traits
-        .iter()
-        .find(|item| item.name == "Iterator")
-        .unwrap();
-    let map = iterator
-        .methods
-        .iter()
-        .find(|item| item.name == "map")
-        .unwrap();
-    assert!(map.has_default);
-    assert!(
-        core.module.functions[map.function.index()]
-            .implementation
-            .script_body()
-            .is_some()
-    );
-    assert!(!lowered.module.impls.is_empty());
-    for method in lowered.module.impls.iter().flat_map(|item| &item.methods) {
-        assert!(matches!(
-            lowered.module.functions[method.function.index()].implementation,
-            FunctionImplementation::Native(_)
-        ));
-    }
-
-    drop(first);
-    assert!(old_lowering.upgrade().is_none());
-    db.set_native_modules(vec![]);
-    drop(db);
-    assert!(
-        second
-            .native_modules()
-            .iter()
-            .any(|module| module.records().identity == owner)
-    );
-}
-
-#[test]
-fn cancelled_or_invalid_native_inputs_are_not_retained() {
-    let sources = SourceDatabase::default();
-    let mut db = test_analysis();
-    let cancelled = CancellationToken::default();
-    cancelled.cancel();
-    assert!(matches!(
-        db.declarations(sources.snapshot(), &cancelled),
-        Err(AnalysisError::Cancelled)
-    ));
-    let providers = standard_modules();
-    let last = providers.last().unwrap();
-    let mut invalid = last.records().clone();
-    // The extra key has a valid scoped ID, but does not identify a Native callable.
-    invalid.concrete_results.insert(
-        last.definitions().lookup_root(&invalid.identity).unwrap(),
-        Ty::Builtin(BuiltinType::I32),
-    );
-    let mut batch = providers.clone();
-    *batch.last_mut().unwrap() = Arc::new(
-        DefinitionMetadata::checked(last.definitions().clone(), invalid, &Default::default())
-            .unwrap(),
-    );
-    db.set_native_modules(batch);
-    for _ in 0..2 {
-        assert!(
-            matches!(db.declarations(sources.snapshot(), &Default::default()), Err(AnalysisError::NativeApi(error)) if error.0 == "invalid or unsupported native declaration")
-        );
-    }
-    db.set_native_modules(providers.clone());
-    let complete = query(&mut db, &sources);
-    for provider in &providers {
-        assert!(complete.files().any(|file| file.syntax().is_none()
-            && file.source().module_identity() == &provider.records().identity));
-    }
-    assert_eq!(
-        complete.files().count(),
-        providers.len() + db.inputs().core_modules().len()
-    );
 }
 
 #[test]
@@ -264,7 +89,7 @@ fn declaration_query_stops_before_body_resolution_signatures_and_const_evaluatio
     let id = sources
         .set("headers.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let declarations = query(&mut db, &sources);
     let file = declarations.file(id).unwrap();
     assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
@@ -322,7 +147,7 @@ fn declaration_attribute_errors_are_shared_header_diagnostics() {
         let id = sources
             .set("attributes.kgr", text.into(), SourceLayer::Base)
             .unwrap();
-        let mut db = test_analysis();
+        let mut db = AnalysisDatabase::default();
         let declarations = query(&mut db, &sources);
         let file = declarations.file(id).unwrap();
         let header = file.diagnostics();
@@ -397,7 +222,7 @@ fn declarations_follow_import_visibility_edits_and_keep_old_locations() {
     };
     let dependency = insert("dep", "pub struct Data { val value: i32 }");
     let root = insert("root", "use pkg::dep::Data; fn pass(x: Data) -> Data { x }");
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let first = query(&mut db, &sources);
     assert!(first.file(root).unwrap().diagnostics().is_empty());
     let old = first
@@ -437,7 +262,7 @@ fn declarations_follow_import_visibility_edits_and_keep_old_locations() {
             .unwrap(),
         old.source_location().unwrap()
     );
-    let fresh = query(&mut test_analysis(), &sources);
+    let fresh = query(&mut AnalysisDatabase::default(), &sources);
     assert_eq!(
         second.file(root).unwrap().diagnostics(),
         fresh.file(root).unwrap().diagnostics()
@@ -457,7 +282,7 @@ fn declaration_queries_keep_recovery_across_out_of_order_requests() {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old_source = sources.snapshot();
     let old = query(&mut db, &sources);
     sources
@@ -521,7 +346,7 @@ fn changing_parser_budget_only_affects_new_requests() {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
@@ -598,7 +423,6 @@ fn default_analysis_has_no_implicit_native_catalog() {
     let declarations = query(&mut database, &sources);
     let source_files = 1 + database.inputs().core_modules().len();
     assert_eq!(declarations.files().count(), source_files);
-    assert!(declarations.native_modules().is_empty());
     let analyzed = database
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
@@ -610,9 +434,11 @@ fn default_analysis_has_no_implicit_native_catalog() {
             .diagnostics()
             .is_empty()
     );
-    database.set_native_modules(standard_modules());
     let installed = database
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
         .unwrap();
     assert!(
         installed

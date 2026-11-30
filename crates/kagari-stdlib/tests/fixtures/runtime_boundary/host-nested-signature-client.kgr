@@ -1,0 +1,9 @@
+use core::option::Option;
+
+use game::Player;
+
+use host;
+
+pub fn call(value: (Option<Player>,)) {
+    host::take(value);
+}

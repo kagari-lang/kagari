@@ -2,10 +2,7 @@ use super::engine_sessions::check_with_provider;
 use crate::{
     BytecodeArtifact,
     declaration_export::ModuleDecl as SourceModuleDecl,
-    engine::{
-        KagariEngine,
-        source::{ArtifactOptions, analysis::SourceAnalysis},
-    },
+    engine::{KagariEngine, source::ArtifactOptions},
     error::EmbeddingError,
     program::Program,
 };
@@ -17,28 +14,18 @@ use kagari_common::{
         metadata::DefinitionMetadata,
     },
 };
-use kagari_hir::{analysis::AnalysisDatabase, typeck::const_budget::ConstLimits};
+use kagari_hir::typeck::const_budget::ConstLimits;
 use kagari_runtime::native::installation::source::HostRegistrations;
 use kagari_source::package::{PackageEnvironment, PackageScope};
-use kagari_source::{
-    diagnostic::DiagnosticKind,
-    source::SourceFile,
-    source_database::{SourceDatabase, SourceLayer},
-};
+use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceLayer};
 use kagari_syntax::parser::ParseLimits;
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{
-        FnDecl, Param, TypeDeclaration, TypeDef, TypeDefKind,
-        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
-        module::ModuleDecl,
-    },
-    scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+use kagari_types::declaration::{
+    TypeDeclaration, TypeDef, TypeDefKind,
+    host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
 };
 use std::{
     slice,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Mutex, OnceLock},
 };
 
 pub(super) fn standard_session() -> KagariEngine {
@@ -375,100 +362,6 @@ fn diagnostics_preserve_source_revisions() {
         )
         .unwrap();
     assert!(!engine.source_snapshot().contains(span));
-}
-
-// Authored declarations have source locations. This checks the remaining source-less
-// registration path until it is removed or a current spanless diagnostic replaces it.
-#[test]
-fn structured_signature_diagnostics_do_not_fabricate_source_locations() {
-    let identity = |package: &str, path: &str| ModuleIdentity {
-        package: PackageId(package.into()),
-        path: vec![path.into()],
-    };
-    let context = DefinitionContext::new().unwrap();
-    let provider = context.intern_root(&identity("exact", "api")).unwrap();
-    let public = context
-        .intern_child(provider, DefinitionKind::Struct, "Public", 0)
-        .unwrap();
-    let mut registration = ModuleDecl::new(identity("registration", "bridge"));
-    let owner = context.intern_root(&registration.identity).unwrap();
-    let inspect = context
-        .intern_child(owner, DefinitionKind::Function, "inspect", 0)
-        .unwrap();
-    registration.functions.push(FnDecl {
-        name: "inspect".into(),
-        implementation: CallableImplementation::Native(inspect),
-        generic_params: vec![],
-        bounds: vec![],
-        method_policy: Default::default(),
-        host_policy: None,
-        params: vec![Param {
-            name: "value".into(),
-            mutable: false,
-            // The source-owned Public<T> requires an argument. Registration has
-            // only its exact identity; common HIR checking must reject the shape.
-            ty: Ty::Struct(NominalTy {
-                declaration: public,
-                arguments: vec![],
-                associated_types: Default::default(),
-            }),
-        }],
-        return_type: Ty::Builtin(BuiltinType::I32),
-    });
-    registration.collect_definitions(&context).unwrap();
-    let registration = Arc::new(
-        DefinitionMetadata::checked(context.snapshot(), registration, &Default::default()).unwrap(),
-    );
-    let mut sources = SourceDatabase::new("/diagnostics").unwrap();
-    let mut root = None;
-    for (name, module, text) in [
-        (
-            "api.kgr",
-            identity("exact", "api"),
-            include_str!("../../../../kagari-hir/tests/fixtures/native/exact-provider.kgr"),
-        ),
-        (
-            "consumer.kgr",
-            identity("exact", "consumer"),
-            include_str!("../../../../kagari-hir/tests/fixtures/native/exact-consumer.kgr"),
-        ),
-    ] {
-        sources.bind_module(name, module).unwrap();
-        root = Some(sources.set(name, text.into(), SourceLayer::Base).unwrap());
-    }
-    let mut database = AnalysisDatabase::new("/diagnostics").unwrap();
-    database.set_native_modules(vec![registration]);
-    let snapshot = database
-        .snapshot(sources.snapshot(), &Default::default())
-        .expect("malformed exact type reaches checking, not a registration setup failure");
-    let native = snapshot
-        .files()
-        .find(|file| file.source().module_identity() == &identity("registration", "bridge"))
-        .unwrap();
-    assert!(native.result().facts().lowered.source_surface().is_none());
-    let raw = native.result().diagnostics().iter().find(|diagnostic| matches!(
-        &diagnostic.kind, DiagnosticKind::UnknownType { function_name, .. } if function_name == "inspect"
-    )).expect("structured signature checker rejects missing Public<T> argument");
-    let code = raw.kind.code();
-    let analysis = SourceAnalysis::new(snapshot, root.unwrap(), None).unwrap();
-    let Err(EmbeddingError::Diagnostics { diagnostics }) = analysis.check(&Default::default())
-    else {
-        panic!("structured signature error must block checking");
-    };
-    let diagnostic = diagnostics
-        .iter()
-        .find(|diagnostic| diagnostic.code == code)
-        .expect("typed diagnostic code is preserved");
-    assert!(diagnostic.message.contains("inspect"), "{diagnostic:?}");
-    assert!(diagnostic.span.is_none(), "{diagnostic:?}");
-    assert!(diagnostic.labels.is_empty(), "{diagnostic:?}");
-    assert!(
-        diagnostic
-            .notes
-            .iter()
-            .any(|note| note.contains("registration::bridge")),
-        "{diagnostic:?}"
-    );
 }
 
 #[test]

@@ -1,34 +1,8 @@
-//! Unchecked source/structured type references, distinct from semantic `crate::types` facts.
-
-use kagari_common::identity::{
-    ModuleIdentity,
-    table::{DefinitionId, DefinitionView},
-};
+//! Unchecked source type references, distinct from semantic `crate::types` facts.
 
 use smallvec::SmallVec;
 
 use crate::hir::{ids::TypeRefId, origin::NodeOrigin};
-
-/// A module-relative exposure route, independent of package-alias spelling.
-///
-/// In unchecked HIR this is a requested route, not access evidence. Resolution
-/// validates the module/dependency boundary and every path component, then records
-/// the selected route on the resolved type fact. For `api::Public` re-exporting a
-/// private `api::hidden::Secret`, this names module `api` and path `["Public"]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DefinitionExposure {
-    pub module: ModuleIdentity,
-    pub path: Vec<String>,
-}
-
-impl DefinitionExposure {
-    pub(crate) fn defining(view: DefinitionView<'_>) -> Self {
-        Self {
-            module: view.module().clone(),
-            path: view.segments().map(|part| part.name.to_owned()).collect(),
-        }
-    }
-}
 
 /// One unresolved type-syntax row in HirNodes.types, addressed by TypeRefId.
 ///
@@ -51,40 +25,26 @@ impl DefinitionExposure {
 /// required syntax can become `Named("<missing>")`.
 #[derive(Debug, Clone)]
 pub struct TypeData {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Source type form and child type-syntax IDs.
     pub kind: TypeKind,
 }
 
-/// A member selected inside an already resolved owner. An exact reference never falls back to spelling.
+/// An unchecked member spelling, resolved inside its selected owner.
 #[derive(Debug, Clone)]
 pub enum TypeMember {
     Named(String),
-    Definition {
-        declaration: DefinitionId,
-        /// Diagnostic spelling, not lookup authority.
-        name: String,
-    },
 }
 
 impl TypeMember {
     pub fn name(&self) -> &str {
-        match self {
-            Self::Named(name) | Self::Definition { name, .. } => name,
-        }
-    }
-
-    pub fn definition(&self) -> Option<DefinitionId> {
-        match self {
-            Self::Named(_) => None,
-            Self::Definition { declaration, .. } => Some(*declaration),
-        }
+        let Self::Named(name) = self;
+        name
     }
 }
 
-/// Source spelling or an exact structured declaration, with unchecked child applications.
-/// Exact references skip spelling selection, not visibility, eligibility, arity or bounds.
+/// Source spelling with unchecked child applications.
 ///
 /// Symbolic child IDs below enter HirNodes.types through HirNodes::type_ref; quoted names
 /// are actual strings. Examples are syntax fragments, not standalone programs.
@@ -114,19 +74,6 @@ impl TypeMember {
 /// spelling whose legality depends on the annotation context.
 #[derive(Debug, Clone)]
 pub enum TypeKind {
-    /// Exact declaration application from structured registration. This is unchecked:
-    /// the shared checker must establish accessibility, kind, arity and bounds.
-    /// `name` is diagnostic text, never the route or binding authority.
-    Definition {
-        /// Exact identity, including the declaration category.
-        declaration: DefinitionId,
-        name: String,
-        /// Explicit unchecked exposure, or `None` to select a unique accessible
-        /// public exposure from the actual catalog when the defining route is private.
-        exposure: Option<DefinitionExposure>,
-        args: TypeBuffer,
-        bindings: Vec<(TypeMember, TypeRefId)>,
-    },
     /// A bare type path such as `i32` or `m::Point`, or a recovery placeholder.
     Named(String),
     /// A type/trait application with positional arguments and associated bindings.
@@ -150,7 +97,7 @@ pub enum TypeKind {
         receiver: TypeRefId,
         /// Trait qualification expressed as type syntax.
         trait_ref: TypeRefId,
-        /// Associated member spelling or exact identity.
+        /// Associated member spelling.
         member: TypeMember,
     },
     /// Tuple element type IDs; an empty sequence represents unit syntax.

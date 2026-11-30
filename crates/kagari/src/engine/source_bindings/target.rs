@@ -102,7 +102,7 @@ impl OwnedTarget {
                 })
             }
             Self::ImplMethod { header, method } => {
-                let syntax = file.syntax().ok_or_else(invalid)?;
+                let syntax = file.syntax();
                 let mut matched = None;
                 for item in syntax.items() {
                     cancel.check()?;

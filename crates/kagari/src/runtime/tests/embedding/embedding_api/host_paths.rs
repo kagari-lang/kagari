@@ -1,9 +1,7 @@
 use crate::runtime::tests::embedding::native_program::ProgramFixture;
-use crate::test_support::standard::standard_library;
 use crate::{
     BytecodeArtifact,
     context::ExecutionContext,
-    engine::KagariEngine,
     program::Program,
     runtime::{LoadOptions, ReloadOptions, Runtime},
 };
@@ -44,6 +42,7 @@ use kagari_runtime::{
     },
     value::view::ValueView,
 };
+use kagari_stdlib::portable;
 
 use kagari_types::{
     callable::{CallableImplementation, Signature},
@@ -61,8 +60,8 @@ use kagari_types::{
 };
 
 fn embedding_host_path_module(path_access: PathAccess) -> NativeModule {
-    let catalog = standard_library().declarations().catalog();
-    let mut builder = ModuleBuilder::new("game", catalog).unwrap();
+    let catalog = portable::core_catalog(&Default::default()).unwrap();
+    let mut builder = ModuleBuilder::new("game", &catalog).unwrap();
     let mut player = builder.define_type("Player").unwrap();
     player
         .external(HostTypePolicy {
@@ -347,18 +346,10 @@ fn host_path_artifact(
 
 #[test]
 fn reload_rejects_typed_path_fingerprint_changes_without_publishing_epoch() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library()
-            .modules()
-            .unwrap()
-            .into_iter()
-            .chain(vec![embedding_host_path_module(PathAccess::ReadWrite)])
-            .collect(),
-    )
-    .unwrap();
-    let context = ExecutionContext::default();
-    let mut runtime = engine.runtime(context.clone());
+    let mut runtime = Runtime::default();
+    embedding_host_path_module(PathAccess::ReadWrite)
+        .install(&mut runtime)
+        .unwrap();
     register_embedding_host_path_runtime(&mut runtime);
     let contract = runtime
         .host()
@@ -437,18 +428,11 @@ fn reload_rejects_typed_path_fingerprint_changes_without_publishing_epoch() {
 
 #[test]
 fn installed_host_path_mutation_uses_declared_access() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library()
-            .modules()
-            .unwrap()
-            .into_iter()
-            .chain(vec![embedding_host_path_module(PathAccess::ReadWrite)])
-            .collect(),
-    )
-    .unwrap();
     let context = ExecutionContext::default();
-    let mut runtime = engine.runtime(context.clone());
+    let mut runtime = Runtime::default();
+    embedding_host_path_module(PathAccess::ReadWrite)
+        .install(&mut runtime)
+        .unwrap();
     register_embedding_host_path_runtime(&mut runtime);
     let contract = runtime
         .host()
@@ -502,18 +486,11 @@ fn installed_host_path_mutation_uses_declared_access() {
 
 #[test]
 fn installed_host_path_reads_need_no_permission_flags() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library()
-            .modules()
-            .unwrap()
-            .into_iter()
-            .chain(vec![embedding_host_path_module(PathAccess::ReadOnly)])
-            .collect(),
-    )
-    .unwrap();
     let context = ExecutionContext::default();
-    let mut runtime = engine.runtime(context.clone());
+    let mut runtime = Runtime::default();
+    embedding_host_path_module(PathAccess::ReadOnly)
+        .install(&mut runtime)
+        .unwrap();
     register_embedding_host_path_runtime(&mut runtime);
     let contract = runtime
         .host()

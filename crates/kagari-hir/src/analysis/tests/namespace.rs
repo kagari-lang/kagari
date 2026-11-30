@@ -1,11 +1,9 @@
 use crate::analysis::*;
-use crate::tests::standard::standard_modules;
-use crate::tests::{native, native_fixture};
 use crate::types::TypeId;
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_source::diagnostic::DiagnosticKind;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::{declaration::names::NameNamespace, scalar::BuiltinType, ty::Ty};
+use kagari_types::{declaration::names::NameNamespace, scalar::BuiltinType};
 
 fn setup(text: &str) -> (SourceDatabase, AnalysisDatabase, FileId) {
     let mut sources = SourceDatabase::default();
@@ -37,20 +35,7 @@ fn setup(text: &str) -> (SourceDatabase, AnalysisDatabase, FileId) {
     let file = sources
         .set("root.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = native::database();
-    let mut modules = standard_modules();
-    modules.push(native_fixture::module());
-    modules.push(native_fixture::function_module(
-        ModuleIdentity {
-            package: PackageId("demo".into()),
-            path: vec![],
-        },
-        "number",
-        vec![],
-        Ty::Builtin(BuiltinType::I32),
-    ));
-    db.set_native_modules(modules);
-    (sources, db, file)
+    (sources, AnalysisDatabase::default(), file)
 }
 
 fn snapshot(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {

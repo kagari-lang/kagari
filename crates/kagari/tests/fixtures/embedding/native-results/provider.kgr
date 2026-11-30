@@ -1,0 +1,17 @@
+pub trait Item<T> {
+    fn value(self) -> T;
+}
+
+pub native type Box<T>;
+
+impl<T> Item<T> for Box<T> {
+    native fn value(self) -> T;
+}
+
+pub native fn singleton<T>(value: T) -> Item<T>;
+
+pub native fn wrong() -> Item<i32>;
+
+pub trait Factory {
+    native fn one<T>(self, value: T) -> Item<T>;
+}

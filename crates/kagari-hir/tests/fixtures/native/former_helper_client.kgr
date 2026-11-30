@@ -1,0 +1,5 @@
+use demo::get_field;
+
+fn main() -> i32 {
+    get_field()
+}

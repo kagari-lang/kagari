@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::authored;
 #[cfg(test)]
 use crate::test_support::bytecode::load_bytecode;
 use crate::{
@@ -22,9 +23,6 @@ use kagari_bytecode::{
     program::BytecodeProgram,
 };
 use kagari_common::identity::metadata::DefinitionMetadata;
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
@@ -50,28 +48,15 @@ fn fixture() -> (
         )
         .unwrap();
     let provider = builder.finish().unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(vec![Arc::new(provider.to_declaration())]);
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set(
-            "records.kgr",
-            include_str!("../../../tests/fixtures/module/record-consumers.kgr").into(),
-            SourceLayer::Base,
-        )
-        .unwrap();
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let mir = lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-        &Default::default(),
+    let code = authored::compile(
+        "records.kgr",
+        include_str!("../../../tests/fixtures/module/record-consumers.kgr"),
+        &[(
+            &provider,
+            include_str!("../../../tests/fixtures/providers/read-i32.kgr"),
+        )],
     )
-    .unwrap();
-    let code = lower_program_to_bytecode(&mir, &Default::default())
-        .map(|program| program.into_unverified())
-        .unwrap();
+    .into_unverified();
     let mut runtime = Runtime::default();
     provider.install(&mut runtime).unwrap();
     let loaded_program = load_bytecode(&mut runtime, "records", code.clone()).unwrap();

@@ -8,9 +8,7 @@ use crate::{
 #[cfg(feature = "source")]
 use kagari_compiler::source::core_library;
 #[cfg(feature = "source")]
-use kagari_hir::{
-    analysis::core_source::packaged_modules, imports::environment::ImportEnvironment,
-};
+use kagari_hir::analysis::core_source::packaged_modules;
 use kagari_runtime::{
     error::RuntimeError,
     native::{
@@ -30,8 +28,7 @@ pub struct KagariEngineBuilder {
     pub(super) modules: Vec<NativeModule>,
     catalog: DeclarationCatalog,
     pub(super) installation: NativeInstallation,
-    #[cfg(feature = "source")]
-    pub(super) imports: ImportEnvironment,
+
     #[cfg(feature = "source")]
     pub(super) source_root: Option<String>,
     #[cfg(feature = "source")]
@@ -45,8 +42,7 @@ impl KagariEngineBuilder {
             modules: Vec::new(),
             catalog: authoring_catalog(&[])?,
             installation: NativeInstallation::prepare(&[])?,
-            #[cfg(feature = "source")]
-            imports: ImportEnvironment::default(),
+
             #[cfg(feature = "source")]
             source_root: None,
             #[cfg(feature = "source")]
@@ -65,6 +61,7 @@ impl KagariEngineBuilder {
         &self.catalog
     }
 
+    /// Register an execution-only module. Its declarations are not source inputs.
     pub fn install(&mut self, module: NativeModule) -> NativeResult<()> {
         self.install_all([module])
     }
@@ -97,18 +94,6 @@ impl KagariEngineBuilder {
         self.catalog = catalog;
         self.installation = installation;
         Ok(())
-    }
-
-    /// Set the sealed import selections for structured source analysis.
-    /// Construction checks the complete scopes of bundled core and registrations
-    /// that do not need project owners. Project importers and registrations that
-    /// depend on them are checked with the project snapshot. Fresh sessions inherit
-    /// all selections; [`KagariEngine::set_import_environment`] replaces them for
-    /// one session.
-    #[cfg(feature = "source")]
-    pub fn import_environment(&mut self, imports: ImportEnvironment) -> &mut Self {
-        self.imports = imports;
-        self
     }
 
     /// Set the absolute root for source names without consulting the filesystem.

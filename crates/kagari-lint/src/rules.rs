@@ -25,9 +25,7 @@ pub(crate) fn collect(
         .flat_map(|implementation| &implementation.methods)
         .filter_map(|method| facts.lowered.module.functions[method.function.index()].name_span)
         .collect();
-    let Some(syntax) = file.syntax() else {
-        return Ok(());
-    };
+    let syntax = file.syntax();
     for node in syntax.descendants() {
         cancel.check()?;
         // Module traversal excludes child bodies; bodyless callable parameters

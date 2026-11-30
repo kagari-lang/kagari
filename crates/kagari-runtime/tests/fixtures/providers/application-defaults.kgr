@@ -1,0 +1,11 @@
+pub trait Read {
+    fn read(self) -> i32;
+}
+
+pub trait Repeat {
+    fn twice<T: Read>(self, item: T) -> i32 {
+        __default_6_Repeat_twice::<Self, T>(self, item)
+    }
+}
+
+native fn __default_6_Repeat_twice<R: Repeat, T: Read>(__receiver: R, item: T) -> i32;

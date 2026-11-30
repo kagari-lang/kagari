@@ -1,24 +1,26 @@
-//! An application provider implements propagation using public registration APIs.
+//! Propagation callbacks used by authored emission and independent Runtime registration.
+#[cfg(test)]
+use kagari_runtime::native::{builder::ModuleBuilder, module::NativeModule, types::Type};
 use kagari_runtime::{
     error::RuntimeError,
     native::{
         binding::{Codec, NativeBinding, NativeResult},
-        builder::ModuleBuilder,
-        module::NativeModule,
-        types::Type,
+        catalog::DeclarationCatalog,
+        types::TypeRef,
     },
 };
-use kagari_stdlib::declarations::StandardDeclarations;
-use kagari_types::{language::Protocol, scalar::BuiltinType};
+use kagari_stdlib::namespaces;
+#[cfg(test)]
+use kagari_types::{
+    language::{self, Protocol},
+    scalar::BuiltinType,
+};
 
-pub fn module(standard: &StandardDeclarations) -> NativeResult<NativeModule> {
-    let mut module = ModuleBuilder::new("external::try_carrier", standard.catalog())?;
-    let option = standard.enumeration("Option")?;
-    let none = option.variant("None")?;
+#[cfg(test)]
+pub fn module(catalog: &DeclarationCatalog) -> NativeResult<NativeModule> {
+    let mut module = ModuleBuilder::new("external::try_carrier", catalog)?;
+    let option = option(catalog)?;
     let residual = option.apply([Type::scalar(BuiltinType::Never)])?;
-    let flow = standard.enumeration("ControlFlow")?;
-    let continued = flow.variant("Continue")?;
-    let stopped = flow.variant("Break")?;
     let mut carrier = module.define_enum("Carrier")?;
     carrier.documentation("An application-owned propagation carrier with traced payloads.");
     let item = carrier.type_parameter("T")?;
@@ -30,58 +32,88 @@ pub fn module(standard: &StandardDeclarations) -> NativeResult<NativeModule> {
     module.implement(carrier.clone(), |implementation| {
         let item = implementation.parameter("T")?.ty();
         implementation.trait_impl(
-            standard
-                .protocol(Protocol::FromResidual)
+            catalog
+                .trait_reference(&language::identity(Protocol::FromResidual))?
                 .apply([residual.clone()])?,
-            |methods| {
-                let stop = stop.clone();
-                let none = none.clone();
-                methods.bind(
-                    "from_residual",
-                    NativeBinding::new([option.codec()], carrier.codec(), move |cx| {
-                        if !cx.enum_argument_is(0, &none)? {
-                            return Err(RuntimeError::module_validation("uninhabited residual"));
-                        }
-                        cx.allocate_enum(&cx.result_type_argument()?, &stop, &[])
-                    }),
-                )
-            },
+            |methods| methods.bind("from_residual", from_residual(&carrier, &option)?),
         )?;
-        implementation.trait_impl(standard.protocol(Protocol::Try).apply([])?, |methods| {
-            methods.associated_type("Output", item)?;
-            methods.associated_type("Residual", residual.clone())?;
-            let from_data = data.clone();
-            methods.bind(
-                "from_output",
-                NativeBinding::new([Codec::Value], carrier.codec(), move |cx| {
-                    let value = cx.argument(0)?;
-                    cx.allocate_enum(&cx.result_type_argument()?, &from_data, &[value])
-                }),
-            )?;
-            methods.documentation(
-                "branch",
-                "Inspect the installed carrier once; preserve its traced item.",
-            )?;
-            methods.bind(
-                "branch",
-                NativeBinding::new([carrier.codec()], flow.codec(), move |cx| {
-                    let result = cx.result_type_argument()?;
-                    cx.collect_garbage()?;
-                    if cx.enum_argument_is(0, &data)? {
-                        let value = cx.enum_argument_field(0, &data, 0)?;
-                        return cx.allocate_enum(&result, &continued, &[value]);
-                    }
-                    if !cx.enum_argument_is(0, &stop)? {
-                        return Err(RuntimeError::module_validation("carrier member"));
-                    }
-                    let applied_residual = cx.type_parameter(&result, 0)?;
-                    let residual = cx.allocate_enum(&applied_residual, &none, &[])?;
-                    // The Native local source protects this intermediate until
-                    // the outer enum is published; it needs no escaping Host root.
-                    cx.allocate_enum(&result, &stopped, &[residual])
-                }),
-            )
-        })
+        implementation.trait_impl(
+            catalog
+                .trait_reference(&language::identity(Protocol::Try))?
+                .apply([])?,
+            |methods| {
+                methods.associated_type("Output", item)?;
+                methods.associated_type("Residual", residual.clone())?;
+                methods.bind("from_output", from_output(&carrier)?)?;
+                methods.documentation(
+                    "branch",
+                    "Inspect the installed carrier once; preserve its traced item.",
+                )?;
+                methods.bind("branch", branch(&carrier, &option, &flow(catalog)?)?)
+            },
+        )
     })?;
     module.finish()
+}
+
+pub fn option(catalog: &DeclarationCatalog) -> NativeResult<TypeRef> {
+    catalog.named_type(&namespaces::type_owner("Option"), "Option")
+}
+
+pub fn flow(catalog: &DeclarationCatalog) -> NativeResult<TypeRef> {
+    catalog.named_type(&namespaces::type_owner("ControlFlow"), "ControlFlow")
+}
+
+pub fn from_residual(carrier: &TypeRef, option: &TypeRef) -> NativeResult<NativeBinding> {
+    let stop = carrier.variant("Stop")?;
+    let none = option.variant("None")?;
+    Ok(NativeBinding::new(
+        [option.codec()],
+        carrier.codec(),
+        move |cx| {
+            if !cx.enum_argument_is(0, &none)? {
+                return Err(RuntimeError::module_validation("uninhabited residual"));
+            }
+            cx.allocate_enum(&cx.result_type_argument()?, &stop, &[])
+        },
+    ))
+}
+
+pub fn from_output(carrier: &TypeRef) -> NativeResult<NativeBinding> {
+    let data = carrier.variant("Data")?;
+    Ok(NativeBinding::new(
+        [Codec::Value],
+        carrier.codec(),
+        move |cx| {
+            let value = cx.argument(0)?;
+            cx.allocate_enum(&cx.result_type_argument()?, &data, &[value])
+        },
+    ))
+}
+
+pub fn branch(carrier: &TypeRef, option: &TypeRef, flow: &TypeRef) -> NativeResult<NativeBinding> {
+    let data = carrier.variant("Data")?;
+    let stop = carrier.variant("Stop")?;
+    let none = option.variant("None")?;
+    let continued = flow.variant("Continue")?;
+    let stopped = flow.variant("Break")?;
+    Ok(NativeBinding::new(
+        [carrier.codec()],
+        flow.codec(),
+        move |cx| {
+            let result = cx.result_type_argument()?;
+            cx.collect_garbage()?;
+            if cx.enum_argument_is(0, &data)? {
+                let value = cx.enum_argument_field(0, &data, 0)?;
+                return cx.allocate_enum(&result, &continued, &[value]);
+            }
+            if !cx.enum_argument_is(0, &stop)? {
+                return Err(RuntimeError::module_validation("carrier member"));
+            }
+            let applied_residual = cx.type_parameter(&result, 0)?;
+            let residual = cx.allocate_enum(&applied_residual, &none, &[])?;
+            // The Native local source protects the intermediate until publication.
+            cx.allocate_enum(&result, &stopped, &[residual])
+        },
+    ))
 }

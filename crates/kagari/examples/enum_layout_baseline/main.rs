@@ -1,6 +1,5 @@
 //! Enum allocation baseline; the design document owns workloads and interpretation.
-//! Run in release with source and kagari-runtime/execution-diagnostics enabled.
-use kagari_stdlib::StandardLibrary;
+//! Run in release with stdlib and kagari-runtime/execution-diagnostics enabled.
 mod model;
 
 use kagari::{
@@ -58,7 +57,6 @@ struct Sample {
 
 fn main() {
     let mut builder = KagariEngine::builder().unwrap();
-    let library = StandardLibrary::new(builder.declarations()).unwrap();
     let mut args = env::args().skip(1);
     let first = args.next();
     if first.as_deref() == Some("model") {
@@ -75,7 +73,9 @@ fn main() {
     }
     let start = Instant::now();
     builder.config(config);
-    builder.install_all(library.modules().unwrap()).unwrap();
+    builder
+        .install_standard_library(None, &Default::default())
+        .unwrap();
     let engine = builder.build().unwrap();
     let engine_setup_us = start.elapsed().as_micros();
     let start = Instant::now();

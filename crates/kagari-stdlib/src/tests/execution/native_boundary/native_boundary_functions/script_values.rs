@@ -1,15 +1,21 @@
 use super::fixture;
-use crate::test_library;
-use crate::tests::execution::native_boundary::publish_unused_version;
+use crate::tests::{
+    execution::native_boundary::{publish_unused_version, support::round_trip_program},
+    support::{bytecode::load_bytecode, checked_provider},
+};
+use crate::{namespaces, test_library};
 use kagari_runtime::{
+    RuntimeConfig,
     error::RuntimeErrorKind,
+    execution::memory::GcHeapConfig,
     frame::types::arguments::TypeArgument,
     native::{
-        binding::NativeResult,
+        assembly::authoring::PendingBinding,
+        binding::{NativeBinding, NativeResult},
         builder::ModuleBuilder,
         catalog::DeclarationCatalog,
         conversion::{FromKagari, KagariType, context::ConversionContext},
-        declarations::{CallableRequirement, FunctionDecl, MethodDecl},
+        declarations::{CallableRequirement, FunctionDecl, MethodDecl, SelectedCall},
         function_handle::Function,
         interfaces::Interface,
         objects::Object,
@@ -48,8 +54,7 @@ impl FromKagari for ObservedString {
 
 #[test]
 fn generic_value_handles_forward_selected_results_without_erasing_type_access_or_roots() {
-    let mut module =
-        ModuleBuilder::new("example::script_values", test_library::standard().catalog()).unwrap();
+    let mut module = ModuleBuilder::new("example::script_values", test_library::catalog()).unwrap();
     let mut contract = module.define_trait("Identity").unwrap();
     let member = contract
         .define_method(MethodDecl::instance("identity"))
@@ -96,7 +101,10 @@ fn generic_value_handles_forward_selected_results_without_erasing_type_access_or
     let module = module.finish().unwrap();
     let (mut vm, owner) = fixture(
         include_str!("../../../../../tests/fixtures/native/generic-script-value-handles.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/generic-script-value-provider.kgr"),
+        )),
     );
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
@@ -192,49 +200,48 @@ fn generic_value_handles_forward_selected_results_without_erasing_type_access_or
 
 #[test]
 fn selected_associated_tuple_results_keep_their_supplying_scope() {
-    let mut module = ModuleBuilder::new(
-        "example::associated_values",
-        test_library::standard().catalog(),
-    )
-    .unwrap();
-    let mut contract = module.define_trait("Producer").unwrap();
-    let items = contract.associated_type("Items", []).unwrap();
-    let get = contract
-        .define_method(MethodDecl::instance("items").returns(items.clone()))
-        .unwrap();
-    let again = contract
-        .define_method(MethodDecl::instance("again").returns(items))
-        .unwrap();
-    let operation = contract.operation(&get).unwrap();
-    let selected = contract
-        .method(&again, |method| method.requires(operation))
-        .unwrap();
-    contract
-        .bind(
-            again,
-            move |cx: &mut NativeContext<'_>,
-                  receiver: ScriptValue,
-                  (): ()|
-                  -> NativeResult<ScriptValue> {
-                let method = cx.selected_method::<(ScriptValue,), ScriptValue>(&selected)?;
-                let result = method.call(cx, (receiver,))?;
-                cx.collect_garbage()?;
-                let items = result.decode::<(ScriptValue,)>(cx)?;
-                let item = items.0.decode::<Object>(cx)?;
-                let field = cx
-                    .runtime_mut()
-                    .bind_field::<i32>(item.object_type(), "value")?;
-                item.set(cx, &field, 43)?;
-                Ok(result)
-            },
-        )
-        .unwrap();
-    contract.finish().unwrap();
-    let module = module.finish().unwrap();
-    let (mut vm, owner) = fixture(
+    let (installation, program) = checked_provider::compile(
+        namespaces::module("example", "associated_values"),
+        include_str!(
+            "../../../../../tests/fixtures/native/function-associated-selected-provider.kgr"
+        ),
         include_str!("../../../../../tests/fixtures/native/function-associated-tuple-scope.kgr"),
-        Some(&module),
+        |definitions, _, signature| {
+            let requirements = vec![checked_provider::receiver_requirement(
+                definitions,
+                signature,
+                "items",
+            )];
+            let callback = PendingBinding::implementation_with_send(|view| {
+                let selected = SelectedCall::at_slot(view.declaration(), 0)?;
+                Ok(NativeBinding::declared(
+                    view.declaration(),
+                    move |cx, (receiver,): (ScriptValue,)| -> NativeResult<ScriptValue> {
+                        let method =
+                            cx.selected_method::<(ScriptValue,), ScriptValue>(&selected)?;
+                        let result = method.call(cx, (receiver,))?;
+                        cx.collect_garbage()?;
+                        let items = result.decode::<(ScriptValue,)>(cx)?;
+                        let item = items.0.decode::<Object>(cx)?;
+                        let field = cx
+                            .runtime_mut()
+                            .bind_field::<i32>(item.object_type(), "value")?;
+                        item.set(cx, &field, 43)?;
+                        Ok(result)
+                    },
+                ))
+            });
+            (requirements, callback)
+        },
     );
+    let mut vm = installation.runtime(RuntimeConfig {
+        gc: GcHeapConfig {
+            collection_threshold: Some(1),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let owner = load_bytecode(&mut vm, "functions", round_trip_program(program)).unwrap();
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
     vm.collect_garbage().unwrap();

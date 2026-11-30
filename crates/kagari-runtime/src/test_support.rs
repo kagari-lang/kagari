@@ -1,3 +1,5 @@
+#[path = "../tests/support/authored.rs"]
+pub(crate) mod authored;
 pub(crate) mod layouts;
 pub(crate) mod native;
 pub(crate) mod parking_graph;

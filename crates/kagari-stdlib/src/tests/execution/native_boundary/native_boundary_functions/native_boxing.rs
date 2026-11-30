@@ -1,4 +1,5 @@
 use super::fixture;
+use crate::authored_standard;
 use crate::test_library;
 use crate::tests::{
     execution::native_boundary::{
@@ -9,7 +10,6 @@ use crate::tests::{
     support::bytecode::reload_bytecode,
 };
 use kagari_runtime::{
-    Runtime,
     error::{RuntimeError, RuntimeErrorKind},
     execution::owned::DriveResult,
     native::{
@@ -18,7 +18,6 @@ use kagari_runtime::{
         conversion::{KagariType, context::ConversionContext},
         declarations::FunctionDecl,
         function_handle::Function,
-        module::NativeModule,
         objects::Object,
         typed::NativeContext,
         types::Type,
@@ -47,8 +46,7 @@ type Callback = Function<(), i32>;
 fn registered_native_entries_box_round_trip_and_run_inside_script_closures() {
     let calls = Arc::new(AtomicUsize::new(0));
     let text_calls = Arc::new(AtomicUsize::new(0));
-    let mut module =
-        ModuleBuilder::new("example::boxed", test_library::standard().catalog()).unwrap();
+    let mut module = ModuleBuilder::new("example::boxed", test_library::catalog()).unwrap();
     let observed = calls.clone();
     let add = {
         let registered_function = module
@@ -114,7 +112,13 @@ fn registered_native_entries_box_round_trip_and_run_inside_script_closures() {
         .unwrap();
     let module = module.finish().unwrap();
     let source = include_str!("../../../../../tests/fixtures/native/boxed-native-callbacks.kgr");
-    let (mut vm, old) = fixture(source, Some(&module));
+    let (mut vm, old) = fixture(
+        source,
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/boxed-entries-provider.kgr"),
+        )),
+    );
     let _old_program = old;
     let old = vm.select_program(&_old_program).unwrap();
     vm.collect_garbage().unwrap();
@@ -226,7 +230,13 @@ fn registered_native_entries_box_round_trip_and_run_inside_script_closures() {
         &mut vm,
         &_old_program,
         Some("functions".into()),
-        compile_program(source, Some(&module)),
+        compile_program(
+            source,
+            Some((
+                &module,
+                include_str!("../../../../../tests/fixtures/native/boxed-entries-provider.kgr"),
+            )),
+        ),
     )
     .unwrap();
     let _current_program = _old_program.clone();
@@ -264,7 +274,13 @@ fn registered_native_entries_box_round_trip_and_run_inside_script_closures() {
     }
     assert_eq!(calls.load(Ordering::Relaxed), before);
     assert_eq!(vm.call(&returned, (20, 22)).unwrap(), 42);
-    let (mut foreign, _) = fixture(source, Some(&module));
+    let (mut foreign, _) = fixture(
+        source,
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/boxed-entries-provider.kgr"),
+        )),
+    );
 
     assert!(foreign.call(&returned, (20, 22)).is_err());
     drop((returned, callback));
@@ -283,7 +299,13 @@ fn generic_native_function_values_retain_applied_nominal_scopes() {
     let module = generic_identity_module();
     let declaration = declaration_query(&module, DefinitionKind::Function, "identity");
     let source = include_str!("../../../../../tests/fixtures/native/boxed-native-nominal.kgr");
-    let (mut vm, old) = fixture(source, Some(&module));
+    let (mut vm, old) = fixture(
+        source,
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/generic-identity-provider.kgr"),
+        )),
+    );
     let _old_program = old;
     let old = vm.select_program(&_old_program).unwrap();
     vm.collect_garbage().unwrap();
@@ -323,7 +345,13 @@ fn generic_native_function_values_retain_applied_nominal_scopes() {
     let new = load_bytecode(
         &mut vm,
         "independent",
-        compile_program(&source.replace("i32", "i64"), Some(&module)),
+        compile_program(
+            &source.replace("i32", "i64"),
+            Some((
+                &module,
+                include_str!("../../../../../tests/fixtures/native/generic-identity-provider.kgr"),
+            )),
+        ),
     )
     .unwrap();
     let _new_program = new;
@@ -364,7 +392,10 @@ fn native_function_values_cannot_invent_a_missing_nested_application() {
     let declaration = declaration_query(&module, DefinitionKind::Function, "identity");
     let (mut vm, owner) = fixture(
         include_str!("../../../../../tests/fixtures/native/boxed-native-nested-evidence.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/generic-identity-provider.kgr"),
+        )),
     );
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
@@ -387,8 +418,7 @@ fn native_function_values_cannot_invent_a_missing_nested_application() {
 
 #[test]
 fn a_boxed_named_native_entry_does_not_retain_its_obsolete_program() {
-    let mut module =
-        ModuleBuilder::new("example::boxed", test_library::standard().catalog()).unwrap();
+    let mut module = ModuleBuilder::new("example::boxed", test_library::catalog()).unwrap();
     let add = {
         let registered_function = module
             .define_function(
@@ -409,11 +439,13 @@ fn a_boxed_named_native_entry_does_not_retain_its_obsolete_program() {
     let module = module.finish().unwrap();
     let program = compile_program(
         include_str!("../../../../../tests/fixtures/native/boxed-native-entry.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/boxed-eviction-provider.kgr"),
+        )),
     );
     let program = round_trip_program(program);
-    let mut runtime = Runtime::default();
-    NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
+    let mut runtime = authored_standard::STANDARD.runtime(Default::default());
     module.install(&mut runtime).unwrap();
     let old = load_bytecode(&mut runtime, "cycle", program.clone()).unwrap();
     let _old_program = old;

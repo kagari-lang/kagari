@@ -1,7 +1,10 @@
 use crate::AnalyzerQueries;
-use crate::query_tests::native as fixture;
-use crate::query_tests::native_fixture;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId};
+use crate::query_tests::{
+    definition_path, fixture_module,
+    native::{bindings_module, insert_bindings},
+    project_packages, set_fixture,
+};
+use kagari_common::identity::DefinitionKind;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::{
     declarations::DeclarationId,
@@ -10,18 +13,25 @@ use kagari_hir::{
     typeck::table::CallTarget,
     types::TypeId,
 };
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_source::source_database::SourceDatabase;
+use kagari_types::scalar::BuiltinType;
 
 #[test]
 fn native_generic_scalar_calls_keep_their_exact_declared_types() {
-    let text = "use demo::bindings::{echo, choose}; fn narrow() { echo(1i8); choose(1i8, 2i8, 3i8); } fn wide() { echo(1u64); choose(1u64, 2u64, 3u64); }";
+    let text = include_str!("../../tests/fixtures/native-generic-scalars.kgr");
     let mut sources = SourceDatabase::default();
-    let root = sources
-        .set("numeric-bindings.kgr", text.into(), SourceLayer::Base)
-        .unwrap();
-    let snapshot = fixture::database()
-        .snapshot(sources.snapshot(), &Default::default())
+    let provider = insert_bindings(&mut sources);
+    let root = set_fixture(
+        &mut sources,
+        "numeric-bindings.kgr",
+        fixture_module("pkg", &[]),
+        text,
+    );
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(
+            project_packages(sources.snapshot(), &[("pkg", "demo", "demo")]),
+            &Default::default(),
+        )
         .unwrap();
     let analysis = snapshot.file(root).unwrap();
     assert!(
@@ -62,12 +72,13 @@ fn native_generic_scalar_calls_keep_their_exact_declared_types() {
                     .resolve(imported.declaration)
                     .unwrap()
                     .module(),
-                native_fixture::module().records().identity
+                bindings_module()
             );
-            assert!(matches!(
+            assert_eq!(
                 imported.signature.implementation,
-                FunctionImplementation::Native(_)
-            ));
+                FunctionImplementation::Native(Default::default())
+            );
+            assert_eq!(imported.site.source_location().unwrap().file, provider);
             assert_eq!(
                 call.type_arguments.as_slice(),
                 std::slice::from_ref(&expected)
@@ -103,20 +114,20 @@ fn native_generic_scalar_calls_keep_their_exact_declared_types() {
 
 #[test]
 fn native_generic_calls_use_source_signatures_and_ordinary_inference() {
-    let text = r#"
-use demo::bindings::{choose as bound, echo};
-fn identity<T>(value: T) -> T { value }
-fn main() -> i32 {
-    val value = bound(identity(42), 0, 100);
-    echo(value)
-}
-"#;
+    let text = include_str!("../../tests/fixtures/native-generic-inference.kgr");
     let mut sources = SourceDatabase::default();
-    let root = sources
-        .set("callables.kgr", text.into(), SourceLayer::Base)
-        .unwrap();
-    let snapshot = fixture::database()
-        .snapshot(sources.snapshot(), &Default::default())
+    let provider = insert_bindings(&mut sources);
+    let root = set_fixture(
+        &mut sources,
+        "callables.kgr",
+        fixture_module("pkg", &[]),
+        text,
+    );
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(
+            project_packages(sources.snapshot(), &[("pkg", "demo", "demo")]),
+            &Default::default(),
+        )
         .unwrap();
     let analysis = snapshot.file(root).unwrap();
     assert!(
@@ -151,7 +162,7 @@ fn main() -> i32 {
                 .unwrap(),
             CallTarget::SourceFunction(target) if name != "identity" => {
                 let imported = facts.imported_functions.target(target).unwrap();
-                assert!(imported.site.source_location().is_none());
+                assert_eq!(imported.site.source_location().unwrap().file, provider);
                 assert_eq!(
                     *facts
                         .declarations
@@ -159,7 +170,7 @@ fn main() -> i32 {
                         .resolve(imported.declaration)
                         .unwrap()
                         .module(),
-                    native_fixture::module().records().identity
+                    bindings_module()
                 );
                 &imported.signature
             }
@@ -219,29 +230,27 @@ fn main() -> i32 {
 
 #[test]
 fn call_signature_queries_keep_declared_types_for_invalid_source_trait_and_host_calls() {
-    let text = "trait Check { fn verify(self, flag:bool)->i32; } struct Item {} impl Check for Item { fn verify(self, flag:bool)->i32 { 1 } } fn script(value:bool, count:i32)->bool { value } fn main() { script(1); demo::echo(false); Item {}.verify(1); }";
+    let text = include_str!("../../tests/fixtures/native-signature-help.kgr");
     let mut sources = SourceDatabase::default();
-    let root = sources
-        .set("signature-help.kgr", text.into(), SourceLayer::Base)
-        .unwrap();
-    let host = native_fixture::function_module(
-        ModuleIdentity {
-            package: PackageId("demo".into()),
-            path: vec![],
-        },
-        "echo",
-        vec![("input", Ty::Builtin(BuiltinType::I32))],
-        Ty::Builtin(BuiltinType::I32),
+    let root = set_fixture(
+        &mut sources,
+        "signature-help.kgr",
+        fixture_module("pkg", &[]),
+        text,
     );
-    let expected = host
-        .records()
-        .definition(DefinitionKind::Function, "echo", host.definitions())
-        .unwrap();
-    let expected = host.definitions().resolve(expected).unwrap().to_path();
-    let mut database = AnalysisDatabase::default();
-    database.set_native_modules(vec![host]);
-    let snapshot = database
-        .snapshot(sources.snapshot(), &Default::default())
+    let demo = fixture_module("demo", &[]);
+    set_fixture(
+        &mut sources,
+        "exports/demo.kgr",
+        demo.clone(),
+        include_str!("../../tests/fixtures/native-echo-input.kgr"),
+    );
+    let expected = definition_path(demo, &[(DefinitionKind::Function, "echo")]);
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(
+            project_packages(sources.snapshot(), &[("pkg", "demo", "demo")]),
+            &Default::default(),
+        )
         .unwrap();
     let file = snapshot.file(root).unwrap();
     assert!(!file.result().diagnostics().is_empty());

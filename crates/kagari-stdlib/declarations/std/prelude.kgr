@@ -3,7 +3,7 @@
 //! # Examples
 //!
 //! ```kgr
-//! fn length(values: Vec<i32>) -> u64 { values.len() }
+//! fn length(values: [i32]) -> u64 { values.len() }
 //! ```
 
 // Keep implementation and protocol owners reachable without adding prelude names.

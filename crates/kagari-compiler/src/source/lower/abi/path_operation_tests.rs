@@ -1,128 +1,74 @@
 use crate::{
     bytecode::lower_program_to_bytecode,
     source::program::lower_program_to_mir,
-    tests::{common, standard::standard_modules},
+    tests::{common, provider},
 };
 use kagari_bytecode::instruction::{BytecodeInstruction, CallTarget};
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext,
-    metadata::DefinitionMetadata, table::DefinitionId,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId};
+use kagari_hir::{analysis::AnalysisDatabase, compile_input::native::checked_native_signature};
 use kagari_mir::codec::{decode_program, encode_program};
+use kagari_runtime::native::{
+    assembly::authoring::PendingBinding,
+    installation::{NativeInstallation, source::HostRegistrations},
+};
+use kagari_source::source_database::SourceDatabase;
 use kagari_types::{
-    callable::CallableImplementation,
     declaration::{
-        FnDecl, Param, TypeDef, TypeDefKind,
+        NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
         host::{
             HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
             HostTypeOwnership, HostTypePolicy, PathAccess,
         },
-        module::{ImplDecl, ModuleDecl},
         path::{
             HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration,
             HostVirtualSegmentDeclaration, NativePathOperation,
-            NativePathOperationKind::{self, Add, Read, Set},
+            NativePathOperationKind::{Add, Read, Set},
         },
     },
     scalar::BuiltinType,
     ty::Ty,
 };
-use std::sync::Arc;
-
-fn entry(
-    id: DefinitionId,
-    name: &str,
-    root: DefinitionId,
-    receiver: &str,
-    kind: NativePathOperationKind,
-) -> FnDecl {
-    let write = kind != NativePathOperationKind::Read;
-    let mut params = vec![
-        Param {
-            name: receiver.into(),
-            mutable: false,
-            ty: Ty::Host(root),
-        },
-        Param {
-            name: "key".into(),
-            mutable: false,
-            ty: Ty::Builtin(BuiltinType::U64),
-        },
-    ];
-    if write {
-        params.push(Param {
-            name: "value".into(),
-            mutable: false,
-            ty: Ty::Builtin(BuiltinType::I32),
-        });
-    }
-    FnDecl {
-        name: name.into(),
-        implementation: CallableImplementation::Native(id),
-        generic_params: vec![],
-        bounds: vec![],
-        method_policy: Default::default(),
-        host_policy: Some(HostCallPolicy {
-            passing: vec![HostPassingStyle::Owned; params.len()],
-            effects: HostFunctionEffects {
-                may_mutate_host_state: write,
-                may_trap: true,
-                ..Default::default()
-            },
-        }),
-        params,
-        return_type: Ty::Builtin(if kind == NativePathOperationKind::Set {
-            BuiltinType::Unit
-        } else {
-            BuiltinType::I32
-        }),
-    }
-}
 
 #[test]
 fn native_path_calls_require_only_the_selected_path_and_its_schema_closure() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = ModuleDecl::new(ModuleIdentity {
+    let cancel = Default::default();
+    let owner = ModuleIdentity {
         package: PackageId("example".into()),
         path: vec!["roots".into()],
-    });
-    for name in ["Stats", "Spare", "Player"] {
-        module.types.push(TypeDef {
-            name: name.into(),
-            kind: TypeDefKind::Host(HostTypePolicy {
-                ownership: HostTypeOwnership::HostRoot,
-                reflection: HostReflectionPolicy::Metadata,
-                path_access: PathAccess::ReadWrite,
-            }),
-            fields: vec![],
-            variants: vec![],
-            generic_params: vec![],
-            bounds: vec![],
-        });
-    }
-    let defs = module.collect_definitions(&context).unwrap();
-    let owner = defs.lookup_root(&module.identity).unwrap();
-    let player = module
-        .definition(DefinitionKind::HostType, "Player", &defs)
-        .unwrap();
-    let stats = module
-        .definition(DefinitionKind::HostType, "Stats", &defs)
-        .unwrap();
-    let spare = module
-        .definition(DefinitionKind::HostType, "Spare", &defs)
-        .unwrap();
-    let read = context
-        .intern_child(owner, DefinitionKind::Function, "score", 0)
-        .unwrap();
-    let set = context
-        .intern_child(owner, DefinitionKind::Function, "reset", 0)
-        .unwrap();
-    let imp = context
-        .intern_child(owner, DefinitionKind::Impl, "", 0)
-        .unwrap();
-    let add = context
-        .intern_child(imp, DefinitionKind::Method, "score", 0)
-        .unwrap();
+    };
+    let caller = ModuleIdentity {
+        package: PackageId("caller".into()),
+        path: vec![],
+    };
+    let mut sources = SourceDatabase::default();
+    let root = provider::document(
+        &mut sources,
+        "native-path-operation.kgr",
+        &caller,
+        include_str!("../../../../tests/fixtures/native-path-operation.kgr"),
+    );
+    let api = provider::document(
+        &mut sources,
+        "native-path-provider.kgr",
+        &owner,
+        include_str!("../../../../tests/fixtures/native-path-provider.kgr"),
+    );
+    let source = provider::with_dependency(sources.snapshot(), &caller, "example", &owner);
+    let mut database = AnalysisDatabase::default();
+    let signatures = database.signatures(source.clone(), &cancel).unwrap();
+    let file = signatures.file(api).unwrap();
+    let defs = file.definitions();
+    let declaration = defs.lookup_root(&owner).unwrap();
+    let child = |parent, kind, name| defs.lookup_child(parent, kind, name, 0).unwrap();
+    let [player, stats, spare] =
+        ["Player", "Stats", "Spare"].map(|name| child(declaration, DefinitionKind::HostType, name));
+    let read = child(declaration, DefinitionKind::Function, "score");
+    let set = child(declaration, DefinitionKind::Function, "reset");
+    let add = child(
+        child(declaration, DefinitionKind::Impl, ""),
+        DefinitionKind::Method,
+        "score",
+    );
     let indexed = |name: &str, collection| HostPathDeclaration {
         root: player,
         segments: vec![
@@ -144,39 +90,89 @@ fn native_path_calls_require_only_the_selected_path_and_its_schema_closure() {
     };
     let path = indexed("stats", stats);
     let other = indexed("other", spare);
-    module.paths = vec![other.clone(), path.clone()];
-
-    module.functions = vec![
-        entry(read, "score", player, "player", Read),
-        entry(set, "reset", player, "player", Set),
-    ];
-    module.implementations.push(ImplDecl {
-        generic_params: vec![],
-        bounds: vec![],
-        trait_type: None,
-        for_type: Ty::Host(player),
-        methods: vec![entry(add, "score", player, "self", Add)],
-    });
-    for (id, kind, path) in [(read, Read, &path), (add, Add, &path), (set, Set, &other)] {
-        module.path_operations.insert(
-            id,
-            NativePathOperation {
-                kind,
-                path: path.clone(),
+    let expected =
+        [(read, Read, &path), (add, Add, &path), (set, Set, &other)].map(|(id, kind, path)| {
+            (
+                id,
+                NativePathOperation {
+                    kind,
+                    path: path.clone(),
+                },
+            )
+        });
+    let bindings = expected.iter().map(|(id, operation)| {
+        let mut function = checked_native_signature(file, *id, &cancel)
+            .unwrap()
+            .into_records();
+        function.host_policy = Some(HostCallPolicy {
+            passing: vec![HostPassingStyle::Owned; function.params.len()],
+            effects: HostFunctionEffects {
+                may_mutate_host_state: operation.kind != Read,
+                may_trap: true,
+                ..Default::default()
             },
-        );
-    }
-    let expected = module.path_operations.clone();
-    let owner = module.identity.clone();
-    let mut providers = standard_modules();
-    providers.push(Arc::new(
-        DefinitionMetadata::checked(context.snapshot(), module, &Default::default()).unwrap(),
-    ));
-    let checked = common::program_with_modules(
-        include_str!("../../../../tests/fixtures/native-path-operation.kgr"),
-        providers,
-    );
-    let mir = lower_program_to_mir(&common::compilation(&checked), &Default::default()).unwrap();
+        });
+        (
+            provider::scoped(
+                defs,
+                NativeDeclaration {
+                    declaration: *id,
+                    function,
+                    callable_requirements: vec![],
+                    concrete_result: None,
+                    path_operation: Some(operation.clone()),
+                },
+            ),
+            PendingBinding::path_operation(),
+        )
+    });
+    let schemas =
+        [("Stats", stats), ("Spare", spare), ("Player", player)].map(|(name, declaration)| {
+            provider::scoped(
+                defs,
+                TypeDeclaration {
+                    declaration,
+                    definition: TypeDef {
+                        name: name.into(),
+                        kind: TypeDefKind::Host(HostTypePolicy {
+                            ownership: HostTypeOwnership::HostRoot,
+                            reflection: HostReflectionPolicy::Metadata,
+                            path_access: PathAccess::ReadWrite,
+                        }),
+                        fields: vec![],
+                        variants: vec![],
+                        generic_params: vec![],
+                        bounds: vec![],
+                    },
+                },
+            )
+        });
+    let installation = NativeInstallation::prepare_checked_source(
+        &[],
+        provider::catalog(&signatures, [api]),
+        bindings,
+        HostRegistrations {
+            types: schemas.into(),
+            paths: [&other, &path]
+                .map(|path| {
+                    (
+                        provider::scoped(defs, path.clone()),
+                        provider::i32_path(true),
+                    )
+                })
+                .into(),
+        },
+        &cancel,
+    )
+    .unwrap();
+    let checked = database
+        .snapshot(source, &cancel)
+        .unwrap()
+        .check_program(root, &cancel)
+        .unwrap();
+    let input = common::compilation_with(&checked, installation.executable_modules());
+    let context = input.definition_context();
+    let mir = lower_program_to_mir(&input, &Default::default()).unwrap();
     // Bytecode selection must need no HIR or registration lookup after MIR was exported.
     let bytes = encode_program(&mir, &Default::default()).unwrap();
     let restored = decode_program(&bytes, &Default::default()).unwrap();

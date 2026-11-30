@@ -25,6 +25,7 @@ use crate::{
             module::{Import, ImportLeaf, ModuleDecl, UseDecl as HirUseDecl},
             storage::{ConstItem, ConstOwner, StaticItem},
         },
+        origin::NodeOrigin,
         ty::{TypeKind, TypeMember},
         writeability::Writeability,
     },
@@ -123,7 +124,7 @@ impl Lowerer {
         let id = TypeAliasId::new(self.module.type_aliases.len());
         self.attach_attributes(*declaration, AttributeTarget::Item(Item::TypeAlias(id)));
         TypeAlias {
-            origin: self.origin(syntax_span(declaration)),
+            origin: NodeOrigin::Source(syntax_span(declaration)),
             name_span: declaration.name().as_ref().map(token_span),
             id,
             visibility: lower_visibility(declaration.visibility()),
@@ -144,7 +145,7 @@ impl Lowerer {
         let id = NativeTypeId::new(self.module.native_types.len());
         self.attach_attributes(*declaration, AttributeTarget::Item(Item::NativeType(id)));
         NativeTypeDeclaration {
-            origin: self.origin(syntax_span(declaration)),
+            origin: NodeOrigin::Source(syntax_span(declaration)),
             name_span: declaration.name().as_ref().map(token_span),
             is_host: declaration.is_host(),
             id,
@@ -170,7 +171,7 @@ impl Lowerer {
         let id = ModuleId::new(self.module.modules.len());
         self.attach_attributes(*module_def, AttributeTarget::Item(Item::Module(id)));
         ModuleDecl {
-            origin: self.origin(syntax_span(module_def)),
+            origin: NodeOrigin::Source(syntax_span(module_def)),
             name_span: module_def.name().as_ref().map(token_span),
             id,
             visibility: lower_visibility(module_def.visibility()),
@@ -192,7 +193,7 @@ impl Lowerer {
             );
         }
         self.module.uses.push(HirUseDecl {
-            origin: self.origin(syntax_span(use_decl)),
+            origin: NodeOrigin::Source(syntax_span(use_decl)),
             id,
             imports: start..self.module.imports.len(),
         });
@@ -267,7 +268,7 @@ impl Lowerer {
             .map(|(slot, method)| self.lower_trait_method(&method, &generic_params, id, slot))
             .collect::<Vec<_>>();
         TraitDef {
-            origin: self.origin(syntax_span(trait_def)),
+            origin: NodeOrigin::Source(syntax_span(trait_def)),
             name_span: trait_def.name().as_ref().map(token_span),
             conversion_adapter: None,
             associated_consts: trait_def
@@ -315,7 +316,7 @@ impl Lowerer {
             .map(|method| self.lower_impl_method(&method, for_type, &generic_params))
             .collect::<Vec<_>>();
         Impl {
-            origin: self.origin(syntax_span(impl_block)),
+            origin: NodeOrigin::Source(syntax_span(impl_block)),
             id,
             associated_consts: impl_block
                 .associated_consts()
@@ -360,7 +361,7 @@ impl Lowerer {
             TypeKind::Named(name.clone()),
         );
         AssociatedType {
-            origin: self.origin(syntax_span(item)),
+            origin: NodeOrigin::Source(syntax_span(item)),
             name_span: item.name().as_ref().map(token_span),
             generic_params: item
                 .generic_params()
@@ -371,7 +372,6 @@ impl Lowerer {
                 .map(|clause| self.lower_where_clause(&clause))
                 .unwrap_or_default(),
             name,
-            expected_member: None,
             name_ref,
             ty: item.ty().map(|ty| self.lower_type(&ty)),
             bounds: item
@@ -394,7 +394,7 @@ impl Lowerer {
         let function_id = function.id;
         self.finish_function(function);
         TraitMethod {
-            origin: self.origin(syntax_span(method)),
+            origin: NodeOrigin::Source(syntax_span(method)),
             name_span: method.name().as_ref().map(token_span),
             has_default: method.is_native() || method.body().is_some(),
             id,
@@ -443,7 +443,7 @@ impl Lowerer {
                 .unwrap_or_default(),
         );
         let result = Function {
-            origin: self.origin(syntax_span(method)),
+            origin: NodeOrigin::Source(syntax_span(method)),
             name_span: method.name().as_ref().map(token_span),
             id,
             kind,
@@ -496,7 +496,7 @@ impl Lowerer {
                     index,
                 );
                 Param {
-                    origin: self.origin(syntax_span(&param)),
+                    origin: NodeOrigin::Source(syntax_span(&param)),
                     name_span: param.name().as_ref().map(token_span),
                     id,
                     name,
@@ -526,7 +526,7 @@ impl Lowerer {
                     index,
                 );
                 Param {
-                    origin: self.origin(syntax_span(&param)),
+                    origin: NodeOrigin::Source(syntax_span(&param)),
                     name_span: param.name().as_ref().map(token_span),
                     id: parameter,
                     name: param.name_text().unwrap_or_default(),
@@ -539,7 +539,7 @@ impl Lowerer {
             .collect();
 
         let result = Function {
-            origin: self.origin(syntax_span(function)),
+            origin: NodeOrigin::Source(syntax_span(function)),
             name_span: function.name().as_ref().map(token_span),
             id,
             kind,
@@ -575,7 +575,7 @@ impl Lowerer {
         params
             .params()
             .map(|param| {
-                let origin = self.origin(syntax_span(&param));
+                let origin = NodeOrigin::Source(syntax_span(&param));
                 let name_span = param.name().as_ref().map(token_span);
                 let name = param.name_text().unwrap_or_default();
                 let bounds = param
@@ -678,7 +678,7 @@ impl Lowerer {
         }
         let previous_owner = self.set_owner(HirOwner::Body(BodyOwner::Const(id)));
         let result = ConstItem {
-            origin: self.origin(syntax_span(const_def)),
+            origin: NodeOrigin::Source(syntax_span(const_def)),
             name_span: const_def.name().as_ref().map(token_span),
             owner,
             id,
@@ -699,7 +699,7 @@ impl Lowerer {
         self.attach_attributes(*definition, AttributeTarget::Item(Item::Static(id)));
         let previous_owner = self.set_owner(HirOwner::Body(BodyOwner::Static(id)));
         let item = StaticItem {
-            origin: self.origin(syntax_span(definition)),
+            origin: NodeOrigin::Source(syntax_span(definition)),
             name_span: definition.name().as_ref().map(token_span),
             initializer_span: definition.initializer().as_ref().map(syntax_span),
             id,
@@ -758,7 +758,7 @@ impl Lowerer {
             )
         };
         AssociatedConst {
-            origin: self.origin(syntax_span(item)),
+            origin: NodeOrigin::Source(syntax_span(item)),
             name_span: item.name().as_ref().map(token_span),
             name,
             name_ref,
@@ -777,7 +777,7 @@ impl Lowerer {
         let fields = self.lower_fields(struct_def.field_list(), FieldOwner::Struct(id));
 
         Struct {
-            origin: self.origin(syntax_span(struct_def)),
+            origin: NodeOrigin::Source(syntax_span(struct_def)),
             name_span: struct_def.name().as_ref().map(token_span),
             id,
             visibility: lower_visibility(struct_def.visibility()),
@@ -801,7 +801,7 @@ impl Lowerer {
                     let field_id = FieldId::new(self.module.nodes.arena(), owner, slot);
                     self.attach_attributes(field, AttributeTarget::Field(field_id));
                     Field {
-                        origin: self.origin(syntax_span(&field)),
+                        origin: NodeOrigin::Source(syntax_span(&field)),
                         name_span: field.name().as_ref().map(token_span),
                         visibility: lower_visibility(field.visibility()),
                         id: field_id,
@@ -862,7 +862,7 @@ impl Lowerer {
                         };
                         Variant {
                             shape,
-                            origin: self.origin(syntax_span(&variant)),
+                            origin: NodeOrigin::Source(syntax_span(&variant)),
                             name_span: variant.name().as_ref().map(token_span),
                             id: variant_id,
                             name: variant.name_text().unwrap_or_default(),
@@ -874,7 +874,7 @@ impl Lowerer {
             .unwrap_or_default();
 
         Enum {
-            origin: self.origin(syntax_span(enum_def)),
+            origin: NodeOrigin::Source(syntax_span(enum_def)),
             name_span: enum_def.name().as_ref().map(token_span),
             id,
             visibility: lower_visibility(enum_def.visibility()),

@@ -1,4 +1,6 @@
 //! Core call contracts and matched workloads use explicitly authored providers.
+#[path = "support/authored.rs"]
+mod authored_fixture;
 #[path = "support/bytecode.rs"]
 mod bytecode_fixture;
 mod internal_calls;
@@ -6,8 +8,6 @@ mod native_allocations_counter;
 mod native_scope;
 use crate::bytecode_fixture::load_bytecode;
 use crate::native_allocations_counter::{measured, verify_counter};
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
 use kagari_runtime::{
     Runtime,
     native::{
@@ -15,9 +15,8 @@ use kagari_runtime::{
         declarations::FunctionDecl, typed::NativeContext, types::Type,
     },
 };
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
-use std::{hint::black_box, sync::Arc, time::Instant};
+use std::{hint::black_box, time::Instant};
 
 type CallCase<'a> = (&'a str, &'a dyn Fn(&mut Runtime));
 
@@ -40,26 +39,11 @@ fn core_only_script_and_native_calls() {
         )
         .unwrap();
     let provider = builder.finish().unwrap();
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set(
-            "core.kgr",
-            include_str!("fixtures/core_only_calls.kgr").into(),
-            SourceLayer::Base,
-        )
-        .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(vec![Arc::new(provider.to_declaration())]);
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let mir = lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
-    let bytecode = lower_program_to_bytecode(&mir, &Default::default()).unwrap();
+    let bytecode = authored_fixture::compile(
+        "core.kgr",
+        include_str!("fixtures/core_only_calls.kgr"),
+        &[(&provider, include_str!("fixtures/providers/core-echo.kgr"))],
+    );
     let mut runtime = Runtime::default();
     provider.install(&mut runtime).unwrap();
     let program = load_bytecode(&mut runtime, "core", bytecode.into_unverified()).unwrap();

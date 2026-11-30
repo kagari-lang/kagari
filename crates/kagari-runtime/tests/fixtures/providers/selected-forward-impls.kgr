@@ -1,0 +1,9 @@
+use crate::calls::{Answer, Base};
+
+impl Base for i32 {
+    native fn base(self) -> i32;
+}
+
+impl Answer for i32 {
+    native fn answer(self) -> i32;
+}

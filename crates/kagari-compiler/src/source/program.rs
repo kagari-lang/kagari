@@ -5,7 +5,7 @@ use crate::source::{
     program::{candidate::CandidateInputs, scheduler::Scheduler, update_requests::RequestQueue},
     source_package::build_source_manifest,
 };
-use kagari_common::identity::{DefinitionPath, ModuleIdentity, metadata::DefinitionMetadata};
+use kagari_common::identity::{ModuleIdentity, metadata::DefinitionMetadata};
 use kagari_contract::{
     types::named::NamedDeclaration,
     updates::{
@@ -15,7 +15,7 @@ use kagari_contract::{
 };
 use kagari_hir::compile_input::program::CheckedCompilation;
 use kagari_mir::program::{ProgramError, VerifiedMirProgram};
-use std::collections::{BTreeMap, BTreeSet};
+
 #[cfg(test)]
 use std::time::Instant;
 
@@ -48,19 +48,11 @@ impl From<ProgramError> for SourceProgramError {
     }
 }
 
-/// Mandatory foreign trait identities for each participating installed importer.
-/// Paths cross the installation/compilation identity boundary; signatures never do.
-/// The installer retains its independent expected contracts for source-free linking.
-#[derive(Debug, Default, Clone)]
-pub struct InstallationTraitRequirements {
-    pub by_importer: BTreeMap<ModuleIdentity, BTreeSet<DefinitionPath>>,
-}
-
 pub fn lower_program_to_mir(
     program: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
-    lower_program_with_installation(program, options, &Default::default(), None)
+    lower_program_with_demands(program, options, None)
 }
 
 /// Compile candidate code for all retained installation demands as well as new source.
@@ -73,24 +65,16 @@ pub fn lower_program_to_mir_with_demands(
     retained: &DefinitionMetadata<DemandEnvelope>,
     implementation_headers: &[NamedDeclaration],
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
-    lower_program_with_installation(
-        program,
-        options,
-        &Default::default(),
-        Some((retained, implementation_headers)),
-    )
+    lower_program_with_demands(program, options, Some((retained, implementation_headers)))
 }
 
-/// Lower the checked graph with mandatory installation identities, even when no
-/// declaration or instruction mentions them. The caller selects requirements for
-/// participating providers and includes their owners in the checked graph. Unknown
-/// importers or requirements without a foreign portable owner are errors.
-/// Retained update demands, if any, are independently scoped as in
-/// [`lower_program_to_mir_with_demands`].
-pub fn lower_program_with_installation(
+/// Lower a verified MIR candidate for the checked graph and optional retained update demands.
+/// `None` lowers without historical demands. With `Some`, the demand metadata and
+/// implementation headers must share an identity scope; missing current declarations
+/// or incomplete demand coverage are errors.
+pub fn lower_program_with_demands(
     program: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
-    installation: &InstallationTraitRequirements,
     retained: Option<(&DefinitionMetadata<DemandEnvelope>, &[NamedDeclaration])>,
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
     let context = program.definition_context();
@@ -142,12 +126,11 @@ pub fn lower_program_with_installation(
     requests.layouts(layout_requests);
     let mut scheduler = Scheduler::new(program, &context, &root, options, requests);
     let inputs = CandidateInputs {
-        installation,
         root: &root,
         context: &context,
         options,
         sources: &source_inputs,
-        source_manifest: source_manifest.as_ref(),
+        source_manifest: Some(&source_manifest),
         exports: &exports,
     };
     let mut update_budget = Budget::new(Default::default(), &options.cancel).map_err(|error| {

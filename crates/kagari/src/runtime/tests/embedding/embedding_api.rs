@@ -1,4 +1,4 @@
-use crate::test_support::standard::standard_library;
+use crate::runtime::tests::language::library_namespaces::standard_session;
 use crate::{
     BytecodeArtifact,
     context::ExecutionContext,
@@ -19,11 +19,7 @@ mod host_paths;
 
 #[test]
 fn compiles_loads_executes_and_reloads_through_embedding_api() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session(Default::default());
     let context = ExecutionContext::default();
     let first = engine
         .compile_to_program(
@@ -81,11 +77,7 @@ fn compiles_loads_executes_and_reloads_through_embedding_api() {
 
 #[test]
 fn compile_failures_return_structured_diagnostics() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session(Default::default());
     let error = engine
         .compile_source(SourceFile::new("bad.kgr", "fn main( -> i32 { 1 }"))
         .expect_err("parse failure should be structured");
@@ -113,11 +105,7 @@ fn compile_failures_return_structured_diagnostics() {
 
 #[test]
 fn analysis_failures_return_structured_diagnostics() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session(Default::default());
     let error = engine
         .compile_source(SourceFile::new(
             "bad_type.kgr",
@@ -137,11 +125,7 @@ fn analysis_failures_return_structured_diagnostics() {
 
 #[test]
 fn each_execute_uses_its_cancellation_without_changing_runtime_defaults() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session(Default::default());
     let mut runtime = engine.runtime(ExecutionContext::default());
     let artifact = engine
         .compile_to_program(
@@ -193,11 +177,7 @@ fn each_execute_uses_its_cancellation_without_changing_runtime_defaults() {
 
 #[test]
 fn execute_entry_accepts_args_boundary_and_rejects_unimplemented_arguments() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session(Default::default());
     let context = ExecutionContext::default();
     let artifact = engine
         .compile_to_program(
@@ -253,19 +233,21 @@ fn output_requires_explicit_io_installation() {
         );
     }
 
-    let mut builder = KagariEngine::builder().unwrap();
-    let reference = io::module(builder.declarations(), |_, _, _| Ok(())).unwrap();
     let events = Arc::new(Mutex::new(Vec::new()));
-    let capture = events.clone();
-    let sink = io::module(builder.declarations(), move |cx, message, suffix| {
-        let message = cx
-            .read_string(message, str::to_owned)
-            .map_err(|error| HostError::new(error.to_string()))?;
-        capture.lock().unwrap().push((message, suffix));
-        Ok(())
-    })
-    .unwrap();
-    builder.install(reference).unwrap();
+    let sink = || {
+        let capture = events.clone();
+        io::bindings(move |cx, message, suffix| {
+            let message = cx
+                .read_string(message, str::to_owned)
+                .map_err(|error| HostError::new(error.to_string()))?;
+            capture.lock().unwrap().push((message, suffix));
+            Ok(())
+        })
+    };
+    let mut builder = KagariEngine::builder().unwrap();
+    builder
+        .install_standard_library(Some(sink()), &Default::default())
+        .unwrap();
     let engine = builder.build().unwrap();
     let artifact = engine
         .compile_to_artifact(
@@ -275,7 +257,7 @@ fn output_requires_explicit_io_installation() {
             ),
             ArtifactOptions::default(),
         )
-        .expect("std::io alone should provide both output functions");
+        .expect("the explicitly installed I/O provider should expose both functions");
     let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
     let decoded = BytecodeArtifact::from_bytes(&bytes).unwrap();
     let program = Program::from_artifact(decoded, &Default::default(), &Default::default())
@@ -290,12 +272,14 @@ fn output_requires_explicit_io_installation() {
     assert!(
         error
             .to_string()
-            .contains("native binding is not installed"),
+            .contains("native declaration is not installed"),
         "{error}"
     );
     assert_eq!(runtime.modules().loaded_count(), 0);
 
-    sink.install(&mut runtime).unwrap();
+    let mut runtime = kagari_stdlib::portable::installation(Some(sink()), &context.cancellation)
+        .unwrap()
+        .runtime(Default::default());
     let loaded = runtime
         .load_program(&program, LoadOptions::default())
         .unwrap();

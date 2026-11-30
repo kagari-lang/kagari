@@ -68,7 +68,7 @@ fn type_site(path: Option<Ast<'_, Path>>, terminal: Option<Ast<'_, Name>>) -> Ty
 impl<'a> SourceSites<'a> {
     pub(crate) fn build(
         lowered: &'a LoweredModule,
-        syntax: &Option<ModuleSyntax>,
+        syntax: &ModuleSyntax,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         cancel.check()?;
@@ -78,9 +78,6 @@ impl<'a> SourceSites<'a> {
             types: HashMap::new(),
             patterns: HashMap::new(),
             imports: Vec::new(),
-        };
-        let Some(syntax) = syntax else {
-            return Ok(sites);
         };
         syntax.visit_owned(&mut |node| {
             if cancel.check().is_err() {

@@ -4,12 +4,7 @@ use kagari_common::{
     identity::{ModuleIdentity, PackageId},
     span::Span,
 };
-use kagari_hir::imports::environment::{ImportEnvironment, ModuleScope};
-use kagari_source::{
-    declaration_tree::{DEFAULT_DIRECTORY, publish},
-    package::PackageScope,
-    source_database::CapturedSource,
-};
+use kagari_source::declaration_tree::{DEFAULT_DIRECTORY, publish};
 use std::{
     env, fs,
     path::PathBuf,
@@ -17,11 +12,10 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const USER_PATH: &str = "tests/fixtures/score.kgr";
 const DISK: &str = include_str!("../../tests/fixtures/score.kgr");
-const PROVIDER_PATH: &str = "/cache/simulation/api.kgr";
-const NUMBER: &str = "pub native fn number() -> i32;\n";
-const ADDED: &str = "pub native fn added() -> i32;\n";
+const NUMBER: &str = include_str!("../../tests/fixtures/native-number.kgr");
+const ADDED: &str = include_str!("../../tests/fixtures/native-added.kgr");
+const UPDATED: &str = include_str!("../../tests/fixtures/native-number-updated.kgr");
 const PROJECT_MANIFEST: &str = "[package]\nname = 'project'\nversion = '1.0.0'\nroot = 'main.kgr'\n[dependencies]\ngame = { package = 'simulation', host = 'simulation' }\n";
 
 fn provider_module() -> ModuleIdentity {
@@ -31,62 +25,29 @@ fn provider_module() -> ModuleIdentity {
     }
 }
 
-fn export(text: &str) -> CapturedSource {
-    CapturedSource {
-        key: PROVIDER_PATH.into(),
-        display_name: PROVIDER_PATH.into(),
-        module: provider_module(),
-        text: text.into(),
-    }
-}
-
-fn imports(client: &ModuleIdentity, fingerprint_byte: u8) -> ImportEnvironment {
-    let scope = ModuleScope {
-        packages: PackageScope {
-            dependency_aliases: [("game".into(), PackageId("simulation".into()))].into(),
-            selection_fingerprint: Some([fingerprint_byte; 32].into()),
-        },
-        ..Default::default()
-    };
-    ImportEnvironment {
-        modules: [(client.clone(), scope)].into(),
-    }
-}
-
 #[test]
 fn unsaved_buffer_navigates_to_each_snapshots_own_export_then_close_restores_disk() {
-    let sources = SourceDatabase::new(env!("CARGO_MANIFEST_DIR")).unwrap();
-    let client = ModuleIdentity::single_file(sources.source_name(USER_PATH).unwrap());
-    let mut workspace = EditorWorkspace::new(sources).unwrap();
+    let root = TestProject::new();
+    fs::write(root.0.join("Kagari.toml"), PROJECT_MANIFEST).unwrap();
+    fs::write(root.0.join("main.kgr"), DISK).unwrap();
+    let directory = root.0.join(DEFAULT_DIRECTORY);
+    publish(&directory, vec![(provider_module(), NUMBER.into())]).unwrap();
+    let provider_path = directory.join("simulation/api.kgr");
+    let provider_path = provider_path.to_str().unwrap();
     let cancel = CancellationToken::default();
-    let first = export(NUMBER);
-    let first_imports = imports(&client, 1);
-    workspace
-        .sources
-        .replace_generated(vec![first], &cancel)
-        .unwrap();
-    workspace
-        .analysis
-        .set_import_environment(first_imports.clone());
+    let mut workspace = EditorWorkspace::from_disk(&root.0, &cancel).unwrap();
     let user = workspace
-        .open(USER_PATH, DISK.replace("score()", "draft()"))
+        .open("main.kgr", DISK.replace("score()", "draft()"))
         .unwrap();
     let edited = DISK.replace("score()", "unsaved_score()");
-    workspace.change(USER_PATH, edited.clone()).unwrap();
-    let provider = workspace.sources().file_id(PROVIDER_PATH).unwrap();
-    let second = export(&format!("{ADDED}{NUMBER}"));
-    let second_imports = imports(&client, 2);
+    workspace.change("main.kgr", edited.clone()).unwrap();
+    let provider = workspace.sources().file_id(provider_path).unwrap();
 
     let old = workspace.analyze(&cancel).unwrap();
-    workspace
-        .sources
-        .replace_generated(vec![second], &cancel)
-        .unwrap();
-    workspace
-        .analysis
-        .set_import_environment(second_imports.clone());
+    publish(&directory, vec![(provider_module(), UPDATED.into())]).unwrap();
+    assert!(workspace.refresh_declarations(&cancel).unwrap());
     let new = workspace.analyze(&cancel).unwrap();
-    workspace.close(USER_PATH).unwrap();
+    workspace.close("main.kgr").unwrap();
     assert_eq!(
         workspace.sources().snapshot().file(user).unwrap().text(),
         DISK
@@ -96,26 +57,32 @@ fn unsaved_buffer_navigates_to_each_snapshots_own_export_then_close_restores_dis
         old.source(provider).unwrap().revision(),
         new.source(provider).unwrap().revision()
     );
-    for (snapshot, prefix, expected_imports) in [
-        (&old, 0, first_imports),
-        (&new, ADDED.len(), second_imports),
-    ] {
-        assert!(snapshot.inputs().native_modules().is_empty());
-        assert_eq!(snapshot.inputs().import_environment(), &expected_imports);
+    assert_eq!(
+        old.physical_sources().packages(),
+        new.physical_sources().packages()
+    );
+    for (snapshot, expected) in [(&old, NUMBER), (&new, UPDATED)] {
+        let client = snapshot.source(user).unwrap().module_identity();
+        let packages = snapshot.physical_sources().packages();
+        let scope = &packages.scopes()[&client.package];
+        assert!(scope.selection_fingerprint.is_some());
+        assert_eq!(
+            scope.dependency_aliases,
+            [("game".into(), provider_module().package)].into()
+        );
         assert_eq!(snapshot.source(user).unwrap().text(), edited);
         snapshot.check_program(user, &cancel).unwrap();
         let target = snapshot
             .queries()
             .definition_at(user, edited.find("number()").unwrap())
             .unwrap();
-        let generated = snapshot.source(provider).unwrap();
-        let start = prefix + "pub native fn ".len();
-        assert_eq!(generated.name(), PROVIDER_PATH);
+        let document = snapshot.source(provider).unwrap();
+        let start = expected.find("number()").unwrap();
+        assert_eq!(document.name(), provider_path);
+        assert_eq!(document.text(), expected);
         assert_eq!(
-            target.source_location().unwrap(),
-            generated
-                .span(Span::new(start, start + "number".len()))
-                .unwrap()
+            target.source_location(),
+            document.span(Span::new(start, start + "number".len()))
         );
     }
 }
@@ -203,7 +170,7 @@ fn explicit_project_refresh_failure_preserves_inputs_and_retired_exports_keep_op
 
     publish(&directory, Vec::new()).unwrap();
     assert!(!workspace.refresh_declarations(&cancel).unwrap());
-    let draft = format!("{ADDED}{NUMBER}");
+    let draft = UPDATED.to_owned();
     workspace.change(&name, draft.clone()).unwrap();
     let retained_overlay = workspace.analyze(&cancel).unwrap();
     let target = retained_overlay
@@ -213,7 +180,7 @@ fn explicit_project_refresh_failure_preserves_inputs_and_retired_exports_keep_op
         .source_location()
         .unwrap();
     assert_eq!(target.file, location.file);
-    assert_eq!(target.range.start, location.range.start + ADDED.len());
+    assert_eq!(target.range.start, location.range.start + ADDED.len() + 1);
     assert_eq!(retained_overlay.source(target.file).unwrap().text(), draft);
     workspace.close(&name).unwrap();
     assert_eq!(workspace.sources().file_id(&name), None);
@@ -271,7 +238,7 @@ fn discovery_binds_an_open_overlay_and_refresh_keeps_it_until_close() {
     let first = workspace.analyze_files([user], &cancel).unwrap();
     let old = ContextAnalysis::common_definition(&first, user, offset).unwrap();
     assert_eq!(old.file, opened);
-    let updated = format!("{ADDED}{NUMBER}");
+    let updated = UPDATED.to_owned();
     workspace.change(name, updated.clone()).unwrap();
     let current = workspace.analyze_files([user], &cancel).unwrap();
     let new = ContextAnalysis::common_definition(&current, user, offset).unwrap();

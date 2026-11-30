@@ -1,6 +1,6 @@
+use super::{NativeContractCheck, trait_self_owner};
 use crate::{
     analysis::{AnalysisDatabase, FileAnalysis},
-    hir::item::function::{FunctionImplementation, NativeContract},
     resolver::resolved::ResolvedName,
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId, table::DefinitionId};
@@ -14,6 +14,12 @@ use kagari_types::{
     ty::{NominalTy, Ty},
 };
 use std::sync::Arc;
+
+#[derive(Clone)]
+struct Requirements {
+    callable_requirements: Vec<NativeCallableRequirement>,
+    concrete_result: Option<Ty>,
+}
 
 struct Fixture {
     file: Arc<FileAnalysis>,
@@ -107,9 +113,8 @@ impl Fixture {
         ))
     }
 
-    fn contract(&self, receiver: Ty) -> NativeContract {
-        NativeContract {
-            host_policy: None,
+    fn contract(&self, receiver: Ty) -> Requirements {
+        Requirements {
             callable_requirements: vec![NativeCallableRequirement {
                 receiver,
                 interface: self.nominal(self.read, vec![]),
@@ -120,41 +125,43 @@ impl Fixture {
         }
     }
 
-    fn diagnostics(&self, contract: NativeContract) -> Vec<DiagnosticKind> {
+    fn diagnostics(&self, contract: Requirements) -> Vec<DiagnosticKind> {
         self.diagnostics_for("check", contract)
     }
 
-    fn diagnostics_for(&self, function: &str, contract: NativeContract) -> Vec<DiagnosticKind> {
+    fn diagnostics_for(&self, function: &str, contract: Requirements) -> Vec<DiagnosticKind> {
         self.diagnostics_at(self.id(DefinitionKind::Function, function), contract)
     }
 
-    fn diagnostics_at(
-        &self,
-        target: DefinitionId,
-        contract: NativeContract,
-    ) -> Vec<DiagnosticKind> {
-        // Exercise the HIR proof checker independently of registration admission,
-        // which rejects some malformed records before they could reach this layer.
+    fn diagnostics_at(&self, target: DefinitionId, contract: Requirements) -> Vec<DiagnosticKind> {
         let facts = self.file.result().facts();
-        let mut lowered = facts.lowered.as_ref().clone();
-        let function = lowered
+        let function = facts
+            .lowered
             .module
             .functions
-            .iter_mut()
+            .iter()
             .find(|f| facts.declarations.definition(ResolvedName::Function(f.id)) == Some(&target))
             .unwrap();
-        let FunctionImplementation::Native(slot) = &mut function.implementation else {
-            panic!("expected a Native callable")
+        let signatures = self.file.signatures().facts();
+        let signature = signatures
+            .functions()
+            .iter()
+            .find(|sig| sig.id == function.id)
+            .unwrap();
+        let cancel = Default::default();
+        let check = NativeContractCheck {
+            declarations: &facts.declarations,
+            catalog: &facts.aggregates,
+            cancel: &cancel,
         };
-        *slot = contract;
         let mut diagnostics = Default::default();
-        super::validate(
-            &lowered,
-            &facts.declarations,
-            self.file.signatures().facts(),
-            &facts.aggregates,
+        check.validate(
+            signature,
+            trait_self_owner(check.declarations, function.id, check.catalog),
+            &contract.callable_requirements,
+            contract.concrete_result.as_ref(),
+            function.origin.diagnostic_span(),
             &mut diagnostics,
-            &Default::default(),
         );
         diagnostics.into_iter().map(|d| d.kind).collect()
     }
@@ -440,11 +447,10 @@ fn projected_receivers_use_declared_output_bounds_with_exact_substitutions() {
 }
 
 #[test]
-fn native_trait_contracts_use_the_owning_self_bound() {
+fn native_trait_contracts_require_written_self_bounds() {
     let fixture = Fixture::new();
     let owner = fixture.id(DefinitionKind::Trait, "NativeRead");
-    let contract = NativeContract {
-        host_policy: None,
+    let contract = Requirements {
         callable_requirements: vec![NativeCallableRequirement {
             receiver: Ty::SelfType(owner),
             interface: fixture.nominal(owner, vec![Ty::Parameter { owner, position: 0 }]),
@@ -457,6 +463,13 @@ fn native_trait_contracts_use_the_owning_self_bound() {
     let diagnostics = fixture.diagnostics_at(target, contract.clone());
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 
+    let unbounded = fixture.member(owner, DefinitionKind::Method, "unbounded");
+    let diagnostics = fixture.diagnostics_at(unbounded, contract.clone());
+    assert!(
+        matches!(diagnostics.as_slice(), [DiagnosticKind::GenericBoundNotSatisfied { trait_name, .. }] if trait_name.starts_with("NativeRead")),
+        "{diagnostics:?}"
+    );
+
     let other = fixture.id(DefinitionKind::Trait, "Other");
     let mut unrelated = contract;
     unrelated.callable_requirements[0].interface = fixture.nominal(other, vec![]);
@@ -467,8 +480,7 @@ fn native_trait_contracts_use_the_owning_self_bound() {
         "{diagnostics:?}"
     );
 
-    let result = NativeContract {
-        host_policy: None,
+    let result = Requirements {
         callable_requirements: vec![],
         concrete_result: Some(Ty::SelfType(owner)),
     };
@@ -500,8 +512,7 @@ fn native_trait_contracts_use_the_owning_self_bound() {
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let diagnostics = fixture.diagnostics_at(
         fixture.member(derived, DefinitionKind::Method, "produce"),
-        NativeContract {
-            host_policy: None,
+        Requirements {
             callable_requirements: vec![],
             concrete_result: Some(Ty::SelfType(derived)),
         },
@@ -514,8 +525,7 @@ fn concrete_results_use_the_same_recursive_nominal_validation() {
     let fixture = Fixture::new();
     let diagnostics = fixture.diagnostics_for(
         "produce",
-        NativeContract {
-            host_policy: None,
+        Requirements {
             callable_requirements: vec![],
             concrete_result: Some(fixture.receiver()),
         },
@@ -524,8 +534,7 @@ fn concrete_results_use_the_same_recursive_nominal_validation() {
     let malformed = Ty::Struct(fixture.nominal(fixture.box_id, vec![]));
     let diagnostics = fixture.diagnostics_for(
         "produce",
-        NativeContract {
-            host_policy: None,
+        Requirements {
             callable_requirements: vec![],
             concrete_result: Some(malformed),
         },

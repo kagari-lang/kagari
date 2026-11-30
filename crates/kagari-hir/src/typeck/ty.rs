@@ -7,7 +7,7 @@ use crate::{
     hir::{
         ids::{BodyOwner, GenericParamId, HirOwner, ImplId, TraitId, TypeRefId},
         item::Module,
-        ty::{DefinitionExposure, TypeKind, TypeMember},
+        ty::{TypeKind, TypeMember},
     },
     imports::types::aliases::CanonicalAlias,
     language::types::TypeConstructor,
@@ -136,7 +136,6 @@ fn resolve_named_reference(
     ResolvedTypeRef {
         ty: ty.unwrap_or(TypeId::Error),
         target,
-        exposure: None,
     }
 }
 
@@ -210,56 +209,15 @@ fn resolve_declaration_reference(
     })
 }
 
-fn resolve_reference(
-    module: &Module,
-    name: &str,
-    exact: Option<(DefinitionId, Option<&DefinitionExposure>)>,
-    context: TypeContext<'_>,
-    cancel: &CancellationToken,
-) -> ResolvedTypeRef {
-    let Some((declaration, exposure)) = exact else {
-        return resolve_named_reference(module, name, context, false);
-    };
-    let selected = context
-        .declarations
-        .resolve_definition_exposure(declaration, NameNamespace::Type, exposure, cancel)
-        .ok()
-        .flatten();
-    let mut selected_exposure = None;
-    let mut target = None;
-    let ty = selected.and_then(|selection| {
-        let resolved = selection
-            .hit
-            .target
-            .resolved(context.declarations.names.unit.as_ref());
-        let ty = resolve_declaration_reference(resolved, context, false, &mut target)?;
-        selected_exposure = Some(selection.exposure);
-        Some(ty)
-    });
-    ResolvedTypeRef {
-        ty: ty.unwrap_or(TypeId::Error),
-        target,
-        exposure: selected_exposure,
-    }
-}
-
 fn associated_member<'a>(
-    definitions: &'a DefinitionTable,
+    definitions: &DefinitionTable,
     owner: DefinitionId,
     member: &'a TypeMember,
 ) -> Option<(DefinitionId, &'a str)> {
-    match member {
-        TypeMember::Named(name) => definitions
-            .lookup_child(owner, DefinitionKind::AssociatedType, name, 0)
-            .map(|id| (id, name.as_str())),
-        TypeMember::Definition { declaration, .. } => {
-            let part = definitions.resolve(*declaration).ok()?.last()?;
-            (part.kind == DefinitionKind::AssociatedType
-                && part.occurrence == 0
-                && definitions.parent(*declaration) == Ok(Some(owner)))
-            .then_some((*declaration, part.name))
-        }
-    }
+    let name = member.name();
+    definitions
+        .lookup_child(owner, DefinitionKind::AssociatedType, name, 0)
+        .map(|id| (id, name))
 }
 
 pub(super) fn resolve_type(
@@ -321,7 +279,6 @@ fn resolve_type_bounded(
             ResolvedTypeRef {
                 ty: inferred.clone(),
                 target: None,
-                exposure: None,
             },
         );
         return inferred;
@@ -360,52 +317,18 @@ fn resolve_type_bounded(
         context
     };
     let mut target = None;
-    let mut selected_exposure = None;
-    let authored = &module.type_ref(ty).kind;
-    let (normalized, exact) = if let TypeKind::Definition {
-        declaration,
-        name,
-        exposure,
-        args,
-        bindings,
-    } = authored
-    {
-        let kind = if args.is_empty() && bindings.is_empty() {
-            TypeKind::Named(name.clone())
-        } else {
-            TypeKind::Generic {
-                name: name.clone(),
-                args: args.clone(),
-                bindings: bindings.clone(),
-                positional_after_binding: false,
-                callable_syntax: false,
-            }
-        };
-        (Some(kind), Some((*declaration, exposure.as_ref())))
-    } else {
-        (None, None)
-    };
-    let resolved = match normalized.as_ref().unwrap_or(authored) {
-        TypeKind::Definition { .. } => unreachable!("normalized structured application"),
-        TypeKind::Named(name)
-            if exact.is_none() && name == "Self" && context.implementation.is_some() =>
-        {
-            module
-                .impls
-                .iter()
-                .find(|item| Some(item.id) == context.implementation)
-                .and_then(|item| item.for_type)
-                .map(|receiver| {
-                    resolve_type_argument(module, receiver, context, table, cancel, budget)
-                })
-                .unwrap_or(TypeId::Error)
-        }
+    let resolved = match &module.type_ref(ty).kind {
+        TypeKind::Named(name) if name == "Self" && context.implementation.is_some() => module
+            .impls
+            .iter()
+            .find(|item| Some(item.id) == context.implementation)
+            .and_then(|item| item.for_type)
+            .map(|receiver| resolve_type_argument(module, receiver, context, table, cancel, budget))
+            .unwrap_or(TypeId::Error),
         TypeKind::Named(name) => {
-            let reference = resolve_reference(module, name, exact, context, cancel);
+            let reference = resolve_named_reference(module, name, context, false);
             target = reference.target;
-            selected_exposure = reference.exposure;
-            if exact.is_none()
-                && reference.ty == TypeId::Error
+            if reference.ty == TypeId::Error
                 && name.contains("::")
                 && alias_target(target.as_ref(), context.declarations).is_none()
             {
@@ -450,9 +373,8 @@ fn resolve_type_bounded(
             positional_after_binding,
             callable_syntax,
         } => {
-            let reference = resolve_reference(module, name, exact, context, cancel);
+            let reference = resolve_named_reference(module, name, context, false);
             target = reference.target;
-            selected_exposure = reference.exposure;
             // Visit every argument even if an earlier one cannot resolve.
             let args = args
                 .iter()
@@ -467,8 +389,7 @@ fn resolve_type_bounded(
                     )
                 })
                 .collect::<Vec<_>>();
-            if exact.is_none()
-                && reference.ty.is_unresolved()
+            if reference.ty.is_unresolved()
                 && name.contains("::")
                 && bindings.is_empty()
                 && alias_target(target.as_ref(), context.declarations).is_none()
@@ -635,7 +556,6 @@ fn resolve_type_bounded(
         ResolvedTypeRef {
             ty: resolved.clone(),
             target,
-            exposure: selected_exposure,
         },
     );
     resolved
@@ -693,27 +613,6 @@ fn resolve_composite_members(
 
 pub(super) fn display_type(module: &Module, ty: TypeRefId) -> String {
     match &module.type_ref(ty).kind {
-        TypeKind::Definition {
-            name,
-            args,
-            bindings,
-            ..
-        } => {
-            let mut arguments = args
-                .iter()
-                .map(|arg| display_type(module, *arg))
-                .collect::<Vec<_>>();
-            arguments.extend(
-                bindings.iter().map(|(member, ty)| {
-                    format!("{} = {}", member.name(), display_type(module, *ty))
-                }),
-            );
-            if arguments.is_empty() {
-                name.clone()
-            } else {
-                format!("{name}<{}>", arguments.join(", "))
-            }
-        }
         TypeKind::Named(name) => name.clone(),
         TypeKind::Generic {
             name,

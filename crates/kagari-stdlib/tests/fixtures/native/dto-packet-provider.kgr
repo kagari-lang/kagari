@@ -1,0 +1,12 @@
+pub native type Shared;
+
+pub struct Packet {
+    pub var hp: i32,
+    pub var shared: Shared
+}
+
+pub native fn shared() -> Shared;
+
+pub native fn len(shared: Shared) -> u64;
+
+pub native fn update(packet: Packet) -> Packet;

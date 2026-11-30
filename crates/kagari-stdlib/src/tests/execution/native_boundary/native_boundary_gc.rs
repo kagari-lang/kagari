@@ -119,8 +119,7 @@ fn intrinsic_formatting_is_bounded_and_does_not_read_mutable_graphs() {
 #[test]
 fn rooted_data_keeps_type_metadata_without_retaining_obsolete_module_state() {
     let captured = Arc::new(Mutex::new(None::<RootedValue>));
-    let mut builder =
-        ModuleBuilder::new("fixture::capture", test_library::standard().catalog()).unwrap();
+    let mut builder = ModuleBuilder::new("fixture::capture", test_library::catalog()).unwrap();
     let capture = builder
         .define_function(FunctionDecl::new("capture"))
         .unwrap();
@@ -146,7 +145,10 @@ fn rooted_data_keeps_type_metadata_without_retaining_obsolete_module_state() {
     let module = builder.finish().unwrap();
     let (mut vm, old) = compile(
         include_str!("../../../../tests/fixtures/native/retained-data.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/gc-capture-provider.kgr"),
+        )),
     );
     let _old_program = old;
     let old = vm.select_program(&_old_program).unwrap();
@@ -166,7 +168,10 @@ fn rooted_data_keeps_type_metadata_without_retaining_obsolete_module_state() {
         Some("boundary".into()),
         compile_program(
             include_str!("../../../../tests/fixtures/native/retained-data-reloaded.kgr"),
-            Some(&module),
+            Some((
+                &module,
+                include_str!("../../../../tests/fixtures/native/gc-capture-provider.kgr"),
+            )),
         ),
     )
     .unwrap();

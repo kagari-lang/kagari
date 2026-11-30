@@ -79,8 +79,7 @@ impl Drop for Payload {
 }
 
 fn module(faults: &Arc<Faults>) -> NativeModule {
-    let mut builder =
-        ModuleBuilder::new("fixture::payload", test_library::standard().catalog()).unwrap();
+    let mut builder = ModuleBuilder::new("fixture::payload", test_library::catalog()).unwrap();
     let faults = faults.clone();
     let mut declaration = builder.define_type("Payload").unwrap();
     declaration
@@ -110,7 +109,13 @@ fn tracing_panic_quarantines_without_sweeping_a_partial_graph() {
     let faults = Arc::new(Faults::default());
     let native = module(&faults);
     let source = include_str!("../../../../../tests/fixtures/native/fault-payload.kgr");
-    let (mut vm, loaded) = compile(source, Some(&native));
+    let (mut vm, loaded) = compile(
+        source,
+        Some((
+            &native,
+            include_str!("../../../../../tests/fixtures/native/gc-fault-payload-provider.kgr"),
+        )),
+    );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
     let value = vm
@@ -122,7 +127,13 @@ fn tracing_panic_quarantines_without_sweeping_a_partial_graph() {
         &mut vm,
         &_loaded_program,
         Some("boundary".into()),
-        compile_program(source, Some(&native)),
+        compile_program(
+            source,
+            Some((
+                &native,
+                include_str!("../../../../../tests/fixtures/native/gc-fault-payload-provider.kgr"),
+            )),
+        ),
     )
     .unwrap();
     let before = vm.gc_stats();
@@ -165,7 +176,10 @@ fn destructor_panics_dispose_each_detached_payload_once_and_quarantine() {
     let faults = Arc::new(Faults::default());
     let (mut vm, loaded) = compile(
         include_str!("../../../../../tests/fixtures/native/fault-destructors.kgr"),
-        Some(&module(&faults)),
+        Some((
+            &module(&faults),
+            include_str!("../../../../../tests/fixtures/native/gc-fault-payload-provider.kgr"),
+        )),
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
@@ -201,7 +215,13 @@ fn clearing_reloaded_static_cells_disposes_payloads_once_even_when_destructors_p
     let faults = Arc::new(Faults::default());
     let native = module(&faults);
     let source = include_str!("../../../../../tests/fixtures/native/fault-statics.kgr");
-    let (mut vm, old) = compile(source, Some(&native));
+    let (mut vm, old) = compile(
+        source,
+        Some((
+            &native,
+            include_str!("../../../../../tests/fixtures/native/gc-fault-payload-provider.kgr"),
+        )),
+    );
     let _old_program = old;
     let old = vm.select_program(&_old_program).unwrap();
     drop(
@@ -212,7 +232,15 @@ fn clearing_reloaded_static_cells_disposes_payloads_once_even_when_destructors_p
         .stage_reload_program(
             &_old_program,
             Some("boundary".into()),
-            compile_program(source, Some(&native)),
+            compile_program(
+                source,
+                Some((
+                    &native,
+                    include_str!(
+                        "../../../../../tests/fixtures/native/gc-fault-payload-provider.kgr"
+                    ),
+                )),
+            ),
         )
         .unwrap();
     let current = staged.module().clone();
@@ -251,7 +279,10 @@ fn roots_do_not_keep_heap_payloads_alive_after_teardown() {
     let faults = Arc::new(Faults::default());
     let (mut vm, loaded) = compile(
         include_str!("../../../../../tests/fixtures/native/fault-payload.kgr"),
-        Some(&module(&faults)),
+        Some((
+            &module(&faults),
+            include_str!("../../../../../tests/fixtures/native/gc-fault-payload-provider.kgr"),
+        )),
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();

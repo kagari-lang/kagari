@@ -1,7 +1,7 @@
 //! One observable suite for source, artifacts and the existing JIT/fallback.
 //! No bytecode layouts or arena IDs appear in the fixture expectations.
 use crate::program::native::NativeCompiler;
-use crate::test_support::standard::standard_library;
+
 use crate::{
     context::{ExecutionContext, JitPolicy},
     engine::source::PreparationOptions,
@@ -13,10 +13,7 @@ use kagari_bytecode::artifact::{ArtifactCompatibility, KbcArtifact};
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext,
-        metadata::DefinitionMetadata,
-    },
+    identity::{ModuleIdentity, PackageId},
 };
 use kagari_runtime::execution::{
     ExecutionReport, JitExecutionStatus,
@@ -24,26 +21,23 @@ use kagari_runtime::execution::{
     owned::DriveResult,
 };
 use kagari_runtime::{
-    Runtime as CoreRuntime, RuntimeConfig,
+    Runtime as CoreRuntime,
     error::{RuntimeError, RuntimeErrorKind},
     frame::ExecutionFrame,
     host::HostError,
     module::{ExecutableModule, InstalledProgram, entry::ProgramEntry},
-    native::{builder::ModuleBuilder, conversion::context::ConversionContext, host},
+    native::conversion::context::ConversionContext,
     reload::ReloadValidationError,
-    resource::RuntimeLimits,
     session::{ExecutionEvent, ExecutionObserver},
     value::carriers::RootedValue,
     value_semantics::script_equal,
 };
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_stdlib::io;
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, host::HostCallPolicy, module::ModuleDecl},
-    scalar::BuiltinType,
-    ty::Ty,
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source_database::{SourceDatabase, SourceLayer},
 };
+use kagari_stdlib::io;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{
     cell::Cell,
     num::NonZeroUsize,
@@ -188,37 +182,9 @@ impl<'a> Case<'a> {
     }
 }
 
-fn observe_vector() -> DefinitionMetadata<ModuleDecl> {
-    let context = DefinitionContext::new().unwrap();
-    let vector = Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)));
-    let identity = ModuleIdentity {
-        package: PackageId("observe".into()),
-        path: vec![],
-    };
-    let root = context.intern_root(&identity).unwrap();
-    let binding = context
-        .intern_child(root, DefinitionKind::Function, "vector", 0)
-        .unwrap();
-    let mut declaration = ModuleDecl::new(identity);
-    declaration.functions.push(FnDecl {
-        name: "vector".into(),
-        host_policy: Some(HostCallPolicy {
-            passing: vec![],
-            effects: Default::default(),
-        }),
-        method_policy: Default::default(),
-        implementation: CallableImplementation::Native(binding),
-        generic_params: vec![],
-        bounds: vec![],
-        params: vec![],
-        return_type: vector,
-    });
-    let definitions = declaration.collect_definitions(&context).unwrap();
-    DefinitionMetadata::checked(definitions, declaration, &Default::default()).unwrap()
-}
-
 fn compile(case: &Case<'_>, publication: bool) -> Option<RoutePrograms> {
     let mut sources = SourceDatabase::default();
+    let package = PackageId("contract".into());
     let mut root = None;
     for (name, text) in case
         .modules
@@ -231,7 +197,7 @@ fn compile(case: &Case<'_>, publication: bool) -> Option<RoutePrograms> {
             .bind_module(
                 &uri,
                 ModuleIdentity {
-                    package: PackageId("contract".into()),
+                    package: package.clone(),
                     path: vec![name.into()],
                 },
             )
@@ -245,7 +211,26 @@ fn compile(case: &Case<'_>, publication: bool) -> Option<RoutePrograms> {
             root.unwrap(),
         ))
     } else {
-        engine.compile_snapshot(sources.snapshot(), root.unwrap(), &Default::default())
+        let mut snapshot = sources.snapshot();
+        if case.vector.is_some() {
+            let observe = preparation::observe_package();
+            let packages = PackageEnvironment::new(
+                [
+                    (
+                        package,
+                        PackageScope {
+                            dependency_aliases: [("observe".into(), observe.clone())].into(),
+                            ..Default::default()
+                        },
+                    ),
+                    (observe, PackageScope::default()),
+                ]
+                .into(),
+            )
+            .unwrap();
+            snapshot = snapshot.with_packages(packages);
+        }
+        engine.compile_snapshot(snapshot, root.unwrap(), &Default::default())
     };
     if let Expected::Diagnostic(code) = case.expected {
         let Err(EmbeddingError::Diagnostics { diagnostics }) = checked else {
@@ -409,22 +394,13 @@ fn run(
     module: &Compilation,
     candidate_program: Option<&Compilation>,
 ) {
-    let observe = observe_vector();
-    let mut runtime = preparation::installation().runtime(RuntimeConfig {
-        limits: RuntimeLimits {
-            ..Default::default()
-        },
-
-        ..Default::default()
-    });
     let host = Arc::new(Mutex::new(RecordingHost::default()));
     let capture = host.clone();
     let reject_call = case.reject_call;
     let cancel_call = case.cancel_call;
     let cancellation = CancellationToken::default();
     let cancel = cancellation.clone();
-    let catalog = standard_library().declarations().catalog();
-    io::module(catalog, move |cx, message, suffix| {
+    let output = io::bindings(move |cx, message, suffix| {
         let message = cx
             .read_string(message, str::to_owned)
             .map_err(|error| HostError::new(error.to_string()))?;
@@ -444,45 +420,27 @@ fn run(
             cancel.cancel();
         }
         Ok(())
-    })
-    .unwrap()
-    .install(&mut runtime)
-    .unwrap();
+    });
     let observed_vector = Arc::new(Mutex::new(None::<RootedValue>));
-    if case.vector.is_some() {
+    let observer = case.vector.map(|_| {
         let capture_vector = observed_vector.clone();
         let capture_host = host.clone();
-        let mut builder =
-            ModuleBuilder::from_declaration(observe, catalog, Default::default()).unwrap();
-        let vector = builder.declared_function("vector").unwrap();
-        builder
-            .bind(
-                vector,
-                host::callback(
-                    HostCallPolicy {
-                        passing: vec![],
-                        effects: Default::default(),
-                    },
-                    move |cx, _| {
-                        capture_host
-                            .lock()
-                            .unwrap()
-                            .calls
-                            .push(HostCall::ObserveVector);
-                        let root = capture_vector
-                            .lock()
-                            .unwrap()
-                            .as_ref()
-                            .cloned()
-                            .ok_or_else(|| HostError::new("array fixture is not initialized"))?;
-                        cx.import(&root)
-                            .map_err(|error| HostError::new(error.to_string()))
-                    },
-                ),
-            )
-            .unwrap();
-        builder.finish().unwrap().install(&mut runtime).unwrap();
-    }
+        preparation::vector_binding(move |cx, _| {
+            capture_host
+                .lock()
+                .unwrap()
+                .calls
+                .push(HostCall::ObserveVector);
+            let root = capture_vector
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| HostError::new("array fixture is not initialized"))?;
+            cx.import(&root)
+                .map_err(|error| HostError::new(error.to_string()))
+        })
+    });
+    let mut runtime = preparation::with_bindings(output, observer).runtime(Default::default());
     let loaded = runtime
         .load_verified_program(case.name, module.clone().into_program().into_verified())
         .unwrap_or_else(|error| panic!("{} ({route:?}): {error}", case.name));

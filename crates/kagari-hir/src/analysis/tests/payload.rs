@@ -1,8 +1,9 @@
 use crate::analysis::*;
+use crate::tests::with_standard_sources;
 use crate::types::*;
 use crate::{
     aggregates::{AggregateCatalog, EnumSignature, VariantSignature},
-    tests::{common::import_facts, test_analysis},
+    tests::common::import_facts,
 };
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -10,8 +11,11 @@ use kagari_types::{language::binding, scalar::BuiltinType};
 use std::collections::BTreeMap;
 
 fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
-    db.snapshot(sources.snapshot(), &Default::default())
-        .unwrap()
+    db.snapshot(
+        with_standard_sources(sources.snapshot()),
+        &Default::default(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -21,7 +25,7 @@ fn body_edits_rebase_payload_references_and_match_fresh_facts() {
     let file = sources
         .set("edit.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
     let authoring_old_facts = old
         .file(file)
@@ -63,7 +67,7 @@ fn body_edits_rebase_payload_references_and_match_fresh_facts() {
 
     // Independent adoption/lowering must agree semantically without sharing native
     // graph provenance. Remap definition IDs, not source addresses or HIR maps.
-    let mut independent_db = test_analysis();
+    let mut independent_db = AnalysisDatabase::default();
     let independent = analyze(&mut independent_db, &sources);
     let independent_file = independent.file(file).unwrap();
     let authoring_independent = independent_file.to_unverified(&Default::default()).unwrap();
@@ -179,7 +183,7 @@ fn imported_payload_changes_invalidate_consumers_and_keep_nominal_owners() {
             },
         )
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
     let old_root = old.file(root).unwrap();
     assert!(

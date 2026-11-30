@@ -346,13 +346,9 @@ fn implementation_methods_abi(module: &CheckedModule<'_>, item: &Impl) -> Vec<Fn
             })
             .collect();
         result.push(FnDecl {
-            host_policy: if let Some(native) = module.admitted_native_declaration(method.id) {
-                native.function.host_policy.clone()
-            } else if let Some(MethodDefault::Native(contract)) = &method.default {
-                contract.host_policy.clone()
-            } else {
-                None
-            },
+            host_policy: module
+                .admitted_native_declaration(method.id)
+                .and_then(|native| native.function.host_policy.clone()),
             method_policy: MethodPolicy::default(),
             name: method.name.clone(),
             implementation: match method.default.clone().expect("selected default method") {
@@ -394,13 +390,8 @@ fn function_abi(module: &CheckedModule<'_>, function: &Function) -> Option<FnDec
         return Some(traits::declared_method(module, method));
     }
     Some(FnDecl {
-        host_policy: match &typed.implementation {
-            FunctionImplementation::Native(contract) => contract.host_policy.clone(),
-            _ => None,
-        },
-        method_policy: MethodPolicy {
-            receiver_access: module.registered_receiver_loan(declaration),
-        },
+        host_policy: None,
+        method_policy: MethodPolicy::default(),
         name: typed.name.clone(),
         implementation: match typed.implementation.clone() {
             FunctionImplementation::Required => CallableImplementation::Required,
@@ -426,13 +417,13 @@ fn function_abi(module: &CheckedModule<'_>, function: &Function) -> Option<FnDec
     })
 }
 
-/// Executable templates are projections of checked declarations, never installed records.
+/// Keep independently admitted templates and the bundled Core's intrinsic declarations.
 fn declared_native_functions<'a>(
     module: &'a CheckedModule<'_>,
 ) -> impl Iterator<Item = NativeDeclaration> + 'a {
     module.headers().functions.iter().filter_map(|function| {
         let typed = module.environment().signatures().function(function.id)?;
-        let FunctionImplementation::Native(contract) = &typed.implementation else {
+        let FunctionImplementation::Native(_) = &typed.implementation else {
             return None;
         };
         let declaration = module
@@ -443,11 +434,11 @@ fn declared_native_functions<'a>(
         }
         let function = function_abi(module, function)?;
         Some(NativeDeclaration {
-            path_operation: module.registered_path_operation(declaration).cloned(),
+            path_operation: None,
             declaration,
             function,
-            concrete_result: contract.concrete_result.clone(),
-            callable_requirements: contract.callable_requirements.clone(),
+            concrete_result: None,
+            callable_requirements: Vec::new(),
         })
     })
 }
@@ -469,7 +460,7 @@ pub(crate) fn native_declarations<'a>(
                 .aggregates()
                 .trait_method(&origin.authored)
                 .expect("checked method");
-            let Some(MethodDefault::Native(contract)) = &method.default else {
+            let Some(MethodDefault::Native(_)) = &method.default else {
                 continue;
             };
             let source = module
@@ -479,8 +470,8 @@ pub(crate) fn native_declarations<'a>(
                     path_operation: None,
                     declaration: method.id,
                     function: traits::declared_method(module, method),
-                    concrete_result: contract.concrete_result.clone(),
-                    callable_requirements: contract.callable_requirements.clone(),
+                    concrete_result: None,
+                    callable_requirements: Vec::new(),
                 });
             result.push(
                 materialization::native(

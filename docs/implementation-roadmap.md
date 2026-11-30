@@ -735,8 +735,8 @@ platform coverage remain CI-only and pending; local acceptance is not a full CI 
 SO00–SO03 is implemented and locally validated. Record slots now issue HIR IDs. Nodes and declaration
 records carry their origins, with optional exact name and static-initializer ranges. Local and
 generic records own names and binder bounds, and each trait method ID selects an owner-relative
-slot. Structured input retains scoped attribution and goes through definition-reference validation.
-See [HIR storage and IDs](architecture/hir.md#storage-and-ids).
+slot. The current lowering retains the authored source and its module; records retain their
+source origins. See [HIR storage and IDs](architecture/hir.md#storage-and-ids).
 [HIR reverse lookup](hir-model-review.md#deferred-hir-reverse-lookup) remains deferred. The
 [visibility follow-up](hir-model-review.md#hir-visibility-follow-up) records candidate API
 restrictions; the origin identity fix rejects foreign IDs in source-backed records without
@@ -1034,9 +1034,17 @@ against that proven public boundary. Vec/HashMap/HashSet, base cursors, Rust/Ser
 adapters, source-free consumers and the public external BTreeMap<i32, T> fixture
 remain NC work. Builtin Array stays separate. Restore original inherited GC
 workloads/gates after provider admission works; passing standalone/call controls
-are not replacements. The stdlib owned-drive iterator-invalidation case still
-requires `Vec`; its explicit `std::io` registration does not restore that provider.
-Full standard-library reconstruction remains unstarted.
+are not replacements. The stdlib [owned-drive iterator fixture](../crates/kagari-stdlib/tests/fixtures/execution/owned-iterator-invalidation.kgr)
+now uses a Script `Iterable` with a generation check; it does not cover a concrete
+`Vec` cursor. Full standard-library reconstruction remains unstarted.
+
+The optional [enum-layout baseline](../crates/kagari/examples/enum_layout_baseline/main.rs)
+(`16 1 off`) and [Lua comparison](../benchmarks/lua-comparison/src/forms.rs)
+(`--check --source-forms`, and `--check --interpreter-only` with `--workload=arrays`
+or `--workload=maps`) use authored setup but remain blocked by absent `Vec` or
+`HashMap` providers. The enum `model` output is not a timing result. Restore the
+original workloads with the collection providers; do not substitute built-in arrays
+or a reduced workload as benchmark acceptance.
 
 The separate [standard library inventory](standard-library-inventory.md) records
 current APIs, missing conveniences and requested IndexMap/IndexSet/BTreeMap/BTreeSet
@@ -1325,38 +1333,36 @@ The [Native boundary contracts](native-model-design.md#9-frontend-and-linking-bo
 [embedding](spec/embedding-api.md) describe the resulting owners. Completed implementation steps
 are not a second pending queue.
 
-**HIR declaration inputs: ordinary source is implemented and checked locally.** The authored compiler path and independent editor analyze `.kgr` with project dependency bindings and bundled core, without passing registrations to lowering. Both use the [same HIR graph and type checker](architecture/hir.md#native-declaration-inputs-and-origins). The structured frontend path remains for the callers listed below. The [declaration contract](spec/standard-declarations.md#source-visible-declarations-and-executable-evidence) distinguishes a visible Host handle from a managed object without granting a binding. Local checks sampled declaration selection, retained editor snapshots, package coherence, decoded execution and independent rejection of incompatible installations; full workspace tests and exhaustive matrices remain CI-only.
+**HIR declaration input is authored source only.** The compiler and independent editor
+analyze `.kgr` with one `PackageEnvironment` per `SourceSnapshot` and share the
+[HIR graph and type checker](architecture/hir.md#native-declaration-inputs-and-origins).
+The [declaration contract](spec/standard-declarations.md#source-visible-declarations-and-executable-evidence)
+distinguishes a visible Host handle from a managed object without granting a binding.
+Executable admission checks independent provider evidence; Runtime-only registration
+remains available but is not an analysis input.
 
 **Host declaration disk export: review fixes implemented and checked locally.** The [export and editor design](native-model-design.md#host-build-exports-independent-editor-reads) specifies shared manifest-based directory resolution for SDK and LSP, alongside explicit-directory export. Compilation does not read the export directory. The SDK validates authored syntax, owner identities and output layout before rebuilding the dedicated directory directly; a write failure can leave partial output. The editor observes ordinary filesystem changes. Exported files use the ordinary editable overlay, including diagnostics. Opening and scanning the same path share a file identity; scans replace only disk bases, leaving open buffers and retained snapshots intact. Logical module segments and reserved names are checked at the common input boundaries.
 
-The [package rules](spec/packages.md#checking-and-host-entries) distinguish dependencies available by name from the referenced package closure that contributes implementations. In a three-crate Rust 2024 comparison (rustc 1.100.0), listing the extension only in the manifest gave E0599; `use extension as _;` made the same call succeed without importing its public names. Both Kagari analysis routes follow that rule. Structured references take their type from the defining module or its catalog and their spelling from the importing package's named dependency. Following [Cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html) and [rust-analyzer's crate graph](https://rust-analyzer.github.io/book/non_cargo_based_projects.html), workspace dependency names target exact selections. Independent members can navigate to different versions; Kagari still requires [one selection per family within a program](spec/packages.md#graph-resolution-and-locking).
+The [package rules](spec/packages.md#checking-and-host-entries) distinguish dependencies available by name from the referenced package closure that contributes implementations. In a three-crate Rust 2024 comparison (rustc 1.100.0), listing the extension only in the manifest gave E0599; `use extension as _;` made the same call succeed without importing its public names. Kagari source analysis follows that rule. An authored reference uses the importing package's named dependency; ordinary resolution and type checking select the definition and enforce access. Following [Cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html) and [rust-analyzer's crate graph](https://rust-analyzer.github.io/book/non_cargo_based_projects.html), workspace dependency names target exact selections. Independent members can navigate to different versions; Kagari still requires [one selection per family within a program](spec/packages.md#graph-resolution-and-locking).
 
 The [cross-process acceptance](../scripts/test_declaration_export.py) checks real-file definition ranges after the exporter exits, later callers without re-export, unsaved edits during removal/recreation, fresh-reader behavior after pre-write rejection and compilation without an export tree. On Windows, Zed 1.30.2 also discovered the first export beneath an initially absent, Git-ignored target directory, including when ancestors were created in steps. Deleting and recreating the output updated diagnostics without restarting Zed or changing client settings. Local checks cover the affected contracts, structure, formatting and workspace all-targets Clippy; full workspace tests and exhaustive platform/backend combinations remain CI-only.
 
-**Mixed-source registration checking: dedicated identities implemented.**
-Use dedicated `DefinitionKind::NativeType` and `DefinitionKind::HostType` tags. Project
-preparation remaps registration identities and validates portable `Ty` forms against
-those tags without a `SourceHeaders` pass or source-header cache key. Builtin `String`
-and Range use reserved canonical `NativeType` identities and reject raw `Ty::NativeObject`
-references to them. Unchecked HIR retains exact IDs, not a separate `expected_kind`.
-[Common typeck](architecture/hir.md#native-declaration-inputs-and-origins)
-resolves exact targets in the current program and checks arity, access, bounds and
-exact associated members. A failed signature application is recoverable; declaration
-queries can still return names, but a reachable signature error blocks executable
-admission. Native-only evidence is checked from attached contracts; Script body type
-uses are checked with their bodies. Standalone export and independent preview retain
-application validation using owner catalogs and supplied headers, respectively.
-Snapshot publication checks the selected registration's signatures and embedded Script type
-operands with the common type resolver, without selecting calls or inferring expression types.
-Unresolved trait application arguments do not enter bound facts or authorize projection
-reduction. Runtime catalog merges check type-namespace names separately from exact identities
-and reject collisions before installation. Host lifetime and access rules are unchanged.
-MIR and bytecode verify exact array element type identities even without a semantic fact for
-the destination.
+**Dedicated Native and Host identities.** `DefinitionKind::NativeType` and
+`DefinitionKind::HostType` distinguish ordinary Native storage from Host handles.
+Builtin `String` and Range retain their reserved canonical `NativeType` identities.
+[Common typeck](architecture/hir.md#native-declaration-inputs-and-origins) resolves
+written type and associated-member references and enforces arity, visibility and bounds.
+Declaration queries can still return names after a signature error; reachable signature
+errors block executable admission. Admission maps portable provider evidence into the
+checked scope and validates it against the authored owners and their accessible namespace.
+Export copies authored text after syntax and layout checks; it does not resolve types or
+render a second declaration. Runtime still rejects type-namespace collisions independently
+of exact identity; Host lifetime and access rules are unchanged. MIR and bytecode verify
+exact array element type identities even without a semantic fact for the destination.
 
-Regenerated `crates/kagari-hir/tests/support/core.kbc` with `cargo run -p kagari-compiler
---example export_core_fixture -- crates/kagari-hir/tests/support/core.kbc`. Format and
-runtime ABI version identifiers are unchanged. Local regressions sampled source kind and
+Format and runtime ABI version identifiers are unchanged. The legacy standalone core
+fixture was retired with structured frontend inputs; current source-free consumers
+check independently emitted products. Local regressions sampled source kind and
 arity edits with an unchanged registration, exact member selection, preview and export,
 Host compiler ABI, source-free loading and array operands. Structure, formatting,
 workspace all-target Clippy and diff checks passed. Full workspace tests and exhaustive
@@ -1381,7 +1387,9 @@ change. Reproduce with `cargo test -p <package> --lib <test>`:
   `shared_native_interfaces_keep_nested_script_trait_provenance`. The last two also
   report `make_shared` returning `i32` instead of `Shared<i32>`.
 
-**Proposed, not implemented:** [declaration error ownership](native-model-design.md#proposed-declaration-error-ownership) separates record validation, provider assembly, rendering and Runtime default lowering. Review the proposed types and SDK error mapping before implementation.
+**Needs rebasing, not implemented:** [declaration error ownership](native-model-design.md#proposed-declaration-error-ownership)
+was proposed against the old structured frontend. Review it against the surviving
+boundaries before considering implementation.
 
 Broader filters reconfirmed unrelated failures on clean `cce3143b7`: the analyzer's
 `inferred_foreign_fields_invalidate_through_unchanged_function_facades` (cross-snapshot
@@ -1394,15 +1402,68 @@ with `cargo test -p kagari-analyzer --lib <test>`, `cargo test -p kagari-runtime
 or `cargo test -p kagari --lib <test>` respectively. Their owners are analyzer
 invalidation, Runtime source inspection and executable Host validation, not disk export.
 
-**Authored input and executable handoff implemented; the legacy cutover remains open.**
-SDK `ModuleDecl`, editor exports, and the CLI/Web standard library now enter ordinary HIR.
-SDK compilation borrows contracts from a reusable installation; the CLI artifact runner
-and source-disabled Web use the bundled verified provider image. The offline compiler
-example and the unused installed-package alias input are removed. The
-[active plan](hir-import-input-design.md#remaining-cutover-and-acceptance) lists the
-remaining structured clients, `LibraryPaths`, the structured lowerer and `ImportEnvironment`
-overrides. The declaration builder, declaration error ownership and signature/body
-redesign remain separate.
+**Authored input cutover implemented and checked locally.** SDK `ModuleDecl`, editor
+exports, and source-enabled CLI/Web feed the same ordinary lowering and one package
+projection. The structured lowerer, renderers, `LibraryPaths`, per-module overrides
+and SDK structured preparation were removed. The solver's import scope remains a
+result. SDK compilation borrows callback-free evidence from a reusable installation;
+source-disabled clients use the verified bundled provider image independently of
+application bytes. Runtime registration still provides checked execution authority.
+The lasting contracts are in the [HIR architecture](architecture/hir.md) and
+[embedding spec](spec/embedding-api.md#authored-source-providers). The declaration
+builder, declaration error ownership and signature/body redesign remain separate.
+
+Local sampling passed CLI Task storage/cancellation, Web source and artifact routes,
+independent export/LSP processes, source-free Host interface and installed-trait
+contracts, authored Native defaults and overrides, and reload/GC boundaries. The
+migrated `native_schema` target passes all 16 cases. The broader
+`cargo test -p kagari-stdlib --lib --no-fail-fast -- native_boundary runtime_boundary`
+reports 184 passes and 12 failures; all 12 named failures also fail on exact
+`4256e3282` (56 failures in that filter). Nine depend on the absent concrete
+collections. The others are `typed_reentry_traps_cancellation_and_depth_exhaustion_release_execution_state`
+(expected depth error), `root_scanning_traces_only_gc_managed_boundaries` (9 vs 7
+live objects), and `string_slice_preserves_wide_range_and_utf8_errors` (valid slice
+representation). Their owners are reentry, GC storage accounting and string/range
+admission, respectively. The two analyzer invalidation failures also reproduce on
+`4256e3282` and still fail.
+
+**Workspace migration audit (explicit local run).** The full run found a Native
+result fixture still installing declarations through the execution-only route.
+It now supplies authored provider source and an importer-local alias, then binds
+Rust storage and callbacks separately. A private managed field can select its
+owner's type parameter without duplicating the declaration; the Runtime checks
+the index before installing the descriptor. The audit also corrected the authored
+source-retention/reload test, the primitive-formatting witness, a stale same-package
+orphan expectation, and the recursion-root and foundation-JIT fixtures that used
+unavailable `Vec` despite not testing resizable storage.
+
+Reproduce in CI order: `uv run python scripts/check_features.py --emit-mixed`, then
+`cargo test --workspace --no-fail-fast`. After the fixes, 3,475 tests pass, 39 fail
+across eight targets, and 58 are ignored on macOS arm64. All 34 `artifact_features`
+and 16 `native_schema` tests pass, including the canonical-byte comparison and the
+source-free execution routes. The source-only SDK runs all seven Native result
+cases; `scripts/check_features.py --mixed-only` verifies the standalone source-free
+graph and ten artifact cases. Structure, Rust and fixture formatting, workspace
+all-target Clippy with `-D warnings`, and diff checks pass. No new failing test names
+appeared in the rerun. The remaining failures are:
+
+- SDK detached package-batch lowering and the two analyzer invalidation cases
+  recorded in this section.
+- Runtime source inspection, installed trait provenance and documentation/orphan
+  fixtures, plus Types retained-scope/orphan coverage, as recorded above. The
+  Contract linked-inventory coherence witness also fails on orphan ownership before
+  reaching overlap validation; keep the verifier rule and repair the witness there.
+- Trait-member recovery (`kagari-syntax --test typed_fields`) and fuzz seed replay
+  disagree on the recovery slot and token order. The parser owns both failures.
+- Stdlib: 23 collection-dependent cases remain with [concrete provider restoration](native-collections-plan.md#runtime-and-gc-handoff).
+  Of the six others, three are the reentry/roots/slice failures identified above.
+  The two GC safepoint cases and wide-repeat conformance also fail in the archived
+  `af720f54c` stdlib build, but at an earlier installed-trait check. Their current
+  failures (collection not completed and `AllocationFailure` for backing capacity)
+  are owned by GC test pressure and runtime conformance, not shown to be the same
+  failure mechanism as that baseline.
+
+Exhaustive feature/backend/platform acceptance remains CI scope.
 
 **Package acquisition follows source identity.** Local package owners are derived from
 canonical manifests rather than a required `namespace` setting. Locks retain portable
@@ -1411,17 +1472,22 @@ not its compiled local IDs. See [package identity](spec/packages.md#package-iden
 The workspace fixture lock has been regenerated; older unpublished locks and matching
 compile products should be rebuilt. This does not change the executable ABI or add a
 version solver. Local checks sampled package acquisition/locking, CLI/SDK use, exact
-editor selection and independent export/LSP processes. The SDK's detached installation
-pin fixture and package batch rejection still fail on the original `32a08c729`: the
-former cannot find the unselected Host module, and the latter reaches MIR
-`MissingBinding("requested output module")` before reload validation. These remain with
-installation participation and update lowering; full-workspace tests remain CI-only.
+editor selection and independent export/LSP processes. The
+[authored SDK regression](../crates/kagari/src/engine/tests/package_inputs.rs)
+explicitly selects its importer and checks both detached replay and independent
+Runtime rejection of a mismatched trait.
+The package batch rejection still failed on `32a08c729` with MIR
+`MissingBinding("requested output module")` before reload validation; update lowering
+owns that follow-up. Full-workspace tests remain CI-only.
 
-The [unified declaration input review](hir-model-review.md#unified-declaration-input-review) retains pending items 4–9 from `341662b37`; the P0/P1 syntax checkpoint addresses the first three.
+The [unified declaration input review](hir-model-review.md#unified-declaration-input-review)
+records two renderer findings resolved by replacement and a trailing-`where` gap fixed
+in syntax. Items 4–9 retain open work; in item 6 the positional-name comparison remains
+in Runtime-only registration, not in authored source checking.
 
-**P0/P1 correctness and syntax checkpoint.** Publication selects visible type names in the
-importer's scope without capturing a generic binder, and preserves trait predicates. Ordinary
-struct/enum/trait headers now accept trailing `where`, including composite targets. Enum matches
+**P0/P1 correctness and syntax checkpoint.** Before the renderer was removed, publication
+was fixed to select visible names without capturing generic binders and to preserve trait
+predicates. Ordinary struct/enum/trait headers accept trailing `where`, including composite targets. Enum matches
 must cover variants and payloads without relying on a guard staying true or mutable state
 staying unchanged. The [language spec](spec/syntax.md) owns named enum fields, early-exit
 bindings, signed literal and positional rest patterns; [associated constants](spec/traits.md)
@@ -1443,14 +1509,15 @@ orphan-legal source fixtures. `extension` owns the first trait input, and
 The client imports neither package's names. The test distinguishes selection,
 missing implementation, and rejection of an overlap unused by the client's call.
 
-LoweredModule retains source, module and input kind. Module.nodes uses HirNodes, and records carry their origins. Explicit common import
-scopes and declaration-owned contracts replace attachment maps and input-origin privileges.
-Native signatures have one static kind without installed entries. Real Script expressions/default
-bodies replace dedicated default recipes; compiler ABI/templates derive from checked facts.
-Runtime independently matches demanded implementations and authenticates installed structured
-Script bodies, including inherited defaults, against actual executable behavior. Portable origins and
-instruction certificates alone establish consistency, not independent library semantics. Runtime
-retains real bindings; no Runtime-to-HIR edge or Runtime trait solver was introduced.
+`LoweredModule` retains the authored source and module. `Module.nodes` uses `HirNodes`,
+and records carry their origins. The graph solves imports from the source and package
+projection. Native signatures have one static kind without installed entries. Ordinary
+Script bodies replace dedicated default recipes; compiler ABI/templates derive from checked
+facts and admitted provider evidence. Runtime independently matches demanded implementations
+and authenticates installed Script expression contracts, including inherited defaults, against
+actual executable behavior. Portable origins and instruction certificates alone establish
+consistency, not independent library semantics. Runtime retains real bindings; no
+Runtime-to-HIR edge or Runtime trait solver was introduced.
 
 [Private core Native bindings](native-registration.md#private-core-native-bindings)
 now link authored Range and Result declarations without a second module owner.
@@ -1467,8 +1534,9 @@ or `UnknownName` for unavailable collection declarations. This does not establis
 an unchanged failure set. The existing collection, enum and managed-payload
 follow-ups below and the full CI matrix remain open.
 
-**Local validation:** structure checking, workspace formatting, workspace all-target Clippy with
-`-D warnings`, fixture formatting and diff checks pass. Selected owner-level tests pass for common
+**Phases 1–3 local validation (before the authored-only cutover):** structure checking,
+workspace formatting, workspace all-target Clippy with `-D warnings`, fixture formatting and
+diff checks passed. Selected owner-level tests passed for common
 imports/alias precedence, captured/replayed environments, independent language/conversion shapes,
 canonical constructors without sidecars, Host policy binders, structured/parsed equivalence,
 checked admission, generic ABI/default selection, exact helper selection under parameter shadowing,

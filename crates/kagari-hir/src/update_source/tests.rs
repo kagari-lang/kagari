@@ -1,7 +1,7 @@
 use crate::{
     CheckedAnalysis,
     analysis::AnalysisDatabase,
-    tests::{analyze_with_standard, standard::standard_modules},
+    tests::analyze_with_standard,
     update_source::{FactKind, SourceBodyKind, SourceBudget, SourceEvidence, collect},
 };
 use kagari_common::{
@@ -80,7 +80,6 @@ fn static_evidence_ignores_trivia_and_callee_contents_but_not_its_expression() {
     let source = "const C: i32 = 2; fn helper() -> i32 { C + 1 } fn unused<T>(x: T) -> i32 { 1 } static val N: i32 = ((helper() + C));";
     let mut sources = SourceDatabase::default();
     let mut database = AnalysisDatabase::default();
-    database.set_native_modules(standard_modules());
     let mut revision = |text: &str| {
         let root = sources
             .set("update.kgr", text.into(), SourceLayer::Overlay)
@@ -204,7 +203,6 @@ fn identical_initializer_tokens_retain_direct_import_identity() {
         SourceLayer::Base,
     ).unwrap();
     let mut database = AnalysisDatabase::default();
-    database.set_native_modules(standard_modules());
     let before = database
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap()

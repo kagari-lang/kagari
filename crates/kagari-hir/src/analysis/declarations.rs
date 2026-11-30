@@ -22,7 +22,7 @@ use kagari_source::{
     source_database::SourceSnapshot,
 };
 use kagari_syntax::ast::module::ModuleSyntax;
-use kagari_types::declaration::module::{DeclarationError, ModuleDecl};
+use kagari_types::declaration::module::DeclarationError;
 use std::{collections::BTreeMap, sync::Arc};
 
 #[cfg(test)]
@@ -68,8 +68,8 @@ impl FileDeclarations {
         &self.declared.lowered.source
     }
 
-    /// Returns the retained source AST, or `None` for a structured declaration input.
-    pub fn syntax(&self) -> Option<ModuleSyntax> {
+    /// Returns the retained AST for this logical module and source revision.
+    pub fn syntax(&self) -> ModuleSyntax {
         self.parsed.syntax()
     }
 
@@ -94,7 +94,7 @@ impl FileDeclarations {
     }
 }
 
-/// Immutable declarations and import graph for supplied, inline and installed sources.
+/// Immutable declarations and import graph for supplied sources, inline modules and bundled core.
 ///
 /// `files` maps each `FileId` to a shared [`FileDeclarations`]. Inline modules have
 /// synthetic file IDs while retaining their physical source origin and byte offsets.
@@ -102,7 +102,6 @@ impl FileDeclarations {
 /// its declaration sites.
 #[derive(Debug, Clone)]
 pub struct DeclarationSnapshot {
-    native_modules: Vec<Arc<DefinitionMetadata<ModuleDecl>>>,
     /// Returns the input source snapshot revision.
     revision: Revision,
     pub(super) graph: Arc<ModuleGraph>,
@@ -110,12 +109,6 @@ pub struct DeclarationSnapshot {
 }
 
 impl DeclarationSnapshot {
-    /// Retained registration metadata in its provider scopes, including documentation.
-    /// This supplies no authored source or navigation coordinates.
-    pub fn native_modules(&self) -> &[Arc<DefinitionMetadata<ModuleDecl>>] {
-        &self.native_modules
-    }
-
     /// Returns the input source snapshot revision.
     pub fn revision(&self) -> Revision {
         self.revision
@@ -126,7 +119,7 @@ impl DeclarationSnapshot {
         self.files.get(&id)
     }
 
-    /// Enumerate the snapshot's user, inline-module and installed package files.
+    /// Enumerates the snapshot's supplied documents, inline modules and bundled core.
     /// Source identities and declarations remain owned by this snapshot.
     pub fn files(&self) -> impl Iterator<Item = &FileDeclarations> {
         self.files.values().map(AsRef::as_ref)
@@ -161,14 +154,14 @@ impl DeclarationSnapshot {
 impl AnalysisDatabase {
     /// Parses/lowers sources and resolves imports and declaration names without checking bodies.
     ///
-    /// Includes installed native declarations and recursively discovered inline modules.
+    /// Includes bundled core and recursively discovered inline modules.
     /// Source errors remain in each file's diagnostics. The returned snapshot pairs
     /// each logical lowering with its parse and resolves names using the current inputs.
     ///
     /// # Errors
     ///
-    /// Returns [`AnalysisError`] for cancellation, invalid native declaration inputs or
-    /// invalid identity metadata or an import solver failure.
+    /// Returns [`AnalysisError`] for cancellation, invalid source inputs, invalid
+    /// identity metadata or import solver failure.
     pub fn declarations(
         &mut self,
         source: SourceSnapshot,
@@ -186,9 +179,7 @@ impl AnalysisDatabase {
         )?;
         cancel.check()?;
 
-        let legacy = self.prepare_legacy_inputs(&mut lowered_files, source.packages(), cancel)?;
-
-        // Competing library owners are input errors; two project files claiming one
+        // Competing bundled core owners are input errors; two supplied files claiming one
         // module must both reach the import solver so it can diagnose ambiguity.
         for (id, prepared) in &project {
             cancel.check()?;
@@ -210,33 +201,15 @@ impl AnalysisDatabase {
         #[cfg(not(test))]
         let limits = None;
         let modules = lowered_files.values().map(|file| file.lowered.as_ref());
-        let graph = if let Some(paths) = &legacy {
-            let environment =
-                self.legacy_import_scopes(modules.clone(), source.packages(), paths, cancel)?;
-            ModuleGraph::build_with_environment(
-                modules,
-                &self.definitions,
-                source.packages(),
-                &environment,
-                cancel,
-                limits,
-            )?
-        } else {
-            ModuleGraph::build_with_limits(
-                modules,
-                &self.definitions,
-                source.packages(),
-                &self.core,
-                cancel,
-                limits,
-            )?
-        };
-        let snapshot =
-            self.finish_declarations(source.revision(), lowered_files, Arc::new(graph), cancel)?;
-        if !self.native_modules.is_empty() {
-            snapshot.validate_registered_exports(cancel)?;
-        }
-        Ok(snapshot)
+        let graph = ModuleGraph::build_with_limits(
+            modules,
+            &self.definitions,
+            source.packages(),
+            &self.core,
+            cancel,
+            limits,
+        )?;
+        self.finish_declarations(source.revision(), lowered_files, Arc::new(graph), cancel)
     }
 
     fn finish_declarations(
@@ -278,7 +251,6 @@ impl AnalysisDatabase {
         }
         cancel.check()?;
         Ok(DeclarationSnapshot {
-            native_modules: self.native_modules.clone(),
             revision,
             graph,
             files: Arc::new(files),

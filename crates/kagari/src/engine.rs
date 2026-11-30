@@ -1,11 +1,9 @@
 //! Engine configuration and sealed registration state.
 pub mod builder;
-#[cfg(feature = "source")]
-mod declarations;
+
 #[cfg(feature = "source")]
 pub mod packages;
-#[cfg(feature = "source")]
-mod pins;
+
 #[cfg(feature = "source")]
 pub mod source;
 #[cfg(feature = "source")]
@@ -13,7 +11,7 @@ pub mod source_bindings;
 #[cfg(feature = "source")]
 mod source_providers;
 #[cfg(feature = "source")]
-use crate::engine::pins::InstallationPins;
+use crate::engine::source_providers::SourceProviders;
 use crate::{
     context::ExecutionContext, engine::builder::KagariEngineBuilder, error::EmbeddingError,
     runtime::Runtime,
@@ -22,7 +20,7 @@ use crate::{
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::{
     RuntimeConfig,
-    native::{binding::NativeResult, installation::NativeInstallation, module::NativeModule},
+    native::{binding::NativeResult, installation::NativeInstallation},
 };
 #[cfg(feature = "source")]
 use kagari_source::source_database::SourceDatabase;
@@ -39,9 +37,7 @@ pub struct KagariEngine {
     config: EngineConfig,
     installation: NativeInstallation,
     #[cfg(feature = "source")]
-    native_analysis: AnalysisDatabase,
-    #[cfg(feature = "source")]
-    pins: Arc<InstallationPins>,
+    source_providers: Option<Arc<SourceProviders>>,
     #[cfg(feature = "source")]
     sources: RefCell<SourceDatabase>,
     #[cfg(feature = "source")]
@@ -61,20 +57,6 @@ impl KagariEngine {
         builder.build().expect("empty native module installation")
     }
 
-    /// Construct with exactly the supplied Native modules, checked as one batch.
-    pub fn with_native_modules(
-        config: EngineConfig,
-        modules: Vec<NativeModule>,
-    ) -> Result<Self, EmbeddingError> {
-        let mut builder =
-            Self::builder().map_err(|error| EmbeddingError::Registration { error })?;
-        builder.config(config);
-        builder
-            .install_all(modules)
-            .map_err(|error| EmbeddingError::Registration { error })?;
-        builder.build()
-    }
-
     fn from_builder(builder: KagariEngineBuilder) -> Result<Self, EmbeddingError> {
         #[cfg(feature = "source")]
         let sources = match &builder.source_root {
@@ -82,25 +64,12 @@ impl KagariEngine {
             None => SourceDatabase::default(),
         };
         #[cfg(feature = "source")]
-        let analysis = if builder.modules.is_empty() && builder.imports.modules.is_empty() {
-            AnalysisDatabase::new(sources.root())?
-        } else if builder.source_providers.is_some() {
-            return Err(EmbeddingError::Source {
-                message: "source providers do not accept module import overrides".into(),
-            });
-        } else {
-            declarations::prepare(&builder, sources.root())?
-        };
+        let analysis = AnalysisDatabase::new(sources.root())?;
         Ok(Self {
             config: builder.config,
             installation: builder.installation,
             #[cfg(feature = "source")]
-            native_analysis: analysis.clone(),
-            #[cfg(feature = "source")]
-            pins: Arc::new(InstallationPins::with_source_providers(
-                &builder.modules,
-                builder.source_providers,
-            )?),
+            source_providers: builder.source_providers,
             #[cfg(feature = "source")]
             sources: RefCell::new(sources),
             #[cfg(feature = "source")]
@@ -114,25 +83,26 @@ impl KagariEngine {
 
     /// Start an independent source session with the same sealed native providers.
     ///
-    /// Reuses only the native-only baseline checked at engine construction. User
-    /// sources and query-setting changes are not inherited. The captured source
+    /// Shares the installed providers, but not user sources or query-setting
+    /// changes. The captured source
     /// root is retained without consulting the current working directory.
     /// Native callbacks retain their original captures; create a new builder when
     /// those captures or provider declarations must differ.
     pub fn new_session(&self, config: EngineConfig) -> Self {
+        #[cfg(feature = "source")]
+        let sources =
+            SourceDatabase::new(self.sources.borrow().root()).expect("captured source root");
+        #[cfg(feature = "source")]
+        let analysis = AnalysisDatabase::new(sources.root()).expect("captured source root");
         Self {
             config,
             installation: self.installation.clone(),
             #[cfg(feature = "source")]
-            native_analysis: self.native_analysis.clone(),
+            source_providers: self.source_providers.clone(),
             #[cfg(feature = "source")]
-            pins: self.pins.clone(),
+            sources: RefCell::new(sources),
             #[cfg(feature = "source")]
-            sources: RefCell::new(
-                SourceDatabase::new(self.sources.borrow().root()).expect("captured source root"),
-            ),
-            #[cfg(feature = "source")]
-            analysis: RefCell::new(self.native_analysis.clone()),
+            analysis: RefCell::new(analysis),
         }
     }
 

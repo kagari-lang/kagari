@@ -29,7 +29,7 @@ use smallvec::SmallVec;
 /// a block used as a value is additionally wrapped by ExprKind::Block.
 #[derive(Debug, Clone)]
 pub struct BlockData {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Statement IDs in source order, excluding the tail expression.
     pub statements: StmtBuffer,
@@ -46,7 +46,7 @@ pub struct BlockData {
 /// separate from this row; see StmtKind for every source-to-payload form.
 #[derive(Debug, Clone)]
 pub struct StmtData {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Control-flow, binding, assignment or discarded-expression form.
     pub kind: StmtKind,

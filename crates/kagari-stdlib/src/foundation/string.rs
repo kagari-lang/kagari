@@ -1,17 +1,12 @@
 //! Optional methods and scoped UTF-8 bodies for the packaged String constructor.
-use crate::{
-    foundation::{arrays::operations::index_argument, default_impl, enumeration},
-    identity,
-    source::Binding,
-};
+use crate::{foundation::arrays::operations::index_argument, identity, source::Binding};
 use kagari_common::identity::DefinitionKind;
 use kagari_runtime::{
     error::{RuntimeError, reason::IndexError},
     native::{
-        assembly::{authoring::PendingBinding, draft::ModuleDraft},
+        assembly::authoring::PendingBinding,
         binding::{Codec, NativeBinding, NativeResult},
         context::NativeCall,
-        declarations::MethodDecl,
         primitive::NativePrimitive,
         types::Type,
     },
@@ -43,104 +38,82 @@ impl Output {
 #[derive(Clone, Copy)]
 struct Method {
     name: &'static str,
-    parameters: &'static [(&'static str, BuiltinType)],
+    parameters: &'static [BuiltinType],
     output: Output,
     entry: Entry,
-    description: &'static str,
-    example: &'static str,
 }
 
 impl Method {
     fn binding(self, result: Type) -> NativeBinding {
         let codecs: Vec<_> = iter::once(BuiltinType::String)
-            .chain(self.parameters.iter().map(|&(_, ty)| ty))
+            .chain(self.parameters.iter().copied())
             .map(|ty| Codec::Exact(Type::scalar(ty)))
             .collect();
         NativeBinding::scoped(codecs, Codec::Exact(result), self.entry)
     }
 }
 
-const PATTERN: &[(&str, BuiltinType)] = &[("pattern", BuiltinType::String)];
+const PATTERN: &[BuiltinType] = &[BuiltinType::String];
 const METHODS: &[Method] = &[
     Method {
         name: "is_empty",
         parameters: &[],
         output: Output::Bool,
         entry: is_empty,
-        description: "Return whether the string has no bytes.",
-        example: "",
     },
     Method {
         name: "contains",
         parameters: PATTERN,
         output: Output::Bool,
         entry: contains,
-        description: "Test for a literal substring; the empty pattern matches.",
-        example: "\"a\"",
     },
     Method {
         name: "starts_with",
         parameters: PATTERN,
         output: Output::Bool,
         entry: starts_with,
-        description: "Test for a literal prefix; the empty pattern matches.",
-        example: "\"a\"",
     },
     Method {
         name: "ends_with",
         parameters: PATTERN,
         output: Output::Bool,
         entry: ends_with,
-        description: "Test for a literal suffix; the empty pattern matches.",
-        example: "\"a\"",
     },
     Method {
         name: "find",
         parameters: PATTERN,
         output: Output::ByteOffset,
         entry: find,
-        description: "Return the first matching byte offset, or None. An empty pattern matches at zero.",
-        example: "\"a\"",
     },
     Method {
         name: "slice",
-        parameters: &[("start", BuiltinType::U64), ("end", BuiltinType::U64)],
+        parameters: &[BuiltinType::U64, BuiltinType::U64],
         output: Output::String,
         entry: slice,
-        description: "Copy the half-open byte range. Invalid order, bounds or UTF-8 boundaries trap.",
-        example: "0, 1",
     },
     Method {
         name: "trim",
         parameters: &[],
         output: Output::String,
         entry: trim,
-        description: "Remove Unicode whitespace from both ends.",
-        example: "",
     },
     Method {
         name: "trim_start",
         parameters: &[],
         output: Output::String,
         entry: trim_start,
-        description: "Remove leading Unicode whitespace.",
-        example: "",
     },
     Method {
         name: "trim_end",
         parameters: &[],
         output: Output::String,
         entry: trim_end,
-        description: "Remove trailing Unicode whitespace.",
-        example: "",
     },
     Method {
         name: "replace",
-        parameters: &[("from", BuiltinType::String), ("to", BuiltinType::String)],
+        parameters: &[BuiltinType::String, BuiltinType::String],
         output: Output::String,
         entry: replace,
-        description: "Replace all non-overlapping literal matches. An empty pattern inserts at Unicode scalar boundaries, including both ends.",
-        example: "\"a\", \"b\"",
     },
 ];
 
@@ -183,47 +156,6 @@ fn default_binding() -> NativeBinding {
         vec![],
         Codec::Exact(Type::scalar(BuiltinType::String)),
         |cx| cx.encode_result(String::new()),
-    )
-}
-
-fn documented(method: MethodDecl, text: &str, name: &str, arguments: &str) -> MethodDecl {
-    method.documentation(format!("{text}\n\n# Examples\n\n```kgr\nfn example(values: String) {{ val result = values.{name}({arguments}); }}\n```"))
-}
-
-pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
-    let string = Type::scalar(BuiltinType::String);
-    let option = enumeration(module, "Option")?.apply([Type::u64()])?;
-    module.inherent(string, |methods| {
-        methods.define(
-            documented(
-                MethodDecl::instance("len").returns(Type::u64()),
-                "Return the UTF-8 byte length.",
-                "len",
-                "",
-            )
-            .implementation_send(length_binding()),
-        )?;
-        for &method in METHODS {
-            let result = method.output.ty(|| Ok(option.clone()))?;
-            let mut declaration = MethodDecl::instance(method.name).returns(result.clone());
-            for &(name, ty) in method.parameters {
-                declaration = declaration.parameter(name, Type::scalar(ty));
-            }
-            methods.define(
-                documented(declaration, method.description, method.name, method.example)
-                    .implementation_send(method.binding(result)),
-            )?;
-        }
-        Ok(())
-    })
-}
-
-pub(super) fn default(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
-    default_impl(
-        module,
-        Type::scalar(BuiltinType::String),
-        default_binding(),
-        "Return an empty immutable String.",
     )
 }
 

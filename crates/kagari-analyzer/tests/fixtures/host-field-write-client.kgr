@@ -1,0 +1,7 @@
+fn neighbor() -> i32 {
+    1
+}
+
+fn update(target: left::Item) {
+    target.score += 2;
+}

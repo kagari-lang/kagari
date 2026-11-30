@@ -1,9 +1,9 @@
+use super::providers::{bind_host, check, declaration, provider_engine};
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
-use crate::test_support::standard::standard_library;
 use crate::{
     context::{ExecutionContext, JitPolicy},
-    engine::{KagariEngine, source::ArtifactOptions},
+    engine::source_bindings::{NativeBindings, NativeTarget},
     program::Compilation,
     runtime::LoadOptions,
 };
@@ -13,45 +13,20 @@ use kagari_runtime::execution::reentry::reenter;
 use kagari_runtime::{
     host::HostError,
     module::entry::ProgramEntry,
-    native::{
-        builder::ModuleBuilder, conversion::context::ConversionContext, declarations::FunctionDecl,
-        host, types::Type,
-    },
+    native::{conversion::context::ConversionContext, host},
     value::view::ValueView,
 };
-use kagari_source::source::SourceFile;
-use kagari_stdlib::declarations::StandardDeclarations;
-use kagari_types::{
-    declaration::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle},
-    scalar::BuiltinType,
-};
+use kagari_types::declaration::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
 use std::sync::{Arc, Mutex};
-
-fn array() -> Type {
-    Type::array(Type::i32()).unwrap()
-}
-
-fn composite(standard: &StandardDeclarations) -> Type {
-    let string = Type::scalar(BuiltinType::String);
-    Type::tuple([
-        array(),
-        Type::tuple([string.clone(), Type::bool()]).unwrap(),
-        string.clone(),
-        standard.option(Type::i32()).unwrap(),
-        standard
-            .enumeration("Result")
-            .unwrap()
-            .apply([Type::i32(), string])
-            .unwrap(),
-    ])
-    .unwrap()
-}
 
 #[test]
 fn offline_composite_calls_preserve_shapes_and_gc_roots_across_execution_routes() {
-    let standard = standard_library().declarations();
-    let mut builder = ModuleBuilder::new("demo", standard.catalog()).unwrap();
-    let shape = composite(standard);
+    let decl = declaration(
+        "demo",
+        &[],
+        include_str!("../../../../tests/fixtures/embedding/host/composite-provider.kgr"),
+    );
+    let mut bindings = NativeBindings::new(&decl);
     let make_policy = HostCallPolicy {
         passing: vec![],
         effects: HostFunctionEffects {
@@ -61,79 +36,59 @@ fn offline_composite_calls_preserve_shapes_and_gc_roots_across_execution_routes(
             ..Default::default()
         },
     };
-    let make = builder
-        .define_function(
-            FunctionDecl::new("make")
-                .returns(shape.clone())
-                .host_policy(make_policy.clone()),
-        )
-        .unwrap();
     let echo_policy = HostCallPolicy {
         passing: vec![HostPassingStyle::Owned],
         effects: Default::default(),
     };
-    let echo = builder
-        .define_function(
-            FunctionDecl::new("echo")
-                .parameter("value", shape.clone())
-                .returns(shape)
-                .host_policy(echo_policy.clone()),
-        )
-        .unwrap();
     let trace = Arc::new(Mutex::new(Vec::new()));
     let calls = trace.clone();
-    builder
-        .bind(
-            make,
-            host::callback(make_policy, move |context, _| {
-                calls.lock().unwrap().push("make");
-                let owner = context.runtime().execution_root().unwrap();
-                let payload = owner
-                    .bytecode
-                    .functions
-                    .iter()
-                    .find(|function| function.name == "payload")
-                    .ok_or_else(|| HostError::new("missing pinned payload entry"))?
-                    .id;
-                let arguments = context.retain_temporaries(&[]).unwrap();
-                let payload = reenter(context, &owner, payload, arguments)
-                    .map_err(|error| HostError::new(format!("payload construction: {error:?}")))?;
-                context
-                    .import(&payload)
-                    .map_err(|error| HostError::new(error.to_string()))
-            }),
-        )
-        .unwrap();
+    bind_host(
+        &mut bindings,
+        NativeTarget::Function { name: "make" },
+        make_policy.clone(),
+        host::callback(make_policy, move |context, _| {
+            calls.lock().unwrap().push("make");
+            let owner = context.runtime().execution_root().unwrap();
+            let payload = owner
+                .bytecode
+                .functions
+                .iter()
+                .find(|function| function.name == "payload")
+                .ok_or_else(|| HostError::new("missing pinned payload entry"))?
+                .id;
+            let arguments = context.retain_temporaries(&[]).unwrap();
+            let payload = reenter(context, &owner, payload, arguments)
+                .map_err(|error| HostError::new(format!("payload construction: {error:?}")))?;
+            context
+                .import(&payload)
+                .map_err(|error| HostError::new(error.to_string()))
+        }),
+    );
     let calls = trace.clone();
-    builder
-        .bind(
-            echo,
-            host::callback(echo_policy, move |context, args| {
-                calls.lock().unwrap().push("echo");
-                context.runtime_mut().collect_garbage().unwrap();
-                Ok(args[0])
-            }),
-        )
-        .unwrap();
-    let engine = KagariEngine::with_native_modules(
+    bind_host(
+        &mut bindings,
+        NativeTarget::Function { name: "echo" },
+        echo_policy.clone(),
+        host::callback(echo_policy, move |context, args| {
+            calls.lock().unwrap().push("echo");
+            context.runtime_mut().collect_garbage().unwrap();
+            Ok(args[0])
+        }),
+    );
+    let engine = provider_engine(
         Default::default(),
-        standard_library()
-            .modules()
-            .unwrap()
-            .into_iter()
-            .chain(vec![builder.finish().unwrap()])
-            .collect(),
+        vec![bindings],
+        Default::default(),
+        false,
+    );
+    let checked = check(
+        &engine,
+        "demo",
+        "composite.kgr",
+        include_str!("../../../../tests/fixtures/embedding/host/composite-callbacks.kgr"),
     )
     .unwrap();
-    let artifact = engine
-        .compile_to_artifact(
-            SourceFile::new(
-                "composite.kgr",
-                include_str!("../../../../tests/fixtures/embedding/host/composite-callbacks.kgr"),
-            ),
-            ArtifactOptions::default(),
-        )
-        .unwrap();
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     for (encoded, jit) in [(false, false), (true, false), (true, true)] {
         let artifact = if encoded {
             KbcArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
@@ -213,103 +168,88 @@ fn offline_composite_calls_preserve_shapes_and_gc_roots_across_execution_routes(
 
 #[test]
 fn offline_composite_signatures_reject_nested_source_mismatches() {
-    let mut builder =
-        ModuleBuilder::new("demo", standard_library().declarations().catalog()).unwrap();
+    let decl = declaration(
+        "demo",
+        &[],
+        include_str!("../../../../tests/fixtures/embedding/host/composite-mismatch-provider.kgr"),
+    );
+    let mut bindings = NativeBindings::new(&decl);
     let take_policy = HostCallPolicy {
         passing: vec![HostPassingStyle::Owned],
         effects: Default::default(),
     };
-    let take = builder
-        .define_function(
-            FunctionDecl::new("take")
-                .parameter("value", Type::tuple([array(), Type::bool()]).unwrap())
-                .host_policy(take_policy.clone()),
-        )
-        .unwrap();
-    builder
-        .bind(
-            take,
-            host::callback(take_policy, |_, _| {
-                panic!("invalid source cannot invoke a host callback")
-            }),
-        )
-        .unwrap();
-    let engine = KagariEngine::with_native_modules(
+    bind_host(
+        &mut bindings,
+        NativeTarget::Function { name: "take" },
+        take_policy.clone(),
+        host::callback(take_policy, |_, _| {
+            panic!("invalid source cannot invoke a host callback")
+        }),
+    );
+    let engine = provider_engine(
         Default::default(),
-        standard_library()
-            .modules()
-            .unwrap()
-            .into_iter()
-            .chain(vec![builder.finish().unwrap()])
-            .collect(),
+        vec![bindings],
+        Default::default(),
+        false,
+    );
+    let error = check(
+        &engine,
+        "demo",
+        "bad.kgr",
+        "use demo; fn main() { demo::take(([true], true)); }",
     )
-    .unwrap();
-    let error = engine
-        .compile_source(SourceFile::new(
-            "bad.kgr",
-            "use demo; fn main() { demo::take(([true], true)); }",
-        ))
-        .unwrap_err();
+    .unwrap_err();
     assert!(format!("{error:?}").contains("KG_TYPE_ARGUMENT_TYPE_MISMATCH"));
 }
 
 #[test]
 fn offline_host_parameters_supply_context_and_skip_calls_after_terminating_operands() {
-    let mut builder =
-        ModuleBuilder::new("demo", standard_library().declarations().catalog()).unwrap();
+    let decl = declaration(
+        "demo",
+        &[],
+        include_str!("../../../../tests/fixtures/embedding/host/composite-context-provider.kgr"),
+    );
+    let mut bindings = NativeBindings::new(&decl);
     let take_policy = HostCallPolicy {
         passing: vec![HostPassingStyle::Owned],
         effects: Default::default(),
     };
-    let take = builder
-        .define_function(
-            FunctionDecl::new("take")
-                .parameter("value", array())
-                .returns(Type::i32())
-                .host_policy(take_policy.clone()),
-        )
-        .unwrap();
     let count = Arc::new(Mutex::new(0));
     let calls = count.clone();
-    builder
-        .bind(
-            take,
-            host::callback(take_policy, move |context, args| {
-                let owner = context.runtime().execution_root().unwrap();
-                *calls.lock().unwrap() += 1;
-                context
-                    .convert_value(&owner, |cx| {
-                        assert_eq!(cx.array_len(&args[0])?, 0);
-                        Ok(ValueView::from(42_i32))
-                    })
-                    .map_err(|error| HostError::new(error.to_string()))
-            }),
-        )
-        .unwrap();
-    let engine = KagariEngine::with_native_modules(
+    bind_host(
+        &mut bindings,
+        NativeTarget::Function { name: "take" },
+        take_policy.clone(),
+        host::callback(take_policy, move |context, args| {
+            let owner = context.runtime().execution_root().unwrap();
+            *calls.lock().unwrap() += 1;
+            context
+                .convert_value(&owner, |cx| {
+                    assert_eq!(cx.array_len(&args[0])?, 0);
+                    Ok(ValueView::from(42_i32))
+                })
+                .map_err(|error| HostError::new(error.to_string()))
+        }),
+    );
+    let engine = provider_engine(
         Default::default(),
-        standard_library()
-            .modules()
-            .unwrap()
-            .into_iter()
-            .chain(vec![builder.finish().unwrap()])
-            .collect(),
-    )
-    .unwrap();
+        vec![bindings],
+        Default::default(),
+        false,
+    );
     for (argument, expected_calls) in [
         ("[]", 1),
         ("if true { [] } else { [] }", 1),
         ("if true { return 42; } else { return 7; }", 0),
     ] {
-        let artifact = engine
-            .compile_to_artifact(
-                SourceFile::new(
-                    "host-context.kgr",
-                    format!("use demo; fn main() -> i32 {{ demo::take({argument}) }}"),
-                ),
-                ArtifactOptions::default(),
-            )
-            .unwrap();
+        let checked = check(
+            &engine,
+            "demo",
+            "host-context.kgr",
+            &format!("use demo; fn main() -> i32 {{ demo::take({argument}) }}"),
+        )
+        .unwrap();
+        let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
         for (encoded, jit) in [(false, false), (true, false), (true, true)] {
             let artifact = if encoded {
                 KbcArtifact::from_bytes(
@@ -358,12 +298,13 @@ fn offline_host_parameters_supply_context_and_skip_calls_after_terminating_opera
         "[], missing",
     ] {
         assert!(
-            engine
-                .compile_source(SourceFile::new(
-                    "host-context-invalid.kgr",
-                    format!("use demo; fn main() -> i32 {{ demo::take({argument}) }}")
-                ),)
-                .is_err(),
+            check(
+                &engine,
+                "demo",
+                "host-context-invalid.kgr",
+                &format!("use demo; fn main() -> i32 {{ demo::take({argument}) }}")
+            )
+            .is_err(),
             "{argument}"
         );
     }

@@ -140,8 +140,11 @@ impl InstancePlanner<'_> {
                 .catalog
                 .default_method(&self.definitions(), declaration)
                 .ok_or_else(invalid)?;
-            if method.default != Some(MethodDefault::Script) {
-                return Err(invalid());
+            match method.default {
+                Some(MethodDefault::Script) => {}
+                Some(MethodDefault::Native(_))
+                    if self.native_declaration(declaration).is_some() => {}
+                _ => return Err(invalid()),
             }
             let contract = self.catalog.trait_(&method.owner).ok_or_else(invalid)?;
             let mut parameters = implementation.generic_params.clone();

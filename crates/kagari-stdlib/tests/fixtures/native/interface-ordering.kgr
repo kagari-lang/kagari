@@ -1,4 +1,6 @@
-use std::cmp::{Ordering};
+use core::cmp::{Eq, Ord, Ordering, PartialEq, PartialOrd};
+
+use core::option::Option;
 
 use example::comparison::Compare;
 

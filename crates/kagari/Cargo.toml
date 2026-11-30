@@ -106,7 +106,7 @@ required-features = ["stdlib"]
 
 [[example]]
 name = "enum_layout_baseline"
-required-features = ["source", "kagari-runtime/execution-diagnostics"]
+required-features = ["stdlib", "kagari-runtime/execution-diagnostics"]
 
 [[example]]
 name = "architecture_baseline"

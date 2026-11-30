@@ -25,9 +25,6 @@ struct DeclarationSiteIndex<'a> {
 impl<'a> DeclarationSiteIndex<'a> {
     fn new(lowered: &LoweredModule, declarations: &'a Declarations) -> Self {
         let mut index = Self::default();
-        if lowered.source_surface().is_none() {
-            return index;
-        }
         let module = &lowered.module;
         let mut named = |span, name| {
             if let Some(span) = span {
@@ -179,7 +176,6 @@ impl<'a> DeclarationSiteIndex<'a> {
 
     fn insert(&mut self, range: Span, declaration: Option<&'a Declaration>, member: bool) {
         if let Some(declaration) = declaration
-            && declaration.source_location().is_some()
             && !declaration.name.is_empty()
             && !declaration.name.starts_with('<')
         {
@@ -233,7 +229,7 @@ impl<'a> DeclarationQueries<'a> {
             .map(|site| site.declaration)
     }
 
-    /// Selects in analysis coordinates, not a copied/native physical origin.
+    /// Selects in analysis coordinates, not a copied declaration's physical coordinates.
     pub fn site_at(&self, offset: usize) -> Option<&'a Declaration> {
         self.index
             .sites
@@ -258,7 +254,6 @@ impl<'a> DeclarationFileQueries<'a> {
 
     /// Finds a declared member name without checking signatures or bodies.
     pub fn member_at(&self, offset: usize) -> Option<&'a Declaration> {
-        self.analysis.syntax()?;
         DeclarationQueries::new(self.analysis.lowered(), self.analysis.declarations())
             .member_at(offset)
     }

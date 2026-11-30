@@ -13,7 +13,7 @@ use crate::hir::{
 /// A name declared by a pattern or closure parameter.
 #[derive(Debug, Clone)]
 pub struct Local {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Written name, or the lowering's recovery name.
     pub name: String,
@@ -178,18 +178,6 @@ impl HirNodes {
         let (owner, node) = &self.patterns[id.index()];
         assert_eq!(id.owner(), *owner, "foreign HIR body node");
         node
-    }
-
-    pub(crate) fn origins(&self) -> impl Iterator<Item = &NodeOrigin> {
-        self.blocks
-            .iter()
-            .map(|(_, node)| &node.origin)
-            .chain(self.stmts.iter().map(|(_, node)| &node.origin))
-            .chain(self.exprs.iter().map(|(_, node)| &node.origin))
-            .chain(self.places.iter().map(|(_, node)| &node.origin))
-            .chain(self.patterns.iter().map(|(_, node)| &node.origin))
-            .chain(self.types.iter().map(|(_, node)| &node.origin))
-            .chain(self.locals.iter().map(|(_, node)| &node.origin))
     }
 
     /// Borrows a local name in the matching lowering and owner.

@@ -1,15 +1,7 @@
 //! The same portable artifact is consumed with source, native, or neither feature.
-#[path = "support/standard.rs"]
-mod standard;
-#[cfg(feature = "source")]
-use standard::standard_library;
-
-#[cfg(not(feature = "source"))]
-fn standard_library() -> &'static kagari_stdlib::StandardLibrary {
-    static LIBRARY: std::sync::LazyLock<kagari_stdlib::StandardLibrary> =
-        std::sync::LazyLock::new(|| standard::from_fixture("feature_artifact.kbc"));
-    &LIBRARY
-}
+#[cfg(feature = "stdlib")]
+#[path = "artifact_features/fixture_source.rs"]
+mod fixture_source;
 
 #[cfg(feature = "native")]
 use kagari::context::JitPolicy;
@@ -19,7 +11,6 @@ use kagari::program::CompilationPreparationError;
 use kagari::program::native::NativeCompiler;
 use kagari::{
     context::ExecutionContext,
-    engine::{EngineConfig, KagariEngine},
     program::{Compilation, Program},
     runtime::Runtime,
 };
@@ -30,19 +21,19 @@ use kagari_bytecode::{
 };
 use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
 use kagari_runtime::{
+    RuntimeConfig,
     error::RuntimeErrorKind,
     module::{InstalledProgram, entry::ProgramEntry},
-    native::{conversion::context::ConversionContext, objects::Object},
+    native::{conversion::context::ConversionContext, module::NativeModule, objects::Object},
     reload::ReloadValidationError,
 };
+use kagari_stdlib::portable;
 use kagari_types::ty::Ty;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
 
-#[cfg(feature = "source")]
-use kagari_source::source::SourceFile;
 use std::{fs, path::Path, sync::OnceLock};
 
 // Share application code with the emitter while compiling without its frontend.
@@ -72,22 +63,28 @@ mod async_tasks;
 #[path = "artifact_features/reverse_conversions.rs"]
 mod reverse_conversions;
 
-fn engine(config: EngineConfig, drops: Arc<AtomicUsize>) -> KagariEngine {
-    {
-        let mut builder = KagariEngine::builder().unwrap();
-        builder
-            .install_all(standard_library().modules().unwrap())
-            .unwrap();
-        builder.config(config);
-        builder
-            .install(provider::module(builder.declarations(), drops))
-            .unwrap();
-        builder.install(native_enums::module().unwrap()).unwrap();
-        builder
-            .install(try_carrier::module(standard_library().declarations()).unwrap())
-            .unwrap();
-        builder.build().unwrap()
-    }
+fn fixture_runtime(
+    config: RuntimeConfig,
+    drops: Arc<AtomicUsize>,
+    context: ExecutionContext,
+) -> Runtime {
+    let cancel = Default::default();
+    let mut runtime = portable::installation(None, &cancel)
+        .unwrap()
+        .runtime(config);
+    runtime.set_default_context(context);
+    // The application artifact supplies no declarations or adapters for installation.
+    let core = portable::core_catalog(&cancel).unwrap();
+    NativeModule::install_all(
+        &[
+            provider::module(&core, drops),
+            native_enums::module().unwrap(),
+            try_carrier::module(&core).unwrap(),
+        ],
+        &mut runtime,
+    )
+    .unwrap();
+    runtime
 }
 
 fn artifact_bytes() -> &'static [u8] {
@@ -98,23 +95,9 @@ fn artifact_bytes() -> &'static [u8] {
             .and_then(Path::parent)
             .expect("workspace root");
         let path = workspace.join("target/fixtures/feature_artifact.kbc");
-        #[cfg(feature = "source")]
-        {
-            let source = SourceFile::new(
-                "memory://feature-artifact.kgr",
-                include_str!("fixtures/feature_artifact.kgr"),
-            );
-            let artifact = engine(Default::default(), Default::default())
-                .compile_to_artifact(source, Default::default())
-                .unwrap();
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(
-                &path,
-                artifact.records().to_bytes(artifact.definitions()).unwrap(),
-            )
-            .unwrap();
-        }
-        fs::read(path).expect("generate the target fixture with regenerate_feature_artifact")
+        fs::read(path).expect(
+            "emit feature_artifact.kbc with regenerate_feature_artifact --features stdlib first",
+        )
     })
 }
 
@@ -142,10 +125,11 @@ fn replace_with_cold_publication(
 fn portable_artifact_executes_without_source_compilation() {
     let program =
         Program::from_artifact(artifact(), &Default::default(), &Default::default()).unwrap();
-    let mut config = EngineConfig::default();
-    config.default_runtime.gc.collection_threshold = Some(1);
+    assert!(program.bytecode().source_package().is_none());
+    let mut config = RuntimeConfig::default();
+    config.gc.collection_threshold = Some(1);
     let context = ExecutionContext::default();
-    let mut runtime = engine(config, Default::default()).runtime(context.clone());
+    let mut runtime = fixture_runtime(config, Default::default(), context.clone());
     let loaded = runtime.load_program(&program, Default::default()).unwrap();
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats();
@@ -247,10 +231,10 @@ fn portable_artifact_executes_without_source_compilation() {
 fn source_free_shared_operator_contract_executes() {
     let program =
         Program::from_artifact(artifact(), &Default::default(), &Default::default()).unwrap();
-    let mut config = EngineConfig::default();
-    config.default_runtime.gc.collection_threshold = Some(1);
+    let mut config = RuntimeConfig::default();
+    config.gc.collection_threshold = Some(1);
     let context = ExecutionContext::default();
-    let mut runtime = engine(config, Default::default()).runtime(context.clone());
+    let mut runtime = fixture_runtime(config, Default::default(), context.clone());
     let loaded = runtime.load_program(&program, Default::default()).unwrap();
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats();
@@ -273,9 +257,9 @@ fn source_free_native_bindings_execute_and_release_scopes() {
     let program =
         Program::from_artifact(artifact(), &Default::default(), &Default::default()).unwrap();
     let context = ExecutionContext::default();
-    let mut config = EngineConfig::default();
-    config.default_runtime.gc.collection_threshold = Some(1);
-    let mut runtime = engine(config, Default::default()).runtime(context.clone());
+    let mut config = RuntimeConfig::default();
+    config.gc.collection_threshold = Some(1);
+    let mut runtime = fixture_runtime(config, Default::default(), context.clone());
     let loaded = runtime.load_program(&program, Default::default()).unwrap();
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats();
@@ -312,9 +296,9 @@ fn source_free_native_bindings_execute_and_release_scopes() {
 fn source_free_native_enums_retain_nested_payloads() {
     let program =
         Program::from_artifact(artifact(), &Default::default(), &Default::default()).unwrap();
-    let mut config = EngineConfig::default();
-    config.default_runtime.gc.collection_threshold = Some(1);
-    let mut runtime = engine(config, Default::default()).runtime(Default::default());
+    let mut config = RuntimeConfig::default();
+    config.gc.collection_threshold = Some(1);
+    let mut runtime = fixture_runtime(config, Default::default(), Default::default());
     let loaded = runtime.load_program(&program, Default::default()).unwrap();
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats();
@@ -346,9 +330,9 @@ fn source_free_native_enums_retain_nested_payloads() {
 fn source_free_try_carriers_execute_with_selected_residual_calls() {
     let prepared =
         Program::from_artifact(artifact(), &Default::default(), &Default::default()).unwrap();
-    let mut config = EngineConfig::default();
-    config.default_runtime.gc.collection_threshold = Some(1);
-    let mut runtime = engine(config, Default::default()).runtime(Default::default());
+    let mut config = RuntimeConfig::default();
+    config.gc.collection_threshold = Some(1);
+    let mut runtime = fixture_runtime(config, Default::default(), Default::default());
     let loaded = runtime.load_program(&prepared, Default::default()).unwrap();
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats();
@@ -449,7 +433,7 @@ fn native_payload_interpretation_follows_the_feature_boundary() {
     {
         let program = result.unwrap();
         let context = ExecutionContext::default();
-        let mut runtime = engine(Default::default(), Default::default()).runtime(context.clone());
+        let mut runtime = fixture_runtime(Default::default(), Default::default(), context.clone());
         let loaded = runtime
             .load_program(program.program(), Default::default())
             .unwrap();
@@ -464,16 +448,10 @@ fn native_payload_interpretation_follows_the_feature_boundary() {
     }
 }
 
-#[cfg(feature = "source")]
+#[cfg(feature = "stdlib")]
 #[test]
 fn portable_fixture_matches_source_emission() {
-    let source = SourceFile::new(
-        "memory://feature-artifact.kgr",
-        include_str!("fixtures/feature_artifact.kgr"),
-    );
-    let generated = engine(Default::default(), Default::default())
-        .compile_to_artifact(source, Default::default())
-        .unwrap();
+    let generated = fixture_source::emit(include_str!("fixtures/feature_artifact.kgr"));
     assert_eq!(
         generated
             .records()
@@ -585,7 +563,7 @@ mod native {
             jit_policy: JitPolicy::Enabled,
             ..Default::default()
         };
-        let mut runtime = engine(Default::default(), Default::default()).runtime(context.clone());
+        let mut runtime = fixture_runtime(Default::default(), Default::default(), context.clone());
         let loaded = runtime
             .load_program(program.program(), Default::default())
             .unwrap();
@@ -618,7 +596,7 @@ fn real_cranelift_compiles_portable_artifact_without_source() {
         ..Default::default()
     };
 
-    let mut runtime = engine(Default::default(), Default::default()).runtime(context.clone());
+    let mut runtime = fixture_runtime(Default::default(), Default::default(), context.clone());
     let loaded = runtime
         .load_program(program.program(), Default::default())
         .unwrap();
@@ -662,10 +640,10 @@ fn source_free_application_payload_traces_closures_and_arrays() {
     let program =
         Program::from_artifact(artifact(), &Default::default(), &Default::default()).unwrap();
     let drops = Arc::new(AtomicUsize::new(0));
-    let mut config = EngineConfig::default();
-    config.default_runtime.gc.collection_threshold = Some(1);
+    let mut config = RuntimeConfig::default();
+    config.gc.collection_threshold = Some(1);
     let context = ExecutionContext::default();
-    let mut runtime = engine(config, drops.clone()).runtime(context.clone());
+    let mut runtime = fixture_runtime(config, drops.clone(), context.clone());
     let loaded = runtime.load_program(&program, Default::default()).unwrap();
     let owner = runtime.select_program(&loaded).unwrap();
     runtime.collect_garbage().unwrap();
@@ -698,7 +676,7 @@ fn source_free_application_payload_traces_closures_and_arrays() {
         4,
         "shutdown destroys a payload even while a Host lease remains"
     );
-    let mut other = engine(Default::default(), drops.clone()).runtime(context);
+    let mut other = fixture_runtime(Default::default(), drops.clone(), context);
     let error = other
         .with_host_scope(|scope| scope.import(&retained).map(|_| ()))
         .unwrap_err();
@@ -754,14 +732,14 @@ fn structurally_valid_library_binding_mismatch_is_rejected_on_load() {
         DefinitionMetadata::checked(context.snapshot(), artifact, &Default::default()).unwrap();
     let program =
         Program::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
-    let mut runtime = engine(Default::default(), Default::default()).runtime(Default::default());
+    let mut runtime = fixture_runtime(Default::default(), Default::default(), Default::default());
     let error = runtime
         .load_program(&program, Default::default())
         .unwrap_err();
     assert!(
         matches!(&error, error
             if error.kind() == RuntimeErrorKind::ModuleValidation
-                && error.to_string().contains("native binding differs from its registered contract")),
+                && error.to_string().contains("native dependency differs from its registered template contract")),
         "{error:?}"
     );
     runtime.collect_garbage().unwrap();
@@ -772,9 +750,9 @@ fn structurally_valid_library_binding_mismatch_is_rejected_on_load() {
 fn source_free_converted_residual_keeps_its_original_failure_origin() {
     let prepared =
         Program::from_artifact(artifact(), &Default::default(), &Default::default()).unwrap();
-    let mut config = EngineConfig::default();
-    config.default_runtime.gc.collection_threshold = Some(1);
-    let mut runtime = engine(config, Default::default()).runtime(Default::default());
+    let mut config = RuntimeConfig::default();
+    config.gc.collection_threshold = Some(1);
+    let mut runtime = fixture_runtime(config, Default::default(), Default::default());
     let loaded = runtime.load_program(&prepared, Default::default()).unwrap();
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats();

@@ -85,8 +85,7 @@ impl ExecutionObserver for TrapObserver {
 fn conversion_reentry(failure: Failure, observer_error: Option<RuntimeErrorKind>) {
     let observed = Arc::new(Mutex::new(None));
     let effects = Arc::new(AtomicUsize::new(0));
-    let mut module =
-        ModuleBuilder::new("example::functions", test_library::standard().catalog()).unwrap();
+    let mut module = ModuleBuilder::new("example::functions", test_library::catalog()).unwrap();
     let fail = module
         .define_function(
             FunctionDecl::new("fail").returns(String::kagari_type(module.declarations()).unwrap()),
@@ -174,7 +173,10 @@ fn conversion_reentry(failure: Failure, observer_error: Option<RuntimeErrorKind>
         .unwrap();
     let (mut vm, owner) = fixture(
         include_str!("../../../../../tests/fixtures/native/function-resource-reentry.kgr"),
-        Some(&module.finish().unwrap()),
+        Some((
+            &module.finish().unwrap(),
+            include_str!("../../../../../tests/fixtures/native/function-trap-provider.kgr"),
+        )),
     );
     let _owner_program = owner;
     root.set(_owner_program.root()).unwrap();

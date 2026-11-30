@@ -1,6 +1,6 @@
 //! Serde executes its own representation against static, source-free DTO facts.
 use crate::bytecode_fixture::load_bytecode;
-use crate::standard_library::STANDARD;
+use crate::standard_library::catalog;
 mod formatting;
 mod snapshot;
 use super::program_for_source;
@@ -64,7 +64,7 @@ impl Serialize for Transformed {
 }
 
 fn module() -> NativeModule {
-    let providers = STANDARD.declarations().catalog();
+    let providers = catalog();
     let mut builder = ModuleBuilder::new("game::serde", providers).unwrap();
     builder.register_type::<Serde<Input>>().unwrap();
     builder.register_type::<Serde<Transformed>>().unwrap();
@@ -92,7 +92,11 @@ fn serde_schema_roundtrips_renames_skips_composites_and_all_variant_shapes() {
             .collect::<Vec<_>>(),
         ["targetId", "power", "nested", "maybe", "result", "label"]
     );
-    let program = program_for_source(&module, include_str!("fixtures/native/serde_request.kgr"));
+    let program = program_for_source(
+        &module,
+        include_str!("fixtures/native/serde_request.kgr"),
+        include_str!("fixtures/native/serde-provider.kgr"),
+    );
     let mut runtime = Runtime::new(RuntimeConfig {
         gc: GcHeapConfig {
             collection_threshold: Some(1),
@@ -100,9 +104,7 @@ fn serde_schema_roundtrips_renames_skips_composites_and_all_variant_shapes() {
         },
         ..Default::default()
     });
-    let mut modules = STANDARD.modules().unwrap();
-    modules.push(module);
-    NativeModule::install_all(&modules, &mut runtime).unwrap();
+    module.install(&mut runtime).unwrap();
     let owner_program = load_bytecode(&mut runtime, "serde", program).unwrap();
     let owner = runtime.select_program(&owner_program).unwrap();
     let mut cx = ConversionContext::new(&mut runtime, &owner).unwrap();
@@ -205,11 +207,13 @@ fn serde_char_roundtrips_scalars_and_containers_without_integer_coercion() {
 #[test]
 fn serde_uses_conversion_limits_and_reports_nested_error_paths() {
     let module = module();
-    let program = program_for_source(&module, include_str!("fixtures/native/serde_request.kgr"));
+    let program = program_for_source(
+        &module,
+        include_str!("fixtures/native/serde_request.kgr"),
+        include_str!("fixtures/native/serde-provider.kgr"),
+    );
     let mut runtime = Runtime::default();
-    let mut modules = STANDARD.modules().unwrap();
-    modules.push(module);
-    NativeModule::install_all(&modules, &mut runtime).unwrap();
+    module.install(&mut runtime).unwrap();
     let owner_program = load_bytecode(&mut runtime, "serde", program).unwrap();
     let owner = runtime.select_program(&owner_program).unwrap();
     let mut cx = ConversionContext::with_limits(

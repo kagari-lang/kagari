@@ -1,0 +1,5 @@
+pub native host type Item;
+
+pub native fn make() -> Item;
+
+pub native fn take(value: Item) -> i32;

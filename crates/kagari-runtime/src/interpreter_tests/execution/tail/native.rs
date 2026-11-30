@@ -1,8 +1,9 @@
 //! A completed Native effect remains visible when a reused chain is cancelled.
 use super::{drive, runtime};
+use crate::test_support::authored;
 use crate::{
     error::RuntimeErrorKind,
-    interpreter_tests::common::{compile_with_provider, round_trip_bytecode},
+    interpreter_tests::common::round_trip_bytecode,
     native::{
         binding::NativeResult, builder::ModuleBuilder, context::NativeCall,
         declarations::FunctionDecl,
@@ -35,10 +36,17 @@ fn cancellation_after_native_effect_preserves_the_reused_chain_and_commits() {
         })
         .unwrap();
     let module = module.finish().unwrap();
-    let code = round_trip_bytecode(compile_with_provider(
-        include_str!("../../../../tests/fixtures/execution/self-tail-native.kgr"),
-        Some(&module),
-    ));
+    let code = round_trip_bytecode(
+        authored::compile(
+            "self-tail-native.kgr",
+            include_str!("../../../../tests/fixtures/execution/self-tail-native.kgr"),
+            &[(
+                &module,
+                include_str!("../../../../tests/fixtures/providers/step.kgr"),
+            )],
+        )
+        .into_unverified(),
+    );
     let mut runtime = runtime();
     module.install(&mut runtime).unwrap();
     let program = load_bytecode(&mut runtime, "tail-effect", code).unwrap();

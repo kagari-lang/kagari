@@ -1,102 +1,228 @@
-use crate::test_library;
-use crate::tests::execution::native_boundary::support::round_trip_program;
-use kagari_hir::analysis::AnalysisDatabase;
-use kagari_runtime::{Runtime, module::entry::ProgramEntry, native::module::NativeModule};
-
-#[cfg(test)]
-use crate::tests::support::bytecode::load_bytecode;
+use crate::{
+    authored_standard::{self, Provider},
+    test_library,
+    tests::{
+        execution::native_boundary::support::round_trip_program, support::bytecode::load_bytecode,
+    },
+};
+use kagari_runtime::{
+    Runtime,
+    module::entry::ProgramEntry,
+    native::{
+        builder::ModuleBuilder,
+        declarations::{CallableRequirement, MethodDecl},
+        module::NativeModule,
+        payload::{
+            Opaque,
+            managed::{Managed, ManagedStorage},
+        },
+        typed::NativeContext,
+        types::Type,
+        value_handle::ScriptValue,
+    },
+};
 
 use kagari_bytecode::{
     artifact::KbcArtifact,
-    instruction::{BytecodeInstruction, CallTarget, NativeImportId, Slot},
+    instruction::{BytecodeInstruction, CallTarget, NativeImportId},
     program::{BytecodeProgram, verify_program},
+    verifier::BytecodeVerificationError,
 };
 use kagari_common::identity::{
     ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
     table::DefinitionId,
 };
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
-use kagari_hir::compile_input::program::CheckedCompilation;
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use kagari_source::{package::PackageEnvironment, source::SourceFile};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use rstest::rstest;
 use std::sync::Arc;
 
-fn fixture(dependency_source: &str) -> DefinitionMetadata<BytecodeProgram> {
-    let mut sources = SourceDatabase::default();
-    let mut root = None;
-    for (name, text) in [
-        ("dependency", dependency_source),
-        (
-            "root",
-            "use pkg::dependency::answer; fn main() -> i32 { answer() }",
-        ),
-    ] {
-        let uri = format!("mem://{name}");
-        sources
-            .bind_module(
-                &uri,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
-            .unwrap();
-        root = Some(sources.set(&uri, text.into(), SourceLayer::Base).unwrap());
-    }
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(
-        test_library::modules()
-            .unwrap()
-            .iter()
-            .map(|module| Arc::new(module.to_declaration()))
-            .collect(),
+const CELL_PROVIDER: &str =
+    include_str!("../../../../tests/fixtures/native/native-artifact-cell-provider.kgr");
+type Cell = Opaque<Managed<()>>;
+
+fn cell_module() -> NativeModule {
+    let mut module = ModuleBuilder::new("witness::cell", test_library::catalog()).unwrap();
+    let mut declaration = module.define_type("Cell").unwrap();
+    let parameter = declaration.type_parameter("T").unwrap();
+    let mut storage = ManagedStorage::<()>::new();
+    let token = storage
+        .field::<ScriptValue>("value", parameter.ty())
+        .unwrap();
+    declaration.native_storage(storage.finish()).unwrap();
+    let cell = declaration.finish().unwrap();
+    let equality = test_library::trait_ref("PartialEq");
+    module
+        .implement(cell, |implementation| {
+            let receiver = implementation.receiver();
+            let item = implementation.parameter("T")?.ty();
+            implementation.inherent_impl(|methods| {
+                let new = methods.define_method(
+                    MethodDecl::static_method("new")
+                        .parameter("value", item.clone())
+                        .returns(receiver),
+                )?;
+                let field = token.clone();
+                methods.bind(
+                    new,
+                    move |cx: &mut NativeContext<'_>, (value,): (ScriptValue,)| {
+                        let ty = cx.result_native_type::<Managed<()>>()?;
+                        let field = ty.bind_field(cx.runtime_mut(), &field)?;
+                        let mut builder = ty.build(())?;
+                        builder.set(cx, &field, value)?;
+                        builder.finish(cx)
+                    },
+                )?;
+                let set = methods
+                    .define_method(MethodDecl::instance("set").parameter("value", item.clone()))?;
+                let field = token.clone();
+                methods.bind(
+                    set,
+                    move |cx: &mut NativeContext<'_>, cell: Cell, (value,): (ScriptValue,)| {
+                        let field = cell.native_type().bind_field(cx.runtime_mut(), &field)?;
+                        cell.set(cx, &field, value)
+                    },
+                )?;
+                let get =
+                    methods.define_method(MethodDecl::instance("get").returns(item.clone()))?;
+                let field = token.clone();
+                methods.bind(
+                    get,
+                    move |cx: &mut NativeContext<'_>, cell: Cell, (): ()| {
+                        let field = cell.native_type().bind_field(cx.runtime_mut(), &field)?;
+                        cell.get(cx, &field)
+                    },
+                )?;
+                let contains = methods.define_method(
+                    MethodDecl::instance("contains")
+                        .parameter("item", item.clone())
+                        .returns(Type::bool()),
+                )?;
+                let selected = methods.method(&contains, |signature| {
+                    signature.bound(item.clone(), equality.apply([])?)?;
+                    signature.requires(CallableRequirement::method(item, equality.method("eq")?)?)
+                })?;
+                methods.bind(
+                    contains,
+                    move |cx: &mut NativeContext<'_>, cell: Cell, (item,): (ScriptValue,)| {
+                        let field = cell.native_type().bind_field(cx.runtime_mut(), &token)?;
+                        let value = cell.get(cx, &field)?;
+                        let eq =
+                            cx.selected_method::<(ScriptValue, ScriptValue), bool>(&selected)?;
+                        eq.call(cx, (value, item))
+                    },
+                )
+            })
+        })
+        .unwrap();
+    module.finish().unwrap()
+}
+
+fn fixture(
+    dependency_source: &str,
+    provider: Option<Provider<'_>>,
+) -> DefinitionMetadata<BytecodeProgram> {
+    let providers = provider.as_slice();
+    let (input, root) = authored_standard::capture(
+        "root.kgr",
+        include_str!("../../../../tests/fixtures/execution/dependency-root.kgr"),
+        false,
+        providers,
     );
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot
-        .check_program(root.unwrap(), &Default::default())
-        .unwrap();
-    let ir = lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
+    let package = PackageId("pkg".into());
+    let dependency = Arc::new(
+        SourceFile::new_in_module(
+            "dependency.kgr",
+            dependency_source,
+            ModuleIdentity {
+                package: package.clone(),
+                path: vec!["dependency".into()],
+            },
+        )
+        .unwrap(),
+    );
+    let mut scopes = input.packages().scopes().clone();
+    let scope = scopes.entry(package.clone()).or_default();
+    for (module, _) in providers {
+        let provider = &module.declaration().identity.package;
+        scope
+            .dependency_aliases
+            .insert(provider.0.clone(), provider.clone());
+    }
+    let client = &input.file(root).unwrap().module_identity().package;
+    scopes
+        .get_mut(client)
+        .unwrap()
+        .dependency_aliases
+        .insert("pkg".into(), package);
+    let packages = PackageEnvironment::from_projection(scopes)
+        .unwrap()
+        .with_standard_library();
+    let input = input
+        .include_files([dependency], &Default::default())
+        .unwrap()
+        .with_packages(packages);
+    authored_standard::compile_capture(
+        input,
+        root,
+        &authored_standard::STANDARD,
+        providers,
+        &Default::default(),
         &Default::default(),
     )
-    .unwrap();
-    lower_program_to_bytecode(&ir, &Default::default())
-        .map(|program| program.into_unverified())
-        .unwrap()
+    .into_unverified()
+}
+
+fn cell_runtime(module: &NativeModule) -> Runtime {
+    let mut runtime = authored_standard::STANDARD.runtime(Default::default());
+    module.install(&mut runtime).unwrap();
+    runtime
+}
+
+fn assert_answer(runtime: &mut Runtime, program: DefinitionMetadata<BytecodeProgram>) {
+    let installed = load_bytecode(runtime, "native-import-control", program).unwrap();
+    let selected = runtime.select_program(&installed).unwrap();
+    assert_eq!(
+        runtime
+            .execute_module(&selected, ProgramEntry::Main, runtime.execution_options())
+            .unwrap()
+            .return_value
+            .as_i32(),
+        Some(42)
+    );
 }
 
 #[test]
 fn direct_native_imports_run_from_source_and_decoded_artifacts() {
     let program = fixture(
-        r#"
-        pub fn answer() -> i32 {
-            val values: Vec<i32> = Vec::new();
-            values.push(40); values.push(2);
-            if values.len() == 2u64 { values[0] + values[1] } else { 0 }
-        }
-    "#,
+        include_str!("../../../../tests/fixtures/native/direct-native-imports-dependency.kgr"),
+        None,
     );
     let context = DefinitionContext::new().unwrap();
     let (definitions, program) = program
         .import_into(&context, &Default::default())
         .unwrap()
         .into_parts();
-    let imports: Vec<_> = program
+    let imports = &program
         .modules
         .iter()
-        .flat_map(|module| &module.native_imports)
-        .collect();
-    for expected in ["new", "push", "len", "index"] {
-        assert!(
-            imports.iter().any(|import| definitions
-                .resolve(import.binding)
-                .unwrap()
-                .last()
-                .is_some_and(|part| part.name == expected)),
-            "missing {expected}"
+        .find(|module| module.identity.path == ["dependency"])
+        .unwrap()
+        .native_imports;
+    for expected in ["is_empty", "len"] {
+        let import = imports
+            .iter()
+            .find(|import| {
+                definitions
+                    .resolve(import.binding)
+                    .unwrap()
+                    .last()
+                    .is_some_and(|part| part.name == expected)
+            })
+            .unwrap_or_else(|| panic!("missing {expected}"));
+        assert_eq!(
+            import.signature.params,
+            [Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)))]
         );
     }
     assert!(
@@ -112,8 +238,7 @@ fn direct_native_imports_run_from_source_and_decoded_artifacts() {
         DefinitionMetadata::checked(definitions.clone(), program, &Default::default()).unwrap(),
         decoded,
     ] {
-        let mut runtime = Runtime::default();
-        NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
+        let mut runtime = authored_standard::STANDARD.runtime(Default::default());
         let loaded = load_bytecode(&mut runtime, "native-imports", program).unwrap();
         let _loaded_program = loaded;
         let loaded = runtime.select_program(&_loaded_program).unwrap();
@@ -144,8 +269,10 @@ fn direct_native_imports_run_from_source_and_decoded_artifacts() {
 #[case::declaration(5)]
 #[case::native_slot(6)]
 fn forged_native_imports_reject_bindings_signatures_and_obligations(#[case] corrupt: usize) {
+    let module = cell_module();
     let program = fixture(
-        "use std::collections::{HashSet};\npub fn answer() -> i32 { val set: HashSet<i32> = HashSet::new(); set.insert(42); if set.contains(42) { 42 } else { 0 } }",
+        include_str!("../../../../tests/fixtures/native/native-artifact-import-obligations.kgr"),
+        Some((&module, CELL_PROVIDER)),
     );
     let context = DefinitionContext::new().unwrap();
     let (definitions, program) = program
@@ -182,7 +309,12 @@ fn forged_native_imports_reject_bindings_signatures_and_obligations(#[case] corr
             .is_empty()
     );
 
-    let mut forged = program.clone();
+    assert_answer(
+        &mut cell_runtime(&module),
+        DefinitionMetadata::checked(definitions.clone(), program.clone(), &Default::default())
+            .unwrap(),
+    );
+    let mut forged = program;
     let import = &mut forged.modules[member].native_imports[slot];
     match corrupt {
         0 => import.binding = renamed(&context, import.binding, "uninstalled"),
@@ -202,13 +334,9 @@ fn forged_native_imports_reject_bindings_signatures_and_obligations(#[case] corr
                 .iter_mut()
                 .flat_map(|function| &mut function.instructions)
                 .find(|instruction| {
-                    matches!(
-                        instruction,
-                        BytecodeInstruction::Call {
-                            callee: CallTarget::Native(_),
-                            ..
-                        }
-                    )
+                    matches!(instruction, BytecodeInstruction::Call {
+                        callee: CallTarget::Native(id), ..
+                    } if id.index() == slot)
                 })
                 .unwrap();
             let BytecodeInstruction::Call { callee, .. } = instruction else {
@@ -232,8 +360,7 @@ fn forged_native_imports_reject_bindings_signatures_and_obligations(#[case] corr
         .is_err(),
         "artifact accepted corruption {corrupt}"
     );
-    let mut runtime = Runtime::default();
-    NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
+    let mut runtime = cell_runtime(&module);
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats();
     assert!(
@@ -253,12 +380,11 @@ fn forged_native_imports_reject_bindings_signatures_and_obligations(#[case] corr
 }
 
 #[test]
-fn concrete_collection_native_signatures_preserve_element_types() {
+fn concrete_native_storage_signatures_preserve_element_types() {
+    let module = cell_module();
     let program = fixture(
-        r#"pub fn answer() -> i32 {
-        val values = Vec::from([40]); values.push(2);
-        values[0] + match values.get(1u64) { Some(value) => value, None => 0 }
-    }"#,
+        include_str!("../../../../tests/fixtures/native/native-artifact-concrete-signatures.kgr"),
+        Some((&module, CELL_PROVIDER)),
     );
     let context = DefinitionContext::new().unwrap();
     let (definitions, program) = program
@@ -271,8 +397,9 @@ fn concrete_collection_native_signatures_preserve_element_types() {
             .iter()
             .flat_map(|module| &module.native_imports)
             .any(|import| matches!(
-                import.signature.params.first(),
-                Some(Ty::NativeObject(nominal)) if nominal.arguments == [Ty::Builtin(BuiltinType::I32)]
+                import.signature.params.as_slice(),
+                [Ty::NativeObject(nominal), Ty::Builtin(BuiltinType::I32)]
+                    if nominal.arguments == [Ty::Builtin(BuiltinType::I32)]
             ))
     );
     let decoded = round_trip_program(
@@ -283,9 +410,8 @@ fn concrete_collection_native_signatures_preserve_element_types() {
         DefinitionMetadata::checked(definitions.clone(), program, &Default::default()).unwrap(),
         decoded,
     ] {
-        let mut runtime = Runtime::default();
-        NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
-        let loaded = load_bytecode(&mut runtime, "native-collections", program).unwrap();
+        let mut runtime = cell_runtime(&module);
+        let loaded = load_bytecode(&mut runtime, "native-storage", program).unwrap();
         let _loaded_program = loaded;
         let loaded = runtime.select_program(&_loaded_program).unwrap();
         let mut vm = runtime;
@@ -308,57 +434,73 @@ fn concrete_collection_native_signatures_preserve_element_types() {
 
 #[test]
 fn native_storage_writes_reject_element_type_forgery() {
+    let module = cell_module();
     let program = fixture(
-        r#"pub fn answer() -> i32 {
-        val values = Vec::from([Vec::from([42])]);
-        val wrong = Vec::from(["bad"]);
-        wrong.push("still bad");
-        values.push(Vec::from([1]));
-        values[0][0]
-    }"#,
+        include_str!("../../../../tests/fixtures/native/native-artifact-nested-storage.kgr"),
+        Some((&module, CELL_PROVIDER)),
     );
     let context = DefinitionContext::new().unwrap();
     let (definitions, mut program) = program
         .import_into(&context, &Default::default())
         .unwrap()
         .into_parts();
-    let member = program
+    assert_answer(
+        &mut cell_runtime(&module),
+        DefinitionMetadata::checked(definitions.clone(), program.clone(), &Default::default())
+            .unwrap(),
+    );
+    let dependency = program
         .modules
-        .iter()
-        .position(|module| {
-            module.native_imports.iter().any(|import| {
-                definitions
-                    .resolve(import.binding)
-                    .unwrap()
-                    .last()
-                    .is_some_and(|part| part.name == "push")
-            })
-        })
+        .iter_mut()
+        .find(|module| module.identity.path == ["dependency"])
         .unwrap();
-    let imports = program.modules[member].native_imports.clone();
-    let function = program.modules[member]
+    let answer = dependency
         .functions
         .iter_mut()
         .find(|function| function.name == "answer")
         .unwrap();
-    let wrong = function
-        .metadata
-        .semantic
-        .slots
-        .iter()
-        .find_map(|(index, ty)| {
-            matches!(ty,Ty::NativeObject(nominal) if nominal.arguments == [Ty::Builtin(BuiltinType::String)])
-                .then_some(Slot::new(*index))
+    let function = answer.id;
+    let set_calls = answer.instructions.iter_mut().filter_map(|instruction| {
+        let BytecodeInstruction::Call {
+            callee: CallTarget::Native(id),
+            args,
+            ..
+        } = instruction
+        else {
+            return None;
+        };
+        let import = &dependency.native_imports[id.index()];
+        let method = definitions.resolve(import.binding).unwrap().last().unwrap();
+        (method.name == "set").then_some((&import.signature.params, args))
+    });
+    let mut wrong = None;
+    let mut destination = None;
+    for (params, args) in set_calls {
+        match params.as_slice() {
+            [Ty::NativeObject(cell), Ty::Builtin(BuiltinType::String)]
+                if cell.arguments == [Ty::Builtin(BuiltinType::String)] =>
+            {
+                wrong = Some(args[0])
+            }
+            [Ty::NativeObject(outer), item @ Ty::NativeObject(inner)]
+                if outer.arguments == [item.clone()]
+                    && inner.arguments == [Ty::Builtin(BuiltinType::I32)] =>
+            {
+                destination = Some(&mut args[1]);
+            }
+            _ => unreachable!("unexpected storage write signature {params:?}"),
+        }
+    }
+    // Both values are heap handles to the same Native declaration; only the type
+    // argument distinguishes the initialized Cell<String> from Cell<i32>.
+    *destination.unwrap() = wrong.unwrap();
+    assert_eq!(
+        verify_program(&program, &definitions, &Default::default()),
+        Err(BytecodeVerificationError::InvalidOperation {
+            function,
+            reason: "invalid collection access flow",
         })
-        .unwrap();
-    let instruction = function.instructions.iter_mut().find(|instruction| matches!(instruction, BytecodeInstruction::Call {callee: CallTarget::Native(id), ..} if definitions.resolve(imports[id.index()].binding).unwrap().last().is_some_and(|part| part.name == "push") && matches!(&imports[id.index()].signature.params[0], Ty::NativeObject(nominal) if matches!(nominal.arguments.as_slice(), [Ty::NativeObject(_)])))).unwrap();
-    let BytecodeInstruction::Call { args, .. } = instruction else {
-        unreachable!()
-    };
-    // The values share a physical heap-handle representation; the concrete
-    // element contract must reject substituting Vec<String> for Vec<i32>.
-    args[1] = wrong;
-    assert!(verify_program(&program, &definitions, &Default::default()).is_err());
+    );
     assert!(
         KbcArtifact::from_program(
             program.clone(),
@@ -368,8 +510,7 @@ fn native_storage_writes_reject_element_type_forgery() {
         )
         .is_err()
     );
-    let mut runtime = Runtime::default();
-    NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
+    let mut runtime = cell_runtime(&module);
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats();
     assert!(

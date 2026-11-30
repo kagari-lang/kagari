@@ -1,0 +1,19 @@
+use rules::host_trait::Readable;
+
+pub native host type Counter;
+
+pub native fn make() -> Counter;
+
+impl Readable<i32> for Counter {
+    native fn get(self) -> i32;
+}
+
+impl Readable<bool> for Counter {
+    native fn get(self) -> bool;
+}
+
+impl Readable<i32> for Counter {
+    fn get(self) -> i32 {
+        7
+    }
+}

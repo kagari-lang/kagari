@@ -1,89 +1,48 @@
-use crate::query_tests::native_fixture::function_module;
-
-use crate::AnalyzerQueries;
-use std::sync::Arc;
-// Native facade queries retain common declaration identity and immutable snapshots.
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId, metadata::DefinitionMetadata,
+use crate::{
+    AnalyzerQueries,
+    query_tests::{definition_path, fixture_module, project_packages, set_fixture},
 };
+use kagari_common::identity::DefinitionKind;
 use kagari_hir::{analysis::AnalysisDatabase, types::TypeId};
-use kagari_source::{
-    identity::FileId,
-    source_database::{SourceDatabase, SourceLayer},
-};
-use kagari_types::{declaration::module::ModuleDecl, scalar::BuiltinType, ty::Ty};
+use kagari_source::source_database::{SourceDatabase, SourceLayer, SourceSnapshot};
+use kagari_types::scalar::BuiltinType;
 
-fn install_echo(
-    db: &mut AnalysisDatabase,
-    result: BuiltinType,
-) -> Arc<DefinitionMetadata<ModuleDecl>> {
-    let module = function_module(
-        ModuleIdentity {
-            package: PackageId("demo".into()),
-            path: vec![],
-        },
-        "echo",
-        vec![("value", Ty::Builtin(BuiltinType::I32))],
-        Ty::Builtin(result),
-    );
-    let (definitions, mut records) = module.as_ref().clone().into_parts();
-    let echo = records
-        .definition(DefinitionKind::Function, "echo", &definitions)
-        .unwrap();
-    records.documentation.insert(
-        echo,
-        if result == BuiltinType::I32 {
-            "Echo an integer".into()
-        } else {
-            "Now returns text".into()
-        },
-    );
-    let module =
-        Arc::new(DefinitionMetadata::checked(definitions, records, &Default::default()).unwrap());
-    db.set_native_modules(vec![module.clone()]);
-    module
-}
+const ECHO: &str = include_str!("../../tests/fixtures/native-echo.kgr");
+const ECHO_TEXT: &str = include_str!("../../tests/fixtures/native-echo-text.kgr");
+const PROVIDER: &str = "exports/demo.kgr";
 
-fn insert(sources: &mut SourceDatabase, name: &str, text: &str) -> FileId {
-    let path = format!("mem://{name}");
-    sources
-        .bind_module(
-            &path,
-            ModuleIdentity {
-                package: PackageId("pkg".into()),
-                path: vec![name.into()],
-            },
-        )
-        .unwrap();
-    sources.set(&path, text.into(), SourceLayer::Base).unwrap()
+fn inputs(sources: &SourceDatabase) -> SourceSnapshot {
+    project_packages(sources.snapshot(), &[("pkg", "demo", "demo")])
 }
 
 #[test]
 fn facade_bindings_keep_offline_host_identity_queries_and_revision_invalidation() {
     let mut sources = SourceDatabase::default();
-    insert(
+    set_fixture(
         &mut sources,
-        "facade",
-        "pub use demo::echo as call; pub use demo as service;",
+        "facade.kgr",
+        fixture_module("pkg", &["facade"]),
+        include_str!("../../tests/fixtures/native-facade.kgr"),
     );
-    insert(
+    set_fixture(
         &mut sources,
-        "relay",
-        "pub use pkg::facade::call; pub use pkg::facade::service;",
+        "relay.kgr",
+        fixture_module("pkg", &["relay"]),
+        include_str!("../../tests/fixtures/native-relay.kgr"),
     );
-    let text = "use pkg::relay::call as invoke; use pkg::relay::service as api; use pkg::relay; fn main() -> i32 { invoke(api::echo(relay::call(relay::service::echo(1)))) }";
-    let root = insert(&mut sources, "root", text);
+    let text = include_str!("../../tests/fixtures/native-facade-client.kgr");
+    let root = set_fixture(
+        &mut sources,
+        "root.kgr",
+        fixture_module("pkg", &["root"]),
+        text,
+    );
+    let demo = fixture_module("demo", &[]);
+    let provider = set_fixture(&mut sources, PROVIDER, demo.clone(), ECHO);
     let mut db = AnalysisDatabase::default();
-    let declaration = install_echo(&mut db, BuiltinType::I32);
-    let echo = declaration
-        .records()
-        .definition(DefinitionKind::Function, "echo", declaration.definitions())
-        .unwrap();
-    let echo = declaration.definitions().resolve(echo).unwrap().to_path();
+    let echo = definition_path(demo, &[(DefinitionKind::Function, "echo")]);
 
-    let old = db
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
+    let old = db.snapshot(inputs(&sources), &Default::default()).unwrap();
     let file = old.file(root).unwrap();
     assert!(
         file.result().diagnostics().is_empty(),
@@ -110,11 +69,18 @@ fn facade_bindings_keep_offline_host_identity_queries_and_revision_invalidation(
         );
     }
 
-    install_echo(&mut db, BuiltinType::String);
-    let current = db
-        .snapshot(sources.snapshot(), &Default::default())
+    sources
+        .set(PROVIDER, ECHO_TEXT.into(), SourceLayer::Overlay)
         .unwrap();
-    assert_eq!(old.revision(), current.revision());
+    let current = db.snapshot(inputs(&sources), &Default::default()).unwrap();
+    assert_eq!(
+        old.source(root).unwrap().revision(),
+        current.source(root).unwrap().revision()
+    );
+    assert_ne!(
+        old.source(provider).unwrap().revision(),
+        current.source(provider).unwrap().revision()
+    );
     let current_snapshot = current;
     let current = current_snapshot.file(root).unwrap();
     assert!(!current.result().diagnostics().is_empty());
@@ -176,14 +142,22 @@ fn host_facades_do_not_override_local_shadowing_or_duplicate_export_errors() {
         "pub use demo::echo as invoke; pub use demo::echo as invoke;",
     ] {
         let mut sources = SourceDatabase::default();
-        insert(&mut sources, "facade", facade);
+        set_fixture(
+            &mut sources,
+            "facade.kgr",
+            fixture_module("pkg", &["facade"]),
+            facade,
+        );
         let text = "use pkg::facade::invoke; fn bad() { val invoke = 1; invoke(2); } fn good() -> i32 { 7 }";
-        let root = insert(&mut sources, "root", text);
+        let root = set_fixture(
+            &mut sources,
+            "root.kgr",
+            fixture_module("pkg", &["root"]),
+            text,
+        );
         let mut db = AnalysisDatabase::default();
-        install_echo(&mut db, BuiltinType::I32);
-        let snapshot = db
-            .snapshot(sources.snapshot(), &Default::default())
-            .unwrap();
+        set_fixture(&mut sources, PROVIDER, fixture_module("demo", &[]), ECHO);
+        let snapshot = db.snapshot(inputs(&sources), &Default::default()).unwrap();
         let file = snapshot.file(root).unwrap();
         assert!(
             file.queries()
@@ -220,13 +194,11 @@ fn invalid_imports_and_calls_keep_neighbor_facts_but_block_codegen() {
     ];
     for (text, code) in cases {
         let mut sources = SourceDatabase::default();
-        let file = sources
-            .set("bad.kgr", text.into(), SourceLayer::Base)
-            .unwrap();
+        let file = set_fixture(&mut sources, "bad.kgr", fixture_module("pkg", &[]), text);
         let mut database = AnalysisDatabase::default();
-        install_echo(&mut database, BuiltinType::I32);
+        set_fixture(&mut sources, PROVIDER, fixture_module("demo", &[]), ECHO);
         let snapshot = database
-            .snapshot(sources.snapshot(), &Default::default())
+            .snapshot(inputs(&sources), &Default::default())
             .unwrap();
         let analysis = snapshot.file(file).unwrap();
         assert!(

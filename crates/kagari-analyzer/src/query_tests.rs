@@ -1,18 +1,19 @@
 //! Analyzer-owned editor contracts; semantic preparation remains explicit.
 
-use kagari_common::identity::metadata::DefinitionMetadata;
-use kagari_hir::{
-    analysis::AnalysisDatabase,
-    native::render::{DeclarationSource, declaration_source},
+use kagari_common::identity::{
+    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, PackageId,
 };
 use kagari_source::{
-    package::PackageEnvironment,
+    identity::FileId,
+    package::{PackageEnvironment, PackageScope},
     source::SourceFile,
-    source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
+    source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
 };
 use kagari_stdlib::source as standard;
-use kagari_types::declaration::module::ModuleDecl;
-use std::sync::{Arc, LazyLock};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, LazyLock},
+};
 
 pub(crate) fn standard_documents() -> &'static [Arc<SourceFile>] {
     static DOCUMENTS: LazyLock<Vec<Arc<SourceFile>>> = LazyLock::new(|| {
@@ -48,52 +49,62 @@ pub(crate) fn with_standard_sources(source: SourceSnapshot) -> SourceSnapshot {
         .with_packages(packages)
 }
 
-pub(crate) fn render_native(
-    module: &DefinitionMetadata<ModuleDecl>,
-    providers: &[Arc<DefinitionMetadata<ModuleDecl>>],
-) -> DeclarationSource {
-    declaration_source(module, providers).unwrap()
+pub(crate) fn fixture_module(package: &str, path: &[&str]) -> ModuleIdentity {
+    ModuleIdentity {
+        package: PackageId(package.into()),
+        path: path.iter().map(|segment| (*segment).into()).collect(),
+    }
 }
 
-pub(crate) fn native_document_path(index: usize) -> String {
-    format!("exports/provider-{index}.kgr")
-}
-
-/// Publish with the real project importers; the querying database gets only documents and scopes.
-pub(crate) fn publish_native_documents(
+pub(crate) fn set_fixture(
     sources: &mut SourceDatabase,
-    providers: &[Arc<DefinitionMetadata<ModuleDecl>>],
-) -> (AnalysisDatabase, Vec<DeclarationSource>) {
-    let cancel = Default::default();
-    let mut publisher = AnalysisDatabase::default();
-    publisher.set_native_modules(providers.to_vec());
-    let declarations = publisher.declarations(sources.snapshot(), &cancel).unwrap();
-    let views: Vec<_> = providers
-        .iter()
-        .map(|module| {
-            declarations
-                .render_native_document(module, &cancel)
-                .unwrap()
+    path: &str,
+    module: ModuleIdentity,
+    text: &str,
+) -> FileId {
+    sources.bind_module(path, module).unwrap();
+    sources.set(path, text.into(), SourceLayer::Base).unwrap()
+}
+
+/// Bind source packages explicitly, just as the editor does for a selected context.
+pub(crate) fn project_packages(
+    source: SourceSnapshot,
+    dependencies: &[(&str, &str, &str)],
+) -> SourceSnapshot {
+    let mut scopes: BTreeMap<_, PackageScope> = source
+        .files()
+        .map(|file| {
+            (
+                file.module_identity().package.clone(),
+                PackageScope::default(),
+            )
         })
         .collect();
-    let capture = providers
-        .iter()
-        .zip(&views)
-        .enumerate()
-        .map(|(index, (module, view))| {
-            let path = native_document_path(index);
-            CapturedSource {
-                key: path.clone(),
-                display_name: path,
-                module: module.records().identity.clone(),
-                text: view.text.clone(),
-            }
-        })
-        .collect();
-    sources.replace_generated(capture, &cancel).unwrap();
-    let mut editor = AnalysisDatabase::default();
-    editor.set_import_environment(declarations.import_environment().clone());
-    (editor, views)
+    for &(importer, alias, target) in dependencies {
+        scopes
+            .get_mut(&PackageId(importer.into()))
+            .unwrap()
+            .dependency_aliases
+            .insert(alias.into(), PackageId(target.into()));
+    }
+    source.with_packages(PackageEnvironment::from_projection(scopes).unwrap())
+}
+
+pub(crate) fn definition_path(
+    module: ModuleIdentity,
+    segments: &[(DefinitionKind, &str)],
+) -> DefinitionPath {
+    DefinitionPath {
+        module,
+        path: segments
+            .iter()
+            .map(|&(kind, name)| DefinitionPathSegment {
+                kind,
+                name: name.into(),
+                occurrence: 0,
+            })
+            .collect(),
+    }
 }
 
 mod analysis_tests;
@@ -132,7 +143,3 @@ mod type_name;
 pub(crate) mod native;
 
 mod staged;
-
-// Share exact offline provider contracts without exposing a production test-support API.
-#[path = "../../kagari-hir/tests/support/native.rs"]
-pub(crate) mod native_fixture;

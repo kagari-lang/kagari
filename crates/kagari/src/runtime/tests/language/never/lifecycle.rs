@@ -1,25 +1,30 @@
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 use crate::{
     BytecodeArtifact, context::ExecutionContext, engine::KagariEngine, program::Program,
-    test_support::{cancellation::cancel_after, standard::standard_library},
+    test_support::cancellation::cancel_after,
 };
 use kagari_runtime::{error::RuntimeErrorKind, host::HostError, module::entry::ProgramEntry};
 use kagari_source::source::SourceFile;
-use kagari_stdlib::io;
+use kagari_stdlib::{io, portable};
 use std::sync::{Arc, Mutex};
+
+fn output(events: Arc<Mutex<Vec<(String, &'static str)>>>) -> io::OutputBindings {
+    io::bindings(move |cx, message, suffix| {
+        let message = cx
+            .read_string(message, str::to_owned)
+            .map_err(|error| HostError::new(error.to_string()))?;
+        events.lock().unwrap().push((message, suffix));
+        Ok(())
+    })
+}
 
 #[test]
 fn never_preserves_effects_and_releases_resources_on_traps_and_cancellation() {
-    let standard = standard_library();
-    let catalog = standard.declarations().catalog();
-    let modules = standard.modules().unwrap();
-    let engine = KagariEngine::with_native_modules(Default::default(), modules.clone()).unwrap();
-    let reference = io::module(catalog, |_, _, _| Ok(())).unwrap();
-    let compiler = KagariEngine::with_native_modules(
-        Default::default(),
-        modules.into_iter().chain([reference]).collect(),
-    )
-    .unwrap();
+    let authoring_events = Arc::new(Mutex::new(Vec::new()));
+    let mut builder = KagariEngine::builder().unwrap();
+    builder
+        .install_standard_library(Some(output(authoring_events.clone())), &Default::default())
+        .unwrap();
+    let compiler = builder.build().unwrap();
     let artifact = compiler
         .compile_to_artifact(
             SourceFile::new(
@@ -29,16 +34,14 @@ fn never_preserves_effects_and_releases_resources_on_traps_and_cancellation() {
             Default::default(),
         )
         .unwrap();
+    assert!(
+        authoring_events.lock().unwrap().is_empty(),
+        "authoring must not write"
+    );
+    let without_output = portable::installation(None, &Default::default()).unwrap();
     let effects = Arc::new(Mutex::new(Vec::new()));
-    let captured = effects.clone();
-    let sink = io::module(catalog, move |cx, message, suffix| {
-        let message = cx
-            .read_string(message, str::to_owned)
-            .map_err(|error| HostError::new(error.to_string()))?;
-        captured.lock().unwrap().push((message, suffix));
-        Ok(())
-    })
-    .unwrap();
+    let with_output =
+        portable::installation(Some(output(effects.clone())), &Default::default()).unwrap();
     for encoded in [false, true] {
         let artifact = if encoded {
             BytecodeArtifact::from_bytes(
@@ -50,32 +53,42 @@ fn never_preserves_effects_and_releases_resources_on_traps_and_cancellation() {
         };
         let context = ExecutionContext::default();
 
-        let mut runtime = engine.runtime(context.clone());
         let prepared =
-            Program::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
-        let error = runtime.load_program(&prepared, Default::default()).unwrap_err();
+            Program::from_artifact(artifact, &Default::default(), &context.cancellation).unwrap();
+        let mut missing = without_output.runtime(Default::default());
+        let error = missing
+            .load_program(&prepared, Default::default())
+            .unwrap_err();
         assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
-        assert!(error.to_string().contains("native binding is not installed"));
+        assert!(
+            error
+                .to_string()
+                .contains("native binding is not installed"),
+            "{error}"
+        );
+        assert_eq!(missing.modules().loaded_count(), 0);
+
         effects.lock().unwrap().clear();
-        sink.install(&mut runtime).unwrap();
+        let mut runtime = with_output.runtime(Default::default());
+        runtime.set_default_context(context.clone());
         let loaded = runtime.load_program(&prepared, Default::default()).unwrap();
+        assert!(effects.lock().unwrap().is_empty(), "loading must not write");
         runtime.collect_garbage().unwrap();
         let roots = runtime.gc_stats().root_registrations;
         let error = runtime
             .execute(&loaded, ProgramEntry::Main, &[], &context)
             .unwrap_err();
         assert_eq!(error.code(), "KG_RUNTIME_SCRIPT_TRAP");
-        assert_eq!(*effects.lock().unwrap(), [("before".to_owned(), "")]);
+        assert_eq!(*effects.lock().unwrap(), [("before 20".to_owned(), "")]);
         assert!(runtime.execution_root().is_none());
         runtime.collect_garbage().unwrap();
         assert_eq!(runtime.gc_stats().root_registrations, roots);
-        let limited = context.clone();
 
         let selected = runtime.select_program(&loaded).unwrap();
         let mut cancellation = cancel_after(&mut runtime, &selected, 20);
         let error = cancellation
             .runtime_mut()
-            .execute(&loaded, ProgramEntry::Export("forever"), &[], &limited)
+            .execute(&loaded, ProgramEntry::Export("forever"), &[], &context)
             .unwrap_err();
         assert_eq!(error.code(), "KG_RUNTIME_CANCELLED");
         drop(cancellation);
@@ -97,6 +110,10 @@ fn never_preserves_effects_and_releases_resources_on_traps_and_cancellation() {
                 .unwrap(),
             42
         );
+        assert_eq!(*effects.lock().unwrap(), [("before 20".to_owned(), "")]);
     }
+    assert!(
+        authoring_events.lock().unwrap().is_empty(),
+        "portable execution must not call the authoring sink"
+    );
 }
-*/

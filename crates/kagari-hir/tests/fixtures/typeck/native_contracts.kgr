@@ -55,15 +55,17 @@ pub trait Other {
 pub trait NativeRead<T: Marker> {
     fn read(self) -> i32;
 
-    native fn defaulted(self) -> i32;
+    native fn defaulted(self) -> i32 where Self: NativeRead<T>;
+
+    native fn unbounded(self) -> i32;
 
     native fn produce(self) -> Other;
 }
 
 pub trait DerivedRead<T: Marker>: NativeRead<T> + Other {
-    native fn defaulted(self) -> i32;
+    native fn defaulted(self) -> i32 where Self: Other;
 
-    native fn produce(self) -> Other;
+    native fn produce(self) -> Other where Self: Other;
 }
 
 pub trait Producer<K: Marker> {

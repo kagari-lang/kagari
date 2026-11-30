@@ -3,7 +3,6 @@ use crate::{
     imports::{
         BindingOrigin, NamespaceId, ResolvedTarget,
         catalog::{LookupContext, LookupResult},
-        environment::{ImportEnvironment, ModuleScope},
         solver::ImportSolveError,
     },
 };
@@ -257,7 +256,7 @@ fn selected_prelude_does_not_activate_unreferenced_rootless_dependencies() {
 }
 
 #[test]
-fn source_selection_rejects_missing_owner_and_conflicting_alias_or_legacy_scope() {
+fn source_selection_rejects_missing_owner_and_conflicting_alias() {
     let app = || document("app", "main", "");
     let other = || document("other", "prelude", "");
     let standard = || document("std", "prelude", "");
@@ -299,14 +298,4 @@ fn source_selection_rejects_missing_owner_and_conflicting_alias_or_legacy_scope(
         conflict,
         "conflicting package binding std of app: selected other, bundled std",
     );
-    analysis.set_import_environment(ImportEnvironment {
-        modules: [(app().module, ModuleScope::default())].into(),
-    });
-    let source = database
-        .replace_captured(vec![app(), standard()], default, &cancel)
-        .unwrap();
-    assert!(matches!(
-        analysis.declarations(source, &cancel),
-        Err(AnalysisError::Imports(ImportSolveError::Packages(detail))) if detail.contains("cannot be combined with legacy import scopes")
-    ));
 }

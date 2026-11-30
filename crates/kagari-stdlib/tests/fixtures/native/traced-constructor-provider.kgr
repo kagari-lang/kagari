@@ -1,0 +1,7 @@
+pub native type Counter<T>;
+
+pub native fn new(values: [i32]) -> Counter<i32>;
+
+pub native fn missing_payload() -> Counter<i32>;
+
+pub native fn read(counter: Counter<i32>) -> i32;

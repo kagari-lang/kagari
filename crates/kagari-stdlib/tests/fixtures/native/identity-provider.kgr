@@ -1,0 +1,1 @@
+pub native fn identity<T>(value: T) -> T;

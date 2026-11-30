@@ -4,7 +4,9 @@ use crate::{
     interpreter_tests::common::round_trip_bytecode,
     native::{
         catalog::{DeclarationCatalog, source::CheckedSourceModule},
+        payload::managed::ManagedStorage,
         storage::NativeStorage,
+        value_handle::ScriptValue,
     },
     task::payload::TaskPayload,
     test_support::{bytecode::load_bytecode, native::program::ProgramFixture},
@@ -109,10 +111,18 @@ fn checked_source_storage_seals_layouts_and_traces_task_results_after_loading() 
     swapped[0].1 = NativeStorage::task_scope();
     let mut duplicate = types();
     duplicate.push((task.clone(), NativeStorage::task()));
+    let mut managed = ManagedStorage::<i32>::new();
+    let arity = local.declaration.generic_params.len();
+    managed
+        .type_parameter_field::<ScriptValue>("value", arity)
+        .unwrap();
+    let mut invalid_field = types();
+    invalid_field[2].1 = managed.finish();
     for (registrations, reason) in [
         (vec![], "missing storage"),
         (swapped, "differs from its checked source declaration"),
         (duplicate, "duplicate checked Native storage target"),
+        (invalid_field, "managed field type parameter is outside"),
     ] {
         let error = prepare(registrations).unwrap_err();
         assert_eq!(error.kind(), RuntimeErrorKind::MetadataConflict);

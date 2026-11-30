@@ -334,6 +334,13 @@ set enables both `source` and `native`; hosts may disable defaults and select:
 | `native` | Decode verified portable MIR, compile through a trusted backend, install and execute | Compiler core/MIR/codegen enabled; no HIR or syntax |
 | `source,native` | Both paths | Combination of the above |
 
+The optional SDK `stdlib` feature enables `source` and the authored standard
+installer; it is not part of the default set. Frontend-free hosts that need the
+standard providers can depend directly on `kagari-stdlib` and use
+`portable::installation` with independently supplied adapters and optional output.
+A core-only Script artifact needs no optional installation. See
+[embedding](embedding-api.md#authored-source-providers).
+
 The additive `web` feature supplies browser/Worker measurement clocks on
 `wasm32-unknown-unknown`; it does not enable source compilation or native preparation.
 That target requires `web` and a browser Performance clock. Other targets keep the
@@ -348,10 +355,10 @@ installation. Both use the same prepared-program validation and interpreter. Sou
 artifact bytes are bounded before admission; browser-owned results are converted
 while rooted, without exposing heap addresses.
 
-`Program::from_artifact` always validates the envelope and bytecode. With
-`native` enabled it additionally checks portable MIR and canonical correspondence;
-without `native`, the MIR payload remains opaque and only its envelope bounds and
-integrity are interpreted. A source-only build can still emit portable MIR for a
+`Program::from_artifact` validates the envelope and bytecode without a frontend;
+portable MIR remains opaque beyond its envelope bounds and integrity. With
+`native` enabled, SDK `Compilation::from_artifact` also checks portable MIR and
+canonical bytecode correspondence for native preparation. A source-only build can still emit portable MIR for a
 separate native-enabled consumer. Native backends are supplied by the host.
 
 Loading and reload accept shared prepared programs. Runtime instances, host
@@ -437,10 +444,12 @@ Verification checks named impl headers, not just concrete applications that were
 called: specializing away an uncovered parameter cannot legalize its template. Only intrinsic protocol evidence
 uses a bridge marker; it must forward to the exact checked protocol adapter.
 A portable trait reference records the checked owner's ABI, not proof that an
-installed provider accepts it. Source-free linking checks every mandatory public
-trait pin from the [native installation](host-interop.md#interaction-with-traits),
-including unused pins, before it admits the program. Runtime linking pins
-checked callable owners to the loaded generation.
+installed provider accepts it. The compiler derives references from checked facts,
+not installed trait hints. The receiving Runtime independently checks the
+[installation's trait requirements](host-interop.md#interaction-with-traits) for
+selected importers before publication, including unused pins. An internally valid
+product is not necessarily compatible with that installation. Runtime linking
+pins checked callable owners to the loaded generation.
 
 External TypeDeclarations retain the complete shared schema closure, including
 annotation-only uses and executable semantic types. Ordinary DTO layouts cannot
@@ -603,9 +612,10 @@ read bytes
 
 ## Retained source packages
 
-Source preparation can retain an exact verified source package when the complete
-authored manifest is available. A structured registration has no authored source;
-publishing a navigation document does not fill the missing manifest.
+Source lowering records a manifest for the authored closure. Source preparation
+can retain an exact verified source package against that manifest. A product
+without compiler-captured anchors cannot acquire them by publishing or attaching
+navigation documents.
 Artifact export uses `ArtifactOptions::retain_source`, default `false`; hosts must
 explicitly opt in to distributing source. Source-free artifacts remain valid.
 `Program::from_artifact` preserves a supplied verified source package even

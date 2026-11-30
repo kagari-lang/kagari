@@ -1,7 +1,7 @@
 //! Execute the selected native operation carried by an implementation-local fact.
 use super::{owner, path};
 #[cfg(test)]
-use crate::test_support::bytecode::load_bytecode;
+use crate::test_support::{authored, bytecode::load_bytecode};
 use crate::{
     Runtime,
     frame::driver::ReturnAction,
@@ -30,9 +30,6 @@ use crate::{
 use kagari_abi::representation::ValueType;
 use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget};
 use kagari_common::identity::DefinitionKind;
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -160,29 +157,27 @@ fn same_batch_override_executes_its_compiler_selected_requirement_in_both_orders
         let definitions = snapshot.catalog().definitions();
         let modules = assembly.into_modules().unwrap();
         assert_eq!(prepares.get(), 1);
-        let mut analysis = AnalysisDatabase::default();
-        analysis.set_native_modules(snapshot.modules().iter().cloned().map(Arc::new).collect());
-        let mut sources = SourceDatabase::default();
-        let root = sources
-            .set(
-                "forward-call.kgr",
-                include_str!("../../../../../../tests/fixtures/native/selected-forward.kgr").into(),
-                SourceLayer::Base,
-            )
-            .unwrap();
-        let checked = analysis
-            .snapshot(sources.snapshot(), &Default::default())
-            .unwrap()
-            .check_program(root, &Default::default())
-            .unwrap();
-        let mir = lower_program_to_mir(
-            &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-            &Default::default(),
+        let providers: Vec<_> = modules
+            .iter()
+            .map(|provider| {
+                let signature = match provider.declaration().identity.path[0].as_str() {
+                    "calls" => include_str!(
+                        "../../../../../../tests/fixtures/providers/selected-forward-traits.kgr"
+                    ),
+                    "call_impls" => include_str!(
+                        "../../../../../../tests/fixtures/providers/selected-forward-impls.kgr"
+                    ),
+                    unexpected => panic!("unexpected provider {unexpected}"),
+                };
+                (provider, signature)
+            })
+            .collect();
+        let bytecode = authored::compile(
+            "forward-call.kgr",
+            include_str!("../../../../../../tests/fixtures/native/selected-forward.kgr"),
+            &providers,
         )
-        .unwrap();
-        let bytecode = lower_program_to_bytecode(&mir, &Default::default())
-            .map(|program| program.into_unverified())
-            .unwrap();
+        .into_unverified();
         let mut runtime = Runtime::default();
         NativeModule::install_all(&modules, &mut runtime).unwrap();
         let loaded_program = load_bytecode(&mut runtime, "forward-call", bytecode).unwrap();

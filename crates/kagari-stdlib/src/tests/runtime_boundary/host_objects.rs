@@ -1,10 +1,8 @@
-use crate::test_library;
+use crate::authored_standard;
 use crate::tests::support::bytecode::load_bytecode;
 use kagari_bytecode::{artifact::KbcArtifact, program::BytecodeProgram};
 use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
-use kagari_hir::analysis::AnalysisDatabase;
-use kagari_hir::compile_input::program::CheckedCompilation;
+
 use kagari_runtime::{
     Runtime, RuntimeConfig,
     error::RuntimeError,
@@ -15,14 +13,13 @@ use kagari_runtime::{
         binding::NativeResult,
         catalog::DeclarationCatalog,
         conversion::{IntoKagari, KagariType, context::ConversionContext},
-        module::NativeModule,
         objects::{Object, ObjectType},
         typed::NativeContext,
         types::Type,
     },
     value::{carriers::RootedValue, view::ValueView},
 };
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
+
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{
     sync::{
@@ -36,24 +33,8 @@ const SOURCE: &str = include_str!("../../../tests/fixtures/runtime_boundary/host
 
 fn program(source: &str) -> DefinitionMetadata<BytecodeProgram> {
     let context = DefinitionContext::new().unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(test_library::standard().declarations().to_vec());
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set("objects.kgr", source.into(), SourceLayer::Base)
-        .unwrap();
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let mir = lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
-    let program = lower_program_to_bytecode(&mir, &Default::default())
-        .map(|program| program.into_unverified())
-        .unwrap()
+    let program = authored_standard::compile("objects.kgr", source, false, &Default::default())
+        .into_unverified()
         .import_into(&context, &Default::default())
         .unwrap()
         .into_records();
@@ -73,15 +54,13 @@ fn program(source: &str) -> DefinitionMetadata<BytecodeProgram> {
 }
 
 fn runtime() -> Runtime {
-    let mut runtime = Runtime::new(RuntimeConfig {
+    authored_standard::STANDARD.runtime(RuntimeConfig {
         gc: GcHeapConfig {
             collection_threshold: Some(1),
             ..Default::default()
         },
         ..Default::default()
-    });
-    NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
-    runtime
+    })
 }
 
 fn fixture() -> (Runtime, InstalledProgram) {

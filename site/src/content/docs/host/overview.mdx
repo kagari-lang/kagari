@@ -1,6 +1,6 @@
 ---
 title: First Rust host
-description: Compile a script, prepare and load its artifact, and call a typed public entry from Rust.
+description: Compile a script, prepare and load its program, and call a typed public entry from Rust.
 ---
 
 import { page, source } from '@site/links.mjs';
@@ -32,16 +32,16 @@ startup or requires a native code generator.
 
 ## Follow preparation, loading and execution
 
-1. **Build an engine.** The source-enabled builder has verified core declarations
-   and no installed Rust bindings. The example composes `StandardLibrary` against
-   `builder.declarations()`, installs its modules, then binds and installs the
-   application module before `builder.build()`.
-2. **Compile source.** `engine.compile_to_program` checks the script and prepares
-   the executable program directly. `typed.kgr` is a diagnostic name, not a
-   required disk file.
+1. **Build an engine.** The source-enabled builder starts with no optional
+   providers. The example captures `application::text` from `text.kgr` and calls
+   `install_source_providers` with its Rust adapter before `builder.build()`.
+   It does not install stdlib.
+2. **Compile source.** The caller snapshot supplies an `application` package alias.
+   `engine.compile_snapshot` checks that source closure, then `engine.prepare`
+   produces a reusable Program. The script's in-memory URI is not a required disk file.
 3. **Load into an isolate.** `engine.runtime(context.clone())` creates independent
-   mutable runtime state. `load_program(&program, options)` checks installed bindings
-   and returns a `LoadedModule`; loading does not invoke the script wrapper.
+   mutable runtime state. `load_program(program.program(), options)` checks installed
+   bindings and returns an `InstalledProgram`; loading does not invoke the wrapper.
 4. **Call explicitly.** `execute_typed(&loaded, "split_text", arguments, &context)`
    selects the checked public entry and converts its argument tuple and result.
 

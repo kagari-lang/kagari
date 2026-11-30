@@ -1183,12 +1183,15 @@ its code, type and storage capacities. Inputs are supplied through typed host
 arguments, not compiled-in loop counts.
 
 ```text
-cargo run --release -p kagari --no-default-features --features source,kagari-runtime/execution-diagnostics --example enum_layout_baseline -- model
-cargo run --release -p kagari --no-default-features --features source,kagari-runtime/execution-diagnostics --example enum_layout_baseline -- 1024 7 off
-cargo run --release -p kagari --no-default-features --features source,kagari-runtime/execution-diagnostics --example enum_layout_baseline -- 1024 7 on
+cargo run --release -p kagari --no-default-features --features stdlib,kagari-runtime/execution-diagnostics --example enum_layout_baseline -- model
+cargo run --release -p kagari --no-default-features --features stdlib,kagari-runtime/execution-diagnostics --example enum_layout_baseline -- 1024 7 off
+cargo run --release -p kagari --no-default-features --features stdlib,kagari-runtime/execution-diagnostics --example enum_layout_baseline -- 1024 7 on
 ```
 
-Run these sequentially, without concurrent builds/benchmarks. The second command
+The measured workloads require `Vec`, which is not in the current authored standard
+library; see the [collections plan](native-collections-plan.md). The model mode
+still runs without compiling these workloads. For measurements, run the commands
+sequentially without concurrent builds or benchmarks. The second command
 disables automatic GC for allocation attribution and collects explicitly after
 each sample. The third uses the ordinary automatic policy for end-to-end timing.
 Execution timers include host admission/result rooting but exclude result checking,

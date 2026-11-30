@@ -82,7 +82,7 @@ fn execute_entries(source: &str, entries: &[(ProgramEntry<'_>, i32)]) {
 #[rstest]
 fn ordinary_execution(
     #[base_dir = "tests/fixtures/language/never"]
-    #[files("*.kgr")]
+    #[files("never_*.kgr")]
     path: PathBuf,
 ) {
     let source = fs::read_to_string(&path)

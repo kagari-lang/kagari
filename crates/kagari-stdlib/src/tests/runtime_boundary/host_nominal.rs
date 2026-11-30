@@ -1,7 +1,6 @@
 //! Nominal host identity and path validation retain one shared declaration owner.
-use crate::test_library;
 use crate::tests::{runtime_boundary::support::compile_program, support::bytecode::load_bytecode};
-use kagari_hir::analysis::AnalysisDatabase;
+use crate::{authored_standard, test_library};
 
 use crate::tests::support::native::{invoke::invoke, program::free_function_program};
 use kagari_bytecode::{
@@ -11,8 +10,6 @@ use kagari_bytecode::{
 use kagari_common::identity::{
     DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata, table::DefinitionId,
 };
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
-use kagari_hir::compile_input::program::CheckedCompilation;
 use kagari_runtime::{
     Runtime,
     error::RuntimeErrorKind,
@@ -29,7 +26,6 @@ use kagari_runtime::{
     },
     value::{carriers::RootedValue, view::ValueView},
 };
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     declaration::{
         FieldDef, TypeDeclaration,
@@ -50,6 +46,9 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+
+const PLAYER_PROVIDER: &str =
+    include_str!("../../../tests/fixtures/runtime_boundary/host-player-provider.kgr");
 
 fn field(name: &str, ty: Ty, access: PathAccess, visibility: Visibility) -> FieldDef {
     FieldDef {
@@ -262,12 +261,12 @@ fn declaration_conflicts_and_invalid_identities_do_not_partially_register_metada
 #[test]
 fn nested_signature_types_must_be_bound_before_program_publication() {
     let (owner, player) = object_module("game", vec![]);
-    let standard = test_library::standard();
-    let mut module = ModuleBuilder::new("host", standard.catalog())
+    let mut module = ModuleBuilder::new("host", test_library::catalog())
         .unwrap()
         .with_modules(&[&owner])
         .unwrap();
-    let parameter = Type::tuple([standard.option(player).unwrap()]).unwrap();
+    let parameter =
+        Type::tuple([test_library::enum_ref("Option").apply([player]).unwrap()]).unwrap();
     let take = module
         .define_function(function("take", parameter, HostPassingStyle::Owned))
         .unwrap();
@@ -284,29 +283,22 @@ fn nested_signature_types_must_be_bound_before_program_publication() {
         )
         .unwrap();
     let module = module.finish().unwrap();
-    let mut declarations = standard.declarations().to_vec();
-    declarations.extend([
-        Arc::new(owner.to_declaration()),
-        Arc::new(module.to_declaration()),
-    ]);
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(declarations);
-    let mut sources = SourceDatabase::default();
-    let file = sources.set("nested.kgr", "use game::Player; use host; pub fn call(value: (Option<Player>,)) { host::take(value); }".into(), SourceLayer::Base).unwrap();
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(file, &Default::default()).unwrap();
-    let bytecode = lower_program_to_bytecode(
-        &lower_program_to_mir(
-            &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-            &Default::default(),
-        )
-        .unwrap(),
+    let bytecode = authored_standard::compile_with(
+        "nested.kgr",
+        include_str!("../../../tests/fixtures/runtime_boundary/host-nested-signature-client.kgr"),
+        false,
+        &[
+            (&owner, PLAYER_PROVIDER),
+            (
+                &module,
+                include_str!(
+                    "../../../tests/fixtures/runtime_boundary/host-nested-signature-provider.kgr"
+                ),
+            ),
+        ],
         &Default::default(),
     )
-    .map(|program| program.into_unverified())
-    .unwrap();
+    .into_unverified();
     let context = DefinitionContext::new().unwrap();
     let bytecode = bytecode.import_into(&context, &Default::default()).unwrap();
     let artifact = KbcArtifact::from_program(
@@ -326,8 +318,7 @@ fn nested_signature_types_must_be_bound_before_program_publication() {
     let (definitions, decoded) = decoded.into_parts();
     let program =
         DefinitionMetadata::checked(definitions, decoded.program, &Default::default()).unwrap();
-    let mut runtime = Runtime::default();
-    NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
+    let mut runtime = authored_standard::STANDARD.runtime(Default::default());
     assert!(module.install(&mut runtime).is_err());
     assert!(load_bytecode(&mut runtime, "nominal", program.clone()).is_err());
     assert_eq!(runtime.modules().loaded_count(), 0);
@@ -391,7 +382,7 @@ fn roots_match_nominal_declarations_and_callback_results_keep_complete_types() {
     let module = module.finish().unwrap();
     let program = program(&module, &[&first, &second]);
     let tuple_program = compile_program(
-        std::slice::from_ref(&second),
+        &[(&second, PLAYER_PROVIDER)],
         "second-tuple.kgr",
         include_str!("../../../tests/fixtures/runtime_boundary/nominal-second-tuple.kgr"),
     );
@@ -497,7 +488,7 @@ fn identical_root_numbers_in_another_runtime_do_not_grant_access() {
     let module = module.finish().unwrap();
     let program = program(&module, &[&owner]);
     let tuple_program = compile_program(
-        std::slice::from_ref(&owner),
+        &[(&owner, PLAYER_PROVIDER)],
         "game-tuple.kgr",
         include_str!("../../../tests/fixtures/runtime_boundary/nominal-game-tuple.kgr"),
     );

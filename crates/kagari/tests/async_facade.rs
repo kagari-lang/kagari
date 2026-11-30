@@ -1,10 +1,16 @@
 #![cfg(feature = "source")]
 //! Public typed calls: no raw values, factory staging or per-Task driving.
-#[path = "support/standard.rs"]
-mod standard;
-use standard::standard_library;
 
-use kagari::{context::ExecutionContext, engine::KagariEngine, runtime::Runtime};
+use kagari::{
+    context::ExecutionContext,
+    declaration_export::ModuleDecl,
+    engine::{
+        KagariEngine,
+        source_bindings::{NativeBindings, NativeTarget},
+    },
+    runtime::Runtime,
+};
+use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_runtime::error::RuntimeErrorKind;
 use kagari_runtime::{
     frame::types::arguments::TypeArgument,
@@ -12,7 +18,6 @@ use kagari_runtime::{
     native::{
         adapter::Async,
         binding::NativeResult,
-        builder::ModuleBuilder,
         catalog::DeclarationCatalog,
         completion::{Completion, CompletionStatus},
         conversion::{
@@ -20,7 +25,6 @@ use kagari_runtime::{
             arguments::{ArgumentValues, IntoKagariArguments, KagariArguments, PreparedArguments},
             context::ConversionContext,
         },
-        declarations::FunctionDecl,
         future::NativeStart,
         interfaces::Interface,
         typed::NativeContext,
@@ -29,7 +33,10 @@ use kagari_runtime::{
     task::value::TaskScope,
     value::view::ValueView,
 };
-use kagari_source::source::SourceFile;
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source_database::SourceLayer,
+};
 use std::{
     cell::Cell,
     future::{Future, poll_fn},
@@ -80,63 +87,90 @@ impl Fixture {
         let touches = Arc::new(AtomicUsize::new(0));
         let cancels = Arc::new(AtomicUsize::new(0));
         let sent = Arc::new(Mutex::new(Vec::new()));
-        let mut engine = KagariEngine::builder().unwrap();
-        engine
-            .install_all(standard_library().modules().unwrap())
-            .unwrap();
-        let mut provider = ModuleBuilder::new("test::typed", engine.declarations()).unwrap();
-        let touch = provider
-            .define_function(
-                FunctionDecl::new("touch")
-                    .parameter("value", Type::i32())
-                    .returns(Type::unit()),
-            )
-            .unwrap();
+        let package = PackageId("test".into());
+        let decl = ModuleDecl::from_source(
+            ModuleIdentity {
+                package: package.clone(),
+                path: vec!["typed".into()],
+            },
+            include_str!("fixtures/embedding/async/public-facade-provider.kgr"),
+        )
+        .unwrap();
+        let mut provider = NativeBindings::new(&decl);
         let called = touches.clone();
         provider
             .bind(
-                touch,
+                NativeTarget::Function { name: "touch" },
                 move |_: &mut NativeContext<'_>, (_value,): (i32,)| {
                     called.fetch_add(1, Ordering::SeqCst);
                     Ok(())
                 },
             )
             .unwrap();
-        let future = provider
-            .declarations()
-            .future_type()
-            .unwrap()
-            .apply([Type::i32()])
-            .unwrap();
-        let request = provider
-            .define_function(
-                FunctionDecl::new("request")
-                    .parameter("value", Type::i32())
-                    .returns(future),
-            )
-            .unwrap();
         let (started, cancelled, send) = (starts.clone(), cancels.clone(), sent.clone());
         provider
-            .bind::<Async<(i32,)>, i32>(request, move |(value,): (i32,), done: Completion<i32>| {
-                started.fetch_add(1, Ordering::SeqCst);
-                if value == 42 {
-                    thread::spawn(move || {
-                        done.complete(Ok(84));
-                    });
-                    return Ok(NativeStart::pending());
-                }
-                send.lock().unwrap().push(done);
-                let cancelled = cancelled.clone();
-                Ok(NativeStart::cancellable(move || {
-                    cancelled.fetch_add(1, Ordering::SeqCst);
-                }))
-            })
+            .bind::<Async<(i32,)>, i32>(
+                NativeTarget::Function { name: "request" },
+                move |(value,): (i32,), done: Completion<i32>| {
+                    started.fetch_add(1, Ordering::SeqCst);
+                    if value == 42 {
+                        thread::spawn(move || {
+                            done.complete(Ok(84));
+                        });
+                        return Ok(NativeStart::pending());
+                    }
+                    send.lock().unwrap().push(done);
+                    let cancelled = cancelled.clone();
+                    Ok(NativeStart::cancellable(move || {
+                        cancelled.fetch_add(1, Ordering::SeqCst);
+                    }))
+                },
+            )
             .unwrap();
-        engine.install(provider.finish().unwrap()).unwrap();
-        let engine = engine.build().unwrap();
+        let mut builder = KagariEngine::builder().unwrap();
+        builder
+            .install_standard_and_providers(
+                None,
+                std::slice::from_ref(&decl),
+                PackageEnvironment::new([(package.clone(), PackageScope::default())].into())
+                    .unwrap(),
+                vec![provider],
+                Default::default(),
+                &Default::default(),
+            )
+            .unwrap();
+        let engine = builder.build().unwrap();
+        let entry = engine
+            .set_source("typed.kgr", SOURCE.into(), SourceLayer::Base)
+            .unwrap();
+        let source = engine.source_snapshot();
+        let caller = source
+            .file(entry)
+            .unwrap()
+            .module_identity()
+            .package
+            .clone();
+        let packages = PackageEnvironment::new(
+            [
+                (package.clone(), PackageScope::default()),
+                (
+                    caller,
+                    PackageScope {
+                        dependency_aliases: [("test".into(), package)].into(),
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into(),
+        )
+        .unwrap();
+        let checked = engine
+            .compile_snapshot(source.with_packages(packages), entry, &Default::default())
+            .unwrap();
         let program = engine
-            .compile_to_program(SourceFile::new("typed.kgr", SOURCE), Default::default())
-            .unwrap();
+            .prepare(&checked, Default::default())
+            .unwrap()
+            .into_program();
         let mut context = ExecutionContext::default();
         context.inputs.unix_time_millis = 456;
         let mut runtime = engine.runtime(context);

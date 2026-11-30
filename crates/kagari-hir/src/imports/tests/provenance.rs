@@ -1,13 +1,14 @@
 use crate::{
+    analysis::AnalysisDatabase,
     hir::item::module::ImportLeaf,
     imports::{
-        LocalName, ModuleGraph, ModuleOrderError, NamespaceId, ResolvedTarget, SourceItem,
-        SourceUnit,
+        LocalName, ModuleGraph, ModuleOrderError, NamespaceId, ResolvedTarget, SourceUnit,
         catalog::{LookupContext, LookupResult, NamespaceResult},
         tests::{analyze, insert},
     },
     lower::lower_module,
     resolver::resolved::DeclarationNames,
+    tests::with_standard_sources,
 };
 use kagari_common::{
     identity::{
@@ -223,11 +224,16 @@ fn recovered_import_leaves_preserve_names_and_physical_sites() {
 }
 
 #[test]
-fn source_less_reexport_resolves_without_physical_import_sites() {
+fn authored_prelude_reexport_keeps_its_physical_import_site() {
     let mut sources = SourceDatabase::default();
     let text = "use std::prelude::Some;";
     let root = insert(&mut sources, "root", text);
-    let snapshot = analyze(&sources);
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
+        .unwrap();
     let graph = snapshot.module_graph();
     let owner = namespaces::type_owner("Option");
     let owner = graph.catalog.definitions.lookup_module(&owner).unwrap();
@@ -238,17 +244,24 @@ fn source_less_reexport_resolves_without_physical_import_sites() {
         .unwrap();
     let provider = graph.node(&prelude).unwrap();
     let analysis = snapshot.file(provider.file).unwrap();
-    let lowered = &analysis.result().facts().lowered;
-    assert!(lowered.source_surface().is_none());
     let name = LocalName::new("Some").unwrap();
     let reexport = provider
         .imports
         .directives
         .iter()
         .find(|directive| directive.segments == ["core", "option", "Option", "Some"])
-        .expect("structured re-export of Option::Some");
-    assert_eq!(reexport.span, None);
-    assert_eq!(reexport.root_span, None);
+        .expect("authored re-export of Option::Some");
+    let site = reexport.span.unwrap();
+    assert_eq!(site.file, analysis.source().id());
+    assert_eq!(
+        &analysis.source().text()[site.range.start..site.range.end],
+        "Some"
+    );
+    let path = reexport.root_span.unwrap();
+    assert_eq!(
+        &analysis.source().text()[path.range.start..path.range.end],
+        "core::option::Option::{None, Some}"
+    );
     let target = reexport.resolution.target().expect("resolved re-export");
     assert!(matches!(target, ResolvedTarget::Source(source) if source.unit.module == owner));
     let [binding] = provider.imports.scope.entries[&name][NameNamespace::Value]
@@ -258,34 +271,7 @@ fn source_less_reexport_resolves_without_physical_import_sites() {
         panic!("one re-export binding");
     };
     assert_eq!(binding.resolution.target(), Some(target));
-    assert_eq!(binding.location, None);
-    let name = "CharTryFromError";
-    let native = graph
-        .catalog
-        .definitions
-        .lookup_module(&namespaces::type_owner(name))
-        .unwrap();
-    let provider = graph.node(&native).unwrap();
-    let lowered = &snapshot
-        .file(provider.file)
-        .unwrap()
-        .result()
-        .facts()
-        .lowered;
-    assert!(lowered.source_surface().is_none());
-    let declared = LocalName::new(name).unwrap();
-    let [declaration] = provider.imports.scope.entries[&declared][NameNamespace::Type]
-        .strong
-        .as_slice()
-    else {
-        panic!("one declaration binding");
-    };
-    assert!(matches!(
-        declaration.resolution.target(),
-        Some(ResolvedTarget::Source(source))
-            if source.unit.module == native && matches!(source.item, SourceItem::Enum(_))
-    ));
-    assert_eq!(declaration.location, None);
+    assert_eq!(binding.location, reexport.span);
 
     let imported = snapshot.file(root).unwrap();
     let [written] = imported

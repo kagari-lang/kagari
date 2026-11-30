@@ -27,7 +27,7 @@ pub mod bindings;
 mod builder;
 pub mod catalog;
 pub mod constants;
-pub mod environment;
+
 pub mod functions;
 mod mapping;
 mod participation;

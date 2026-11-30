@@ -1,20 +1,30 @@
-//! Source-enabled fixtures only. Production callers supply their own verified seed.
-use crate::{StandardLibrary, declarations::StandardDeclarations};
-#[path = "../tests/standard_library.rs"]
-mod standard_library;
+//! Checked catalogs for independent Runtime registrations.
+use crate::{identity, portable};
+use kagari_common::identity::DefinitionKind;
 use kagari_runtime::native::{
-    binding::NativeResult, catalog::DeclarationCatalog, module::NativeModule,
+    catalog::DeclarationCatalog,
+    types::{TraitRef, TypeRef},
 };
-use standard_library::STANDARD;
+use std::sync::LazyLock;
 
 pub(crate) fn seed() -> DeclarationCatalog {
-    standard_library::seed()
+    portable::core_catalog(&Default::default()).unwrap()
 }
 
-pub(crate) fn standard() -> &'static StandardDeclarations {
-    STANDARD.declarations()
+pub(crate) fn catalog() -> &'static DeclarationCatalog {
+    static CATALOG: LazyLock<DeclarationCatalog> =
+        LazyLock::new(|| portable::catalog(&Default::default()).unwrap());
+    &CATALOG
 }
 
-pub(crate) fn modules() -> NativeResult<Vec<NativeModule>> {
-    STANDARD.modules()
+pub(crate) fn trait_ref(name: &str) -> TraitRef {
+    catalog()
+        .trait_reference(&identity::trait_id(name))
+        .unwrap()
+}
+
+pub(crate) fn enum_ref(name: &str) -> TypeRef {
+    catalog()
+        .type_reference(&identity::type_id(name, DefinitionKind::Enum))
+        .unwrap()
 }

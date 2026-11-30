@@ -4,7 +4,7 @@ use crate::hir::{
     ids::{ConstId, FunctionId, GenericParamId, ImplId, TraitId, TraitMethodId, TypeRefId},
     origin::NodeOrigin,
 };
-use kagari_common::{identity::table::DefinitionId, span::Span};
+use kagari_common::span::Span;
 use kagari_types::{declaration::conversion::ConversionAdapter, visibility::Visibility};
 
 /// A trait's inline member declarations, generic inputs and parent requirements.
@@ -39,7 +39,7 @@ use kagari_types::{declaration::conversion::ConversionAdapter, visibility::Visib
 /// member contracts; this record alone does not establish an implementation.
 #[derive(Debug, Clone)]
 pub struct TraitDef {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Exact written name when available.
     pub name_span: Option<Span>,
@@ -88,7 +88,7 @@ pub struct TraitDef {
 /// that a default expression is legal.
 #[derive(Debug, Clone)]
 pub struct AssociatedConst {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Exact written name when available.
     pub name_span: Option<Span>,
@@ -138,7 +138,7 @@ pub struct AssociatedConst {
 /// syntax IDs before executable lowering; there is no runtime type-family lookup.
 #[derive(Debug, Clone)]
 pub struct AssociatedType {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Exact written name when available.
     pub name_span: Option<Span>,
@@ -148,8 +148,7 @@ pub struct AssociatedType {
     pub parameter_bounds: Vec<TraitBound>,
     /// Associated member name.
     pub name: String,
-    /// Trait member targeted by a structured impl output, distinct from this definition's origin.
-    pub expected_member: Option<DefinitionId>,
+
     /// Synthetic type-syntax handle for the member-name site.
     pub name_ref: TypeRefId,
     /// Assigned type syntax; trait defaults can be retained but are currently rejected.
@@ -173,7 +172,7 @@ pub struct AssociatedType {
 /// function row. Trait checking and method lookup consume this link.
 #[derive(Debug, Clone)]
 pub struct TraitMethod {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Exact written name when available.
     pub name_span: Option<Span>,
@@ -220,7 +219,7 @@ pub struct TraitMethod {
 /// this path.
 #[derive(Debug, Clone)]
 pub struct Impl {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Associated constant definitions retained in this impl.
     pub associated_consts: Vec<AssociatedConst>,
@@ -277,7 +276,7 @@ pub struct ImplMethod {
 /// unresolved until that stage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenericParam {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Exact written name when available.
     pub name_span: Option<Span>,

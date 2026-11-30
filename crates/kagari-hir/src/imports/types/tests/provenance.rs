@@ -1,4 +1,4 @@
-use crate::{imports::tests::insert, tests::test_analysis};
+use crate::{analysis::AnalysisDatabase, imports::tests::insert};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 #[test]
@@ -17,7 +17,7 @@ fn inherited_trait_surfaces_follow_edits_without_becoming_explicit_imports() {
         "root",
         "use pkg::parent::facade::Child; fn keep<T: Child>(x: T) -> T { x }",
     );
-    let mut database = test_analysis();
+    let mut database = AnalysisDatabase::default();
     let old = database
         .signatures(sources.snapshot(), &Default::default())
         .unwrap();

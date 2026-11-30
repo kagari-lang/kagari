@@ -1,6 +1,6 @@
 use super::*;
 use crate::tests::common::compilation;
-use crate::tests::standard::standard_modules;
+use crate::tests::standard::capture;
 use crate::{
     bytecode::lower_program_to_bytecode,
     source::lower::{
@@ -43,9 +43,8 @@ static val N: i32 = ((helper() + C));
 static val CALLBACK: fn() -> i32 = || helper();
 "#.into(), SourceLayer::Base).unwrap();
     let mut database = AnalysisDatabase::default();
-    database.set_native_modules(standard_modules());
     let checked = database
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap();
@@ -179,9 +178,8 @@ fn initializer_program(text: &str) -> VerifiedBytecodeProgram {
         .set("lexical.kgr", text.into(), SourceLayer::Base)
         .unwrap();
     let mut database = AnalysisDatabase::default();
-    database.set_native_modules(standard_modules());
     let checked = database
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap();

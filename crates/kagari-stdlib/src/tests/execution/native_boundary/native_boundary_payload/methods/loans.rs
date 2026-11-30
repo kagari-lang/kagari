@@ -1,4 +1,4 @@
-use super::{SOURCE, registration};
+use super::{PROVIDER, SOURCE, registration};
 use crate::tests::execution::native_boundary::{
     native_boundary_functions::fixture, native_boundary_payload::PlayerState,
 };
@@ -8,7 +8,7 @@ use kagari_runtime::{context::ExecutionContext, error::RuntimeErrorKind, native:
 #[test]
 fn opaque_receiver_loans_release_after_depth_exhaustion_and_cancellation() {
     let (module, _, _) = registration();
-    let (mut vm, program) = fixture(SOURCE, Some(&module));
+    let (mut vm, program) = fixture(SOURCE, Some((&module, PROVIDER)));
     let owner = vm.select_program(&program).unwrap();
     let player: Opaque<PlayerState> = vm
         .execute_typed(&program, "make", (), &Default::default())

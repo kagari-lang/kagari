@@ -69,7 +69,7 @@ impl RemapDefinitions for ResolvedTypeRef {
         mapper.check()?;
         Ok(ResolvedTypeRef {
             ty: self.ty.remap_definitions(mapper)?,
-            exposure: self.exposure.clone(),
+
             target: self
                 .target
                 .as_ref()

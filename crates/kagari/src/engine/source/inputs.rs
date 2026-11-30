@@ -4,8 +4,8 @@ use crate::{
     CompileResult,
     engine::{
         packages::PackageBuildInput,
-        pins::InstallationPins,
         source::{CheckedModule, PreparationOptions, analysis::SourceAnalysis, analysis_error},
+        source_providers::SourceProviders,
     },
     error::EmbeddingError,
 };
@@ -28,7 +28,7 @@ use std::{borrow::Cow, collections::BTreeSet, iter, sync::Arc};
 pub(crate) struct CheckedInputs {
     sources: SourceSnapshot,
     environment: Arc<AnalysisInputs>,
-    pub(super) pins: Arc<InstallationPins>,
+    pub(super) source_providers: Option<Arc<SourceProviders>>,
     root: ModuleIdentity,
     provenance: Option<PackageBuildInput>,
     edited: bool,
@@ -66,7 +66,7 @@ impl CheckedInputs {
         snapshot: &AnalysisSnapshot,
         root: FileId,
         provenance: Option<PackageBuildInput>,
-        pins: Arc<InstallationPins>,
+        source_providers: Option<Arc<SourceProviders>>,
     ) -> CompileResult<Arc<Self>> {
         let root = snapshot
             .file(root)
@@ -74,7 +74,7 @@ impl CheckedInputs {
         Ok(Arc::new(Self {
             sources: snapshot.physical_sources().clone(),
             environment: snapshot.inputs().clone(),
-            pins,
+            source_providers,
             root: root.source().module_identity().clone(),
             provenance,
             edited: false,
@@ -239,7 +239,7 @@ impl CheckedInputs {
         Ok(Arc::new(Self {
             sources,
             environment: self.environment.clone(),
-            pins: self.pins.clone(),
+            source_providers: self.source_providers.clone(),
             root: self.root.clone(),
             provenance: self.provenance.clone(),
             edited: self.edited || !edits.is_empty(),
@@ -264,7 +264,7 @@ impl CheckedInputs {
         let documents = capture_documents(self.documents(cancel)?, cancel)?;
         let source =
             sources.replace_captured(documents, self.sources.packages().clone(), cancel)?;
-        if let Some(providers) = &self.pins.source {
+        if let Some(providers) = &self.source_providers {
             providers.validate(&source, cancel)?;
         }
         let mut database = self.environment.database()?;
@@ -686,7 +686,8 @@ mod tests {
         let snapshot = engine
             .analyze(source.with_packages(packages), &cancel)
             .unwrap();
-        let analysis = SourceAnalysis::capture(snapshot, file, None, engine.pins.clone()).unwrap();
+        let analysis =
+            SourceAnalysis::capture(snapshot, file, None, engine.source_providers.clone()).unwrap();
         let environment = analysis.inputs().environment().clone();
         // Change the host session between analysis and its strict checked-program gate.
         engine.set_const_limits(Default::default());

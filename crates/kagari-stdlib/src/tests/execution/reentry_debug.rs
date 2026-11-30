@@ -1,5 +1,6 @@
+use crate::namespaces;
 use crate::tests::execution::{
-    common::{compile_native_test_bytecode, print_module, round_trip_bytecode, standard_runtime},
+    common::{compile_print_test_bytecode, output_runtime, round_trip_bytecode},
     native_fixtures,
 };
 
@@ -20,9 +21,8 @@ fn nested_breakpoints_and_traps_include_the_suspended_host_caller() {
     for encoded in [false, true] {
         for jit in [false, true] {
             let source = include_str!("../../../tests/fixtures/execution/debug-reentry.kgr");
-            let output = print_module(|_, _, _| Ok(()));
-            let declaration = output.to_declaration();
-            let module = compile_native_test_bytecode(source, &[&output]);
+            let output = namespaces::module("std", "io");
+            let module = compile_print_test_bytecode(source);
             let nested = module.records().modules[module.records().root.index()]
                 .functions
                 .iter()
@@ -44,7 +44,7 @@ fn nested_breakpoints_and_traps_include_the_suspended_host_caller() {
                             ..
                         } if module.definitions().resolve(
                             module.records().modules[module.records().root.index()].native_imports[id.index()].binding
-                        ).unwrap().module() == &declaration.records().identity
+                        ).unwrap().module() == &output
                     )
                 })
                 .unwrap();
@@ -52,10 +52,7 @@ fn nested_breakpoints_and_traps_include_the_suspended_host_caller() {
             if encoded {
                 program = round_trip_bytecode(program);
             }
-            let mut runtime = standard_runtime(RuntimeConfig {
-                ..Default::default()
-            });
-            print_module(move |context, _, _| {
+            let mut runtime = output_runtime(RuntimeConfig::default(), move |context, _, _| {
                 let root = context.runtime().execution_root().unwrap();
                 let args = context
                     .retain_temporaries(&[ValueView::from(2i32)])
@@ -63,9 +60,7 @@ fn nested_breakpoints_and_traps_include_the_suspended_host_caller() {
                 assert!(reenter(context, &root, nested, args).is_err());
                 context.runtime_mut().collect_garbage().unwrap();
                 Ok(())
-            })
-            .install(&mut runtime)
-            .unwrap();
+            });
             let loaded = load_bytecode(&mut runtime, "debug-reentry.kgr", program).unwrap();
             let _loaded_program = loaded;
             let loaded = runtime.select_program(&_loaded_program).unwrap();

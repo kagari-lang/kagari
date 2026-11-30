@@ -1,0 +1,3 @@
+pub native host type Item {
+    pub val score: i32,
+}

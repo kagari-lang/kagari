@@ -4,8 +4,8 @@ use crate::{
     CompileResult,
     engine::{
         packages::PackageBuildInput,
-        pins::InstallationPins,
         source::{CheckedModule, inputs::CheckedInputs},
+        source_providers::SourceProviders,
     },
     error::EmbeddingError,
 };
@@ -19,22 +19,7 @@ use kagari_source::{diagnostic::Diagnostic, identity::FileId, presentation::Diag
 use std::sync::Arc;
 
 fn diagnostic_record(diagnostic: Diagnostic, file: &FileAnalysis) -> DiagnosticRecord {
-    if let Some(source) = file.result().facts().lowered.source_surface() {
-        return DiagnosticRecord::from_diagnostic(diagnostic, source);
-    }
-    // Structured nodes can share legacy zero anchors. They identify no exact
-    // declaration or source location, so only the owning module is attributable.
-    DiagnosticRecord {
-        severity: diagnostic.severity,
-        code: diagnostic.kind.code().to_owned(),
-        span: None,
-        message: diagnostic.kind.to_string(),
-        notes: vec![format!(
-            "structured Native declaration in module `{}`; no source location is available",
-            file.source().module_identity(),
-        )],
-        labels: Vec::new(),
-    }
+    DiagnosticRecord::from_diagnostic(diagnostic, &file.result().facts().lowered.source)
 }
 
 /// A recoverable root analysis under the engine's sealed native declarations.
@@ -54,16 +39,16 @@ impl SourceAnalysis {
         root: FileId,
         provenance: Option<PackageBuildInput>,
     ) -> CompileResult<Self> {
-        Self::capture(snapshot, root, provenance, Arc::default())
+        Self::capture(snapshot, root, provenance, None)
     }
 
     pub(super) fn capture(
         snapshot: AnalysisSnapshot,
         root: FileId,
         provenance: Option<PackageBuildInput>,
-        pins: Arc<InstallationPins>,
+        source_providers: Option<Arc<SourceProviders>>,
     ) -> CompileResult<Self> {
-        let inputs = CheckedInputs::capture(&snapshot, root, provenance, pins)?;
+        let inputs = CheckedInputs::capture(&snapshot, root, provenance, source_providers)?;
         Ok(Self {
             snapshot,
             root,

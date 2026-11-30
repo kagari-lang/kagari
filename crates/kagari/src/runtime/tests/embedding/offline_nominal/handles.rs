@@ -1,31 +1,34 @@
-use super::{adopt_artifact, schema::NominalSchema};
+use super::{
+    adopt_artifact,
+    schema::{NominalSchema, bind_make},
+};
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
-use crate::test_support::standard::standard_library;
 use crate::{
     context::{ExecutionContext, JitPolicy},
     engine::KagariEngine,
     program::Compilation,
 };
+use crate::{
+    engine::source_bindings::NativeTarget, runtime::tests::embedding::providers::bind_host,
+};
 use kagari_abi::representation::ValueType;
 use kagari_analyzer::AnalyzerQueries;
 use kagari_bytecode::{artifact::KbcArtifact, program::verify_program};
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_common::identity::{PackageId, map::DefinitionContext, metadata::DefinitionMetadata};
+use kagari_common::identity::{
+    DefinitionKind, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
+};
 use kagari_contract::{representation::semantic_representation, types::PublicItem};
 use kagari_hir::declarations::DeclarationId;
 use kagari_runtime::{error::RuntimeErrorKind, execution::reentry::reenter};
 use kagari_runtime::{
     host::{HostObjectId, HostSchemaEpoch},
     module::entry::ProgramEntry,
-    native::{
-        declarations::{FunctionDecl, MethodDecl},
-        host,
-        types::Type,
-    },
+    native::host,
     value::{kind::ObjectKind, view::ValueView},
 };
-use kagari_source::{source::SourceFile, source_database::SourceLayer};
+use kagari_source::source_database::SourceLayer;
 use kagari_types::{
     declaration::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle},
     ty::Ty,
@@ -37,7 +40,11 @@ use std::sync::{
 
 #[test]
 fn offline_host_type_navigation_is_available_from_signature_query() {
-    let engine = NominalSchema::new().engine();
+    let schema = NominalSchema::new(
+        include_str!("../../../../../tests/fixtures/embedding/host/nominal-left-provider.kgr"),
+        None,
+    );
+    let engine = schema.engine(schema.bindings(), None).unwrap();
     for (import, ty) in [
         ("use left::Item;", "Item"),
         ("use left as api;", "api::Item"),
@@ -49,7 +56,7 @@ fn offline_host_type_navigation_is_available_from_signature_query() {
             .set_source("mem://host-signature", text, SourceLayer::Base)
             .unwrap();
         let signatures = engine
-            .signatures(engine.source_snapshot(), &Default::default())
+            .signatures(schema.source(&engine, file), &Default::default())
             .unwrap();
         let signature = signatures.file(file).unwrap();
         let declaration = signature.queries().definition_at(annotation).unwrap();
@@ -66,7 +73,7 @@ fn offline_host_type_navigation_is_available_from_signature_query() {
         }
         assert!(signature.diagnostics().is_empty());
         let full = engine
-            .analyze(engine.source_snapshot(), &Default::default())
+            .analyze(schema.source(&engine, file), &Default::default())
             .unwrap();
         assert_eq!(
             full.file(file).unwrap().queries().definition_at(annotation),
@@ -77,33 +84,31 @@ fn offline_host_type_navigation_is_available_from_signature_query() {
 
 #[test]
 fn declared_methods_link_by_identity_and_evaluate_receiver_then_arguments_once() {
-    let mut schema = NominalSchema::new();
+    let schema = NominalSchema::new(
+        include_str!("../../../../../tests/fixtures/embedding/host/nominal-methods-provider.kgr"),
+        None,
+    );
     let trace = Arc::new(Mutex::new(Vec::new()));
     let total = Arc::new(AtomicI32::new(40));
-    schema.make(trace.clone(), "receiver");
-    let rhs_policy = HostCallPolicy {
-        passing: vec![],
-        effects: Default::default(),
-    };
-    let rhs = schema
-        .builder
-        .define_function(
-            FunctionDecl::new("rhs")
-                .returns(Type::i32())
-                .host_policy(rhs_policy.clone()),
-        )
-        .unwrap();
-    let calls = trace.clone();
-    schema
-        .builder
-        .bind(
-            rhs,
+    let prepare = || {
+        let mut bindings = schema.bindings();
+        bind_make(&mut bindings, trace.clone(), "receiver");
+        let rhs_policy = HostCallPolicy {
+            passing: vec![],
+            effects: Default::default(),
+        };
+        let calls = trace.clone();
+        bind_host(
+            &mut bindings,
+            NativeTarget::Function { name: "rhs" },
+            rhs_policy.clone(),
             host::callback(rhs_policy, move |_, _| {
                 calls.lock().unwrap().push("argument");
                 Ok(ValueView::from(2))
             }),
-        )
-        .unwrap();
+        );
+        bindings
+    };
     let method_policy = HostCallPolicy {
         passing: vec![HostPassingStyle::UniqueBorrow, HostPassingStyle::Owned],
         effects: HostFunctionEffects {
@@ -113,66 +118,62 @@ fn declared_methods_link_by_identity_and_evaluate_receiver_then_arguments_once()
             ..Default::default()
         },
     };
-    let declaration = MethodDecl::instance("add")
-        .parameter("amount", Type::i32())
-        .returns(Type::i32())
-        .host_policy(method_policy.clone());
-    let mut missing = schema.builder.clone();
-    missing
-        .implement(schema.item.clone(), |group| {
-            group.inherent_impl(|methods| methods.define_method(declaration.clone()))
-        })
-        .unwrap();
+    let target = NativeTarget::ImplMethod {
+        header: "impl Item",
+        method: "add",
+    };
     assert!(
-        missing.finish().is_err(),
+        schema.engine(prepare(), None).is_err(),
         "a declared member needs its binding"
     );
+    let mut wrong = prepare();
+    let mut wrong_policy = method_policy.clone();
+    wrong_policy.passing[0] = HostPassingStyle::Owned;
+    bind_host(
+        &mut wrong,
+        target,
+        method_policy.clone(),
+        host::callback(wrong_policy, |_, _| panic!("invalid member binding")),
+    );
+    assert!(schema.engine(wrong, None).is_err());
     let calls = trace.clone();
     let state = total.clone();
 
-    let method = schema
-        .builder
-        .implement(schema.item.clone(), |group| {
-            group.inherent_impl(|methods| {
-                let method = methods.define_method(declaration)?;
-                let mut wrong_policy = method_policy.clone();
-                wrong_policy.passing[0] = HostPassingStyle::Owned;
-                let wrong = host::callback(wrong_policy, |_, _| panic!("invalid member binding"));
-                assert!(methods.bind(method.clone(), wrong).is_err());
-                methods.bind(
-                    method.clone(),
-                    host::callback(method_policy, move |context, args| {
-                        calls.lock().unwrap().push("method");
-                        let root = context.runtime().execution_root().unwrap();
-                        let nested = root
-                            .bytecode
-                            .functions
-                            .iter()
-                            .find(|function| function.name == "nested")
-                            .unwrap()
-                            .id;
-                        let nested_args = context.retain_temporaries(&args[..1]).unwrap();
-                        let error = reenter(context, &root, nested, nested_args).unwrap_err();
-                        assert_eq!(
-                            error.kind(),
-                            RuntimeErrorKind::HostBorrowConflict,
-                            "the receiver's exclusive lease prevents recursive access"
-                        );
-                        let amount = args[1].as_i32().expect("checked i32");
-                        state.fetch_add(amount, Ordering::SeqCst);
-                        context.runtime_mut().collect_garbage().unwrap();
-                        Ok(ValueView::from(state.load(Ordering::SeqCst)))
-                    }),
-                )?;
-                Ok(method)
-            })
-        })
-        .unwrap();
-    let engine = schema.engine();
-    let artifact = engine.compile_to_artifact(SourceFile::new("method.kgr",
-        "use left as api; fn main() -> i32 { api::make().add(api::rhs()) } pub fn nested(value: api::Item) -> i32 { value.add(0) }"), Default::default()).unwrap();
+    let mut bindings = prepare();
+    bind_host(
+        &mut bindings,
+        target,
+        method_policy.clone(),
+        host::callback(method_policy, move |context, args| {
+            calls.lock().unwrap().push("method");
+            let root = context.runtime().execution_root().unwrap();
+            let nested = root
+                .bytecode
+                .functions
+                .iter()
+                .find(|function| function.name == "nested")
+                .unwrap()
+                .id;
+            let nested_args = context.retain_temporaries(&args[..1]).unwrap();
+            let error = reenter(context, &root, nested, nested_args).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                RuntimeErrorKind::HostBorrowConflict,
+                "the receiver's exclusive lease prevents recursive access"
+            );
+            let amount = args[1].as_i32().expect("checked i32");
+            state.fetch_add(amount, Ordering::SeqCst);
+            context.runtime_mut().collect_garbage().unwrap();
+            Ok(ValueView::from(state.load(Ordering::SeqCst)))
+        }),
+    );
+    let engine = schema.engine(bindings, None).unwrap();
+    let artifact = schema.artifact(
+        &engine,
+        "method.kgr",
+        "use left as api; fn main() -> i32 { api::make().add(api::rhs()) } pub fn nested(value: api::Item) -> i32 { value.add(0) }",
+    );
     assert!(trace.lock().unwrap().is_empty());
-    let method_path = method.definitions().resolve(method.id()).unwrap().to_path();
     let contract = artifact
         .records()
         .program
@@ -180,12 +181,11 @@ fn declared_methods_link_by_identity_and_evaluate_receiver_then_arguments_once()
         .iter()
         .flat_map(|module| &module.native_declarations)
         .find(|entry| {
-            artifact
-                .definitions()
-                .resolve(entry.declaration)
-                .unwrap()
-                .to_path()
-                == method_path
+            let path = artifact.definitions().resolve(entry.declaration).unwrap();
+            path.module().package.0 == "left"
+                && path
+                    .last()
+                    .is_some_and(|part| part.kind == DefinitionKind::Method && part.name == "add")
         })
         .unwrap();
     assert_eq!(
@@ -200,14 +200,10 @@ fn declared_methods_link_by_identity_and_evaluate_receiver_then_arguments_once()
         let program =
             Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
         assert!(
-            KagariEngine::with_native_modules(
-                Default::default(),
-                standard_library().modules().unwrap()
-            )
-            .unwrap()
-            .runtime(context.clone())
-            .load_program(program.program(), Default::default())
-            .is_err()
+            KagariEngine::default()
+                .runtime(context.clone())
+                .load_program(program.program(), Default::default())
+                .is_err()
         );
         assert!(trace.lock().unwrap().is_empty());
         let mut runtime = engine.runtime(context.clone());
@@ -254,9 +250,13 @@ fn declared_methods_link_by_identity_and_evaluate_receiver_then_arguments_once()
 
 #[test]
 fn source_host_handles_link_offline_contracts_and_execute_across_backends() {
-    let mut schema = NominalSchema::new();
+    let schema = NominalSchema::new(
+        include_str!("../../../../../tests/fixtures/embedding/host/nominal-handles-provider.kgr"),
+        None,
+    );
     let trace = Arc::new(Mutex::new(Vec::new()));
-    schema.make(trace.clone(), "make");
+    let mut bindings = schema.bindings();
+    bind_make(&mut bindings, trace.clone(), "make");
     let take_policy = HostCallPolicy {
         passing: vec![HostPassingStyle::SharedBorrow],
         effects: HostFunctionEffects {
@@ -264,33 +264,26 @@ fn source_host_handles_link_offline_contracts_and_execute_across_backends() {
             ..Default::default()
         },
     };
-    let take = schema
-        .builder
-        .define_function(
-            FunctionDecl::new("take")
-                .parameter("value", schema.item.apply([]).unwrap())
-                .returns(Type::i32())
-                .host_policy(take_policy.clone()),
-        )
-        .unwrap();
     let calls = trace.clone();
-    schema
-        .builder
-        .bind(
-            take,
-            host::callback(take_policy, move |context, args| {
-                calls.lock().unwrap().push("take");
-                assert_eq!(args[0].kind(), Some(ObjectKind::HostRoot));
-                context.runtime_mut().collect_garbage().unwrap();
-                Ok(ValueView::from(42))
-            }),
-        )
-        .unwrap();
+    bind_host(
+        &mut bindings,
+        NativeTarget::Function { name: "take" },
+        take_policy.clone(),
+        host::callback(take_policy, move |context, args| {
+            calls.lock().unwrap().push("take");
+            assert_eq!(args[0].kind(), Some(ObjectKind::HostRoot));
+            context.runtime_mut().collect_garbage().unwrap();
+            Ok(ValueView::from(42))
+        }),
+    );
     let definitions = DefinitionContext::new().unwrap();
     let expected = schema.required_types(&definitions);
-    let engine = schema.engine();
-    let artifact = engine.compile_to_artifact(SourceFile::new("nominal.kgr",
-        "use left::Item; use left as api; pub fn pass(value: Item) -> api::Item { value } fn id<T>(value: T) -> T { value } fn main() -> i32 { val value: Item = api::make(); api::take(pass(id(value))) }"), Default::default()).unwrap();
+    let engine = schema.engine(bindings, None).unwrap();
+    let artifact = schema.artifact(
+        &engine,
+        "nominal.kgr",
+        "use left::Item; use left as api; pub fn pass(value: Item) -> api::Item { value } fn id<T>(value: T) -> T { value } fn main() -> i32 { val value: Item = api::make(); api::take(pass(id(value))) }",
+    );
     let artifact = adopt_artifact(&definitions, artifact);
     let module = &artifact.records().program.modules[artifact.records().program.root.index()];
     assert_eq!(module.external_types.len(), expected.len());
@@ -363,12 +356,18 @@ fn source_host_handles_link_offline_contracts_and_execute_across_backends() {
 
 #[test]
 fn annotation_only_host_dependencies_are_verified_and_linked() {
-    let schema = NominalSchema::new();
+    let schema = NominalSchema::new(
+        include_str!("../../../../../tests/fixtures/embedding/host/nominal-left-provider.kgr"),
+        None,
+    );
     let definitions = DefinitionContext::new().unwrap();
     let expected = schema.required_types(&definitions);
-    let engine = schema.engine();
-    let artifact = engine.compile_to_artifact(SourceFile::new("annotation.kgr",
-        "use left; pub fn pass(value: left::Item) -> left::Item { value } fn main() -> i32 { 7 }"), Default::default()).unwrap();
+    let engine = schema.engine(schema.bindings(), None).unwrap();
+    let artifact = schema.artifact(
+        &engine,
+        "annotation.kgr",
+        "use left; pub fn pass(value: left::Item) -> left::Item { value } fn main() -> i32 { 7 }",
+    );
     let artifact = adopt_artifact(&definitions, artifact);
     let module = &artifact.records().program.modules[artifact.records().program.root.index()];
     assert!(module.native_imports.is_empty());
@@ -380,14 +379,10 @@ fn annotation_only_host_dependencies_are_verified_and_linked() {
         Compilation::from_artifact(artifact.clone(), &Default::default(), &Default::default())
             .unwrap();
     assert!(
-        KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library().modules().unwrap()
-        )
-        .unwrap()
-        .runtime(Default::default())
-        .load_program(program.program(), Default::default())
-        .is_err()
+        KagariEngine::default()
+            .runtime(Default::default())
+            .load_program(program.program(), Default::default())
+            .is_err()
     );
     let mut runtime = engine.runtime(Default::default());
     let loaded = runtime

@@ -1,5 +1,5 @@
 use super::*;
-use crate::tests::{common::compilation, standard::standard_modules};
+use crate::tests::common::{compilation, program_ok};
 use crate::{
     bytecode::lower_program_to_bytecode,
     source::{lower::instances::MirLoweringOptions, program::lower_program_to_mir},
@@ -10,229 +10,53 @@ use kagari_common::{
     span::Span,
 };
 use kagari_contract::{source::ExecutableOrigin, updates::BodyClassification};
-use kagari_hir::{analysis::AnalysisDatabase, hir::origin::NodeOrigin, program::CheckedProgram};
+use kagari_hir::{analysis::AnalysisDatabase, program::CheckedProgram};
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase, SourceLayer},
 };
-use kagari_types::declaration::{
-    TypeDeclaration, TypeDef, TypeDefKind, executable::ExecutableModule, module::ModuleDecl,
-    native::NativeStorageLayout,
-};
-use std::sync::Arc;
 
 fn checked(text: &str) -> CheckedProgram {
-    checked_with_documents(text, &[])
-}
-
-fn checked_with_documents(
-    text: &str,
-    providers: &[Arc<DefinitionMetadata<ModuleDecl>>],
-) -> CheckedProgram {
     let mut sources = SourceDatabase::default();
     let root = sources
         .set("exact.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut analysis = capture_documents(&mut sources, providers);
-    analysis
+    AnalysisDatabase::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap()
-}
-
-fn capture_documents(
-    sources: &mut SourceDatabase,
-    providers: &[Arc<DefinitionMetadata<ModuleDecl>>],
-) -> AnalysisDatabase {
-    let mut analysis = AnalysisDatabase::default();
-    if providers.is_empty() {
-        return analysis;
-    }
-    let cancel = CancellationToken::default();
-    let mut publisher = AnalysisDatabase::default();
-    publisher.set_native_modules(providers.to_vec());
-    let published = publisher.declarations(sources.snapshot(), &cancel).unwrap();
-    let documents = providers
-        .iter()
-        .enumerate()
-        .map(|(index, provider)| {
-            let view = published.render_native_document(provider, &cancel).unwrap();
-            let path = format!("exports/provider-{index}.kgr");
-            CapturedSource {
-                key: path.clone(),
-                display_name: path,
-                module: provider.records().identity.clone(),
-                text: view.text,
-            }
-        })
-        .collect();
-    sources.replace_generated(documents, &cancel).unwrap();
-    analysis.set_import_environment(published.import_environment().clone());
-    analysis
-}
-
-fn admit_rendered_providers<'a>(
-    checked: &'a CheckedProgram,
-    providers: &[Arc<DefinitionMetadata<ModuleDecl>>],
-    cancel: &CancellationToken,
-) -> CheckedCompilation<'a> {
-    let definitions = checked.root().definitions();
-    let evidence: Vec<_> = providers
-        .iter()
-        .filter_map(|provider| {
-            let module = provider.records();
-            let owner = definitions.lookup_module(&module.identity)?;
-            checked.dependencies(&owner)?;
-            assert!(module.paths.is_empty());
-            assert!(
-                module
-                    .types
-                    .iter()
-                    .all(|ty| !matches!(ty.kind, TypeDefKind::Host(_)))
-            );
-            let scope = provider.definitions();
-            let native_declarations = module.native_declarations(scope).unwrap();
-            let native_storage = module
-                .types
-                .iter()
-                .filter(|ty| matches!(ty.kind, TypeDefKind::NativeStorage(layout) if layout != NativeStorageLayout::Future))
-                .map(|ty| TypeDeclaration {
-                    declaration: module.definition(ty.kind.definition_kind(), &ty.name, scope).unwrap(),
-                    definition: ty.clone(),
-                })
-                .collect();
-            let evidence = DefinitionMetadata::checked(
-                provider.definitions().clone(),
-                ExecutableModule {
-                    identity: module.identity.clone(),
-                    native_declarations,
-                    native_storage,
-                    host_schemas: vec![],
-                    host_paths: vec![],
-                },
-                cancel,
-            )
-            .unwrap();
-            Some((owner, evidence))
-        })
-        .collect();
-    let evidence: Vec<_> = evidence
-        .iter()
-        .map(|(owner, records)| (*owner, records))
-        .collect();
-    CheckedCompilation::from_program_with_provider_evidence(checked, &evidence, cancel).unwrap()
 }
 
 #[test]
-fn structured_registrations_compile_without_claiming_complete_authored_source() {
-    let text = "use fixture as _; fn main() {}";
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set("exact.kgr", text.into(), SourceLayer::Base)
-        .unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let mut native = ModuleDecl::new(ModuleIdentity {
-        package: PackageId("structured-fixture".into()),
-        path: vec!["schema".into()],
-    });
-    native.package_alias = Some("fixture".into());
-    native.types.push(TypeDef {
-        name: "Handle".into(),
-        kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
-        generic_params: vec![],
-        bounds: vec![],
-        fields: vec![],
-        variants: vec![],
-    });
-    native.collect_definitions(&context).unwrap();
-    let native = Arc::new(
-        DefinitionMetadata::checked(context.snapshot(), native, &Default::default()).unwrap(),
-    );
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(vec![native.clone()]);
-    let direct = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap()
-        .check_program(root, &Default::default())
-        .unwrap();
-    let input = compilation(&direct);
-    let mut structured_declarations = 0;
-    for module in input
-        .modules()
-        .iter()
-        .filter(|module| module.source_surface().is_none())
-    {
-        for item in module.headers().items {
-            assert!(matches!(
-                module.declaration_origin(*item),
-                Some(NodeOrigin::Structured { .. })
-            ));
-            assert!(module.declaration_span(*item).is_none());
-            structured_declarations += 1;
-        }
-    }
-    assert!(structured_declarations > 0);
-    assert!(
-        build_source_manifest(&input, &Default::default())
-            .unwrap()
-            .is_none()
-    );
-    assert!(matches!(
-        collect_authored_sources(&input, &Default::default()),
-        Err(DefinitionMappingError::InvalidContract)
-    ));
-    let bytecode = compile(&direct);
-    assert!(bytecode.program().update_evidence.source_manifest.is_none());
-    assert!(
-        bytecode
-            .program()
-            .modules
-            .iter()
-            .flat_map(|module| &module.functions)
-            .all(|function| function
-                .metadata
-                .debug
-                .source_uri
-                .as_ref()
-                .is_none_or(|uri| !uri.starts_with("kagari-registration:")))
-    );
-    assert!(matches!(
-        build_source_package(&input, &bytecode, &Default::default()),
-        Err(SourcePackageError::MissingManifest)
-    ));
-    // Supplying a rendered view later cannot authorize source attachment to an
-    // executable whose original compilation had no complete source manifest.
-    let providers = [native];
-    let mut analysis = capture_documents(&mut sources, &providers);
-    let with_source = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap()
-        .check_program(root, &Default::default())
-        .unwrap();
+fn source_attachment_requires_an_original_manifest() {
+    let checked = checked("fn main() {}");
     let cancel = CancellationToken::default();
-    let admitted = admit_rendered_providers(&with_source, &providers, &cancel);
+    let admitted = compilation(&checked);
+    let complete = compile_admitted(&admitted);
+    let package = build_source_package(&admitted, &complete, &cancel).unwrap();
+
+    let mut stripped = complete.program().clone();
+    stripped.update_evidence.source_manifest = None;
+    let stripped = VerifiedBytecodeProgram::from_metadata(
+        DefinitionMetadata::checked(complete.definitions().clone(), stripped, &cancel).unwrap(),
+        &cancel,
+    )
+    .unwrap();
     assert!(matches!(
-        build_source_package(&admitted, &bytecode, &cancel),
+        build_source_package(&admitted, &stripped, &cancel),
         Err(SourcePackageError::MissingManifest)
     ));
-    let complete = compile_admitted(&admitted);
-    assert!(complete.program().update_evidence.source_manifest.is_some());
-    let package = build_source_package(&admitted, &complete, &cancel).unwrap();
-    let artifact =
-        KbcArtifact::from_verified(bytecode, Default::default(), &Default::default()).unwrap();
+    let artifact = KbcArtifact::from_verified(stripped, Default::default(), &cancel).unwrap();
+    assert!(KbcArtifact::with_source_package(artifact.clone(), &package, &cancel).is_err());
     let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
     let context = DefinitionContext::new().unwrap();
     let decoded = KbcArtifact::from_bytes(&bytes)
         .unwrap()
-        .import_into(&context, &Default::default())
+        .import_into(&context, &cancel)
         .unwrap()
         .into_records()
-        .into_verified(
-            &ArtifactCompatibility::default(),
-            &context,
-            &Default::default(),
-        )
+        .into_verified(&ArtifactCompatibility::default(), &context, &cancel)
         .unwrap();
     assert!(
         decoded
@@ -242,7 +66,6 @@ fn structured_registrations_compile_without_claiming_complete_authored_source() 
             .source_manifest
             .is_none()
     );
-    assert!(KbcArtifact::with_source_package(artifact, &package, &Default::default()).is_err());
 }
 
 #[test]
@@ -485,20 +308,11 @@ fn equal_display_and_text_keep_distinct_module_origins_and_inline_coordinates() 
 
 #[test]
 fn intrinsic_helpers_have_no_fabricated_authored_owner_and_round_trip() {
-    let providers = standard_modules();
-    let checked = checked_with_documents(
-        r#"
-use std::fmt::Debug;
-use std::hash::Hash;
-fn first() -> i32 { 7 }
-fn main() -> String { val view: Debug = 42; view.debug() }
-fn hashed<T: Hash>(value: T) -> i64 { val boxed: Hash = value; boxed.hash() }
-fn tuple() -> i64 { hashed((42, 3)) }
-"#,
-        &providers,
-    );
+    let checked = program_ok(include_str!(
+        "../../../tests/fixtures/source_package/intrinsic.kgr"
+    ));
     let cancel = CancellationToken::default();
-    let admitted = admit_rendered_providers(&checked, &providers, &cancel);
+    let admitted = compilation(&checked);
     let bytecode = compile_admitted(&admitted);
     let package = build_source_package(&admitted, &bytecode, &cancel).unwrap();
     let intrinsic = package
@@ -602,26 +416,17 @@ fn tuple() -> i64 { hashed((42, 3)) }
     );
     assert_eq!(
         text(&source, named(&source, "main")),
-        "fn main() -> String { val view: Debug = 42; view.debug() }"
+        "fn main() -> String {\n    val view: Debug = 42;\n    view.debug()\n}"
     );
 }
 
 #[test]
 fn source_local_adapters_keep_authored_owner_and_cannot_claim_intrinsic_origin() {
-    let providers = standard_modules();
-    let checked = checked_with_documents(
-        r#"
-struct Number { val value: i32 }
-impl Fn<(i32,)> for Number {
-    type Output = i32;
-    fn call(self, args: (i32,)) -> i32 { self.value + args[0] }
-}
-fn convert() -> fn(i32) -> i32 { Number { value: 2 } }
-"#,
-        &providers,
-    );
+    let checked = checked(include_str!(
+        "../../../tests/fixtures/source_package/local-adapter.kgr"
+    ));
     let cancel = CancellationToken::default();
-    let admitted = admit_rendered_providers(&checked, &providers, &cancel);
+    let admitted = compilation(&checked);
     let bytecode = compile_admitted(&admitted);
     let source = build_source_package(&admitted, &bytecode, &cancel).unwrap();
     let adapter = source
@@ -636,7 +441,7 @@ fn convert() -> fn(i32) -> i32 { Number { value: 2 } }
     );
     assert_eq!(
         text(&source, named(&source, "convert")),
-        "fn convert() -> fn(i32) -> i32 { Number { value: 2 } }"
+        "fn convert() -> fn(i32) -> i32 {\n    Number { value: 2 }\n}"
     );
     let mut forged = source.records().clone();
     let record = forged

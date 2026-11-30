@@ -166,11 +166,13 @@ pub(super) fn run() {
                     _ => i,
                 })
                 .sum();
+            let label = format!("{entry}_{n}");
             diagnostics::measure(
                 &mut runtime,
                 &loaded,
                 &context,
-                format!("{entry}_{n}").as_str().into(),
+                label.as_str().into(),
+                &label,
                 expected,
             );
         }

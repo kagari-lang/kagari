@@ -1,0 +1,9 @@
+use pkg::relay::call as invoke;
+
+use pkg::relay::service as api;
+
+use pkg::relay;
+
+fn main() -> i32 {
+    invoke(api::echo(relay::call(relay::service::echo(1))))
+}

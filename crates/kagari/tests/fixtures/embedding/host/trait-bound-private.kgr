@@ -1,0 +1,3 @@
+trait Readable<T> {
+    fn get(self) -> T;
+}

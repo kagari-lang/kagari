@@ -6,18 +6,21 @@ use kagari_gc::{
     object::{Edge, GcObject, ObjectCharge},
     scan::{EdgeVisitor, ScanBudget, ScanKind, ScanStatus},
 };
+#[cfg(test)]
+use kagari_runtime::native::{
+    builder::ModuleBuilder,
+    catalog::DeclarationCatalog,
+    declarations::{FunctionDecl, MethodDecl},
+    module::NativeModule,
+    types::Type,
+};
 use kagari_runtime::{
     error::RuntimeError,
     native::{
         binding::{Codec, NativeBinding, NativeResult},
-        builder::ModuleBuilder,
         callable::{CallableHandle, StoredCallable},
-        catalog::DeclarationCatalog,
         context::NativeCall,
-        declarations::{FunctionDecl, MethodDecl},
-        module::NativeModule,
         storage::NativeStorage,
-        types::Type,
         views::ValueHandle,
     },
     value::{carriers::StoredValue, view::ValueView},
@@ -27,7 +30,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-fn fill<'call>(
+pub fn fill<'call>(
     cx: &mut NativeCall<'call>,
     count: usize,
     callback: CallableHandle<'call>,
@@ -44,6 +47,7 @@ fn fill<'call>(
     cx.allocate_array(cx.result_type_parameter(0)?, &values)
 }
 
+#[cfg(test)]
 pub fn module(catalog: &DeclarationCatalog, drops: Arc<AtomicUsize>) -> NativeModule {
     let mut module = ModuleBuilder::new("external::fixture", catalog).unwrap();
     let function = module
@@ -112,7 +116,7 @@ unsafe impl GcObject for Handler {
     }
 }
 
-fn apply<'call>(
+pub fn apply<'call>(
     cx: &mut NativeCall<'call>,
     receiver: ValueHandle<'call>,
 ) -> NativeResult<ValueView<'call>> {
@@ -135,10 +139,11 @@ impl Drop for Handler {
     }
 }
 
+#[cfg(test)]
 fn register_handler(module: &mut ModuleBuilder, drops: Arc<AtomicUsize>) -> NativeResult<()> {
     let mut declaration = module.define_type("Handler")?;
     declaration.type_parameter("T")?;
-    declaration.native_storage(NativeStorage::payload::<Handler>())?;
+    declaration.native_storage(handler_storage())?;
     let handler = declaration.finish()?;
     module.implement(handler.clone(), |group| {
         let item = group.parameter("T")?.ty();
@@ -155,31 +160,32 @@ fn register_handler(module: &mut ModuleBuilder, drops: Arc<AtomicUsize>) -> Nati
         function.returns(handler.apply([item])?)?;
         Ok(())
     })?;
-    module.bind(
-        hold,
-        NativeBinding::new(
-            vec![Codec::Value, Codec::Callable],
-            Codec::Value,
-            move |cx| {
-                let value = cx.argument(0)?;
-                let callback = cx.callable(1)?;
-                let drops = drops.clone();
-                cx.allocate_result_with(&[], |native| {
-                    let value = native.value(&value)?;
-                    let callback = callback.store(native)?;
-                    // SAFETY: same-brand admitted fields belong only to the returned
-                    // Handler, which scans both completely and reads no peers on Drop.
-                    unsafe {
-                        native.scope().alloc_with(|mut init| {
-                            Ok(Handler {
-                                value: StoredValue::initialize(&mut init, value)?,
-                                callback: init.edge_scoped(callback)?,
-                                drops,
-                            })
-                        })
-                    }
+    module.bind(hold, hold_binding(drops))
+}
+
+pub fn handler_storage() -> NativeStorage {
+    NativeStorage::payload::<Handler>()
+}
+
+pub fn hold_binding(drops: Arc<AtomicUsize>) -> NativeBinding {
+    NativeBinding::new([Codec::Value, Codec::Callable], Codec::Value, move |cx| {
+        let value = cx.argument(0)?;
+        let callback = cx.callable(1)?;
+        let drops = drops.clone();
+        cx.allocate_result_with(&[], |native| {
+            let value = native.value(&value)?;
+            let callback = callback.store(native)?;
+            // SAFETY: same-brand admitted fields belong only to the returned
+            // Handler, which scans both completely and reads no peers on Drop.
+            unsafe {
+                native.scope().alloc_with(|mut init| {
+                    Ok(Handler {
+                        value: StoredValue::initialize(&mut init, value)?,
+                        callback: init.edge_scoped(callback)?,
+                        drops,
+                    })
                 })
-            },
-        ),
-    )
+            }
+        })
+    })
 }

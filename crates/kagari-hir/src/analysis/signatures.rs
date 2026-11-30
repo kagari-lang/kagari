@@ -8,7 +8,7 @@ use crate::{
         AnalysisDatabase,
         declarations::{DeclarationSnapshot, FileDeclarations},
         error::AnalysisError,
-        ownership, registered_fields,
+        ownership,
     },
     collections::HashMap,
     declarations::Declarations,
@@ -28,7 +28,6 @@ use crate::{
         check::{check_bodies_controlled, prepare_body_signatures},
         const_budget::ConstLimits,
         constant_facts::CheckedConstants,
-        script_types::first_invalid_script_type,
     },
 };
 
@@ -37,13 +36,12 @@ use kagari_common::{
     identity::{metadata::DefinitionMetadata, table::DefinitionTable},
 };
 use kagari_source::{
-    diagnostic::{Diagnostic, Severity},
+    diagnostic::Diagnostic,
     identity::{FileId, Revision},
     source::SourceFile,
     source_database::SourceSnapshot,
 };
 use kagari_syntax::ast::module::ModuleSyntax;
-use kagari_types::declaration::module::DeclarationError;
 use std::{collections::BTreeMap, sync::Arc};
 
 #[cfg(test)]
@@ -64,8 +62,8 @@ impl FileSignatures {
         &self.prepared.lowered
     }
 
-    /// Returns matching source syntax without preparing bodies; structured inputs have none.
-    pub fn syntax(&self) -> Option<ModuleSyntax> {
+    /// Returns the retained AST for this logical module without preparing bodies.
+    pub fn syntax(&self) -> ModuleSyntax {
         self.declaration.syntax()
     }
 
@@ -259,48 +257,6 @@ pub(crate) struct BodyEnvironment {
     pub aggregates: AggregateCatalog,
 }
 
-impl DeclarationSnapshot {
-    /// Checks one retained registration's signatures and embedded Script type references.
-    pub(crate) fn validate_publication_types(
-        &self,
-        file: &FileDeclarations,
-        cancel: &CancellationToken,
-    ) -> Result<(), AnalysisError> {
-        cancel.check()?;
-        let catalog = TypeCatalog::new(self.files.values().map(|file| &file.declared));
-        let imported = catalog.bindings(file.names(), cancel)?;
-        let checked = file.declared.clone().check_signatures(imported, cancel)?;
-        cancel.check()?;
-        if let Some(error) = checked
-            .record
-            .signatures
-            .diagnostics()
-            .iter()
-            .find(|diagnostic| diagnostic.severity == Severity::Error)
-        {
-            return Err(DeclarationError(format!(
-                "{}: signature check failed: {}",
-                file.source().module_identity(),
-                error.kind
-            ))
-            .into());
-        }
-        if let Some(error) = first_invalid_script_type(
-            &checked.lowered.module,
-            &checked.record.declarations,
-            checked.record.signatures.facts(),
-            cancel,
-        )? {
-            return Err(DeclarationError(format!(
-                "{}: Script body type check failed: {error}",
-                file.source().module_identity()
-            ))
-            .into());
-        }
-        Ok(())
-    }
-}
-
 impl AnalysisDatabase {
     /// Prepares declarations and checked signatures without analyzing function bodies.
     ///
@@ -309,24 +265,14 @@ impl AnalysisDatabase {
     ///
     /// # Errors
     ///
-    /// Returns [`AnalysisError`] for cancellation, invalid native inputs or identity mapping.
+    /// Returns [`AnalysisError`] for cancellation, failed declaration preparation or invalid identities.
     pub fn signatures(
         &mut self,
         source: SourceSnapshot,
         cancel: &CancellationToken,
     ) -> Result<SignatureSnapshot, AnalysisError> {
         let declarations = self.declarations(source, cancel)?;
-        let host_surfaces = if self.native_modules.is_empty() {
-            Default::default()
-        } else {
-            registered_fields::collect(
-                self.native_files
-                    .get()
-                    .expect("prepared registrations")
-                    .registrations(),
-                cancel,
-            )?
-        };
+
         let catalog = TypeCatalog::new(declarations.files.values().map(|file| &file.declared));
         let mut imported_types = HashMap::default();
         for (id, file) in declarations.files.iter() {
@@ -380,9 +326,7 @@ impl AnalysisDatabase {
                 cancel,
             )?;
             let prepared = &file.prepared;
-            if let Some(signatures) =
-                prepared.completed_signatures(&host_surfaces, &visible, cancel)?
-            {
+            if let Some(signatures) = prepared.completed_signatures(&visible, cancel)? {
                 let signatures = ownership::scope(signatures.as_ref(), &self.definitions, cancel)?
                     .into_records();
                 let file = Arc::make_mut(file);

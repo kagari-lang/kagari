@@ -1,7 +1,7 @@
 use super::support;
-use crate::test_library;
 use crate::tests::support::bytecode::load_bytecode;
-use kagari_hir::analysis::AnalysisDatabase;
+use crate::{authored_standard, test_library};
+
 use rstest::rstest;
 
 use crate::namespaces;
@@ -13,9 +13,9 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata},
 };
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
+
 use kagari_contract::types::{PublicItem, TraitContract};
-use kagari_hir::compile_input::program::CheckedCompilation;
+
 use kagari_runtime::{
     Runtime,
     error::RuntimeErrorKind,
@@ -27,14 +27,13 @@ use kagari_runtime::{
         context::NativeCall,
         declarations::{FunctionDecl, MethodDecl},
         host,
-        module::NativeModule,
         types::Type,
     },
     reload::ReloadValidationError,
     session::ExecutionOptions,
     value::view::ValueView,
 };
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
+
 use kagari_types::declaration::{NativeDeclaration, TraitDef, host::HostCallPolicy};
 use support::update_publication::publish_without_execution;
 
@@ -150,8 +149,7 @@ fn host_cancellation_is_sticky_even_when_the_handler_returns_success() {
 #[case::private_contract(true)]
 fn ordinary_installed_traits_require_exact_contracts_without_calls(#[case] private: bool) {
     let context = DefinitionContext::new().unwrap();
-    let mut builder =
-        ModuleBuilder::new("example::plain", test_library::standard().catalog()).unwrap();
+    let mut builder = ModuleBuilder::new("example::plain", test_library::catalog()).unwrap();
     let mut interface = builder.define_trait("Read").unwrap();
     interface
         .define_method(MethodDecl::instance("read").returns(Type::i32()))
@@ -211,8 +209,7 @@ fn ordinary_installed_traits_require_exact_contracts_without_calls(#[case] priva
 #[test]
 fn native_declarations_require_exact_installation_without_calls() {
     let context = DefinitionContext::new().unwrap();
-    let mut builder =
-        ModuleBuilder::new("example::unused", test_library::standard().catalog()).unwrap();
+    let mut builder = ModuleBuilder::new("example::unused", test_library::catalog()).unwrap();
     let function = builder
         .define_function(FunctionDecl::new("answer").returns(Type::i32()))
         .unwrap();
@@ -275,31 +272,17 @@ fn native_declarations_require_exact_installation_without_calls() {
 #[test]
 fn reserved_core_roles_require_exact_installed_declarations_without_calls() {
     let context = DefinitionContext::new().unwrap();
-    let foundation = test_library::standard();
-    // Use the normal producer for the complete default/template proof closure;
-    // runtime installation and reload consume only the resulting bytecode.
-    let declarations = foundation.declarations();
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set("installation.kgr", "fn main() {}".into(), SourceLayer::Base)
-        .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(declarations.to_vec());
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let mir = lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
+    // Keep the checked producer's default/template proof closure for loader mutations.
+    let compiled = authored_standard::compile(
+        "installation.kgr",
+        "fn main() {}",
+        false,
         &Default::default(),
     )
-    .unwrap();
-    let compiled = lower_program_to_bytecode(&mir, &Default::default())
-        .map(|program| program.into_unverified())
-        .unwrap()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+    .into_unverified()
+    .import_into(&context, &Default::default())
+    .unwrap()
+    .into_records();
     let modules = &compiled.modules;
     for (index, module) in modules
         .iter()
@@ -317,7 +300,7 @@ fn reserved_core_roles_require_exact_installed_declarations_without_calls() {
         };
         let mut runtime = Runtime::default();
         assert!(load_bytecode(&mut runtime, "uninstalled_core", program(base.clone())).is_err());
-        NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
+        let mut runtime = standard_runtime();
         load_bytecode(&mut runtime, "core", program(base.clone()))
             .unwrap_or_else(|error| panic!("{:?}: {error}", module.identity));
         let missing_name = base
@@ -367,8 +350,7 @@ fn reserved_core_roles_require_exact_installed_declarations_without_calls() {
         ..Default::default()
     };
     VerifiedProgram::new(program(base.clone()), &context).unwrap();
-    let mut runtime = Runtime::default();
-    NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
+    let mut runtime = standard_runtime();
     let active = load_bytecode(&mut runtime, "public_core", program(base.clone())).unwrap();
     let _active_program = active;
     let mut forged = base;
@@ -388,7 +370,7 @@ fn reserved_core_roles_require_exact_installed_declarations_without_calls() {
     assert!(
         error
             .to_string()
-            .contains("reserved or native trait differs from its installed contract"),
+            .contains("invalid public operation trait: Debug"),
         "{error}"
     );
     // Staging rejects the changed public ABI before installation validation.
@@ -419,32 +401,12 @@ fn reserved_core_roles_require_exact_installed_declarations_without_calls() {
 }
 
 fn standard_code(text: &str) -> VerifiedProgram {
-    let mut source = SourceDatabase::default();
-    let root = source
-        .set("exports.kgr", text.into(), SourceLayer::Base)
-        .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(test_library::standard().declarations().to_vec());
-    let checked = analysis
-        .snapshot(source.snapshot(), &Default::default())
-        .unwrap()
-        .check_program(root, &Default::default())
-        .unwrap();
-    let mir = lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
-    let code = lower_program_to_bytecode(&mir, &Default::default())
-        .unwrap()
-        .into_unverified();
-    VerifiedProgram::new(code, &DefinitionContext::new().unwrap()).unwrap()
+    let code = authored_standard::compile("exports.kgr", text, false, &Default::default());
+    VerifiedProgram::from_bytecode(code)
 }
 
 fn standard_runtime() -> Runtime {
-    let mut runtime = Runtime::default();
-    NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
-    runtime
+    authored_standard::STANDARD.runtime(Default::default())
 }
 
 #[test]

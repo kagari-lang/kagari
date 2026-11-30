@@ -1,0 +1,3 @@
+pub native fn touch(value: i32);
+
+pub native fn request(value: i32) -> Future<i32>;

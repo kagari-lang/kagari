@@ -1,27 +1,18 @@
 //! Installed float imports retain checked carrier admission and domain errors.
-use crate::namespaces;
-use crate::test_library;
+use crate::{authored_standard, namespaces};
 use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget};
-use kagari_common::identity::map::DefinitionContext;
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_gc::heap::HeapStats;
-use kagari_hir::analysis::AnalysisDatabase;
-use kagari_hir::compile_input::program::CheckedCompilation;
 use kagari_runtime::{
     Runtime, RuntimeConfig,
     error::RuntimeErrorKind,
     execution::memory::GcHeapConfig,
     frame::driver::ReturnAction,
     module::{ExecutableModule, VerifiedProgram},
-    native::{binding::NativeResult, conversion::context::ConversionContext, module::NativeModule},
+    native::{binding::NativeResult, conversion::context::ConversionContext},
     value::{carriers::RootedValue, view::ValueView},
 };
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
-use std::{
-    panic::{AssertUnwindSafe, catch_unwind},
-    sync::Arc,
-};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 // Use the real Native frame driver, including complete scalar admission and
 // result retention before the execution source retires.
@@ -53,43 +44,20 @@ fn invoke(
 }
 
 fn fixture() -> (Runtime, ExecutableModule, HeapStats) {
-    let modules = test_library::modules().unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(
-        modules
-            .iter()
-            .map(|module| Arc::new(module.to_declaration()))
-            .collect(),
-    );
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set(
-            "float-carriers.kgr",
-            include_str!("../../../../tests/fixtures/native/float-native-carriers.kgr").into(),
-            SourceLayer::Base,
-        )
-        .unwrap();
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let mir = lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
+    let program = authored_standard::compile(
+        "float-carriers.kgr",
+        include_str!("../../../../tests/fixtures/native/float-native-carriers.kgr"),
+        false,
         &Default::default(),
-    )
-    .unwrap();
-    let program = lower_program_to_bytecode(&mir, &Default::default())
-        .unwrap()
-        .into_unverified();
-    let mut runtime = Runtime::new(RuntimeConfig {
+    );
+    let mut runtime = authored_standard::STANDARD.runtime(RuntimeConfig {
         gc: GcHeapConfig {
             collection_threshold: Some(1),
             ..Default::default()
         },
         ..Default::default()
     });
-    NativeModule::install_all(&modules, &mut runtime).unwrap();
-    let program = VerifiedProgram::new(program, &DefinitionContext::new().unwrap()).unwrap();
+    let program = VerifiedProgram::from_bytecode(program);
     let loaded = runtime
         .load_verified_program("float-carriers", program)
         .unwrap();

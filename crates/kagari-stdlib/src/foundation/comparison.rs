@@ -1,10 +1,7 @@
 //! Collection comparison contracts bind the shared algorithms by semantic operation.
 pub(super) mod operations;
 use crate::{
-    foundation::{
-        comparison::operations::{self as comparison, Shape},
-        interface, override_entry,
-    },
+    foundation::comparison::operations::{self as comparison, Shape},
     identity,
     source::Binding,
 };
@@ -15,15 +12,10 @@ use kagari_common::{
 use kagari_runtime::{
     error::RuntimeError,
     native::{
-        assembly::{
-            authoring::{PendingBinding, SealedPreparation},
-            draft::{ModuleDraft, TraitImplementation},
-        },
+        assembly::authoring::{PendingBinding, SealedPreparation},
         binding::{NativeBinding, NativeResult},
         catalog::DeclarationCatalog,
-        declarations::FunctionDecl,
         interfaces::Interface,
-        types::Type,
     },
 };
 use kagari_types::{
@@ -31,10 +23,10 @@ use kagari_types::{
     ty::{NominalTy, Ty},
 };
 
-const COMPARISONS: [(&str, &str, Shape, &[&str]); 3] = [
-    ("list", "List", Shape::List, &["T"]),
-    ("set", "Set", Shape::Set, &["T"]),
-    ("map", "Map", Shape::Map, &["K", "V"]),
+const COMPARISONS: [(&str, Shape, usize); 3] = [
+    ("list", Shape::List, 1),
+    ("set", Shape::Set, 1),
+    ("map", Shape::Map, 2),
 ];
 
 const DEBUG_INTERFACES: [(&str, &[&str]); 6] = [
@@ -47,7 +39,7 @@ const DEBUG_INTERFACES: [(&str, &[&str]); 6] = [
 ];
 
 pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
-    for (family, _, shape, names) in COMPARISONS {
+    for (family, shape, arity) in COMPARISONS {
         bindings.push(
             Binding::function(
                 format!("{family}_content_equal"),
@@ -57,7 +49,7 @@ pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
             )
             .with_requirements(move |signature, catalog| {
                 let parameters = &signature.records().generic_params;
-                if parameters.len() != names.len() {
+                if parameters.len() != arity {
                     return Err(RuntimeError::metadata_conflict(
                         "collection comparison parameters",
                     ));
@@ -118,59 +110,4 @@ fn debug_binding(view: &SealedPreparation<'_>) -> NativeResult<NativeBinding> {
         view.declaration(),
         |cx, (value,): (Interface,)| value.debug_preview(cx),
     ))
-}
-
-pub(super) fn public_functions(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
-    for (family, collection, shape, names) in COMPARISONS {
-        let collection = interface(module, collection, names.len())?;
-        let partial_eq = interface(module, "PartialEq", 0)?;
-        let key_bound = interface(module, if family == "list" { "PartialEq" } else { "Eq" }, 0)?;
-        let eq = module.reference_method(&partial_eq, "eq", 0)?;
-        module.define_function(
-            FunctionDecl::new(format!("{family}_content_equal"))
-                .returns(Type::bool())
-                .documentation(format!("Compare {family} contents across compatible implementations using element protocols. Receiver object equality and lookup policies do not change this comparison. Traversal preserves completed callback effects and iterator invalidation."))
-                .configure(move |function| {
-                    let items = names.iter().map(|name| function.type_parameter(*name).map(|parameter| parameter.ty())).collect::<NativeResult<Vec<_>>>()?;
-                    let receiver = collection.apply(items.clone())?;
-                    function.parameter("left", receiver.clone())?;
-                    function.parameter("right", receiver)?;
-                    function.bound_draft(items[0].clone(), key_bound.apply([])?)?;
-                    if let Some(value) = items.get(1) {
-                        function.bound_draft(value.clone(), partial_eq.apply([])?)?;
-                    }
-                    for item in items {
-                        function.requires_draft(eq.requirement(item, partial_eq.apply([])?, [])?)?;
-                    }
-                    Ok(())
-                })
-                .implementation_with_send(move |view| comparison::binding(shape, view.declaration())),
-        )?;
-    }
-    Ok(())
-}
-
-pub(super) fn interface_debug(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
-    let debug = interface(module, "Debug", 0)?;
-    for (name, parameters) in DEBUG_INTERFACES {
-        let arity = parameters.len();
-        let collection = interface(module, name, arity)?;
-        let entry = override_entry(
-            module,
-            &debug,
-            "debug",
-            0,
-            PendingBinding::implementation_with_send(debug_binding),
-        )?;
-        module.trait_implementation_with(arity, |items| {
-            Ok(TraitImplementation {
-                receiver: collection.apply(items.to_vec())?,
-                interface: debug.apply([])?,
-                bounds: vec![],
-                bindings: vec![],
-            }
-            .with_overrides([entry]))
-        })?;
-    }
-    Ok(())
 }

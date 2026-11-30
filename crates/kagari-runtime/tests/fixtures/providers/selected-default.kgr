@@ -1,0 +1,13 @@
+pub trait Run {
+    fn base(self) -> i32;
+
+    fn answer(self) -> i32 {
+        __default_3_Run_answer::<Self>(self)
+    }
+}
+
+native fn __default_3_Run_answer<T: Run>(__receiver: T) -> i32;
+
+impl Run for i32 {
+    native fn base(self) -> i32;
+}

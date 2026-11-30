@@ -1,0 +1,15 @@
+pub trait Forward<S> {
+    fn accept(value: S) -> Self;
+
+    fn substitute(value: S) -> Self;
+}
+
+pub trait Reverse<D> {
+    fn reverse(self) -> D;
+}
+
+impl<S, D: Forward<S>> Reverse<D> for S {
+    fn reverse(self) -> D {
+        D::accept(self)
+    }
+}

@@ -23,7 +23,7 @@ use kagari_source::{
     identity::FileSpan,
 };
 use kagari_types::{declaration::names::NameNamespace, visibility::Visibility};
-use std::{cell::RefCell, collections::BTreeSet, slice, sync::Arc};
+use std::{cell::RefCell, collections::BTreeSet, sync::Arc};
 
 struct ImportContext<'a> {
     lookup: LookupContext<'a>,
@@ -63,7 +63,7 @@ pub(super) fn resolve_imports(
     let mut names = (*base.namespaces[&NamespaceId::Module(unit)].names).clone();
     let mut result = ModuleImportFacts::default();
     let mut next_pending_globs = Vec::new();
-    let mut dependencies = catalog.dependency_modules(&unit.module).clone();
+    let mut dependencies = catalog.bundled_dependencies(&unit.module).clone();
     for (slot, import) in module.module.imports.iter().enumerate() {
         cancel.check()?;
         let id = DirectiveId {
@@ -94,9 +94,7 @@ pub(super) fn resolve_imports(
         };
         let path = &directive.segments;
         catalog.path_dependencies(&unit.module, path, &mut directive.direct_dependencies);
-        let categories: &[NameNamespace] = if let Some(namespace) = import.namespace.as_ref() {
-            slice::from_ref(namespace)
-        } else if matches!(import.kind, ImportLeaf::Glob) {
+        let categories: &[NameNamespace] = if matches!(import.kind, ImportLeaf::Glob) {
             &[NameNamespace::Type]
         } else {
             &NameNamespace::ALL
@@ -432,22 +430,18 @@ fn add_prelude(
         unit,
         cancel,
     } = context;
-    let source = if let Some(source) = catalog.source_prelude(unit.module) {
-        if !catalog.module_accessible(ctx, &source.module, cancel)? {
-            result.diagnostics.push(
-                Diagnostic::error(DiagnosticKind::ImportNotPublic {
-                    path: catalog.identity(source.module).to_string(),
-                })
-                .with_span(Span::default()),
-            );
-            return Ok(());
-        }
-        source
-    } else if let Some(source) = legacy_prelude(catalog, unit.module, &mut result.diagnostics) {
-        source
-    } else {
+    let Some(source) = catalog.source_prelude(unit.module) else {
         return Ok(());
     };
+    if !catalog.module_accessible(ctx, &source.module, cancel)? {
+        result.diagnostics.push(
+            Diagnostic::error(DiagnosticKind::ImportNotPublic {
+                path: catalog.identity(source.module).to_string(),
+            })
+            .with_span(Span::default()),
+        );
+        return Ok(());
+    }
     dependencies.insert(source.module);
     let ns = NamespaceId::Module(source);
     // Even an empty draft can gain exports when a re-export or glob settles.
@@ -475,42 +469,6 @@ fn add_prelude(
         }
     }
     Ok(())
-}
-
-fn legacy_prelude(
-    catalog: &NamespaceCatalog,
-    importer: ModuleHandle,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<SourceUnit> {
-    let scope = catalog.environment.scope(catalog.identity(importer))?;
-    let prelude = match scope.preludes.len() {
-        0 => return None,
-        1 => scope.preludes.first().expect("selected prelude"),
-        _ => {
-            diagnostics.push(
-                Diagnostic::error(DiagnosticKind::DuplicateDeclaration {
-                    name: "selected prelude".into(),
-                })
-                .with_span(Span::default()),
-            );
-            return None;
-        }
-    };
-    let source = catalog
-        .definitions
-        .lookup_module(prelude)
-        .and_then(|handle| catalog.modules.get(&handle))
-        .and_then(|units| units.first())
-        .copied();
-    if source.is_none() {
-        diagnostics.push(
-            Diagnostic::error(DiagnosticKind::UnknownName {
-                name: prelude.to_string(),
-            })
-            .with_span(Span::default()),
-        );
-    }
-    source
 }
 
 fn add_dependencies(hit: &LookupHit, dependencies: &mut BTreeSet<ModuleHandle>) {

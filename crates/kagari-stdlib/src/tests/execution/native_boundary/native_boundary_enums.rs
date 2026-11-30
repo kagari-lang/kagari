@@ -383,8 +383,7 @@ fn enum_bindings_reject_unwitnessed_bounds_and_incompatible_payload_scopes() {
 
 #[test]
 fn registered_variant_identities_bind_directly_and_move_with_the_runtime() {
-    let mut module =
-        ModuleBuilder::new("example::events", test_library::standard().catalog()).unwrap();
+    let mut module = ModuleBuilder::new("example::events", test_library::catalog()).unwrap();
     let mut builder = module.define_enum("Event").unwrap();
     let element = builder.type_parameter("T").unwrap();
     let data = builder.variant("Data", [element.ty()]).unwrap();
@@ -395,7 +394,10 @@ fn registered_variant_identities_bind_directly_and_move_with_the_runtime() {
     let module = module.finish().unwrap();
     let (mut vm, owner) = fixture(
         include_str!("../../../../tests/fixtures/native/enum-registered-events.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/event-variant-provider.kgr"),
+        )),
     );
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();

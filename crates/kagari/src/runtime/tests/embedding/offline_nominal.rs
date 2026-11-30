@@ -1,9 +1,14 @@
+use super::providers::{bind_host, check, declaration, provider_engine};
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
-use crate::test_support::standard::standard_library;
 use crate::{
     context::{ExecutionContext, JitPolicy},
-    engine::{KagariEngine, source::ArtifactOptions},
+    declaration_export::ModuleDecl,
+    engine::{
+        KagariEngine,
+        source::ArtifactOptions,
+        source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
+    },
     error::EmbeddingError,
     program::Compilation,
 };
@@ -15,30 +20,26 @@ use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_common::identity::{
     DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, PackageId,
     map::DefinitionContext, metadata::DefinitionMetadata, scoped::DefinitionReferences,
+    table::DefinitionId,
 };
 use kagari_runtime::{
     host::{HostError, HostObjectId, HostPathAdapter, HostSchemaEpoch, PreparedHostPathWrite},
     module::entry::ProgramEntry,
-    native::{
-        builder::ModuleBuilder,
-        declarations::{FunctionDecl, MethodDecl},
-        host,
-        types::{FunctionRef, Type, TypeRef},
-    },
+    native::{assembly::authoring::PendingBinding, host, installation::source::HostRegistrations},
     value::view::ValueView,
 };
-use kagari_source::{source::SourceFile, source_database::SourceLayer};
+use kagari_source::source_database::SourceLayer;
 
 use kagari_types::{
     declaration::{
-        FieldDef,
+        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
         host::{
             HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
             HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
         },
         path::{
             HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration,
-            NativePathOperationKind,
+            NativePathOperation, NativePathOperationKind,
         },
     },
     scalar::BuiltinType,
@@ -50,125 +51,94 @@ use std::sync::{
     atomic::{AtomicI32, Ordering},
 };
 
-fn score_methods(
-    builder: &mut ModuleBuilder,
-    player: &TypeRef,
-    indices: &[&str],
+fn bind_score_methods(
+    bindings: &mut NativeBindings<'_>,
+    path: &DefinitionMetadata<HostPathDeclaration>,
+    indices: usize,
     kinds: &[NativePathOperationKind],
-) -> Vec<(FunctionRef, NativePathOperationKind)> {
-    builder
-        .implement(player.clone(), |group| {
-            group.inherent_impl(|methods| {
-                kinds
-                    .iter()
-                    .map(|&kind| {
-                        let (name, result) = match kind {
-                            NativePathOperationKind::Read => ("read_score", Type::i32()),
-                            NativePathOperationKind::Add => ("add_score", Type::i32()),
-                            NativePathOperationKind::Set => ("set_score", Type::unit()),
-                        };
-                        let write = kind != NativePathOperationKind::Read;
-                        let mut method = MethodDecl::instance(name);
-                        for index in indices {
-                            method = method.parameter(*index, Type::i32());
-                        }
-                        if write {
-                            method = method.parameter("rhs", Type::i32());
-                        }
-                        let method = method.returns(result).host_policy(HostCallPolicy {
-                            passing: vec![
-                                HostPassingStyle::Owned;
-                                1 + indices.len() + usize::from(write)
-                            ],
-                            effects: HostFunctionEffects {
-                                may_call_host_services: true,
-                                may_mutate_host_state: write,
-                                may_allocate: true,
-                                may_trap: true,
-                                ..Default::default()
-                            },
-                        });
-                        Ok((methods.define_method(method)?, kind))
-                    })
-                    .collect()
-            })
-        })
-        .unwrap()
-}
-
-fn assert_source_index_path(field_prefix: bool) {
-    let catalog = standard_library().declarations().catalog();
-    let mut builder = ModuleBuilder::new("game", catalog).unwrap();
-    let mut player = builder.define_type("Player").unwrap();
-    player
-        .external(HostTypePolicy {
-            ownership: HostTypeOwnership::HostRoot,
-            reflection: HostReflectionPolicy::Hidden,
-            path_access: PathAccess::ReadWrite,
-        })
-        .unwrap();
-    let array = Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)));
-    if field_prefix {
-        player
-            .field(
-                DefinitionMetadata::checked(
-                    DefinitionContext::new().unwrap().snapshot(),
-                    FieldDef {
-                        name: "scores".into(),
-                        ty: array.clone(),
-                        visibility: Visibility::Public,
-                        mutable: true,
-                        host_policy: Some(HostFieldPolicy {
-                            readable: true,
-                            path_access: PathAccess::ReadWrite,
-                        }),
-                    },
-                    &Default::default(),
-                )
-                .unwrap(),
+) {
+    for &kind in kinds {
+        let method = match kind {
+            NativePathOperationKind::Read => "read_score",
+            NativePathOperationKind::Add => "add_score",
+            NativePathOperationKind::Set => "set_score",
+        };
+        let write = kind != NativePathOperationKind::Read;
+        let path = path.clone();
+        bindings
+            .bind_contract(
+                NativeTarget::ImplMethod {
+                    header: "impl Player",
+                    method,
+                },
+                move |_, _| {
+                    Ok(DefinitionMetadata::checked(
+                        path.definitions().clone(),
+                        NativeCallableContract {
+                            host_policy: Some(HostCallPolicy {
+                                passing: vec![
+                                    HostPassingStyle::Owned;
+                                    1 + indices + usize::from(write)
+                                ],
+                                effects: HostFunctionEffects {
+                                    may_call_host_services: true,
+                                    may_mutate_host_state: write,
+                                    may_allocate: true,
+                                    may_trap: true,
+                                    ..Default::default()
+                                },
+                            }),
+                            path_operation: Some(NativePathOperation {
+                                path: path.into_records(),
+                                kind,
+                            }),
+                            ..Default::default()
+                        },
+                        &Default::default(),
+                    )
+                    .unwrap())
+                },
+                PendingBinding::path_operation(),
             )
             .unwrap();
     }
-    let player = player.finish().unwrap();
-    let mut segments = Vec::new();
-    if field_prefix {
-        segments.push(HostPathSegmentDeclaration::Field(
-            player
-                .definitions()
-                .lookup_child(player.id(), DefinitionKind::Field, "scores", 0)
-                .unwrap(),
-        ));
-    }
-    segments.push(HostPathSegmentDeclaration::Index(
-        HostIndexSegmentDeclaration {
-            slot: 0,
-            collection: if field_prefix {
-                array
-            } else {
-                Ty::Host(player.id())
+}
+
+fn score_schema(
+    context: &DefinitionContext,
+    declaration: DefinitionId,
+    name: &str,
+    reflect: HostReflectionPolicy,
+    fields: Vec<FieldDef>,
+) -> DefinitionMetadata<TypeDeclaration> {
+    DefinitionMetadata::checked(
+        context.snapshot(),
+        TypeDeclaration {
+            declaration,
+            definition: TypeDef {
+                name: name.into(),
+                kind: TypeDefKind::Host(HostTypePolicy {
+                    ownership: HostTypeOwnership::HostRoot,
+                    reflection: reflect,
+                    path_access: PathAccess::ReadWrite,
+                }),
+                fields,
+                generic_params: vec![],
+                bounds: vec![],
+                variants: vec![],
             },
-            index: Ty::Builtin(BuiltinType::I32),
-            result: Ty::Builtin(BuiltinType::I32),
-            access: PathAccess::ReadWrite,
         },
-    ));
-    let path = builder
-        .define_path(
-            DefinitionMetadata::checked(
-                player.definitions().clone(),
-                HostPathDeclaration {
-                    root: player.id(),
-                    segments,
-                    access: PathAccess::ReadWrite,
-                    schema_epoch: 0,
-                },
-                &Default::default(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    let trace = Arc::new(Mutex::new(Vec::new()));
-    let state = Arc::new(AtomicI32::new(10));
+        &Default::default(),
+    )
+    .unwrap()
+}
+
+fn bind_score_functions<'a>(
+    decl: &'a ModuleDecl,
+    trace: &Arc<Mutex<Vec<&'static str>>>,
+    scalars: &[(&'static str, i32)],
+) -> NativeBindings<'a> {
+    let mut bindings = NativeBindings::new(decl);
     let make_policy = HostCallPolicy {
         passing: vec![],
         effects: HostFunctionEffects {
@@ -176,111 +146,154 @@ fn assert_source_index_path(field_prefix: bool) {
             ..Default::default()
         },
     };
-    let make = builder
-        .define_function(
-            FunctionDecl::new("make")
-                .returns(player.apply([]).unwrap())
-                .host_policy(make_policy.clone()),
-        )
-        .unwrap();
     let calls = trace.clone();
-    builder
-        .bind(
-            make,
-            host::callback(make_policy, move |cx, _| {
-                calls.lock().unwrap().push("make");
-                let root = cx.runtime().host().root(HostObjectId(1)).unwrap();
-                let root = cx.runtime_mut().host_root_value(root).unwrap();
-                cx.import(&root)
-                    .map_err(|error| HostError::new(error.to_string()))
-            }),
-        )
-        .unwrap();
-    for (name, result) in [("index", 1), ("rhs", 2)] {
-        let function_policy = HostCallPolicy {
+    bind_host(
+        &mut bindings,
+        NativeTarget::Function { name: "make" },
+        make_policy.clone(),
+        host::callback(make_policy, move |cx, _| {
+            calls.lock().unwrap().push("make");
+            let root = cx.runtime().host().root(HostObjectId(1)).unwrap();
+            let root = cx.runtime_mut().host_root_value(root).unwrap();
+            cx.import(&root)
+                .map_err(|error| HostError::new(error.to_string()))
+        }),
+    );
+    for &(name, result) in scalars {
+        let policy = HostCallPolicy {
             passing: vec![],
             effects: Default::default(),
         };
-        let function = builder
-            .define_function(
-                FunctionDecl::new(name)
-                    .returns(Type::i32())
-                    .host_policy(function_policy.clone()),
-            )
-            .unwrap();
         let calls = trace.clone();
-        builder
-            .bind(
-                function,
-                host::callback(function_policy, move |_, _| {
-                    calls.lock().unwrap().push(name);
-                    Ok(ValueView::from(result))
-                }),
-            )
-            .unwrap();
+        bind_host(
+            &mut bindings,
+            NativeTarget::Function { name },
+            policy.clone(),
+            host::callback(policy, move |_, _| {
+                calls.lock().unwrap().push(name);
+                Ok(ValueView::from(result))
+            }),
+        );
     }
-    let (reads, value) = (trace.clone(), state.clone());
-    let (writes, target) = (trace.clone(), state.clone());
-    builder
-        .bind_path(
-            &path,
-            HostPathAdapter::new()
-                .with_read(move |_, path| {
-                    if path.dynamic_args.as_slice()[0].value.as_i32() != Some(1) {
-                        return Err(HostError::new("unexpected index"));
-                    }
-                    reads.lock().unwrap().push("read");
-                    Ok(ValueView::from(value.load(Ordering::SeqCst)))
-                })
-                .with_prepare_write(move |_, _, record| {
-                    writes.lock().unwrap().push("prepare");
-                    let next = record
-                        .new_value
-                        .as_i32()
-                        .ok_or_else(|| HostError::new("expected i32"))?;
-                    let (writes, target) = (writes.clone(), target.clone());
-                    Ok(PreparedHostPathWrite::new(move || {
-                        writes.lock().unwrap().push("commit");
-                        target.store(next, Ordering::SeqCst);
-                    }))
-                }),
-        )
+    bindings
+}
+
+fn assert_source_index_path(field_prefix: bool) {
+    let decl = declaration(
+        "game",
+        &[],
+        if field_prefix {
+            include_str!("../../../../tests/fixtures/embedding/host/index-field-provider.kgr")
+        } else {
+            include_str!("../../../../tests/fixtures/embedding/host/index-direct-provider.kgr")
+        },
+    );
+    let definitions = DefinitionContext::new().unwrap();
+    let owner = definitions.intern_root(decl.identity()).unwrap();
+    let player = definitions
+        .intern_child(owner, DefinitionKind::HostType, "Player", 0)
         .unwrap();
-    for (method, kind) in score_methods(
-        &mut builder,
-        &player,
-        &["index"],
-        &[NativePathOperationKind::Read, NativePathOperationKind::Add],
-    ) {
-        builder.bind_path_operation(method, &path, kind).unwrap();
+    let array = Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)));
+    let mut fields = vec![];
+    let mut segments = vec![];
+    if field_prefix {
+        let scores = definitions
+            .intern_child(player, DefinitionKind::Field, "scores", 0)
+            .unwrap();
+        segments.push(HostPathSegmentDeclaration::Field(scores));
+        fields.push(FieldDef {
+            name: "scores".into(),
+            ty: array.clone(),
+            visibility: Visibility::Public,
+            mutable: true,
+            host_policy: Some(HostFieldPolicy {
+                readable: true,
+                path_access: PathAccess::ReadWrite,
+            }),
+        });
     }
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library()
-            .modules()
-            .unwrap()
-            .into_iter()
-            .chain(vec![builder.finish().unwrap()])
-            .collect(),
+    let schema = score_schema(
+        &definitions,
+        player,
+        "Player",
+        HostReflectionPolicy::Hidden,
+        fields,
+    );
+    segments.push(HostPathSegmentDeclaration::Index(
+        HostIndexSegmentDeclaration {
+            slot: 0,
+            collection: if field_prefix {
+                array
+            } else {
+                Ty::Host(player)
+            },
+            index: Ty::Builtin(BuiltinType::I32),
+            result: Ty::Builtin(BuiltinType::I32),
+            access: PathAccess::ReadWrite,
+        },
+    ));
+    let path = DefinitionMetadata::checked(
+        definitions.snapshot(),
+        HostPathDeclaration {
+            root: player,
+            segments,
+            access: PathAccess::ReadWrite,
+            schema_epoch: 0,
+        },
+        &Default::default(),
     )
     .unwrap();
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let state = Arc::new(AtomicI32::new(10));
+    let mut bindings = bind_score_functions(&decl, &trace, &[("index", 1), ("rhs", 2)]);
+    let (reads, value) = (trace.clone(), state.clone());
+    let (writes, target) = (trace.clone(), state.clone());
+    let adapter = HostPathAdapter::new()
+        .with_read(move |_, path| {
+            if path.dynamic_args.as_slice()[0].value.as_i32() != Some(1) {
+                return Err(HostError::new("unexpected index"));
+            }
+            reads.lock().unwrap().push("read");
+            Ok(ValueView::from(value.load(Ordering::SeqCst)))
+        })
+        .with_prepare_write(move |_, _, record| {
+            writes.lock().unwrap().push("prepare");
+            let next = record
+                .new_value
+                .as_i32()
+                .ok_or_else(|| HostError::new("expected i32"))?;
+            let (writes, target) = (writes.clone(), target.clone());
+            Ok(PreparedHostPathWrite::new(move || {
+                writes.lock().unwrap().push("commit");
+                target.store(next, Ordering::SeqCst);
+            }))
+        });
+    bind_score_methods(
+        &mut bindings,
+        &path,
+        1,
+        &[NativePathOperationKind::Read, NativePathOperationKind::Add],
+    );
+    let engine = provider_engine(
+        Default::default(),
+        vec![bindings],
+        HostRegistrations {
+            types: vec![schema],
+            paths: vec![(path, adapter)],
+        },
+        false,
+    );
     let source =
         include_str!("../../../../tests/fixtures/embedding/host/index-score-operations.kgr");
-    let artifact = engine
-        .compile_to_artifact(
-            SourceFile::new("host-index.kgr", source),
-            Default::default(),
-        )
-        .unwrap();
-    let error = engine
-        .compile_to_artifact(
-            SourceFile::new(
-                "invalid-host-index.kgr",
-                "use game as api; fn main() -> i32 { api::make().read_score(true) }",
-            ),
-            Default::default(),
-        )
-        .unwrap_err();
+    let checked = check(&engine, "game", "host-index.kgr", source).unwrap();
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
+    let error = check(
+        &engine,
+        "game",
+        "invalid-host-index.kgr",
+        "use game as api; fn main() -> i32 { api::make().read_score(true) }",
+    )
+    .unwrap_err();
     let EmbeddingError::Diagnostics { diagnostics } = error else {
         panic!("expected an index argument diagnostic, got {error:?}");
     };

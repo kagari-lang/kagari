@@ -1,15 +1,15 @@
 //! Primitive authority follows the installed implementation across shared portable code.
+use crate::authored_standard;
 use crate::test_library;
 use crate::tests::execution::native_boundary::{compile_program, support::round_trip_program};
 use kagari_runtime::{
-    Runtime, RuntimeConfig,
+    RuntimeConfig,
     execution::memory::GcHeapConfig,
     module::{VerifiedProgram, entry::ProgramEntry},
     native::{
         binding::{Codec, NativeBinding},
         builder::ModuleBuilder,
         declarations::FunctionDecl,
-        module::NativeModule,
         primitive::NativePrimitive,
         types::Type,
     },
@@ -26,7 +26,7 @@ use std::sync::{
 
 #[test]
 fn runtime_primitives_follow_installed_bodies_and_exact_signatures() {
-    let catalog = test_library::standard().catalog();
+    let catalog = test_library::catalog();
     let string = Type::scalar(BuiltinType::String);
     let primitive = || NativeBinding::primitive(NativePrimitive::StringByteLength);
     // String and u64 are semantic types, not merely pointer/integer layouts.
@@ -74,21 +74,28 @@ fn runtime_primitives_follow_installed_bodies_and_exact_signatures() {
         include_str!("../../../../../tests/fixtures/native/function-string-primitives.kgr");
     let context = DefinitionContext::new().unwrap();
     let verified = VerifiedProgram::new(
-        round_trip_program(compile_program(source, Some(&modules[0].0))),
+        round_trip_program(compile_program(
+            source,
+            Some((
+                &modules[0].0,
+                include_str!(
+                    "../../../../../tests/fixtures/native/function-primitive-provider.kgr"
+                ),
+            )),
+        )),
         &context,
     )
     .unwrap();
     // The same verified prepared instructions link separately in both runtimes.
     // Neither equal names/signatures nor the first link may select the second body.
     for (index, (module, function)) in modules.iter().enumerate() {
-        let mut runtime = Runtime::new(RuntimeConfig {
+        let mut runtime = authored_standard::STANDARD.runtime(RuntimeConfig {
             gc: GcHeapConfig {
                 collection_threshold: Some(1),
                 ..Default::default()
             },
             ..Default::default()
         });
-        NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
         module.install(&mut runtime).unwrap();
         let owner = runtime
             .load_verified_program("primitives", verified.clone())

@@ -22,7 +22,7 @@ pub(super) fn standard_engine(config: EngineConfig) -> KagariEngine {
 }
 
 /// Share stateless providers; each test gets fresh source analysis and runtimes.
-pub(super) fn standard_session(config: EngineConfig) -> KagariEngine {
+pub(in crate::runtime::tests) fn standard_session(config: EngineConfig) -> KagariEngine {
     static BASELINE: OnceLock<Mutex<KagariEngine>> = OnceLock::new();
     BASELINE
         .get_or_init(|| Mutex::new(standard_engine(Default::default())))

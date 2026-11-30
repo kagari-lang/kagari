@@ -30,7 +30,7 @@ type Callback = Function<(i32,), i32>;
 
 #[test]
 fn machine_scalar_conveniences_check_host_range_before_callback_entry() {
-    let catalog = test_library::standard().catalog();
+    let catalog = test_library::catalog();
     let mut builder = ModuleBuilder::new("example::machine_scalars", catalog).unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let unsigned = builder
@@ -69,7 +69,10 @@ fn machine_scalar_conveniences_check_host_range_before_callback_entry() {
         .unwrap();
     let (mut vm, owner) = compile(
         include_str!("../../../../tests/fixtures/native/callback-machine-scalars.kgr"),
-        Some(&builder.finish().unwrap()),
+        Some((
+            &builder.finish().unwrap(),
+            include_str!("../../../../tests/fixtures/native/machine-scalars-provider.kgr"),
+        )),
     );
     let _owner_program = owner;
     let _owner = vm.select_program(&_owner_program).unwrap();
@@ -140,8 +143,7 @@ fn call_repeatedly(
 
 #[test]
 fn function_arguments_call_captured_script_closures_synchronously() {
-    let mut builder =
-        ModuleBuilder::new("example::callbacks", test_library::standard().catalog()).unwrap();
+    let mut builder = ModuleBuilder::new("example::callbacks", test_library::catalog()).unwrap();
     let apply = builder
         .define_function(
             FunctionDecl::new("apply")
@@ -193,7 +195,10 @@ fn function_arguments_call_captured_script_closures_synchronously() {
     let module = builder.finish().unwrap();
     let (mut vm, loaded) = compile(
         include_str!("../../../../tests/fixtures/native/callback-captured-calls.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/callback-apply-provider.kgr"),
+        )),
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
@@ -247,8 +252,7 @@ fn function_arguments_call_captured_script_closures_synchronously() {
 #[test]
 fn retained_host_callbacks_pin_their_capture_program_across_reload() {
     let held: Arc<Mutex<Option<Callback>>> = Arc::new(Mutex::new(None));
-    let mut builder =
-        ModuleBuilder::new("example::retained", test_library::standard().catalog()).unwrap();
+    let mut builder = ModuleBuilder::new("example::retained", test_library::catalog()).unwrap();
     let remember = builder
         .define_function(FunctionDecl::new("remember").parameter(
             "callback",
@@ -285,7 +289,13 @@ fn retained_host_callbacks_pin_their_capture_program_across_reload() {
         .unwrap();
     let module = builder.finish().unwrap();
     let old = include_str!("../../../../tests/fixtures/native/callback-retained-reload.kgr");
-    let (mut vm, loaded) = compile(old, Some(&module));
+    let (mut vm, loaded) = compile(
+        old,
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/callback-retained-provider.kgr"),
+        )),
+    );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
     vm.collect_garbage().unwrap();
@@ -304,7 +314,13 @@ fn retained_host_callbacks_pin_their_capture_program_across_reload() {
         &mut vm,
         &_loaded_program,
         Some("boundary".into()),
-        compile_program(&old.replace("[41]", "[99]"), Some(&module)),
+        compile_program(
+            &old.replace("[41]", "[99]"),
+            Some((
+                &module,
+                include_str!("../../../../tests/fixtures/native/callback-retained-provider.kgr"),
+            )),
+        ),
     )
     .unwrap();
     let _replacement_program = _loaded_program.clone();
@@ -339,8 +355,7 @@ fn retained_host_callbacks_pin_their_capture_program_across_reload() {
 
 #[test]
 fn stored_callbacks_trace_captures_through_an_ordinary_native_payload() {
-    let mut builder =
-        ModuleBuilder::new("example::stored", test_library::standard().catalog()).unwrap();
+    let mut builder = ModuleBuilder::new("example::stored", test_library::catalog()).unwrap();
     let mut declaration = builder.define_type("Handler").unwrap();
     declaration
         .native_storage(NativeStorage::payload::<StoredCallable>())
@@ -395,7 +410,10 @@ fn stored_callbacks_trace_captures_through_an_ordinary_native_payload() {
     let module = builder.finish().unwrap();
     let (mut vm, installed) = compile(
         include_str!("../../../../tests/fixtures/native/stored_callback.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/callback-stored-provider.kgr"),
+        )),
     );
     let loaded = vm.select_program(&installed).unwrap();
     vm.collect_garbage().unwrap();
@@ -419,8 +437,7 @@ fn identity<'call>(
 
 #[test]
 fn ordinary_generic_value_binding_keeps_closed_types_and_shared_values() {
-    let mut builder =
-        ModuleBuilder::new("example::generic", test_library::standard().catalog()).unwrap();
+    let mut builder = ModuleBuilder::new("example::generic", test_library::catalog()).unwrap();
     let function = builder
         .define_function(FunctionDecl::new("identity"))
         .unwrap();
@@ -460,7 +477,10 @@ fn ordinary_generic_value_binding_keeps_closed_types_and_shared_values() {
     let module = builder.finish().unwrap();
     let (mut vm, loaded) = compile(
         include_str!("../../../../tests/fixtures/native/callback-generic-identity.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/callback-generic-provider.kgr"),
+        )),
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
@@ -483,8 +503,8 @@ fn ordinary_generic_value_binding_keeps_closed_types_and_shared_values() {
 
 #[test]
 fn array_and_callable_arguments_share_an_ordinary_rust_binding() {
-    let language = test_library::standard();
-    let mut builder = ModuleBuilder::new("example::fold", language.catalog()).unwrap();
+    let language = test_library::catalog();
+    let mut builder = ModuleBuilder::new("example::fold", language).unwrap();
     let fold = builder
         .define_function(
             FunctionDecl::new("fold")
@@ -518,7 +538,10 @@ fn array_and_callable_arguments_share_an_ordinary_rust_binding() {
     let module = builder.finish().unwrap();
     let (mut vm, loaded) = compile(
         include_str!("../../../../tests/fixtures/native/callback-array-fold.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/callback-fold-provider.kgr"),
+        )),
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();

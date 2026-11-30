@@ -210,7 +210,7 @@ fn admission_lifecycle(
 #[test]
 #[ignore = "manual descriptor allocation accounting; run release with --nocapture"]
 fn layout_descriptor_retention() {
-    let code = compile(SOURCE, None);
+    let code = compile(SOURCE);
     for count in [1, 4, 160] {
         compare(&format!("struct applications={count}"), |prepare| {
             layout_lifecycle(&code, count, false, prepare)

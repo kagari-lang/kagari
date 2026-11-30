@@ -1,6 +1,6 @@
 //! Admission of fixed environments and body inputs from a checked dependency closure.
 
-use self::registration::ExecutionRegistration;
+use self::source_registration::ProviderEvidence;
 use crate::{
     CheckedAnalysis,
     collections::HashMap,
@@ -14,7 +14,7 @@ use crate::{
         item::{Item, function::FunctionImplementation as HirImplementation},
         origin::NodeOrigin,
     },
-    lower::{LoweredModule, ModuleInputKind},
+    lower::LoweredModule,
     program::{CheckedProgram, exports::ProgramExports},
     semantic::signatures::FunctionImplementation,
     update_source::{self, SourceBudget, SourceEvidence},
@@ -31,18 +31,12 @@ use kagari_common::{
     span::Span,
 };
 use kagari_source::source::SourceFile;
-use kagari_types::{
-    declaration::{
-        NativeDeclaration, TypeDeclaration,
-        executable::ExecutableModule,
-        path::{HostPathDeclaration, NativePathOperation},
-    },
-    reference::ReferenceAccess,
+use kagari_types::declaration::{
+    NativeDeclaration, TypeDeclaration, executable::ExecutableModule, path::HostPathDeclaration,
 };
 
 use std::{mem, sync::Arc};
 
-mod registration;
 mod source_paths;
 mod source_registration;
 
@@ -80,7 +74,7 @@ impl AdmissionError {
 /// An absent body is never interpreted as native by lookup. Ordinary Script defaults
 /// retain checked bodies; Native declarations retain only their static contracts.
 pub struct CheckedModule<'a> {
-    registration: ExecutionRegistration,
+    provider: ProviderEvidence,
     admitted_natives: Option<Arc<HashMap<DefinitionId, NativeDeclaration>>>,
     handle: ModuleHandle,
     lowered: &'a LoweredModule,
@@ -91,20 +85,20 @@ pub struct CheckedModule<'a> {
 }
 
 impl<'a> CheckedModule<'a> {
-    /// Host schemas owned by this module's retained registration, in checked definition scope.
+    /// Admitted Host schemas owned by this module, in checked definition scope.
     /// Other owners' schemas must be obtained from their defining modules.
     pub fn registered_host_schemas(&self) -> &[TypeDeclaration] {
-        &self.registration.host_schemas
+        &self.provider.host_schemas
     }
 
-    /// Executable paths of the retained registration, never source member selections.
+    /// Admitted executable Host paths, not source member selections.
     pub fn registered_host_paths(&self) -> &[HostPathDeclaration] {
-        &self.registration.host_paths
+        &self.provider.host_paths
     }
 
     /// Executable evidence for an authored Native in the checked closure, keyed by its
     /// canonical definition. An inherited placement uses its authored default's ID.
-    /// Legacy structured registrations and bundled Core use their existing contracts.
+    /// Bundled Core uses its separate binding contract.
     pub fn admitted_native_declaration(
         &self,
         declaration: DefinitionId,
@@ -112,30 +106,8 @@ impl<'a> CheckedModule<'a> {
         self.admitted_natives.as_ref()?.get(&declaration)
     }
 
-    /// Executable registration requirement, independent of source method selection.
-    pub fn registered_receiver_loan(&self, declaration: DefinitionId) -> Option<ReferenceAccess> {
-        if let Some(native) = self.admitted_native_declaration(declaration) {
-            native.function.method_policy.receiver_access
-        } else {
-            self.registration.receiver_loans.get(&declaration).copied()
-        }
-    }
-
-    /// Exact path backing a registered Native entry; not a source-level field or method policy.
-    pub fn registered_path_operation(
-        &self,
-        declaration: DefinitionId,
-    ) -> Option<&NativePathOperation> {
-        if let Some(native) = self.admitted_native_declaration(declaration) {
-            native.path_operation.as_ref()
-        } else {
-            self.registration.path_operations.get(&declaration)
-        }
-    }
-
     fn admit(
         module: &'a CheckedAnalysis,
-        program: &CheckedProgram,
         evidence: &HashMap<ModuleHandle, &DefinitionMetadata<ExecutableModule>>,
         cancel: &CancellationToken,
         budget: &mut SourceBudget<'_>,
@@ -154,21 +126,9 @@ impl<'a> CheckedModule<'a> {
             .ok_or(AdmissionError::InvalidModule(
                 "module identity missing from checked scope",
             ))?;
-        let registration = match (
-            module.lowered.input_kind,
-            program.registrations.get(&handle),
-            evidence.get(&handle).copied(),
-        ) {
-            (ModuleInputKind::Structured, Some(provider), None) => {
-                ExecutionRegistration::project(provider, module.definitions(), cancel)?
-            }
-            (ModuleInputKind::Source, None, evidence) => {
-                ExecutionRegistration::project_source(module, evidence, cancel)?
-            }
-            _ => return Err(AdmissionError::InvalidModule("registration owner mismatch")),
-        };
+        let provider = ProviderEvidence::admit(module, evidence.get(&handle).copied(), cancel)?;
         let mut result = Self {
-            registration,
+            provider,
             admitted_natives: None,
             handle,
             lowered: &module.lowered,
@@ -356,15 +316,9 @@ impl<'a> CheckedModule<'a> {
         self.handle
     }
 
-    /// Borrows the logical input key, including source-less registration identity.
-    /// Use `source_surface()` before treating this value as authored text.
+    /// Borrows the authored source retained by this checked module.
     pub fn source(&self) -> &'a SourceFile {
         &self.lowered.source
-    }
-
-    /// Returns retained authored text, never a structured registration's graph key.
-    pub fn source_surface(&self) -> Option<&'a SourceFile> {
-        self.lowered.source_surface().map(AsRef::as_ref)
     }
 
     /// Borrows immutable declaration contracts, separate from body nodes and facts.
@@ -387,14 +341,12 @@ impl<'a> CheckedModule<'a> {
         &self.provenance
     }
 
-    /// Returns source or structured attribution for an admitted declaration slot.
-    /// Structured definition IDs belong to the retained registration/environment scope.
+    /// Returns the authored origin for an admitted declaration slot.
     pub fn declaration_origin(&self, item: Item) -> Option<NodeOrigin> {
         self.lowered.module.item_origin(item)
     }
 
-    /// Returns a declaration's authored source extent, or `None` for a structured
-    /// declaration or absent local slot.
+    /// Returns a declaration's authored source extent, or `None` for an absent local slot.
     ///
     /// Plain item IDs require this module's context; they cannot detect a coincident
     /// numeric slot from another module. Use canonical identities across modules.
@@ -518,9 +470,10 @@ impl<'a> CheckedCompilation<'a> {
     /// # Errors
     ///
     /// Returns [`AdmissionError::Cancelled`] if interrupted, or
-    /// [`AdmissionError::MissingHostSchema`] / [`AdmissionError::MissingNativeEvidence`]
-    /// for authored declarations that need independent evidence. Inconsistent completion,
-    /// signatures or ownership return invalid-module/body errors. Static
+    /// [`AdmissionError::MissingHostSchema`], [`AdmissionError::MissingNativeStorage`] or
+    /// [`AdmissionError::MissingNativeEvidence`] for authored declarations that need
+    /// independent evidence. Inconsistent completion, signatures or ownership return
+    /// invalid-module/body errors. Static
     /// provenance validation shares one traversal budget across the closure; invalid
     /// scoped references or exhaustion return [`AdmissionError::Provenance`].
     ///
@@ -569,7 +522,7 @@ impl<'a> CheckedCompilation<'a> {
         let mut root = None;
         let mut budget = SourceBudget::new(cancel);
         for module in program.modules() {
-            let admitted = CheckedModule::admit(module, program, &providers, cancel, &mut budget)?;
+            let admitted = CheckedModule::admit(module, &providers, cancel, &mut budget)?;
             if module.lowered.source.id() == program.root().lowered.source.id() {
                 root = Some(admitted.handle);
             }
@@ -586,7 +539,7 @@ impl<'a> CheckedCompilation<'a> {
         source_paths::validate(&modules, cancel)?;
         let mut admitted_natives = HashMap::default();
         for module in &mut modules {
-            for (id, native) in mem::take(&mut module.registration.source_natives) {
+            for (id, native) in mem::take(&mut module.provider.natives) {
                 cancel.check().map_err(|_| AdmissionError::Cancelled)?;
                 if admitted_natives.insert(id, native).is_some() {
                     return Err(AdmissionError::InvalidModule(

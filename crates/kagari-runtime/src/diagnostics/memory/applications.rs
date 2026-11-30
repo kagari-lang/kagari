@@ -317,7 +317,7 @@ fn witness_lifecycle(
 #[test]
 #[ignore = "manual descriptor allocation accounting; run release with --nocapture"]
 fn executable_descriptor_retention() {
-    let code = compile(SOURCE, None);
+    let code = compile(SOURCE);
     for count in [1, 4, 160] {
         compare(&format!("method applications={count}"), |prepare| {
             method_lifecycle(&code, count, prepare)

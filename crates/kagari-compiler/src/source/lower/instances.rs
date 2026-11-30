@@ -22,7 +22,6 @@ use kagari_hir::{
     },
     compile_input::program::CheckedModule,
     declarations::DeclarationId,
-    hir::origin::NodeOrigin,
     hir::{
         ids::{BodyOwner, ExprId, FunctionId, StaticId},
         item::Item,
@@ -173,13 +172,10 @@ impl InstanceBody {
             Self::Function(id) => Item::Function(id),
             Self::Static(id) => Item::Static(id),
         };
-        match module
+        module
             .declaration_origin(item)
             .expect("admitted instance declaration")
-        {
-            NodeOrigin::Source(span) => span,
-            NodeOrigin::Structured { .. } => Span::default(),
-        }
+            .diagnostic_span()
     }
 }
 

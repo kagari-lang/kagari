@@ -1,11 +1,14 @@
 use super::{compile, compile_program};
-use crate::test_library;
+use crate::authored_standard;
 use crate::tests::execution::native_boundary::support::round_trip_program;
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
+use crate::tests::support::checked_provider;
+use crate::{namespaces, test_library};
+use kagari_common::identity::DefinitionKind;
+use kagari_runtime::native::assembly::authoring::PendingBinding;
 use kagari_runtime::{
-    Runtime,
-    error::RuntimeError,
+    error::{RuntimeError, RuntimeErrorKind},
     module::entry::ProgramEntry,
     native::{
         binding::{Codec, NativeBinding, NativeResult},
@@ -30,52 +33,32 @@ use std::sync::{
 
 #[test]
 fn generic_native_default_uses_the_interface_callers_type_arguments() {
-    let mut module = ModuleBuilder::new(
-        "example::generic_defaults",
-        test_library::standard().catalog(),
-    )
-    .unwrap();
-    let mut declaration = module.define_trait("Identity").unwrap();
-    declaration.type_parameter("Item").unwrap();
-    let identity = declaration
-        .define_method(MethodDecl::instance("identity"))
-        .unwrap();
-    declaration
-        .method(&identity, |method| {
-            let value = method.type_parameter("T")?.ty();
-            method.parameter("value", value.clone())?;
-            method.returns(value)?;
-            Ok(())
-        })
-        .unwrap();
-    declaration
-        .bind(
-            identity,
-            NativeBinding::new(vec![Codec::Value, Codec::Value], Codec::Value, |cx| {
-                cx.argument(1)
-            }),
-        )
-        .unwrap();
-    let contract = declaration.finish().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
-    let observed = calls.clone();
-    module
-        .implement(Type::i32(), |group| {
-            group.trait_impl(contract.apply([Type::i32()])?, |methods| {
-                methods.bind(
-                    "identity",
-                    NativeBinding::new(vec![Codec::Value, Codec::Value], Codec::Value, move |cx| {
-                        observed.fetch_add(1, Ordering::SeqCst);
-                        cx.argument(1)
-                    }),
-                )
-            })
-        })
-        .unwrap();
-    let module = module.finish().unwrap();
-    let program = compile_program(
+    let (installation, program) = checked_provider::compile(
+        namespaces::module("example", "generic_defaults"),
+        include_str!("../../../../tests/fixtures/native/interface-default-generic-provider.kgr"),
         include_str!("../../../../tests/fixtures/native/generic-native-default.kgr"),
-        Some(&module),
+        |definitions, target, _| {
+            let observed = calls.clone();
+            let is_override = definitions
+                .resolve(target)
+                .unwrap()
+                .segments()
+                .any(|part| part.kind == DefinitionKind::Impl);
+            (
+                vec![],
+                PendingBinding::implementation_send(NativeBinding::new(
+                    vec![Codec::Value, Codec::Value],
+                    Codec::Value,
+                    move |cx| {
+                        if is_override {
+                            observed.fetch_add(1, Ordering::SeqCst);
+                        }
+                        cx.argument(1)
+                    },
+                )),
+            )
+        },
     );
     for mutation in 0..3 {
         let (definitions, mut forged) = program.clone().into_parts();
@@ -96,13 +79,7 @@ fn generic_native_default_uses_the_interface_callers_type_arguments() {
         );
     }
     let decoded = round_trip_program(program);
-    let mut runtime = Runtime::default();
-    kagari_runtime::native::module::NativeModule::install_all(
-        &test_library::modules().unwrap(),
-        &mut runtime,
-    )
-    .unwrap();
-    module.install(&mut runtime).unwrap();
+    let mut runtime = installation.runtime(Default::default());
     let loaded = load_bytecode(&mut runtime, "shared-native", decoded).unwrap();
     let _loaded_program = loaded;
     let loaded = runtime.select_program(&_loaded_program).unwrap();
@@ -141,38 +118,32 @@ fn generic_native_default_uses_the_interface_callers_type_arguments() {
 
 #[test]
 fn registered_default_calls_the_selected_receiver_operation() {
-    let mut module =
-        ModuleBuilder::new("example::defaults", test_library::standard().catalog()).unwrap();
-    let mut declaration = module.define_trait("Read").unwrap();
-    let read = declaration
-        .define_method(MethodDecl::instance("read").returns(Type::i32()))
-        .unwrap();
-    let twice = declaration
-        .define_method(MethodDecl::instance("twice").returns(Type::i32()))
-        .unwrap();
-    let operation = declaration.operation(&read).unwrap();
-    let selected = declaration
-        .method(&twice, |method| method.requires(operation))
-        .unwrap();
-    declaration
-        .bind(
-            twice,
-            NativeBinding::new(vec![Codec::Value], Codec::Exact(Type::i32()), move |cx| {
-                let receiver = cx.argument(0)?;
-                let target = cx.selected(&selected)?;
-                let Some(value) = cx.call_values(target, &[receiver])?.as_i32() else {
-                    return Err(RuntimeError::module_validation("checked Read result"));
-                };
-                Ok(ValueView::from(value * 2))
-            }),
-        )
-        .unwrap();
-    declaration.finish().unwrap();
-    let module = module.finish().unwrap();
-    let (mut vm, loaded) = compile(
+    let (installation, program) = checked_provider::compile(
+        namespaces::module("example", "defaults"),
+        include_str!("../../../../tests/fixtures/native/interface-receiver-provider.kgr"),
         include_str!("../../../../tests/fixtures/native/interface-selected-default.kgr"),
-        Some(&module),
+        |definitions, _, signature| {
+            let requirement =
+                checked_provider::receiver_requirement(definitions, signature, "read");
+            (
+                vec![requirement],
+                PendingBinding::implementation_send(NativeBinding::new(
+                    vec![Codec::Value],
+                    Codec::Exact(Type::i32()),
+                    |cx| {
+                        let receiver = cx.argument(0)?;
+                        let target = cx.selected_at(0)?;
+                        let Some(value) = cx.call_values(target, &[receiver])?.as_i32() else {
+                            return Err(RuntimeError::module_validation("checked Read result"));
+                        };
+                        Ok(ValueView::from(value * 2))
+                    },
+                )),
+            )
+        },
     );
+    let mut vm = installation.runtime(Default::default());
+    let loaded = load_bytecode(&mut vm, "native-default", program).unwrap();
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
     for entry in [ProgramEntry::Main, ProgramEntry::Export("run_dynamic")] {
@@ -186,12 +157,14 @@ fn registered_default_calls_the_selected_receiver_operation() {
     }
 }
 
+const AUTHORED_DYNAMIC_LIST: &str = concat!(
+    include_str!("../../../../tests/fixtures/native/authored-dynamic-list.kgr"),
+    include_str!("../../../../tests/fixtures/native/authored-list-witness.kgr"),
+);
+
 #[test]
 fn dynamic_list_iteration_adapts_the_concrete_cursor_result() {
-    let (mut vm, loaded) = compile(
-        include_str!("../../../../tests/fixtures/native/dynamic-list.kgr"),
-        None,
-    );
+    let (mut vm, loaded) = compile(AUTHORED_DYNAMIC_LIST, None);
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
     assert_eq!(
@@ -205,17 +178,9 @@ fn dynamic_list_iteration_adapts_the_concrete_cursor_result() {
 
 #[test]
 fn dynamic_iterator_adapters_round_trip_and_reject_forged_tables() {
-    let program = compile_program(
-        include_str!("../../../../tests/fixtures/native/dynamic-forged-table.kgr"),
-        None,
-    );
+    let program = compile_program(AUTHORED_DYNAMIC_LIST, None);
     let decoded = round_trip_program(program.clone());
-    let mut runtime = Runtime::default();
-    kagari_runtime::native::module::NativeModule::install_all(
-        &test_library::modules().unwrap(),
-        &mut runtime,
-    )
-    .unwrap();
+    let mut runtime = authored_standard::STANDARD.runtime(Default::default());
     let loaded = load_bytecode(&mut runtime, "round-trip", decoded).unwrap();
     let _loaded_program = loaded;
     let loaded = runtime.select_program(&_loaded_program).unwrap();
@@ -236,7 +201,12 @@ fn dynamic_iterator_adapters_round_trip_and_reject_forged_tables() {
             module
                 .interface_tables
                 .iter()
-                .position(|table| table.view.is_some())
+                .position(|table| {
+                    table
+                        .view
+                        .as_ref()
+                        .is_some_and(|view| !view.results.is_empty())
+                })
                 .map(|table| (owner, table))
         })
         .unwrap();
@@ -268,7 +238,7 @@ fn dynamic_iterator_adapters_round_trip_and_reject_forged_tables() {
 #[test]
 fn dynamic_iteration_preserves_gc_roots_and_detects_invalidation() {
     let mut builder =
-        ModuleBuilder::new("example::collection_gc", test_library::standard().catalog()).unwrap();
+        ModuleBuilder::new("example::collection_gc", test_library::catalog()).unwrap();
     let collect = builder
         .define_function(FunctionDecl::new("collect").returns(Type::unit()))
         .unwrap();
@@ -280,8 +250,14 @@ fn dynamic_iteration_preserves_gc_roots_and_detects_invalidation() {
         .unwrap();
     let module = builder.finish().unwrap();
     let (mut vm, loaded) = compile(
-        include_str!("../../../../tests/fixtures/native/dynamic-list-gc.kgr"),
-        Some(&module),
+        concat!(
+            include_str!("../../../../tests/fixtures/native/authored-dynamic-list-gc.kgr"),
+            include_str!("../../../../tests/fixtures/native/authored-list-witness.kgr"),
+        ),
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/function-collect-provider.kgr"),
+        )),
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
@@ -294,9 +270,14 @@ fn dynamic_iteration_preserves_gc_roots_and_detects_invalidation() {
             .as_i32(),
         Some(42)
     );
+    let error = vm
+        .execute_module(&loaded, "trap", vm.execution_options())
+        .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
     assert!(
-        vm.execute_module(&loaded, "trap", vm.execution_options())
-            .is_err()
+        error.trace().unwrap().frames[0]
+            .function_name
+            .contains("structurally_modified_iterator")
     );
     assert_eq!(
         vm.execute_module(&loaded, ProgramEntry::Main, vm.execution_options())
@@ -349,52 +330,35 @@ fn default_map_and_set_iterate_through_readonly_parent_views() {
 
 #[test]
 fn generic_native_default_uses_the_callers_ordering_operation() {
-    let language = test_library::standard();
-    let mut module = ModuleBuilder::new("example::comparison", language.catalog()).unwrap();
-    let mut declaration = module.define_trait("Compare").unwrap();
-    let compare = declaration
-        .define_method(MethodDecl::instance("compare").returns(language.ordering().unwrap()))
-        .unwrap();
-    let selected = declaration
-        .method(&compare, |method| {
-            let key = method.type_parameter("K")?.ty();
-            method.parameter("left", key.clone())?;
-            method.parameter("right", key.clone())?;
-            method.bound(key.clone(), language.ord().apply([])?)?;
-            method.requires(CallableRequirement::method(
-                key,
-                language.ord().method("cmp")?,
-            )?)
-        })
-        .unwrap();
-    declaration
-        .bind(
-            compare,
-            NativeBinding::new(
-                vec![Codec::Value, Codec::Value, Codec::Value],
-                Codec::Value,
-                move |cx| {
-                    let args = [cx.argument(1)?, cx.argument(2)?];
-                    let target = cx.selected(&selected)?;
-                    cx.call_values(target, &args)
-                },
-            ),
-        )
-        .unwrap();
-    declaration.finish().unwrap();
-    let module = module.finish().unwrap();
-    let program = compile_program(
+    let (installation, program) = checked_provider::compile(
+        namespaces::module("example", "comparison"),
+        include_str!("../../../../tests/fixtures/native/interface-ordering-provider.kgr"),
         include_str!("../../../../tests/fixtures/native/interface-ordering.kgr"),
-        Some(&module),
+        |definitions, _, signature| {
+            let order = definitions
+                .lookup(&crate::identity::trait_id("Ord"))
+                .unwrap();
+            let requirement = checked_provider::requirement(
+                definitions,
+                signature.generic_params[0].as_type(),
+                order,
+                "cmp",
+            );
+            (
+                vec![requirement],
+                PendingBinding::implementation_send(NativeBinding::new(
+                    vec![Codec::Value; 3],
+                    Codec::Value,
+                    |cx| {
+                        let args = [cx.argument(1)?, cx.argument(2)?];
+                        cx.call_values(cx.selected_at(0)?, &args)
+                    },
+                )),
+            )
+        },
     );
     let decoded = round_trip_program(program);
-    let mut runtime = Runtime::default();
-    kagari_runtime::native::module::NativeModule::install_all(
-        &test_library::modules().unwrap(),
-        &mut runtime,
-    )
-    .unwrap();
-    module.install(&mut runtime).unwrap();
+    let mut runtime = installation.runtime(Default::default());
     let loaded = load_bytecode(&mut runtime, "native-constraint", decoded).unwrap();
     let _loaded_program = loaded;
     let loaded = runtime.select_program(&_loaded_program).unwrap();
@@ -413,15 +377,13 @@ fn a_shared_method_calls_an_ordinary_generic_native_function() {
     let module = generic_identity_module();
     let program = compile_program(
         include_str!("../../../../tests/fixtures/native/shared-generic-native.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/generic-identity-provider.kgr"),
+        )),
     );
     let decoded = round_trip_program(program);
-    let mut runtime = Runtime::default();
-    kagari_runtime::native::module::NativeModule::install_all(
-        &test_library::modules().unwrap(),
-        &mut runtime,
-    )
-    .unwrap();
+    let mut runtime = authored_standard::STANDARD.runtime(Default::default());
     module.install(&mut runtime).unwrap();
     let loaded = load_bytecode(&mut runtime, "shared-helper", decoded).unwrap();
     let _loaded_program = loaded;
@@ -437,8 +399,8 @@ fn a_shared_method_calls_an_ordinary_generic_native_function() {
 }
 
 pub(super) fn generic_identity_module() -> NativeModule {
-    let language = test_library::standard();
-    let mut module = ModuleBuilder::new("example::generic_helper", language.catalog()).unwrap();
+    let language = test_library::catalog();
+    let mut module = ModuleBuilder::new("example::generic_helper", language).unwrap();
     let identity = module
         .define_function(FunctionDecl::new("identity"))
         .unwrap();
@@ -482,17 +444,18 @@ pub(super) fn generic_identity_module() -> NativeModule {
 fn shared_native_returns_preserve_the_callers_layout_generation() {
     let module = generic_identity_module();
     let source = include_str!("../../../../tests/fixtures/native/shared-native-layout.kgr");
-    let mut runtime = Runtime::default();
-    kagari_runtime::native::module::NativeModule::install_all(
-        &test_library::modules().unwrap(),
-        &mut runtime,
-    )
-    .unwrap();
+    let mut runtime = authored_standard::STANDARD.runtime(Default::default());
     module.install(&mut runtime).unwrap();
     let old = load_bytecode(
         &mut runtime,
         "native-scope",
-        compile_program(source, Some(&module)),
+        compile_program(
+            source,
+            Some((
+                &module,
+                include_str!("../../../../tests/fixtures/native/generic-identity-provider.kgr"),
+            )),
+        ),
     )
     .unwrap();
     let _old_program = old;
@@ -509,7 +472,13 @@ fn shared_native_returns_preserve_the_callers_layout_generation() {
         vm.stage_reload_program(
             &_old_program,
             None,
-            compile_program(&next_source, Some(&module))
+            compile_program(
+                &next_source,
+                Some((
+                    &module,
+                    include_str!("../../../../tests/fixtures/native/generic-identity-provider.kgr")
+                ))
+            )
         )
         .is_err()
     );
@@ -518,7 +487,13 @@ fn shared_native_returns_preserve_the_callers_layout_generation() {
         .stage_reload_program(
             &_old_program,
             Some("native-scope".into()),
-            compile_program(&next_source, Some(&module)),
+            compile_program(
+                &next_source,
+                Some((
+                    &module,
+                    include_str!("../../../../tests/fixtures/native/generic-identity-provider.kgr"),
+                )),
+            ),
         )
         .unwrap();
     let current = candidate.module().clone();
@@ -559,7 +534,13 @@ fn shared_native_returns_preserve_the_callers_layout_generation() {
         .stage_reload_program(
             &_old_program,
             None,
-            compile_program(&next_source, Some(&module)),
+            compile_program(
+                &next_source,
+                Some((
+                    &module,
+                    include_str!("../../../../tests/fixtures/native/generic-identity-provider.kgr"),
+                )),
+            ),
         )
         .unwrap();
     vm.publish_staged_reload(candidate).unwrap();
@@ -570,45 +551,33 @@ fn shared_native_returns_preserve_the_callers_layout_generation() {
 
 #[test]
 fn generic_native_default_calls_the_selected_receiver_operation() {
-    let mut module =
-        ModuleBuilder::new("example::receiver", test_library::standard().catalog()).unwrap();
-    let mut declaration = module.define_trait("Read").unwrap();
-    let read = declaration
-        .define_method(MethodDecl::instance("read").returns(Type::i32()))
-        .unwrap();
-    let echo = declaration
-        .define_method(MethodDecl::instance("echo"))
-        .unwrap();
-    let operation = declaration.operation(&read).unwrap();
-    let selected = declaration
-        .method(&echo, |method| {
-            let value = method.type_parameter("T")?.ty();
-            method.parameter("value", value.clone())?;
-            method.returns(value)?;
-            method.requires(operation)
-        })
-        .unwrap();
-    declaration
-        .bind(
-            echo,
-            NativeBinding::new(vec![Codec::Value, Codec::Value], Codec::Value, move |cx| {
-                let receiver = cx.argument(0)?;
-                let target = cx.selected(&selected)?;
-                if cx.call_values(target, &[receiver])?.as_i32() != Some(42) {
-                    return Err(RuntimeError::module_validation(
-                        "selected receiver returned wrong value",
-                    ));
-                }
-                cx.argument(1)
-            }),
-        )
-        .unwrap();
-    declaration.finish().unwrap();
-    let module = module.finish().unwrap();
-    let (mut vm, loaded) = compile(
+    let (installation, program) = checked_provider::compile(
+        namespaces::module("example", "receiver"),
+        include_str!("../../../../tests/fixtures/native/interface-generic-receiver-provider.kgr"),
         include_str!("../../../../tests/fixtures/native/interface-selected-receiver.kgr"),
-        Some(&module),
+        |definitions, _, signature| {
+            let requirement =
+                checked_provider::receiver_requirement(definitions, signature, "read");
+            (
+                vec![requirement],
+                PendingBinding::implementation_send(NativeBinding::new(
+                    vec![Codec::Value; 2],
+                    Codec::Value,
+                    |cx| {
+                        let receiver = cx.argument(0)?;
+                        if cx.call_values(cx.selected_at(0)?, &[receiver])?.as_i32() != Some(42) {
+                            return Err(RuntimeError::module_validation(
+                                "selected receiver returned wrong value",
+                            ));
+                        }
+                        cx.argument(1)
+                    },
+                )),
+            )
+        },
     );
+    let mut vm = installation.runtime(Default::default());
+    let loaded = load_bytecode(&mut vm, "native-default", program).unwrap();
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
     assert_eq!(
@@ -622,11 +591,8 @@ fn generic_native_default_calls_the_selected_receiver_operation() {
 
 #[test]
 fn a_shared_native_helper_calls_a_generic_constraint_member() {
-    let mut module = ModuleBuilder::new(
-        "example::generic_operation",
-        test_library::standard().catalog(),
-    )
-    .unwrap();
+    let mut module =
+        ModuleBuilder::new("example::generic_operation", test_library::catalog()).unwrap();
     let mut declaration = module.define_trait("Identity").unwrap();
     let method = declaration
         .define_method(MethodDecl::instance("identity"))
@@ -667,7 +633,12 @@ fn a_shared_native_helper_calls_a_generic_constraint_member() {
     let module = module.finish().unwrap();
     let (mut vm, loaded) = compile(
         include_str!("../../../../tests/fixtures/native/shared-generic-constraint.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!(
+                "../../../../tests/fixtures/native/function-generic-selected-provider.kgr"
+            ),
+        )),
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();

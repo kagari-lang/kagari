@@ -10,7 +10,8 @@ use crate::{
             NativeType,
             data::NativeData,
             managed::{
-                AppliedSchema, BoundField, Field, FieldType, Managed, ManagedSchema, invalid,
+                AppliedSchema, BoundField, Field, FieldType, FieldTypeSource, Managed,
+                ManagedSchema, invalid,
             },
         },
         storage_type::StorageType,
@@ -48,13 +49,19 @@ impl AppliedSchema {
             .try_reserve_exact(declaration.fields.len())
             .map_err(|_| RuntimeError::resource_limit("managed field applications"))?;
         for field in &declaration.fields {
-            // Registration fields retain their author's definition table. Adopt
-            // that checked type before binding runtime-scoped generic parameters.
-            let ty = field.ty.adopt(runtime.definition_context())?;
-            let argument = runtime
-                .type_arguments(owner, Some(environment.clone()), slice::from_ref(&ty))?
-                .pop()
-                .ok_or_else(invalid)?;
+            let argument = match &field.ty {
+                FieldTypeSource::Scoped(ty) => {
+                    // Adopt the retained author's scope before binding generic parameters.
+                    let ty = ty.adopt(runtime.definition_context())?;
+                    runtime
+                        .type_arguments(owner, Some(environment.clone()), slice::from_ref(&ty))?
+                        .pop()
+                        .ok_or_else(invalid)?
+                }
+                FieldTypeSource::TypeParameter(index) => {
+                    argument.parameter(runtime, owner, *index)?
+                }
+            };
             let contract = StorageType::prepare_scoped(argument.clone(), owner)?;
             fields.push(FieldType { argument, contract });
         }

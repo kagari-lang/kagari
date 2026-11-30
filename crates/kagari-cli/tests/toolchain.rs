@@ -23,7 +23,7 @@ use kagari_runtime::{
     task::{CancellationCause, drive::TaskDriveResult},
     value::carriers::RootedValue,
 };
-use kagari_stdlib::{StandardLibrary, io, portable};
+use kagari_stdlib::{io, portable};
 use serde_json::{Value as JsonValue, from_slice};
 use std::{
     fs,
@@ -285,8 +285,9 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
     };
     let before = ProjectInputs::load(&input, "", &options, &Default::default()).unwrap();
     let mut builder = KagariEngine::builder().unwrap();
-    let standard = StandardLibrary::new(builder.declarations()).unwrap();
-    builder.install_all(standard.modules().unwrap()).unwrap();
+    builder
+        .install_standard_library(None, &Default::default())
+        .unwrap();
     let engine = builder.build().unwrap();
     assert_eq!(execute(&engine, &before.programs()["app"]), 43);
     assert_eq!(

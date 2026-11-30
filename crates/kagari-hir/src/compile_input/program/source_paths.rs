@@ -3,7 +3,6 @@
 use super::{AdmissionError, CheckedModule};
 use crate::{
     collections::{HashMap, HashSet},
-    lower::ModuleInputKind,
     typeck::native_contracts::NativeContractCheck,
 };
 use kagari_common::{
@@ -23,9 +22,9 @@ pub(super) fn validate(
     modules: &[CheckedModule<'_>],
     cancel: &CancellationToken,
 ) -> Result<(), AdmissionError> {
-    if !modules
+    if modules
         .iter()
-        .any(|module| is_authored(module) && !module.registered_host_paths().is_empty())
+        .all(|module| module.registered_host_paths().is_empty())
     {
         return Ok(());
     }
@@ -34,7 +33,7 @@ pub(super) fn validate(
         .flat_map(|module| module.registered_host_schemas())
         .map(|schema| (schema.declaration, schema))
         .collect();
-    for module in modules.iter().filter(|module| is_authored(module)) {
+    for module in modules {
         let definitions = module.environment().definitions();
         for path in module.registered_host_paths() {
             cancel.check().map_err(|_| AdmissionError::Cancelled)?;
@@ -46,7 +45,7 @@ pub(super) fn validate(
             })?;
             validate_explicit_types(module, path, cancel)?;
         }
-        for native in module.registration.source_natives.values() {
+        for native in module.provider.natives.values() {
             if let Some(operation) = &native.path_operation {
                 cancel.check().map_err(|_| AdmissionError::Cancelled)?;
                 let closure = schema_closure(&schemas, &operation.path, definitions, cancel)?;
@@ -63,10 +62,6 @@ pub(super) fn validate(
     Ok(())
 }
 
-fn is_authored(module: &CheckedModule<'_>) -> bool {
-    module.lowered.input_kind == ModuleInputKind::Source
-}
-
 fn validate_explicit_types(
     module: &CheckedModule<'_>,
     path: &HostPathDeclaration,
@@ -77,7 +72,6 @@ fn validate_explicit_types(
         declarations: environment.declarations(),
         catalog: environment.aggregates(),
         cancel,
-        legacy_implicit_self: false,
     };
     for segment in &path.segments {
         let types = match segment {

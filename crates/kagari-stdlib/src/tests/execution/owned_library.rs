@@ -1,5 +1,5 @@
 use crate::tests::execution::common::{
-    compile_print_test_bytecode, print_module, round_trip_bytecode, standard_runtime,
+    compile_print_test_bytecode, output_runtime, round_trip_bytecode,
 };
 
 #[cfg(test)]
@@ -22,13 +22,10 @@ fn async_owned_drive_contract_iterator_invalidation() {
     let artifact = round_trip_bytecode(program);
     let seen = Arc::new(Mutex::new(0));
     let observed = seen.clone();
-    let mut runtime = standard_runtime(Default::default());
-    print_module(move |_, _, _| {
+    let mut runtime = output_runtime(Default::default(), move |_, _, _| {
         *observed.lock().unwrap() += 1;
         Ok(())
-    })
-    .install(&mut runtime)
-    .unwrap();
+    });
     let loaded = load_bytecode(&mut runtime, "owned-iteration", artifact).unwrap();
     let _loaded_program = loaded;
     let loaded = runtime.select_program(&_loaded_program).unwrap();
@@ -36,11 +33,17 @@ fn async_owned_drive_contract_iterator_invalidation() {
     let edit = |vm: &mut Runtime, name: &str, value: &RootedValue| {
         crate::tests::support::invoke(vm, &loaded, name, std::slice::from_ref(value))
     };
+    // Prepare the program's lazily interned print literal before measuring cursor cleanup.
+    drop(
+        vm.execute_module(&loaded, "emit_item", vm.execution_options())
+            .unwrap(),
+    );
     vm.collect_garbage().unwrap();
     let baseline = vm.gc_stats();
     let slice = NonZeroUsize::new(1).unwrap();
-    // Each case parks an actual collection loop after its first item. Normal
-    // completion, invalidation, cancellation and owner drop retain no native borrows.
+    let drive_limit = 200;
+    // Park a real Iterable cursor after its first item. Every exit must release
+    // the cursor and its reference to the source.
     for exit in 0..4 {
         *seen.lock().unwrap() = 0;
         let source = vm
@@ -55,7 +58,7 @@ fn async_owned_drive_contract_iterator_invalidation() {
                 ExecutionOptions::default(),
             )
             .unwrap();
-        for _ in 0..100 {
+        for _ in 0..drive_limit {
             assert!(matches!(
                 vm.drive(&owner, slice).unwrap(),
                 DriveResult::Runnable
@@ -80,7 +83,7 @@ fn async_owned_drive_contract_iterator_invalidation() {
         match exit {
             0 => {
                 let mut finished = false;
-                for _ in 0..100 {
+                for _ in 0..drive_limit {
                     if let DriveResult::Complete(result) = vm.drive(&owner, slice).unwrap() {
                         assert_eq!(result.unwrap().as_i32(), Some(24));
                         finished = true;
@@ -99,11 +102,15 @@ fn async_owned_drive_contract_iterator_invalidation() {
             }
             2 => {
                 let mut finished = false;
-                for _ in 0..100 {
+                for _ in 0..drive_limit {
                     if let DriveResult::Complete(result) = vm.drive(&owner, slice).unwrap() {
+                        let error = result.unwrap_err();
+                        assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+                        assert!(error.to_string().contains("integer division by zero"));
                         assert!(
-                            format!("{:?}", result.unwrap_err())
-                                .contains("structurally modified iterator")
+                            error.trace().unwrap().frames[0]
+                                .function_name
+                                .contains("structurally_modified_iterator")
                         );
                         finished = true;
                         break;

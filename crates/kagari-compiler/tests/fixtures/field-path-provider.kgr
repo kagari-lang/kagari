@@ -1,0 +1,5 @@
+pub native host type Player {
+    pub var hp: i32,
+    val parent: Player,
+    pub val baseline: Player,
+}

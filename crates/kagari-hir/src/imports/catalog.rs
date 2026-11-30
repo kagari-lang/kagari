@@ -1,6 +1,5 @@
 //! Snapshot-owned, unfiltered namespaces. Targets never carry member tables.
 mod bundled;
-pub(crate) mod definitions;
 
 use crate::{
     collections::{HashMap, HashSet},
@@ -10,7 +9,6 @@ use crate::{
         bindings::LookupOutcome,
         builder::candidate,
         catalog::bundled::BundledImports,
-        environment::{ImportEnvironment, package_targets},
         solver::{Observation, PendingGlobs},
     },
     resolver::table::NameTable,
@@ -67,11 +65,8 @@ pub struct NamespaceCatalog {
     pub(crate) namespaces: HashMap<NamespaceId, NamespaceTable>,
     /// One package projection, shared with the solver's draft catalog.
     packages: Arc<PackageEnvironment>,
-    /// Shared language inputs for authored sources, populated only on the ordinary route.
+    /// Shared aliases, dependency restrictions, and prelude for bundled authored sources.
     bundled: Arc<BundledImports>,
-    /// Compatibility inputs for structured declarations and offline publication.
-    pub(crate) environment: Arc<ImportEnvironment>,
-    pub(super) module_dependencies: BTreeMap<ModuleHandle, BTreeSet<ModuleHandle>>,
 }
 
 /// A canonical target plus the selected binding origins along its lookup path.
@@ -202,8 +197,6 @@ impl NamespaceCatalog {
             namespaces: HashMap::default(),
             packages: Arc::new(packages.clone()),
             bundled: Arc::default(),
-            environment: Arc::default(),
-            module_dependencies: BTreeMap::new(),
         }
     }
 
@@ -427,13 +420,7 @@ impl NamespaceCatalog {
     ) -> Result<LookupResult, Cancelled> {
         cancel.check()?;
         ctx.observe(Observation::InputUniverse);
-        let Some((packages, components)) = self.package_path(ctx.importer, path) else {
-            return Ok(LookupResult::Missing);
-        };
-        if packages.len() > 1 {
-            return Ok(LookupResult::Ambiguous(vec![]));
-        }
-        let Some(package) = packages.first() else {
+        let Some((package, components)) = self.package_path(*ctx.importer, path) else {
             return Ok(LookupResult::Missing);
         };
         for end in 0..=components.len() {
@@ -651,8 +638,7 @@ impl NamespaceCatalog {
             let direct = dependency_aliases
                 .clone()
                 .any(|(_, package)| package == &portable.package);
-            let explicit = self.dependency_exposure_root(ctx.importer, identity);
-            if (own || explicit || (direct && portable.path.is_empty()))
+            if (own || (direct && portable.path.is_empty()))
                 && units.len() == 1
                 && self.module_accessible(ctx, identity, cancel)?
             {
@@ -666,61 +652,44 @@ impl NamespaceCatalog {
 impl NamespaceCatalog {
     fn package_path(
         &self,
-        importer: &ModuleHandle,
+        importer: ModuleHandle,
         path: &[String],
-    ) -> Option<(BTreeSet<PackageId>, Vec<String>)> {
-        let importer_identity = self.identity(*importer);
+    ) -> Option<(&PackageId, Vec<String>)> {
+        let identity = self.identity(importer);
         let mut segments = path
             .iter()
             .map(String::as_str)
             .filter(|segment| !segment.is_empty())
             .peekable();
-        let first = segments.next()?;
-        let (packages, mut components) = match first {
-            "crate" => ([importer_identity.package.clone()].into(), vec![]),
-            "self" => (
-                [importer_identity.package.clone()].into(),
-                importer_identity.path.clone(),
-            ),
+        let (package, mut components) = match segments.next()? {
+            "crate" => (&identity.package, vec![]),
+            "self" => (&identity.package, identity.path.clone()),
             "super" => {
-                let mut base = importer_identity.path.clone();
+                let mut base = identity.path.clone();
                 base.pop()?;
                 while segments.peek() == Some(&"super") {
                     segments.next();
                     base.pop()?;
                 }
-                ([importer_identity.package.clone()].into(), base)
+                (&identity.package, base)
             }
-            alias => (self.package_targets(importer, alias), vec![]),
+            name => (
+                self.package_alias(importer, name)
+                    .or_else(|| (name == identity.package.0).then_some(&identity.package))?,
+                vec![],
+            ),
         };
         components.extend(segments.map(str::to_owned));
-        Some((packages, components))
+        Some((package, components))
     }
 
-    fn package_targets(&self, importer: &ModuleHandle, name: &str) -> BTreeSet<PackageId> {
-        let identity = self.identity(*importer);
-        if let Some(scope) = self.environment.scope(identity) {
-            return package_targets(Some(scope), identity, name);
-        }
-        self.package_alias(*importer, name)
-            .or_else(|| (name == identity.package.0).then_some(&identity.package))
-            .cloned()
-            .into_iter()
-            .collect()
-    }
-
-    fn declared_aliases(&self, importer: &ModuleIdentity) -> Option<&BTreeMap<String, PackageId>> {
-        // Legacy scopes replace package edges, including when their alias map is empty.
-        let scope = self
-            .environment
-            .scope(importer)
-            .map(|scope| &scope.packages)
-            .or_else(|| self.packages.scope(&importer.package))?;
+    fn declared_aliases(&self, importer: ModuleHandle) -> Option<&BTreeMap<String, PackageId>> {
+        let scope = self.packages.scope(&self.identity(importer).package)?;
         Some(&scope.dependency_aliases)
     }
 
     fn package_alias(&self, importer: ModuleHandle, name: &str) -> Option<&PackageId> {
-        self.declared_aliases(self.identity(importer))
+        self.declared_aliases(importer)
             .and_then(|aliases| aliases.get(name))
             .or_else(|| {
                 self.bundled
@@ -730,11 +699,11 @@ impl NamespaceCatalog {
             })
     }
 
-    pub(super) fn package_aliases(
+    fn package_aliases(
         &self,
         importer: ModuleHandle,
     ) -> impl Iterator<Item = (&str, &PackageId)> + Clone {
-        let declared = self.declared_aliases(self.identity(importer));
+        let declared = self.declared_aliases(importer);
         declared
             .into_iter()
             .flatten()
@@ -749,12 +718,6 @@ impl NamespaceCatalog {
                         .then_some((name, package))
                     }),
             )
-    }
-
-    pub(super) fn dependency_modules(&self, importer: &ModuleHandle) -> &BTreeSet<ModuleHandle> {
-        self.module_dependencies
-            .get(importer)
-            .unwrap_or_else(|| self.bundled.dependencies(importer))
     }
 
     /// Aliases are private implicit roots, not copied into solved name tables.
@@ -848,13 +811,9 @@ impl NamespaceCatalog {
         path: &[String],
         dependencies: &mut BTreeSet<ModuleHandle>,
     ) {
-        let Some((packages, components)) = self.package_path(importer, path) else {
+        let Some((package, components)) = self.package_path(*importer, path) else {
             return;
         };
-        if packages.len() != 1 {
-            return;
-        }
-        let package = packages.first().expect("one package");
         for identity in self.modules.keys() {
             if &self.identity(*identity).package == package
                 && components.starts_with(&self.identity(*identity).path)

@@ -219,7 +219,7 @@ fn conversion_exposed(
         return Ok(true);
     };
     Ok(declarations
-        .resolve_definition_exposure(adapter.result, NameNamespace::Type, None, cancel)?
+        .resolve_definition(adapter.result, NameNamespace::Type, cancel)?
         .is_some())
 }
 

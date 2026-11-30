@@ -1,0 +1,23 @@
+use example::bounded_methods::{Holder, Read};
+
+pub struct Item {
+    pub val value: i32,
+}
+
+impl Read for Item {
+    fn read(self) -> i32 {
+        self.value
+    }
+}
+
+pub fn make() -> Holder<Item> {
+    Holder::new::<Item>()
+}
+
+pub fn item() -> Item {
+    Item { value: 77 }
+}
+
+pub fn evidence() -> i32 {
+    make().read(item())
+}

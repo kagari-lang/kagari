@@ -1,0 +1,8 @@
+pub native host type Item;
+
+pub native fn make() -> Item;
+
+impl Item {
+    /// Add to the host counter
+    pub native fn add(self, amount: i32) -> i32;
+}

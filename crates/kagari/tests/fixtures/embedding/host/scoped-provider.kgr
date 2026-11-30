@@ -1,0 +1,5 @@
+pub native host type Counter;
+
+pub native fn heal(hp: Counter, gold: Counter) -> i32;
+
+pub native fn read(hp: Counter) -> i32;

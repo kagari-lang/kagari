@@ -1,7 +1,7 @@
+use crate::analysis::AnalysisDatabase;
 use crate::types::*;
 use crate::{
     hir::{expr::ExprKind, pattern::PatternKind},
-    tests::test_analysis,
     typeck::scalar::ScalarValue,
 };
 use kagari_source::{
@@ -20,7 +20,7 @@ fn inherent_constant_checks_unused_definitions_and_rejects_unapplied_owners() {
             SourceLayer::Base,
         )
         .unwrap();
-    let snapshot = test_analysis()
+    let snapshot = AnalysisDatabase::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let diagnostics = snapshot.file(file).unwrap().result().diagnostics();
@@ -53,7 +53,7 @@ fn classify(value: char) -> char {
     let file = sources
         .set("characters.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let snapshot = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
@@ -122,7 +122,7 @@ fn character_typing_rejects_numeric_operations_casts_and_mixed_patterns() {
         let file = sources
             .set("characters.kgr", body.into(), SourceLayer::Base)
             .unwrap();
-        let mut db = test_analysis();
+        let mut db = AnalysisDatabase::default();
         let snapshot = db
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();
@@ -160,7 +160,7 @@ fn arrays() {
     let file = sources
         .set("bytes.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let snapshot = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
@@ -269,7 +269,7 @@ fn byte_literals_reject_contextual_retyping_and_array_scalar_constants() {
         let file = sources
             .set("bytes.kgr", text.into(), SourceLayer::Base)
             .unwrap();
-        let mut db = test_analysis();
+        let mut db = AnalysisDatabase::default();
         let snapshot = db
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();
@@ -295,7 +295,7 @@ fn byte_range_patterns_remain_outside_the_supported_scalar_domains() {
         let file = sources
             .set("byte-ranges.kgr", text, SourceLayer::Base)
             .unwrap();
-        let mut db = test_analysis();
+        let mut db = AnalysisDatabase::default();
         let snapshot = db
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();

@@ -1,0 +1,5 @@
+use bridge::Exposed;
+
+pub fn identity<T: Exposed>(value: T) -> T {
+    value
+}

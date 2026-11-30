@@ -26,18 +26,15 @@ pub(super) fn declared_method(module: &CheckedModule<'_>, method: &MethodSignatu
     let catalog = environment.aggregates();
     let definitions = environment.definitions();
     let value_type = |ty| lower_type(&catalog.canonical_value_type(definitions, ty));
-    let (implementation, host_policy) = match &method.default {
-        None => (CallableImplementation::Required, None),
-        Some(MethodDefault::Script) => (CallableImplementation::Script, None),
-        Some(MethodDefault::Native(contract)) => (
-            CallableImplementation::Native(method.id),
-            contract.host_policy.clone(),
-        ),
+    let implementation = match &method.default {
+        None => CallableImplementation::Required,
+        Some(MethodDefault::Script) => CallableImplementation::Script,
+        Some(MethodDefault::Native(_)) => CallableImplementation::Native(method.id),
     };
     FnDecl {
         name: method.name.clone(),
         implementation,
-        host_policy,
+        host_policy: None,
         method_policy: MethodPolicy::default(),
         generic_params: abi_parameters(&method.generic_params),
         bounds: checked_bounds(catalog, definitions, &method.bounds),

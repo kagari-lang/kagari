@@ -14,8 +14,6 @@ impl CallableOnly for i32 {
 
 pub trait BoundOnly {}
 
-pub trait ReferenceOnly {}
-
 pub trait Unused {}
 
 fn main() {}

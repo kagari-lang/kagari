@@ -1,5 +1,4 @@
 use crate::analysis::*;
-use crate::tests::test_analysis;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -17,7 +16,7 @@ fn checked_field_types_belong_to_their_own_lowering() {
     let file = sources
         .set("field.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
     let authoring_old_facts = old
         .file(file)
@@ -46,7 +45,7 @@ fn checked_field_types_belong_to_their_own_lowering() {
         old_facts.typed.type_table.field_type(old_field)
     );
     assert!(new_facts.typed.type_table.field_type(new_field).is_some());
-    let fresh = analyze(&mut test_analysis(), &sources);
+    let fresh = analyze(&mut AnalysisDatabase::default(), &sources);
     let authoring_fresh = fresh
         .file(file)
         .unwrap()
@@ -76,7 +75,7 @@ fn assignment_diagnostics_consume_existing_facts_without_rechecking_receivers() 
         let id = sources
             .set("assignment-diagnostics.kgr", text, SourceLayer::Base)
             .unwrap();
-        let snapshot = analyze(&mut test_analysis(), &sources);
+        let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
         let file = snapshot.file(id).unwrap();
         let diagnostics = file.result().diagnostics();
         assert_eq!(

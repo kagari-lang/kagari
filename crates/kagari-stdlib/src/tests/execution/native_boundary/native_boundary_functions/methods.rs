@@ -123,8 +123,7 @@ fn prepared_methods_and_associated_functions_enforce_receiver_and_access() {
 fn object_method_reentry_collects_and_retains_returned_aliases() {
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = calls.clone();
-    let mut builder =
-        ModuleBuilder::new("example::methods", test_library::standard().catalog()).unwrap();
+    let mut builder = ModuleBuilder::new("example::methods", test_library::catalog()).unwrap();
     {
         let registered_function = builder
             .define_function(FunctionDecl::new("collect"))
@@ -142,7 +141,13 @@ fn object_method_reentry_collects_and_retains_returned_aliases() {
     }
     .unwrap();
     let source = include_str!("../../../../../tests/fixtures/native/function-player-collect.kgr");
-    let (mut vm, owner) = fixture(source, Some(&builder.finish().unwrap()));
+    let (mut vm, owner) = fixture(
+        source,
+        Some((
+            &builder.finish().unwrap(),
+            include_str!("../../../../../tests/fixtures/native/function-collect-provider.kgr"),
+        )),
+    );
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
     vm.collect_garbage().unwrap();

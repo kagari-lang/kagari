@@ -1,9 +1,10 @@
 # Native model: frontend boundary remediation and deferred direction
 
-**Implemented:** authored SDK providers and editor exports enter ordinary HIR as
+**Current boundary:** authored SDK providers and editor exports enter ordinary HIR as
 `.kgr` text with a package projection. Executable admission and Runtime verify
-contracts separately. The older structured registration and lowering remain for
-existing consumers pending the [import-input cutover](hir-import-input-design.md).
+contracts separately. Structured lowering, preview and rendering are gone;
+Runtime-only structured registration remains an execution-side API. See the
+[HIR input and import architecture](architecture/hir.md#analysis-flow-from-source-to-checked-facts).
 
 The [implemented boundary contracts](#9-frontend-and-linking-boundary-remediation) record ownership,
 compiler/linking obligations and independent source-free validation, not a completed checklist
@@ -26,7 +27,6 @@ phases 4–5 are not activated.
 ```text
 authored SDK and editor: provider .kgr -----+
 packaged core and user source -------------+-> ordinary parse/lower -> common checking
-legacy: scoped records -> structured HIR --------------------------^
 ```
 
 Syntax owns one recoverable grammar. HIR owns declaration/type/member identities, resolution,
@@ -51,13 +51,11 @@ objects remain implementation-side installation data, not HIR declaration state.
 
 ### Reservation, references and checking
 
-Existing registration records supply construction-time declaration/HIR correspondence. Native
-contracts reuse scoped type/operation vocabulary, with recursive semantic checks before publication;
-interning a DefinitionId is not proof of a declaration, application, trait bound or implementation.
-Exact type references skip spelling selection, never category, arity, bounds, dependency or access
-checks. They retain a selected exposure route: a public re-export can expose a public declaration
-inside a private module without exposing its defining path. Ambiguous public routes need explicit
-selection; a previously selected route is not authority if it disappears from the current scope.
+Authored HIR retains written references; ordinary resolution and checking select the declaration
+and enforce category, arity, bounds, dependencies and access. Admission maps portable provider
+references into that checked scope and checks the accessible namespace. A public re-export can
+expose a public declaration inside a private module without exposing its defining path. Interning
+a `DefinitionId` is not proof of a declaration, application, trait bound or implementation.
 
 A new public session/reservation/body-builder framework remains a possible future authoring design,
 not part of this implementation. Any such framework must reserve actual owners before filling
@@ -85,25 +83,22 @@ A possible future Script-body authoring API may retain actual block source and i
 parsed under the owning signature and binder environment. It must preserve cancellation/limits,
 source-view identity and body ownership; generated wrapper functions and string substitutions are
 not a replacement for a real fragment entrypoint. That generalized API remains deferred.
-Current structured declarations retain complete expression bodies in `ModuleDecl.script_bodies`
-using [ScriptExpr](../crates/kagari-types/src/declaration/script.rs): names, declaration references
-and calls with explicit type/value arguments. Complete parsed source retains ordinary blocks.
-Default authoring supplies ordinary Script methods calling private Native helpers. Module-qualified
-helper references prevent same-named parameters from capturing those calls; missing bodies reject.
+Authored source retains complete Script blocks. Default methods can call private Native helpers
+using ordinary module-qualified references to avoid parameter capture. Runtime-only registration
+retains its own [ScriptExpr](../crates/kagari-types/src/declaration/script.rs) expression records;
+these are not lowered by HIR.
 
 ### Origins, not mandatory generated text
 
-Source nodes retain exact authored ranges. Structured nodes and canonical declarations instead
-retain scoped declaration attribution; exact source locations, syntax and written signatures are
-optional. The current graph uses an empty logical registration key, explicitly not authored source
-or an editable declaration document. Complete-source packaging rejects absent authored manifests;
-normal executable compilation, whole-document updates and source-free loading remain valid.
-Debug capture omits unavailable positions rather than inventing implementation spans.
+HIR nodes retain ranges in the authored source, including recovery anchors. Inline modules
+retain their logical AST and physical source offsets. Runtime-only registration can retain
+scoped declaration attribution without source locations. Source-free loading remains valid;
+debug capture omits unavailable positions rather than inventing implementation spans.
 
-SDK preparation consumes structured registrations, independently of the editor
-export. Only an explicit export renders declaration files. Those files are not
-installation authority. Future build data must encode portable library/member
-attribution and remap identities, not persist process-local handles.
+SDK preparation checks authored source independently of editor export. The exporter copies
+the supplied text, not a rendered signature or a provider image. Those files are not
+installation authority. Future build data must encode portable library/member attribution
+and remap identities, not persist process-local handles.
 
 ### Library APIs versus compiler intrinsics
 
@@ -117,12 +112,12 @@ separate design, not an extension of name lookup.
 
 Functions, Native types, fields and impls use ordinary owned HIR tables and checked IDs. Native
 fields share Field records with Script structs; FieldOwner names the actual struct or Native type.
-There is no parallel registration-owned semantic signature catalog. NativeContract owns declared
-ordered operation requirements, an optional concrete result and registered Host policy;
-parsed Native signatures have no registration evidence. The [language/type owner](../crates/kagari-hir/src/language/types.rs) interprets canonical
+There is no parallel registration-owned semantic signature catalog. Written Native signatures
+carry no executable evidence. Admission checks ordered operation requirements, concrete results
+and Host policy against the checked owners. The [language/type owner](../crates/kagari-hir/src/language/types.rs) interprets canonical
 String and range constructors independently of storage representation or
-Native methods on those types. Common identity/arity/shape checks apply across input routes;
-physical storage and Rust adapters remain outside HIR.
+Native methods on those types. Common identity, arity and shape checks apply; physical storage
+and Rust adapters remain outside HIR.
 
 ### Core-model inputs and derived analysis
 
@@ -142,14 +137,12 @@ the implemented model; the Ref/RefMut removal boundary is described separately b
 
 **Module and node storage.** [Module](../crates/kagari-hir/src/hir/item.rs) owns `Module.nodes`,
 the shared [HirNodes](../crates/kagari-hir/src/hir/nodes.rs) store.
-[LoweredModule](../crates/kagari-hir/src/lower.rs) has exactly the three fields below; no
-registration attachments remain on its envelope.
+[LoweredModule](../crates/kagari-hir/src/lower.rs) retains only the source and its module.
 
 ```rust,ignore
 struct LoweredModule {
-    source: Arc<SourceFile>, // Identity/revision; authored text is optional.
+    source: Arc<SourceFile>, // Authored text, identity and revision.
     module: Module,
-    input_kind: ModuleInputKind, // Authored text or structured registration.
 }
 
 struct Module {
@@ -190,9 +183,9 @@ A Script function still selects its root with BlockId. BodyOwner, BodyRoot and C
 continue to name actual semantic body owners, roots and checked views; do not rename them merely
 to match the storage container.
 
-The nodes retain child/evaluation order, real Script/default bodies and exact scoped references
-with selected exposure inputs. They contain no dedicated default recipes, forwarding substitutes,
-executable instructions or live runtime values.
+The nodes retain child/evaluation order, real Script/default bodies and written references.
+They contain no dedicated default recipes, forwarding substitutes, executable instructions
+or live Runtime values.
 
 **Callable declarations and static requirements.** Reuse the
 [function records](../crates/kagari-hir/src/hir/item/function.rs). Native denotes external
@@ -219,7 +212,7 @@ enum FunctionImplementation {
 }
 
 struct NativeContract {
-    host_policy: Option<HostCallPolicy>, // Registration evidence, not a method lookup key.
+    host_policy: Option<HostCallPolicy>,
     // Ordered slots; repeated requirements stay distinct.
     callable_requirements: Vec<NativeCallableRequirement>,
     concrete_result: Option<Ty>,
@@ -228,8 +221,8 @@ struct NativeContract {
 
 There is no Native entry selector, provider identity, callback, codec or ABI adapter in these
 records. The receiver’s Rust loan mode is not a HIR method-selection input.
-Checked Native operation/result contracts have one semantic owner, as in
-[9B](#b-remove-duplicate-registration-contracts-from-the-compiler-handoff).
+Written Native declarations lower with empty evidence. Independent operation and result
+contracts are checked at [admission](#b-remove-duplicate-registration-contracts-from-the-compiler-handoff).
 
 **Type and member declarations.** Ordinary and Native fields share
 [Field](../crates/kagari-hir/src/hir/item/adt.rs); no physical representation is attached.
@@ -237,7 +230,7 @@ Checked Native operation/result contracts have one semantic owner, as in
 ```rust,ignore
 struct NativeTypeDeclaration {
     id: NativeTypeId,
-    is_host: bool, // Host handle on either input route; not a storage adapter.
+    is_host: bool, // Host handle, not a storage adapter.
     visibility: Visibility,
     name: String,
     generic_params: Vec<GenericParamId>,
@@ -265,16 +258,15 @@ struct Variant {
 Struct/enum/trait/impl records retain binder IDs, inline members and ordinary default links.
 Authored binder records live in `Module.generic_params`. HIR checks field type,
 visibility and `val`/`var`. The Host marker preserves handle identity in source;
-it grants neither a Script constructor nor a loan. [Registered field validation](../crates/kagari-hir/src/analysis/registered_fields.rs)
-compares structured fields to their adopted owner; executable path descriptors and
-receiver loans belong to [admission](../crates/kagari-hir/src/compile_input/program/registration.rs).
+it grants neither a Script constructor nor a loan. [Executable admission](../crates/kagari-hir/src/compile_input/program/source_registration.rs)
+matches independent Host schemas, path evidence and callable policies to checked owners.
 
 **Identity and origins.** Retain the existing DefinitionContext/DefinitionTable, declaration-to-
 definition correspondence, module ownership, lowering-local IDs and explicit scope import/remapping.
 A table entry alone proves no declaration or language obligation. There is no registration-only
-identity scope, global name lookup authority or universal node ID. Each HIR record carries a
-[NodeOrigin](../crates/kagari-hir/src/hir/origin.rs) with its authored position or scoped
-structured attribution. Source snapshots retain optional authored text for those positions.
+HIR identity scope, global name lookup authority or universal node ID. HIR records carry a
+[NodeOrigin](../crates/kagari-hir/src/hir/origin.rs) in the retained source, including recovery
+anchors where needed.
 
 Declared static contracts are essential inputs, not facts inferred from opaque Rust bodies. For
 example, an ordered operation requirement or a Host access restriction cannot be reconstructed
@@ -282,8 +274,8 @@ from a function's parameter/result types alone. Their checked forms are derived;
 must have an actual input owner. A semantic environment must include the necessary dependencies;
 missing declarations remain errors rather than being obtained from a live Runtime.
 
-LoweredModule retains the structural module, source identity and origins, not a registration
-attachment bag. This does not require changing its source-less logical-key representation now.
+`LoweredModule` retains the structural module and its authored source, not a registration
+attachment bag.
 `Module.native_types` contains both ordinary Native and Host handle declarations.
 Constructor interpretation and physical representation have separate owners;
 [9D](#d-remove-nativetypekind-as-the-mixed-hir-type-model) records their separate owners.
@@ -296,6 +288,7 @@ No additional "common module metadata" catalog is required. Reuse the existing
 ```rust,ignore
 struct PackageEnvironment {
     scopes: BTreeMap<PackageId, PackageScope>,
+    standard_library: bool,
 }
 
 struct PackageScope {
@@ -304,32 +297,15 @@ struct PackageScope {
 }
 ```
 
-[ImportEnvironment and ModuleScope](../crates/kagari-hir/src/imports/environment.rs) retain explicit
-module scopes using the same PackageScope vocabulary:
-
-```rust,ignore
-struct ImportEnvironment {
-    modules: BTreeMap<ModuleIdentity, ModuleScope>,
-}
-
-struct ModuleScope {
-    packages: PackageScope,
-    dependencies: BTreeSet<ModuleIdentity>,
-    preludes: BTreeSet<ModuleIdentity>,
-}
-```
-
-[Input normalization](../crates/kagari-hir/src/analysis/environment.rs) uses explicit scopes where
-supplied and otherwise derives producer/package defaults before graph construction. Explicit
-package aliases take precedence over dependency-derived spellings. Missing targets and conflicting
-prelude selections reject; dependencies grant reachability, never private member access.
-[AnalysisInputs](../crates/kagari-hir/src/analysis/inputs.rs) captures explicit scopes and declaration
-inputs. Replay also requires the physical source snapshot. Scope changes reset the environment fingerprint, and new requests use the
-current inputs. These include actual dependency declarations and complete owned Script bodies,
-not copied expected traits or a live implementation registry. ModuleGraph, NamespaceCatalog and
-[ModuleImportFacts](../crates/kagari-hir/src/imports.rs) derive the resolved graph, bindings and
-reachability from those inputs and the declarations within each request. The derived graph is not
-an independent source of dependency declarations.
+Each [`SourceSnapshot`](../crates/kagari-source/src/source_database.rs) pairs the request's
+documents with one `PackageEnvironment`; there are no per-module overrides. The
+[import builder](../crates/kagari-hir/src/imports/builder.rs) combines package aliases and
+bundled inputs before solving names. Explicit package aliases take precedence over
+dependency-derived spellings; reachability never grants private member access.
+[AnalysisInputs](../crates/kagari-hir/src/analysis/inputs.rs) retains bundled core and settings
+for replay, not the request's documents or package edges. `ModuleGraph`, `NamespaceCatalog`
+and [`ModuleImportFacts`](../crates/kagari-hir/src/imports.rs) derive the graph, bindings and
+reachability from actual declarations and these inputs, not a live implementation registry.
 
 Package aliases resolve to existing package/module identities. Prelude contributions use the
 existing `BindingOrigin::Prelude` and `NameEntry.implicit`; package bindings use
@@ -389,9 +365,9 @@ enum FunctionImplementation {
 }
 ```
 
-Raw declarations and checked output are different stages, not competing checked catalogs. The
-checked Native requirements retain their static contract as in 9B; this projection does not
-introduce a second catalog or attachment API. Logical field/variant/member slots are not byte offsets.
+Raw declarations and checked output are different stages, not competing checked catalogs.
+Admission checks independent Native requirements against these checked signatures, as in 9B.
+Logical field/variant/member slots are not byte offsets.
 
 **Checked bodies.** [TypeTable](../crates/kagari-hir/src/typeck/table.rs) and
 [ModuleFacts](../crates/kagari-hir/src/semantic/body.rs) retain semantic results:
@@ -441,7 +417,7 @@ struct CheckedModule<'a> {
     lowered: &'a LoweredModule,
     environment: CheckedEnvironment<'a>,
     bodies: HashMap<BodyOwner, CheckedBodyInput<'a>>,
-    registration: ExecutionRegistration, // Execution-only projection for this owner.
+    provider: ProviderEvidence, // Admitted executable evidence for this owner.
 }
 ```
 
@@ -470,8 +446,8 @@ For the `answer()` example in [section 9](#boundary-and-operation-example), the 
 Native declaration, its declared signature, the call structure, identity context and complete
 semantic environment. Resolution/checking derives the selected declaration and `() -> i32` call
 contract without an implementation set. Supplying or removing a Rust implementation changes
-linking's outcome, not those facts. Optional source sites can differ across input representations;
-static privileges and diagnostic rules cannot.
+linking's outcome, not those facts. The editor and compiler share the same static rules
+when given equivalent documents, owners and package edges.
 
 Every retained semantic field must therefore identify its authoritative core input and the rule
 that derives it. A view must identify the result and validity context it reads. Facts needed
@@ -485,8 +461,8 @@ An ordinary object parameter carries the existing object identity, not an implic
 reference or ownership transfer. Protected Object/Opaque handles preserve identity. Supported Rust
 DTO/Serde extraction is binding conversion: no automatic writeback, alias-graph preservation or
 hidden ownership transfer is promised. A mandatory observable snapshot needs its own explicit API.
-A structured NativeContract can carry HostCallPolicy; a client call does not need a passing
-policy to type-check. Initializer/effect evidence, Rust codecs and scoped borrow validation
+Independent executable evidence can carry `HostCallPolicy`; a client call does not need a
+passing policy to type-check. Initializer/effect evidence, Rust codecs and scoped borrow validation
 stay at their execution owners. HIR has no parallel
 passing-mode array, serialization flag or internal Rust-loan model.
 
@@ -510,8 +486,8 @@ Native-field routes reject explicitly. Existing Host paths keep their own checke
 ### Enum failure-origin metadata
 
 HIR derives the `reports_failure` bit on the checked signature, not the authored variant.
-Both declaration routes must resolve the public canonical `Result<T, E>`, its ordered
-`Ok(T)` and `Err(E)` members and their binder identities. Only that `Err` is marked.
+Checking resolves the public canonical `Result<T, E>`, its ordered `Ok(T)` and `Err(E)`
+members and their binder identities. Only that `Err` is marked.
 Registered records and portable layouts retain the bit; verification rejects inconsistent
 bits even for private or imported layouts without a local public declaration.
 
@@ -807,17 +783,21 @@ without manual refresh. This result is specific to that client and platform.
 
 ### Proposed: declaration error ownership
 
-**Status: design for review, not the current API.** A caller should be able to distinguish a bad
+**Status: needs rebasing; not implemented.** This proposal was written for the retired
+structured frontend. The assembly, preview and rendering references below describe the old
+boundary, not APIs to restore. Review the proposal against the surviving boundaries before
+considering implementation.
+
+A caller should be able to distinguish a bad
 registration, an inconsistent selection of providers, an unspellable reference, cancellation and
 an I/O failure without reading English text. This concerns the declaration paths through Types,
 HIR, Runtime registration and the SDK. It does not change the language, package selection, ABI,
 export layout or ordinary script diagnostics.
 
-Today [`DeclarationError(pub String)`](../crates/kagari-types/src/declaration/module.rs) serves
-all of those crates. A failure from HIR becomes `Debug` text during
-[engine construction](../crates/kagari/src/engine/declarations.rs) and `Display` text during
-[source analysis](../crates/kagari/src/engine/source.rs). Changing the
-derive on the string wrapper would not preserve the structured cause.
+At the time of the proposal, [`DeclarationError(pub String)`](../crates/kagari-types/src/declaration/module.rs)
+served all of those crates. A failure from HIR became `Debug` text during old engine
+construction and `Display` text during [source analysis](../crates/kagari/src/engine/source.rs).
+Changing the derive on the string wrapper would not preserve the structured cause.
 
 #### Types to define and keep
 
@@ -828,9 +808,9 @@ existing sentence.
 | Owner / decision | Returned by | What it owns or wraps |
 | --- | --- | --- |
 | **Types: replace** the tuple struct with `declaration::error::DeclarationError` | `ModuleDecl` validation and identity collection, catalog selection | Facts about the supplied records: e.g. invalid declaration name, missing Script body, or incompatible impl contract. Keep names as data, not as messages. Wrap the existing identity, validation and type-transform errors where those checks supply the cause. |
-| **HIR: add `DeclarationAssemblyError`** | [Structured provider adoption and preview validation](../crates/kagari-hir/src/native/adoption.rs) | A batch or selection is required to see the failure: duplicate module providers or `SelectedSignature { module, source: TypeTransformError }` for preview. Wrap `DeclarationError` for invalid input records; do not reclassify them as selection mismatches. |
+| **HIR: add `DeclarationAssemblyError`** | Structured provider adoption and preview validation (retired) | A batch or selection is required to see the failure: duplicate module providers or `SelectedSignature { module, source: TypeTransformError }` for preview. Wrap `DeclarationError` for invalid input records; do not reclassify them as selection mismatches. |
 | **HIR: extend `AnalysisError`** | Analysis input preparation, importer setup, attachment of structured records to HIR | Replace the `NativeApi(DeclarationError)` catch-all with typed causes: assembly, direct record validation, source acquisition and HIR-specific failures such as competing source/registered owners or conflicting package bindings. Keep existing identity/import/invalid-range cases. No separate preparation-wide error is needed just to relay them. |
-| **HIR: add `DeclarationRenderError` while callers remain** | [Preview and snapshot renderers](../crates/kagari-hir/src/native/render.rs) | Failure to express a reference or re-export: e.g. `MissingDependencyName { target: PackageId }`, ambiguous bindings or a namespace collision with the conflicting name and namespace. Retain scoped identity/record errors if rendering discovers them. Preview can relay provider validation failure. |
+| **HIR: add `DeclarationRenderError` while callers remain** | Preview and snapshot renderers (retired) | Failure to express a reference or re-export: e.g. `MissingDependencyName { target: PackageId }`, ambiguous bindings or a namespace collision with the conflicting name and namespace. Retain scoped identity/record errors if rendering discovers them. Preview can relay provider validation failure. |
 | **Runtime: add `DefaultLoweringError`** | [`lower_default`](../crates/kagari-runtime/src/native/builder/default_lowering.rs) | Wrong template kind, duplicate receiver/parameter lift or unsupported lift argument; wrap scoped identity and `TypeTransformError` for substitution, normalization and limits. Do not return a HIR error or call these failures invalid module declarations. |
 | **SDK: extend `EmbeddingError`; leave authored export separate** | Engine construction and analysis; project/directory export | Add a source-feature-gated `EmbeddingError::Analysis(AnalysisError)` for non-cancelled query failures on both engine routes. Keep `DeclarationExportError::{Project, Syntax, Directory}`: the exporter checks the manifest, authored syntax and output tree, not selected signatures or spellings. |
 
@@ -913,10 +893,10 @@ valid, not Runtime authority. Some dynamic environments still need first-admissi
 
 ## 7. Replacement boundaries and acceptance
 
-Phases 1–3 implement the binding-free frontend/compiler handoff, ordinary default bodies and
-separate Runtime implementation/authentication boundary described below. Native fields and
-equivalent structured/parsed analysis do not imply new Runtime field adapters, provider products,
-binary formats, GC adapters or startup improvements. Reflection/output behavior, roots,
+Phases 1–3 implemented the binding-free frontend/compiler handoff, ordinary default bodies and
+separate Runtime implementation/authentication boundary described below. The authored-only
+cutover replaces the structured input without implying new Runtime field adapters, provider
+products, binary formats, GC adapters or startup improvements. Reflection/output behavior, roots,
 cancellation and current-versus-retained reload selection retain their existing owners.
 
 Exact source packaging, installed implementation agreement, semantic authentication
@@ -926,8 +906,8 @@ performance or backend/platform acceptance.
 
 ## 8. Review decisions and limits
 
-Implemented decisions are unified Native syntax, ordinary HIR ownership, checked exact
-exposures, real/optional source origins and common static analysis without binding state.
+Implemented decisions are unified Native syntax, ordinary HIR ownership, access-checked
+exposures, authored source origins and common static analysis without binding state.
 Review repairs preserve module-qualified helper selection under parameter shadowing, explicit
 package-alias precedence, canonical constructor identity and shape checks, and
 conversion rejection for extra obligations unsupported by intrinsic derivation. These are common
@@ -945,29 +925,29 @@ checkpoint; it does not schedule a replacement reference feature.
 
 ## 9. Frontend and linking boundary remediation
 
-A–F record the implemented phases 1–3 ownership and review-repaired contracts. Their headings
-remain stable link anchors, not pending work or a completed checklist ledger. G records the implemented
-reference feature removal; sections 4–6 discuss deferred provider/build designs.
+A–F describe the ownership established by phases 1–3 as it stands after the authored-only
+cutover. Their headings remain stable link anchors, not pending work or a completed checklist
+ledger. G records the reference feature removal; sections 4–6 discuss deferred provider/build designs.
 
 ### Boundary and operation example
 
 ```text
-structured declarations ------------------+
-exported .kgr -> parse --------------------+-> common HIR -> common semantic checking
-user source -> parse ---------------------+                       |
-                                                       checked declaration/call facts
+provider, bundled and user .kgr -> parse/lower -> common semantic checking
+                                                            |
+                                                   checked declaration/call facts
+                                                            |
+callback-free provider evidence -----------------------> admission
+                                                            |
+external Native implementations -----------------------> linking
                                                                  |
-external Native implementations -------------------------------> linking
-                                                                 |
-                                                        executable publication
+                                                   executable publication
 ```
 
-For `pub native fn answer() -> i32;`, both input formats accept the same well-typed call
-`val value: i32 = answer();` without looking up a Rust entry. The checked signature remains Native
-in both cases. A later execution request fails linking if the implementation is missing, duplicated
-or incompatible. Supplying a matching implementation permits linking without changing the HIR or
-rechecking types under a registration privilege. A source navigation location may be unavailable
-for structured input; that is not unavailable semantic evidence.
+For `pub native fn answer() -> i32;`, ordinary checking accepts `val value: i32 = answer();`
+without looking up a Rust entry. The checked signature remains Native. Compilation needs matching
+callback-free evidence at admission; Runtime linking independently rejects missing, duplicate or
+incompatible implementations. Supplying a matching binding does not change HIR or recheck types
+under a registration privilege.
 
 This is not authorization to weaken executable verification or admit unsupported Native field
 operations. Backend capability checks and linking checks still apply at their proper boundaries.
@@ -975,8 +955,8 @@ No new provider/prebuild product, Runtime-to-HIR edge or public registration DSL
 
 ### A. Remove registration-dependent HIR state and rules
 
-**Implemented ownership.** [LoweredModule](../crates/kagari-hir/src/lower.rs) retains source,
-module and input kind. [HirNodes](../crates/kagari-hir/src/hir/nodes.rs) stores module-wide nodes
+**Implemented ownership.** [LoweredModule](../crates/kagari-hir/src/lower.rs) retains source
+and module. [HirNodes](../crates/kagari-hir/src/hir/nodes.rs) stores module-wide nodes
 with their origins and preserves semantic body identities and owner/lowering checks. HIR has no
 installed Native entry selector or registered/external permission bit.
 
@@ -990,38 +970,36 @@ follow this rule, including for Host types. A Host result must still be a genuin
 Overlap, access, bounds and signature agreement are separate; inherent impls have their own rule.
 [Compiler admission](../crates/kagari-hir/src/compile_input/program.rs) requires a checked complete
 dependency closure, positive body evidence and supported executable operations. A
-source-declared Host owner fails with `MissingHostSchema`, even when fieldless and unused.
-The compiler needs the structured owner, not its rendered text or a live Rust callback. [Lint](../crates/kagari-lint/src/lib.rs) uses the root package's analysis
-scope rather than registration status.
+source-declared Host owner without independent schema evidence fails with `MissingHostSchema`,
+even when fieldless and unused. [Lint](../crates/kagari-lint/src/lib.rs) uses the root package's
+analysis scope rather than registration status.
 
 ### B. Remove duplicate registration contracts from the compiler handoff
 
-**Implemented ownership.** [NativeContract](../crates/kagari-hir/src/hir/item/function.rs) and its
-checked signature retain registered operation slots, optional concrete result and Host policy.
+**Implemented ownership.** The authored signature determines ordinary call selection.
 [CheckedModule](../crates/kagari-hir/src/compile_input/program.rs) exposes checked environments
-and body views. Its [execution projection](../crates/kagari-hir/src/compile_input/program/registration.rs)
-remaps Host schemas, paths, bound path operations and receiver loans into the checked
-identity scope. None determines whether a script receiver matches a method.
+and body views. Its [provider admission](../crates/kagari-hir/src/compile_input/program/source_registration.rs)
+maps evidence into the checked identity scope and verifies schemas, storage, paths, callable
+signatures, ordered operation requirements and concrete results. Receiver policies are executable
+evidence, not inputs to script method selection.
 
 [Compiler ABI projection](../crates/kagari-compiler/src/source/lower/abi.rs) derives executable
 Native declarations from these checked facts. Applied signatures, bounds, Host policy, ordered
 operations, effects and result adapters retain independent executable validation. Implementation
 selectors and Rust adapters remain composition/linking inputs. Expected source-trait agreement
 does not require copying expected traits into HIR. The [compiler](../crates/kagari-compiler/src/source/program/trait_requirements.rs)
-derives portable trait requirements from checked owners. The [SDK](../crates/kagari/src/engine/pins.rs)
-supplies mandatory public trait identities for participating importers and compares the
-emitted contracts with its installation pins. [Runtime matching](../crates/kagari-runtime/src/native/registry/matching.rs)
-independently validates installed implementations.
+derives portable trait requirements from checked owners. Runtime independently checks
+[installation trait requirements](../crates/kagari-runtime/src/native/registry/dependencies.rs)
+and [matches installed implementations](../crates/kagari-runtime/src/native/registry/matching.rs).
 
 ### C. Replace NativeDefault recipes with ordinary definitions and calls
 
-**Implemented ownership.** [Default authoring](../crates/kagari-runtime/src/native/builder/default_lowering.rs)
-supplies an ordinary Script method expression and a separately declared private Native helper.
-[ModuleDecl.script_bodies](../crates/kagari-types/src/declaration/module.rs) retains the complete
-ScriptExpr, including explicit helper type/value arguments; parsed inputs retain complete blocks.
-[Structured lowering](../crates/kagari-hir/src/native/structured/items.rs) and
-[rendering](../crates/kagari-hir/src/native/render.rs) qualify same-module helper references so
-parameters cannot capture them. Missing bodies reject rather than becoming success stubs.
+**Implemented ownership.** Authored defaults are ordinary Script blocks and may call a private
+Native helper by its written path. Module-qualified references prevent same-named parameters from
+capturing those calls. Runtime-only [default authoring](../crates/kagari-runtime/src/native/builder/default_lowering.rs)
+can supply an ordinary Script expression and a separately declared private Native helper.
+[`ModuleDecl.script_bodies`](../crates/kagari-types/src/declaration/module.rs) retains those
+expressions for executable registration and authentication, not as an input to HIR.
 
 Resolution, [ordinary call facts](../crates/kagari-hir/src/typeck/table.rs), checked body views and
 [generic instance planning](../crates/kagari-compiler/src/source/lower/instances/calls.rs) carry
@@ -1041,7 +1019,7 @@ or same-named user type alone is insufficient. Impl ownership derives from these
 and ordinary nominal identities, never registered/external source privileges.
 
 [NativeTypeDeclaration](../crates/kagari-hir/src/hir/item/adt.rs) owns identity, binders, bounds,
-fields and the `is_host` category on both routes. Physical layouts and Rust
+fields and the `is_host` category. Physical layouts and Rust
 storage/access adapters belong to executable representation and installation. Unsupported Native
 field execution still rejects. [9G](#g-remove-script-reference-views) removes the script wrapper
 route; it does not select replacement access semantics.
@@ -1052,28 +1030,26 @@ route; it does not select replacement access semantics.
 
 | Fact | Owner and contract |
 | --- | --- |
-| Dependency edges, aliases and preludes | [ImportEnvironment/ModuleScope](../crates/kagari-hir/src/imports/environment.rs) with existing PackageScope; [normalization](../crates/kagari-hir/src/analysis/environment.rs) precedes graph construction. Explicit aliases take precedence; accessible prelude bindings use ordinary implicit tiers. |
+| Dependency edges, aliases and preludes | One [`PackageEnvironment`](../crates/kagari-source/src/package.rs) per source snapshot; the [import graph builder](../crates/kagari-hir/src/imports/builder.rs) combines the request's edges and bundled inputs. Explicit aliases take precedence; accessible prelude bindings use ordinary implicit tiers. |
 | Resolved edges and exposure | ModuleGraph/ModuleImportFacts and the [namespace catalog](../crates/kagari-hir/src/imports/catalog.rs); explicit and observed dependencies retain reachability without granting private access. |
-| Re-exports and failure origin | Publication checks the solved targets in both namespaces before rendering `pub use`. The checked canonical `Result::Err` signature supplies `reports_failure`. |
+| Re-exports and failure origin | The solver checks written `pub use` leaves in both namespaces. The checked canonical `Result::Err` signature supplies `reports_failure`. |
 | Conversions and defaults | The checked forward conversion signature identifies the relationship. Omission inherits a default; a matching explicit impl wins, and a mismatched signature rejects. |
 | Host and Native calls | The declared receiver, parameters and result govern client calls; registered operation slots, concrete results and Host policy are not editor inputs. |
 | Language roles and constructors | Canonical declaration ownership plus [independent role/shape checks](../crates/kagari-hir/src/language/items/shapes.rs); no foundation flag, attribute allowlist or registration privilege. |
 
 Conversion relationships must name actual accessible targets; extra supertraits/bounds unsupported
 by intrinsic derivation reject. [Immutable analysis inputs](../crates/kagari-hir/src/analysis/inputs.rs)
-retain explicit scopes; the physical documents are supplied separately. New requests use the current scopes and non-syntactic
-contracts, which are also reflected in the
-[environment fingerprint](../crates/kagari-hir/src/analysis/input_fingerprint.rs). Optional source
-presentation grants no additional static authority.
+retain bundled core and settings; the [environment fingerprint](../crates/kagari-hir/src/analysis/input_fingerprint.rs)
+covers bundled core and query limits. New requests supply their own documents and package projection.
 
 ### F. Adapt producers and consumers across the pipeline
 
-**Implemented pipeline.** [Native assembly](../crates/kagari-runtime/src/native/assembly/draft.rs),
-stdlib and external adapters supply ordinary declarations/static contracts and complete Script
-bodies. [SDK declaration preparation](../crates/kagari/src/engine/declarations.rs) supplies these
-inputs separately from execution implementations. It renders documents only for
-publication or an explicit tooling request. Analyzer and lint read checked client
-facts and their origins; they do not consume installed entries.
+**Implemented pipeline.** [SDK provider preparation](../crates/kagari/src/engine/source_providers.rs)
+checks authored documents and prepares the installation separately from later analysis. Standard
+library source consumers also use authored documents; frontend-free consumers use a verified
+provider image. [SDK export](../crates/kagari/src/declaration_export.rs) publishes authored text
+without rendering or installing bindings. Analyzer and lint read checked facts and their origins,
+not installed entries.
 
 The compiler consumes [checked environments and bodies](../crates/kagari-hir/src/compile_input/program.rs),
 projects [executable ABI contracts](../crates/kagari-compiler/src/source/lower/abi.rs) and plans
@@ -1136,8 +1112,8 @@ The removal spans these layers as one checkpoint; no runnable carrier remains wi
 or executable safety rules.
 
 1. **Standard library and HIR.** The foundation, prelude and declaration exports no longer supply
-   the built-in declarations or re-exports. Both structured and source-backed inputs drop their
-   special constructor checks, field and method projection, implicit narrowing and carrier-specific
+   the built-in declarations or re-exports. HIR no longer supplies their special constructor
+   checks, field and method projection, implicit narrowing or carrier-specific
    escape/suspension rules. Ordinary generics and other language constructors remain;
    Host handle lifetimes and loans have separate execution checks.
 2. **Compiler, verification, Runtime and SDK.** The dedicated reference type, transport, lowering,
@@ -1149,8 +1125,7 @@ or executable safety rules.
    cleanup guarantees. `receiver_access` still describes binding/access checks, not wrapper lookup.
 3. **Consumers and acceptance.** Examples and specs use the retained APIs. Discard affected
    unpublished artifacts/caches; no compatibility reader or routine ABI bump.
-   Check both declaration routes no longer provide the standard names and same-named user types act
-   like ordinary types. Retain focused source-free and actual Host/Opaque call regressions,
+   Check the standard names are absent and same-named user types act like ordinary types. Retain focused source-free and actual Host/Opaque call regressions,
    preserving distinct loan and cleanup assertions. Checks using the retired wire encoding were
    temporary migration probes, not maintained historical fixtures. Run the repository's local
    structure, fmt, workspace all-target Clippy and diff gates; full workspace tests and exhaustive
@@ -1179,11 +1154,12 @@ The lasting acceptance invariants are:
 
 - The [core-model inventory](#core-model-inputs-and-derived-analysis) owns retained static inputs
   and derived facts' validity contexts. No parallel checked catalog or cache grants authority.
-- Equivalent input representations use common identities after scope remapping, declaration/body
-  checking, bounds, default selection, field policy and diagnostics; optional origins may differ.
+- Equivalent authored documents, module identities and package edges use common declaration/body
+  checking, bounds, default selection, field policy and diagnostics. Definition IDs belong to
+  their own analysis scopes.
 - Malformed applications, wrong roles, stale/foreign handles, private exposure bypasses, coherence
   violations and unmet obligations reject through common rules and independent semantic oracles.
-- Compilation consumes supported complete checked facts and required registration evidence
+- Compilation consumes supported complete checked facts and required provider evidence
   without a live implementation registry.
   Linking validates installed implementations and claimed inherited Script bodies independently of the
   product's internally coherent provenance, including applied associated projections.

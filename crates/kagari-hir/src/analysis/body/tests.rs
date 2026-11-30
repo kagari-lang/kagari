@@ -1,7 +1,5 @@
 use super::*;
-use crate::{
-    declarations::DeclarationId, tests::test_analysis, typeck::table::CallTarget, types::TypeId,
-};
+use crate::{declarations::DeclarationId, typeck::table::CallTarget, types::TypeId};
 use kagari_common::identity::{DefinitionKind, DefinitionPath, ModuleIdentity, PackageId};
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -54,12 +52,12 @@ fn query(
 
 #[test]
 fn unrelated_applied_bound_errors_stay_in_the_signature_snapshot() {
-    let text = "use std::hash::{Hash};\nstruct Key<T: Hash> { val value: T } fn bad(x: Key<f32>) {} fn good() -> i32 { 7 }";
+    let text = "use core::hash::{Hash};\nstruct Key<T: Hash> { val value: T } fn bad(x: Key<f32>) {} fn good() -> i32 { 7 }";
     let mut sources = SourceDatabase::default();
     let file = sources
         .set("application.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let good = owner(&mut db, &sources, file, "good");
     let result = query(&mut db, &sources, &good);
     assert_eq!(result.eligibility(), BodyEligibility::Unavailable);
@@ -102,7 +100,7 @@ fn selected_body_eligibility_uses_the_current_shared_signatures() {
         .set("mem://other", valid_other.into(), SourceLayer::Base)
         .unwrap();
     let original_source = sources.snapshot();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let good = owner(&mut db, &sources, root, "good");
     let original = query(&mut db, &sources, &good);
     assert_eq!(original.eligibility(), BodyEligibility::Complete);
@@ -116,7 +114,7 @@ fn selected_body_eligibility_uses_the_current_shared_signatures() {
             .set("mem://other", text.into(), SourceLayer::Overlay)
             .unwrap();
         let updated = query(&mut db, &sources, &good);
-        let fresh = query(&mut test_analysis(), &sources, &good);
+        let fresh = query(&mut AnalysisDatabase::default(), &sources, &good);
         assert_eq!(updated.eligibility(), eligibility);
         assert_eq!(updated.eligibility(), fresh.eligibility());
         assert_eq!(updated.diagnostics(), fresh.diagnostics());
@@ -190,7 +188,7 @@ fn single_function_query_does_not_check_or_bind_its_neighbors() {
     let id = sources
         .set("single.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let good = owner(&mut db, &sources, id, "good");
     let result = query(&mut db, &sources, &good);
     assert_eq!(result.eligibility(), BodyEligibility::Complete);
@@ -250,7 +248,7 @@ fn selected_body_facts_and_bindings_follow_edited_source() {
     let id = sources
         .set("reuse.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let good = owner(&mut db, &sources, id, "good");
     let first = query(&mut db, &sources, &good);
     let old_local = first
@@ -271,7 +269,7 @@ fn selected_body_facts_and_bindings_follow_edited_source() {
     assert!(second.diagnostics().is_empty());
     assert!(second.declarations().get(&old_local.id).is_none());
     assert_eq!(first.declarations().get(&old_local.id), Some(&old_local));
-    let fresh = query(&mut test_analysis(), &sources, &good);
+    let fresh = query(&mut AnalysisDatabase::default(), &sources, &good);
     second.type_table().assert_same_source_facts(
         second.definitions(),
         fresh.type_table(),
@@ -322,7 +320,7 @@ fn selected_body_reports_constant_prerequisite_failures() {
     let id = sources
         .set("member.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let selected = owner(&mut db, &sources, id, "selected");
     let result = query(&mut db, &sources, &selected);
 
@@ -357,7 +355,7 @@ fn selected_call_uses_current_imported_signature() {
     let root = sources
         .set("mem://root", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let dep_owner = owner(&mut db, &sources, dependency, "value");
     let root_owner = owner(&mut db, &sources, root, "value");
     assert_ne!(dep_owner, root_owner);
@@ -395,7 +393,7 @@ fn selected_call_uses_current_imported_signature() {
         second.diagnostics(),
         [diagnostic] if matches!(&diagnostic.kind, DiagnosticKind::ReturnTypeMismatch { expected, found, .. } if expected == "i32" && found == "bool")
     ));
-    let fresh = query(&mut test_analysis(), &sources, &root_owner);
+    let fresh = query(&mut AnalysisDatabase::default(), &sources, &root_owner);
     second.type_table().assert_same_source_facts(
         second.definitions(),
         fresh.type_table(),
@@ -415,7 +413,7 @@ fn selected_same_named_impl_bodies_keep_their_own_field_types() {
     let id = sources
         .set("methods.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let declarations = db
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();
@@ -467,7 +465,7 @@ fn deleted_function_is_only_selectable_in_old_source() {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let value = owner(&mut db, &sources, id, "value");
     let old_source = sources.snapshot();
     let old = query(&mut db, &sources, &value);

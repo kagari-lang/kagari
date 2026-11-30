@@ -1,0 +1,5 @@
+pub native type Boxed<T>;
+
+pub native fn wrap<T>(value: T) -> Boxed<T>;
+
+pub native fn read<T>(value: Boxed<T>) -> T;

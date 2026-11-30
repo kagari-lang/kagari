@@ -126,7 +126,7 @@ fn composite_annotations_retain_structure_without_authorizing_codegen() {
             let root = sources
                 .set("annotations.kgr", text.clone(), SourceLayer::Base)
                 .unwrap();
-            let mut db = test_analysis();
+            let mut db = AnalysisDatabase::default();
             let snapshot = db
                 .snapshot(sources.snapshot(), &Default::default())
                 .unwrap();

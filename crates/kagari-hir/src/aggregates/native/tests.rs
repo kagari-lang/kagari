@@ -1,9 +1,9 @@
+use crate::analysis::AnalysisDatabase;
 use crate::{
     aggregates::implementations::ImplementationSearchLimits,
     analysis::AnalysisSnapshot,
     language::{semantics as traits, semantics::ProtocolSemantics},
     semantic::signatures::FunctionImplementation,
-    tests::test_analysis,
     types::{TypeId, TypeSubstitution},
 };
 use kagari_common::identity::DefinitionKind;
@@ -28,7 +28,7 @@ fn snapshot(text: &str) -> (AnalysisSnapshot, FileId) {
     let root = sources
         .set("native-contracts.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = test_analysis()
+    let snapshot = AnalysisDatabase::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     (snapshot, root)
@@ -221,6 +221,9 @@ fn algorithm_trait_names_are_ordinary_user_contracts() {
 fn source_iterator_implementation_is_not_native_dispatch() {
     let (snapshot, root) = snapshot(
         r#"
+use core::iter::Iterator;
+use core::option::Option;
+use core::option::Option::None;
 struct Cursor {}
 impl Iterator for Cursor {
     type Item = i32;
@@ -312,7 +315,7 @@ fn main() {}
 
 #[test]
 fn every_native_signature_retains_resolved_public_types() {
-    let signatures = test_analysis()
+    let signatures = AnalysisDatabase::default()
         .signatures(SourceDatabase::default().snapshot(), &Default::default())
         .unwrap();
     let mut count = 0;

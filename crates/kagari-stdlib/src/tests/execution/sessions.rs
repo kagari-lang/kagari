@@ -3,8 +3,8 @@ use crate::tests::support::bytecode::load_bytecode;
 use crate::tests::{
     execution::{
         common::{
-            compile_print_test_bytecode, compile_test_bytecode, print_module, round_trip_bytecode,
-            standard_runtime,
+            compile_print_test_bytecode, compile_test_bytecode, output_runtime,
+            round_trip_bytecode, standard_runtime,
         },
         native_boundary::publish_unused_version,
         native_fixtures,
@@ -29,7 +29,9 @@ use kagari_runtime::{
 
 use kagari_bytecode::program::BytecodeProgram;
 use kagari_common::{cancellation::CancellationToken, identity::metadata::DefinitionMetadata};
-use kagari_types::{language::binding, scalar::BuiltinType, ty::Ty};
+use kagari_gc::heap::HeapStats;
+use kagari_runtime::module::InstalledProgram;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::num::NonZeroUsize;
 use std::sync::{
     Arc, Mutex,
@@ -43,6 +45,18 @@ fn runtime() -> Runtime {
         },
         ..Default::default()
     })
+}
+
+fn assert_released(runtime: &mut Runtime, program: &InstalledProgram, baseline: &HeapStats) {
+    runtime.collect_garbage().unwrap();
+    assert_eq!(
+        runtime.gc_stats().root_registrations,
+        baseline.root_registrations
+    );
+    // Source lowering retains String literals in the selected generation's constant cache.
+    publish_unused_version(runtime, program);
+    runtime.collect_garbage().unwrap();
+    assert_eq!(runtime.gc_stats().objects, baseline.objects);
 }
 
 fn route(
@@ -84,8 +98,7 @@ fn host_reentry_keeps_outer_frames_results_and_borrow_scopes_alive() {
                 .id;
             let retained = Arc::new(Mutex::new(None));
             let result = retained.clone();
-            let mut runtime = runtime();
-            print_module(move |context, message, _| {
+            let mut runtime = output_runtime(Default::default(), move |context, message, _| {
                 if context
                     .read_string(message, |text| text == "outer")
                     .unwrap()
@@ -129,9 +142,7 @@ fn host_reentry_keeps_outer_frames_results_and_borrow_scopes_alive() {
                     context.runtime_mut().collect_garbage().unwrap();
                 }
                 Ok(())
-            })
-            .install(&mut runtime)
-            .unwrap();
+            });
             let loaded =
                 load_bytecode(&mut runtime, "reentry.kgr", route(module, encoded)).unwrap();
             let _loaded_program = loaded;
@@ -179,12 +190,8 @@ fn host_reentry_keeps_outer_frames_results_and_borrow_scopes_alive() {
             );
             drop(value);
             retained.lock().unwrap().take();
-            resources.runtime_mut().collect_garbage().unwrap();
-            assert_eq!(
-                resources.runtime().gc_stats().root_registrations,
-                baseline.root_registrations
-            );
-            assert_eq!(resources.runtime().gc_stats().objects, baseline.objects);
+            drop(resources);
+            assert_released(&mut vm, &_loaded_program, &baseline);
         }
     }
 }
@@ -205,35 +212,51 @@ fn host_reentry_cannot_swallow_root_termination_and_releases_borrows() {
                     .id;
                 let token = CancellationToken::default();
                 let cancellation = token.clone();
-                let mut runtime = standard_runtime(RuntimeConfig {
-                    limits: RuntimeLimits {
-                        max_native_depth: NonZeroUsize::new(if cancel { 32 } else { 1 }).unwrap(),
+                let mut runtime = output_runtime(
+                    RuntimeConfig {
+                        limits: RuntimeLimits {
+                            max_native_depth: NonZeroUsize::new(if cancel { 32 } else { 1 })
+                                .unwrap(),
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
-                    ..Default::default()
-                });
-                print_module(move |context, message, _| {
-                    let root = context.runtime().execution_root().unwrap();
-                    context.borrows().borrow_shared(HostObjectId(2), TypeId::new(0)).unwrap();
-                    let temporary = context.convert_value(&root, |cx| {
-                        let item = cx.type_for::<i32>()?;
-                        cx.allocate_array(&item, &[ValueView::from(11i32)])
-                    }).unwrap();
-                    context.retain_temporaries(std::slice::from_ref(&temporary)).unwrap();
-                    context.runtime_mut().collect_garbage().unwrap();
-                    let observed = context.retain(&temporary).unwrap();
-                    assert_eq!(array_values(context.runtime_mut(), &root, &observed), [11]);
-                    drop(observed);
-                    if context.read_string(message, |text| text == "inner").unwrap() {
-                        cancellation.cancel();
-                    } else {
-                        let arguments = context.retain_temporaries(&[]).unwrap();
-                        let error = reenter(context, &root, nested, arguments).expect_err("nested termination");
-                        assert!(matches!(&error, error if error.kind() == if cancel { RuntimeErrorKind::Cancelled } else { RuntimeErrorKind::StackOverflow }));
-                    }
-                    // Even a host deliberately swallowing a nested terminal error cannot resume.
-                    Ok(())
-                }).install(&mut runtime).unwrap();
+                    move |context, message, _| {
+                        let root = context.runtime().execution_root().unwrap();
+                        context
+                            .borrows()
+                            .borrow_shared(HostObjectId(2), TypeId::new(0))
+                            .unwrap();
+                        let temporary = context
+                            .convert_value(&root, |cx| {
+                                let item = cx.type_for::<i32>()?;
+                                cx.allocate_array(&item, &[ValueView::from(11i32)])
+                            })
+                            .unwrap();
+                        context
+                            .retain_temporaries(std::slice::from_ref(&temporary))
+                            .unwrap();
+                        context.runtime_mut().collect_garbage().unwrap();
+                        let observed = context.retain(&temporary).unwrap();
+                        assert_eq!(array_values(context.runtime_mut(), &root, &observed), [11]);
+                        drop(observed);
+                        if context
+                            .read_string(message, |text| text == "inner")
+                            .unwrap()
+                        {
+                            cancellation.cancel();
+                        } else {
+                            let arguments = context.retain_temporaries(&[]).unwrap();
+                            let error = reenter(context, &root, nested, arguments)
+                                .expect_err("nested termination");
+                            assert!(
+                                matches!(&error, error if error.kind() == if cancel { RuntimeErrorKind::Cancelled } else { RuntimeErrorKind::StackOverflow })
+                            );
+                        }
+                        // Even a host deliberately swallowing a nested terminal error cannot resume.
+                        Ok(())
+                    },
+                );
                 let loaded =
                     load_bytecode(&mut runtime, "termination.kgr", route(module, encoded)).unwrap();
                 let _loaded_program = loaded;
@@ -327,8 +350,7 @@ fn reentry_rejects_foreign_sources_and_retired_code() {
     let retained_foreign_module = foreign_module.clone();
     let retired = Arc::new(Mutex::new(None::<ExecutableModule>));
     let retired_callback = retired.clone();
-    let mut runtime = runtime();
-    print_module(move |context, _, _| {
+    let mut runtime = output_runtime(Default::default(), move |context, _, _| {
         called.fetch_add(1, Ordering::SeqCst);
         let empty = context.retain_temporaries(&[]).unwrap();
         let main = foreign_module
@@ -375,9 +397,7 @@ fn reentry_rejects_foreign_sources_and_retired_code() {
         let result = reenter(context, &root, echo, arguments).unwrap();
         assert_eq!(array_values(context.runtime_mut(), &root, &result), [11]);
         Ok(())
-    })
-    .install(&mut runtime)
-    .unwrap();
+    });
     let retired_program = load_bytecode(
         &mut runtime,
         "retired",
@@ -416,12 +436,7 @@ fn reentry_rejects_foreign_sources_and_retired_code() {
         .is_empty()
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    runtime.collect_garbage().unwrap();
-    assert_eq!(
-        runtime.gc_stats().root_registrations,
-        baseline.root_registrations
-    );
-    assert_eq!(runtime.gc_stats().objects, baseline.objects);
+    assert_released(&mut runtime, &loaded_program, &baseline);
     assert_eq!(runtime.resources().counters().current_call_depth, 0);
 }
 
@@ -447,8 +462,7 @@ fn reentry_selects_current_code_and_publication_requires_an_idle_boundary() {
         let observed = Arc::new(Mutex::new(Vec::new()));
         let targets = versions.clone();
         let values = observed.clone();
-        let mut runtime = runtime();
-        print_module(move |context, _, _| {
+        let mut runtime = output_runtime(Default::default(), move |context, _, _| {
             let versions = targets.lock().unwrap().clone();
             for version in &versions {
                 let arguments = context.retain_temporaries(&[]).unwrap();
@@ -459,9 +473,7 @@ fn reentry_selects_current_code_and_publication_requires_an_idle_boundary() {
                     .push(result.unwrap().as_i32().unwrap());
             }
             Ok(())
-        })
-        .install(&mut runtime)
-        .unwrap();
+        });
         let old = load_bytecode(&mut runtime, "versions.kgr", first).unwrap();
         let _old_program = old;
         let old = runtime.select_program(&_old_program).unwrap();
@@ -517,8 +529,7 @@ fn reentry_trap_cleans_nested_frames_without_terminating_the_outer_call() {
         .find(|f| f.name == "fail")
         .unwrap()
         .id;
-    let mut runtime = runtime();
-    print_module(move |context, message, _| {
+    let mut runtime = output_runtime(Default::default(), move |context, message, _| {
         let root = context.runtime().execution_root().unwrap();
         let arguments = context
             .retain_temporaries(&[ValueView::from(i32::MAX)])
@@ -538,9 +549,7 @@ fn reentry_trap_cleans_nested_frames_without_terminating_the_outer_call() {
             "enter"
         );
         Ok(())
-    })
-    .install(&mut runtime)
-    .unwrap();
+    });
     let loaded = load_bytecode(&mut runtime, "trap.kgr", module).unwrap();
     let _loaded_program = loaded;
     let loaded = runtime.select_program(&_loaded_program).unwrap();
@@ -554,12 +563,7 @@ fn reentry_trap_cleans_nested_frames_without_terminating_the_outer_call() {
             .as_i32(),
         Some(42)
     );
-    vm.collect_garbage().unwrap();
-    assert_eq!(
-        vm.gc_stats().root_registrations,
-        baseline.root_registrations
-    );
-    assert_eq!(vm.gc_stats().objects, baseline.objects);
+    assert_released(&mut vm, &_loaded_program, &baseline);
     assert_eq!(vm.resources().counters().current_call_depth, 0);
 }
 
@@ -592,18 +596,15 @@ fn native_safepoint_reports_cancellation_at_the_current_instruction() {
 fn cancellation_after_a_host_effect_releases_frames_and_preserves_the_effect() {
     for encoded in [false, true] {
         for jit in [false, true] {
-            let mut runtime = runtime();
             let token = CancellationToken::default();
             let cancel = token.clone();
             let calls = Arc::new(AtomicUsize::new(0));
             let recorded = calls.clone();
-            print_module(move |_, _, _| {
+            let mut runtime = output_runtime(Default::default(), move |_, _, _| {
                 recorded.fetch_add(1, Ordering::SeqCst);
                 cancel.cancel();
                 Ok(())
-            })
-            .install(&mut runtime)
-            .unwrap();
+            });
             let module = compile_print_test_bytecode(include_str!(
                 "../../../tests/fixtures/execution/session-effect-cancellation.kgr"
             ));
@@ -648,12 +649,6 @@ fn cancellation_after_a_host_effect_releases_frames_and_preserves_the_effect() {
                     .is_err()
             );
             drop(session);
-            vm.collect_garbage().unwrap();
-            assert_eq!(vm.gc_stats().objects, baseline.objects);
-            assert_eq!(
-                vm.gc_stats().root_registrations,
-                baseline.root_registrations
-            );
             assert_eq!(
                 vm.execute_module(&loaded, "ready", vm.execution_options())
                     .unwrap()
@@ -661,6 +656,7 @@ fn cancellation_after_a_host_effect_releases_frames_and_preserves_the_effect() {
                     .as_i32(),
                 Some(7)
             );
+            assert_released(&mut vm, &_loaded_program, &baseline);
             assert!(!vm.is_quarantined());
         }
     }
@@ -679,13 +675,10 @@ fn staged_modules_cannot_execute_effects_through_an_ordinary_vm_entry() {
         };
         let calls = Arc::new(AtomicUsize::new(0));
         let observed = calls.clone();
-        let mut runtime = runtime();
-        print_module(move |_, _, _| {
+        let mut runtime = output_runtime(Default::default(), move |_, _, _| {
             observed.fetch_add(1, Ordering::SeqCst);
             Ok(())
-        })
-        .install(&mut runtime)
-        .unwrap();
+        });
         let old = load_bytecode(&mut runtime, "staged.kgr", program()).unwrap();
         let _old_program = old;
         let old = runtime.select_program(&_old_program).unwrap();
@@ -748,24 +741,15 @@ fn host_created_err_captures_script_site_and_reentry_traps_keep_inner_origin() {
             .id;
         let captured = Arc::new(Mutex::new(None));
         let saved = captured.clone();
-        let mut runtime = runtime();
-        print_module(move |context, _, _| {
+        let mut runtime = output_runtime(Default::default(), move |context, _, _| {
             let owner = context.runtime().execution_root().unwrap();
-            let ty = binding::result(
-                &context.runtime().host().definitions(),
-                Ty::Builtin(BuiltinType::I32),
-                Ty::Builtin(BuiltinType::String),
-            )
-            .unwrap();
-            let applied = context
-                .runtime()
-                .resolve_type_arguments(&owner, &[ty])
-                .unwrap()
-                .remove(0);
-            let text = ConversionContext::new(context.runtime_mut(), &owner)
-                .unwrap()
-                .encode("host failure".to_owned())
-                .unwrap();
+            let (applied, text) = {
+                let mut conversion = ConversionContext::new(context.runtime_mut(), &owner).unwrap();
+                (
+                    conversion.type_for::<Result<i32, String>>().unwrap(),
+                    conversion.encode("host failure".to_owned()).unwrap(),
+                )
+            };
             let value = context
                 .runtime_mut()
                 .make_enum_member(&owner, &applied, "Err", &[text])
@@ -775,9 +759,7 @@ fn host_created_err_captures_script_site_and_reentry_traps_keep_inner_origin() {
             let arguments = context.retain_temporaries(&[]).unwrap();
             let error = reenter(context, &root, fail, arguments).unwrap_err();
             Err(HostError::new("nested call failed").with_trace(error.trace().unwrap().clone()))
-        })
-        .install(&mut runtime)
-        .unwrap();
+        });
         let loaded =
             load_bytecode(&mut runtime, "host-origin.kgr", route(module, encoded)).unwrap();
         let _loaded_program = loaded;
@@ -804,12 +786,7 @@ fn host_created_err_captures_script_site_and_reentry_traps_keep_inner_origin() {
         assert_eq!(report.trace.frames.len(), 2);
         assert_eq!(report.trace.frames[0].function_name, "print");
         assert_eq!(report.trace.frames[1].function_name, "main");
-        vm.collect_garbage().unwrap();
-        assert_eq!(
-            vm.gc_stats().root_registrations,
-            baseline.root_registrations
-        );
-        assert_eq!(vm.gc_stats().objects, baseline.objects);
+        assert_released(&mut vm, &_loaded_program, &baseline);
         assert!(vm.execution_root().is_none());
     }
 }

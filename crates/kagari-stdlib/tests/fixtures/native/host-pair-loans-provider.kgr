@@ -1,0 +1,3 @@
+pub native host type Account;
+
+pub native fn transfer(first: Account, second: Account, amount: i32) -> String;

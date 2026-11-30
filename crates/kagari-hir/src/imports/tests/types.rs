@@ -1,5 +1,6 @@
+use crate::analysis::AnalysisDatabase;
 use crate::imports::tests::{analyze, insert};
-use crate::{declarations::DeclarationId, tests::test_analysis, types::TypeId};
+use crate::{declarations::DeclarationId, types::TypeId};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -76,7 +77,7 @@ fn unchanged_signature_imports_observe_transitive_type_visibility_edits() {
     insert(&mut db, "facade", "pub use pkg::types::Data;");
     let text = "use pkg::facade::Data; fn pass(x: Data) -> Data { x } fn good() -> i32 { 42 }";
     let root = insert(&mut db, "root", text);
-    let mut analysis = test_analysis();
+    let mut analysis = AnalysisDatabase::default();
     let old = analysis
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();

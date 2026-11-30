@@ -7,12 +7,9 @@ use crate::{
     },
     callable::AppliedCallSignature,
     collections::HashMap,
-    hir::{
-        ids::{
-            EnumId, ExprId, FieldId, FunctionId, GenericParamId, LocalId, NativeTypeId, PatternId,
-            PlaceId, StructId, TraitId, TypeRefId,
-        },
-        ty::DefinitionExposure,
+    hir::ids::{
+        EnumId, ExprId, FieldId, FunctionId, GenericParamId, LocalId, NativeTypeId, PatternId,
+        PlaceId, StructId, TraitId, TypeRefId,
     },
     language::semantics as traits,
     typeck::{scalar::ScalarValue, table::propagation::ResolvedPropagation},
@@ -50,9 +47,6 @@ pub struct ResolvedTypeRef {
     /// Semantic target used by alias, constraint and Native type checking, as well as navigation.
     /// Structural/intrinsic type forms may have no declaration target.
     pub target: Option<ResolvedTypeTarget>,
-    /// Access-checked route selected for an exact structured reference in this
-    /// analysis generation. Ordinary spelled/structural references leave this absent.
-    pub exposure: Option<DefinitionExposure>,
 }
 
 /// Selected callable category, distinct from the callee expression's name binding.

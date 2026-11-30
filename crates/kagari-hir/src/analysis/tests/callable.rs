@@ -1,10 +1,7 @@
-use crate::tests::analyze_with_standard;
+use crate::analysis::AnalysisDatabase;
+use crate::tests::{analyze_with_standard, authored_sources};
 use crate::{
-    hir::expr::ExprKind,
-    resolver::resolved::ResolvedName,
-    semantic::signatures::FunctionImplementation,
-    tests::{native as fixture, test_analysis},
-    typeck::table::CallTarget,
+    hir::expr::ExprKind, semantic::signatures::FunctionImplementation, typeck::table::CallTarget,
     types::TypeId,
 };
 use kagari_source::{
@@ -119,7 +116,7 @@ async fn block_boundaries() -> i32 {
     let root = sources
         .set("async-types.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut database = test_analysis();
+    let mut database = AnalysisDatabase::default();
     let snapshot = database
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
@@ -264,129 +261,37 @@ async fn block_boundaries() -> i32 {
 */
 
 #[test]
-fn required_script_and_native_methods_keep_distinct_signature_implementations() {
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set(
-            "implementations.kgr",
-            "use demo::bindings::NativeRead; trait Local { fn required(self)->i32; fn defaulted(self)->i32 { 42 } }".into(),
-            SourceLayer::Base,
-        )
-        .unwrap();
-    let snapshot = fixture::database()
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let authoring_facts = snapshot
-        .file(root)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let facts = authoring_facts.records().facts();
-    for (name, expected) in [
-        ("required", FunctionImplementation::Required),
-        ("defaulted", FunctionImplementation::Script),
-    ] {
-        assert_eq!(
-            facts
-                .typed
-                .signatures
-                .functions()
-                .iter()
-                .find(|function| function.name == name)
-                .unwrap()
-                .implementation,
-            expected
-        );
-    }
-    let iterator = facts
-        .aggregates
-        .traits()
-        .find(|item| item.declaration.name == "NativeRead")
-        .unwrap();
-    assert!(iterator.declaration.source_location().is_none());
-    let owner = authoring_facts
-        .definitions()
-        .resolve(iterator.id)
-        .unwrap()
-        .module()
-        .clone();
-    let file = snapshot
-        .files()
-        .find(|candidate| candidate.source().module_identity() == &owner)
-        .unwrap();
-    let authoring = file.to_unverified(&Default::default()).unwrap();
-    for name in ["read", "fixed"] {
-        let expected = FunctionImplementation::Script;
-        let method = iterator
-            .methods
-            .iter()
-            .find(|method| method.name == name)
-            .unwrap();
-        let function = authoring
-            .records()
-            .facts()
-            .typed
-            .signatures
-            .functions()
-            .iter()
-            .find(|function| {
-                authoring
-                    .records()
-                    .facts()
-                    .declarations
-                    .definition(ResolvedName::Function(function.id))
-                    == Some(&method.id)
-            })
-            .unwrap();
-        assert_eq!(function.implementation, expected);
-        let lowered = &authoring.records().facts().lowered;
-        assert!(
-            lowered.module.functions[function.id.index()]
-                .implementation
-                .script_body()
-                .is_some()
-        );
-        assert!(
-            authoring
-                .records()
-                .facts()
-                .typed
-                .type_table()
-                .call_resolution(
-                    lowered
-                        .module
-                        .block(
-                            lowered.module.functions[function.id.index()]
-                                .implementation
-                                .script_body()
-                                .unwrap()
-                        )
-                        .tail_expr
-                        .unwrap()
-                )
-                .is_some()
-        );
-    }
-}
-
-#[test]
 fn native_generic_bounds_and_authority_do_not_depend_on_script_visibility() {
     for (text, native) in [
         (
-            "use demo::bindings::choose as bound; fn main() { bound(1.0, 2.0, 3.0); }",
+            include_str!("../../../tests/fixtures/native/call_bounds_client.kgr"),
             true,
         ),
         (
-            "#[uninstalled(fake)] pub fn bound<T>(value:T)->T { value } fn main() { bound(1); }",
+            include_str!("../../../tests/fixtures/native/unknown_binding_attribute.kgr"),
             false,
         ),
     ] {
         let mut sources = SourceDatabase::default();
-        let root = sources
-            .set("native-authority.kgr", text.into(), SourceLayer::Base)
-            .unwrap();
-        let snapshot = fixture::database()
-            .snapshot(sources.snapshot(), &Default::default())
+        let inputs = authored_sources(
+            &mut sources,
+            [
+                (
+                    "demo",
+                    "bindings",
+                    include_str!("../../../tests/fixtures/native/call_bounds_provider.kgr"),
+                ),
+                ("app", "root", text),
+            ],
+            &[("app", "demo", "demo")],
+        );
+        let root = inputs
+            .files()
+            .find(|file| file.module_identity().package.0 == "app")
+            .unwrap()
+            .id();
+        let snapshot = AnalysisDatabase::default()
+            .snapshot(inputs, &Default::default())
             .unwrap();
         let analysis = snapshot.file(root).unwrap();
         let diagnostics = analysis.result().diagnostics();
@@ -434,7 +339,7 @@ fn inherent_method_selection_checks_receiver_owner_before_same_named_members() {
     let root = sources
         .set("method-owners.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = test_analysis()
+    let snapshot = AnalysisDatabase::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let analysis = snapshot.file(root).unwrap();
@@ -485,7 +390,7 @@ fn run(callback: fn(i32) -> bool) {
     let root = sources
         .set("applied-contracts.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = test_analysis()
+    let snapshot = AnalysisDatabase::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let analysis = snapshot.file(root).unwrap();

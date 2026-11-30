@@ -1,11 +1,8 @@
 //! RR00 internal calls: one warmed Host activation runs a complete script loop.
+use crate::authored_fixture as authored;
 use crate::{bytecode_fixture::load_bytecode, native_allocations_counter::measured};
 use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
-use kagari_compiler::{
-    bytecode::lower_program_to_bytecode,
-    source::{core_library, program::lower_program_to_mir},
-};
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
+use kagari_compiler::source::core_library;
 use kagari_runtime::{
     Runtime,
     native::{
@@ -22,7 +19,6 @@ use kagari_runtime::{
     },
     value::view::ValueView,
 };
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     declaration::native::NativeTypeConstructor, reference::ReferenceAccess, scalar::BuiltinType,
 };
@@ -180,26 +176,11 @@ fn provider(count: &Arc<AtomicUsize>) -> NativeModule {
 }
 
 fn compile_fixture(provider: &NativeModule) -> VerifiedBytecodeProgram {
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set(
-            "internal.kgr",
-            include_str!("fixtures/internal_calls.kgr").into(),
-            SourceLayer::Base,
-        )
-        .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(vec![Arc::new(provider.to_declaration())]);
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let mir = lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-        &Default::default(),
+    authored::compile(
+        "internal_calls.kgr",
+        include_str!("fixtures/internal_calls.kgr"),
+        &[(provider, include_str!("fixtures/providers/internal.kgr"))],
     )
-    .unwrap();
-    lower_program_to_bytecode(&mir, &Default::default()).unwrap()
 }
 
 #[test]

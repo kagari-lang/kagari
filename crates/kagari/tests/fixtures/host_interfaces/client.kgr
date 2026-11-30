@@ -1,0 +1,28 @@
+use demo::{Counter, make};
+
+use interfaces::Reader;
+
+fn read<R: Reader<Item = i32>>(value: R) -> R::Item {
+    val eraser: EraseReader = 0;
+    eraser.erase(value).read(20)
+}
+// A dynamic generic method forwards the installed Host implementation as evidence.
+trait EraseReader {
+    fn erase<R: Reader<Item = i32>>(self, value: R) -> Reader<Item = i32> {
+        value
+    }
+}
+
+impl EraseReader for i32 {}
+
+fn projected(value: Counter) -> <Counter as Reader>::Item {
+    value.read(0)
+}
+
+pub fn boxed() -> Reader<Item = i32> {
+    make()
+}
+
+fn main() -> i32 {
+    read(make()) + boxed().read(22)
+}

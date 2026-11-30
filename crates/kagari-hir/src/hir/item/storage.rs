@@ -30,7 +30,7 @@ use kagari_types::visibility::Visibility;
 /// neither stores an evaluated value nor proves const-safe semantics.
 #[derive(Debug, Clone)]
 pub struct ConstItem {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Exact written name when available.
     pub name_span: Option<Span>,
@@ -73,7 +73,7 @@ pub enum ConstOwner {
 /// executes this initializer or publishes a constant value for the declaration.
 #[derive(Debug, Clone)]
 pub struct StaticItem {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Exact written name when available.
     pub name_span: Option<Span>,

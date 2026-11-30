@@ -1,0 +1,5 @@
+pub trait Read {
+    fn read(self) -> i32;
+
+    native fn twice(self) -> i32 where Self: Read;
+}

@@ -5,7 +5,7 @@ mod type_exports;
 mod update_demands;
 mod worklist;
 
-use crate::tests::standard::standard_modules;
+use crate::tests::standard::capture;
 use crate::{
     bytecode::{BytecodeLoweringError, lower_program_to_bytecode, lower_to_bytecode},
     source::{
@@ -57,15 +57,15 @@ fn insert(db: &mut SourceDatabase, name: &str, text: &str) -> FileId {
 }
 
 fn checked(db: &SourceDatabase, root: FileId) -> CheckedProgram {
-    analysis_database()
-        .snapshot(db.snapshot(), &Default::default())
+    AnalysisDatabase::default()
+        .snapshot(capture(db.snapshot()), &Default::default())
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap()
 }
 
 #[test]
-fn source_products_ignore_prior_module_registration_order() {
+fn source_products_ignore_prior_declaration_query_order() {
     let mut sources = SourceDatabase::default();
     let generic = insert(
         &mut sources,
@@ -82,10 +82,10 @@ fn source_products_ignore_prior_module_registration_order() {
         "root",
         "pub use pkg::facade as api; use pkg::generic::pass; pub type TokenCell = pkg::generic::Cell<api::Token>; pub type IntCell = pkg::generic::Cell<i32>; pub fn run() -> i32 { pass(api::value()) }",
     );
-    let input = sources.snapshot();
+    let input = capture(sources.snapshot());
     let mut root_indices = Vec::new();
     let products = [None, Some(root), Some(generic)].map(|seed| {
-        let mut analysis = analysis_database();
+        let mut analysis = AnalysisDatabase::default();
         if let Some(seed) = seed {
             analysis
                 .declarations(
@@ -800,9 +800,9 @@ fn dependency_diagnostics_and_function_targets_belong_to_the_checked_snapshot() 
         "root",
         "use pkg::dependency::value; fn main() -> i32 { value() }",
     );
-    let mut analysis = analysis_database();
+    let mut analysis = AnalysisDatabase::default();
     let old = analysis
-        .snapshot(db.snapshot(), &Default::default())
+        .snapshot(capture(db.snapshot()), &Default::default())
         .unwrap();
     let file = old.file(root).unwrap();
     let facts = file.result().facts();
@@ -835,7 +835,7 @@ fn dependency_diagnostics_and_function_targets_belong_to_the_checked_snapshot() 
     )
     .unwrap();
     let current = analysis
-        .snapshot(db.snapshot(), &Default::default())
+        .snapshot(capture(db.snapshot()), &Default::default())
         .unwrap();
     assert!(
         current
@@ -998,12 +998,6 @@ fn portable_inline_module_origins_keep_physical_offsets() {
             .iter()
             .any(|entry| entry.source_offset == value && entry.line == Some(3))
     );
-}
-
-fn analysis_database() -> AnalysisDatabase {
-    let mut database = AnalysisDatabase::default();
-    database.set_native_modules(standard_modules());
-    database
 }
 
 fn bytecode(context: &DefinitionContext, program: &VerifiedMirProgram) -> BytecodeProgram {

@@ -67,7 +67,7 @@ impl FromKagari for Packet {
 
 #[test]
 fn nominal_dtos_use_typed_callbacks_while_explicit_handles_keep_shared_identity() {
-    let catalog = test_library::standard().catalog();
+    let catalog = test_library::catalog();
     let mut module = ModuleBuilder::new("example::dto", catalog).unwrap();
     let packet = module.register_type::<Packet>().unwrap();
     let shared = Opaque::<Shared>::kagari_type(module.declarations()).unwrap();
@@ -120,7 +120,10 @@ fn nominal_dtos_use_typed_callbacks_while_explicit_handles_keep_shared_identity(
         .unwrap();
     let (mut vm, owner) = source_free_vm(
         include_str!("../../../../../tests/fixtures/native/conversion-packet-identity.kgr"),
-        &module.finish().unwrap(),
+        Some((
+            &module.finish().unwrap(),
+            include_str!("../../../../../tests/fixtures/native/dto-packet-provider.kgr"),
+        )),
     );
     let _owner_program = owner;
     let _owner = vm.select_program(&_owner_program).unwrap();

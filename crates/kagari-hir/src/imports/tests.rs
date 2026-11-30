@@ -1,12 +1,9 @@
 use super::*;
-use crate::tests::standard::standard_modules;
 use crate::{
-    analysis::{
-        AnalysisDatabase, AnalysisSnapshot, core_source::packaged_modules, error::AnalysisError,
-    },
+    analysis::{AnalysisDatabase, AnalysisSnapshot, core_source::packaged_modules},
     imports::catalog::{LookupContext, LookupResult},
     lower::lower_module,
-    tests::{native_fixture::function_module, test_analysis},
+    tests::authored_sources,
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -17,7 +14,7 @@ use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase, SourceLayer},
 };
-use kagari_types::{declaration::names::NameNamespace, scalar::BuiltinType, ty::Ty};
+use kagari_types::declaration::names::NameNamespace;
 
 fn identity(name: &str) -> ModuleIdentity {
     ModuleIdentity {
@@ -33,18 +30,13 @@ pub(super) fn insert(db: &mut SourceDatabase, name: &str, text: &str) -> FileId 
 }
 
 pub(super) fn analyze(db: &SourceDatabase) -> AnalysisSnapshot {
-    test_analysis()
+    AnalysisDatabase::default()
         .snapshot(db.snapshot(), &Default::default())
         .unwrap()
 }
 
 fn expected_modules(names: &[&str]) -> Vec<ModuleIdentity> {
     let mut expected = names.iter().map(|name| identity(name)).collect::<Vec<_>>();
-    expected.extend(
-        standard_modules()
-            .into_iter()
-            .map(|module| module.records().identity.clone()),
-    );
     expected.extend(
         packaged_modules()
             .iter()
@@ -315,7 +307,7 @@ fn package_visibility_covers_siblings_but_not_other_packages_or_public_reexports
     let source = db
         .replace_captured(captured, packages, &Default::default())
         .unwrap();
-    let snapshot = test_analysis()
+    let snapshot = AnalysisDatabase::default()
         .snapshot(source, &Default::default())
         .unwrap();
     for (file, expected) in [(foreign, 2), (leak, 1)] {
@@ -337,28 +329,31 @@ fn package_visibility_covers_siblings_but_not_other_packages_or_public_reexports
 }
 
 #[test]
-fn wildcard_import_expands_offline_host_module_declarations() {
-    let mut db = SourceDatabase::default();
-    let root = insert(
-        &mut db,
-        "root",
-        "use demo::*; fn main() -> i32 { echo(42) }",
+fn wildcard_import_expands_authored_native_module_declarations() {
+    let mut docs = SourceDatabase::default();
+    let inputs = authored_sources(
+        &mut docs,
+        [
+            (
+                "pkg",
+                "root",
+                include_str!("../../tests/fixtures/imports/native_wildcard_client.kgr"),
+            ),
+            (
+                "demo",
+                "",
+                include_str!("../../tests/fixtures/imports/native_wildcard_provider.kgr"),
+            ),
+        ],
+        &[("pkg", "demo", "demo")],
     );
-    let mut analysis = test_analysis();
-    let module = function_module(
-        ModuleIdentity {
-            package: PackageId("demo".into()),
-            path: vec![],
-        },
-        "echo",
-        vec![("value", Ty::Builtin(BuiltinType::I32))],
-        Ty::Builtin(BuiltinType::I32),
-    );
-    let mut modules = standard_modules();
-    modules.push(module);
-    analysis.set_native_modules(modules);
-    let snapshot = analysis
-        .snapshot(db.snapshot(), &Default::default())
+    let root = inputs
+        .files()
+        .find(|file| file.module_identity() == &identity("root"))
+        .unwrap()
+        .id();
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(inputs, &Default::default())
         .unwrap();
     let imports = &snapshot
         .module_graph()
@@ -481,20 +476,12 @@ fn diamond_has_deterministic_reachable_order() {
 }
 
 #[test]
-fn duplicate_source_and_structured_module_owners_are_rejected() {
+fn inline_and_physical_child_module_collision_is_ambiguous() {
     let mut db = SourceDatabase::default();
     insert(&mut db, "api", "pub fn child() -> i32 { 1 }");
     insert(&mut db, "api::child", "");
     let root = insert(&mut db, "root", "use pkg::api; use pkg::api::child;");
-    let mut analysis = test_analysis();
-    let module = function_module(
-        identity("api"),
-        "external",
-        vec![],
-        Ty::Builtin(BuiltinType::Unit),
-    );
-    let mut modules = standard_modules();
-    modules.push(module);
+    let mut analysis = AnalysisDatabase::default();
     // Distinct type/value namespace spellings are valid in the original snapshot.
     let snapshot = analysis
         .snapshot(db.snapshot(), &Default::default())
@@ -519,14 +506,7 @@ fn duplicate_source_and_structured_module_owners_are_rejected() {
         "{:?}",
         ambiguous.file(root).unwrap().diagnostics()
     );
-    analysis.set_native_modules(modules);
-    let error = analysis
-        .snapshot(db.snapshot(), &Default::default())
-        .unwrap_err();
-    assert!(
-        matches!(error, AnalysisError::NativeApi(error) if error.0.contains("source conflicts with library declaration input"))
-    );
-    // Failed replacement cannot change the retained successful import graph.
+    // The overlay cannot change the retained successful import graph.
     assert!(
         snapshot
             .file(root)
@@ -692,92 +672,36 @@ fn package_projection_resolves_rootless_imports_and_only_links_used_packages() {
 }
 
 #[test]
-fn declared_source_aliases_cannot_conflict_with_supplied_package_bindings() {
-    let mut db = SourceDatabase::default();
-    let modules = ["app", "library"].map(|name| CapturedSource {
-        key: format!("mem://{name}"),
-        display_name: name.into(),
-        module: ModuleIdentity {
-            package: PackageId(name.into()),
-            path: vec![],
-        },
-        text: String::new(),
-    });
-    let packages = PackageEnvironment::new(
+fn explicit_package_alias_selects_calls_in_imports_and_qualified_paths() {
+    let mut sources = SourceDatabase::default();
+    let inputs = authored_sources(
+        &mut sources,
         [
             (
-                PackageId("app".into()),
-                PackageScope {
-                    dependency_aliases: [("std".into(), PackageId("library".into()))].into(),
-                    ..Default::default()
-                },
+                "left",
+                "",
+                include_str!("../../tests/fixtures/imports/alias_left.kgr"),
             ),
-            (PackageId("library".into()), PackageScope::default()),
-        ]
-        .into(),
-    )
-    .unwrap();
-    let source = db
-        .replace_captured(modules.into(), packages, &Default::default())
-        .unwrap();
-    let error = test_analysis()
-        .snapshot(source, &Default::default())
-        .unwrap_err();
-    assert!(
-        matches!(error, AnalysisError::NativeApi(error) if error.0.contains("conflicting package binding std"))
+            (
+                "right",
+                "",
+                include_str!("../../tests/fixtures/imports/alias_right.kgr"),
+            ),
+            (
+                "app",
+                "",
+                include_str!("../../tests/fixtures/imports/alias_client.kgr"),
+            ),
+        ],
+        &[("app", "left", "right")],
     );
-
-    // A module dependency retains reachability, not authority over an explicit alias.
-    let mut sources = SourceDatabase::new("/aliases").unwrap();
-    let mut root = None;
-    for (package, text) in [
-        ("left", "pub fn value() -> i32 { 1 }"),
-        ("right", "pub fn value() -> i32 { 2 }"),
-        (
-            "app",
-            "use left::value as imported; fn main() -> i32 { imported() } fn qualified() -> i32 { left::value() }",
-        ),
-    ] {
-        let identity = ModuleIdentity {
-            package: PackageId(package.into()),
-            path: vec![],
-        };
-        sources.bind_module(package, identity).unwrap();
-        let id = sources
-            .set(package, text.into(), SourceLayer::Base)
-            .unwrap();
-        if package == "app" {
-            root = Some(id);
-        }
-    }
-    let root = root.unwrap();
-    let mut analysis = AnalysisDatabase::new("/aliases").unwrap();
-    analysis.set_import_environment(environment::ImportEnvironment {
-        modules: [(
-            sources
-                .snapshot()
-                .file(root)
-                .unwrap()
-                .module_identity()
-                .clone(),
-            environment::ModuleScope {
-                packages: PackageScope {
-                    dependency_aliases: [("left".into(), PackageId("right".into()))].into(),
-                    ..Default::default()
-                },
-                dependencies: ["left", "right"]
-                    .map(|name| ModuleIdentity {
-                        package: PackageId(name.into()),
-                        path: vec![],
-                    })
-                    .into(),
-                preludes: Default::default(),
-            },
-        )]
-        .into(),
-    });
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
+    let root = inputs
+        .files()
+        .find(|file| file.module_identity().package.0 == "app")
+        .unwrap()
+        .id();
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(inputs, &Default::default())
         .unwrap();
     snapshot.check_program(root, &Default::default()).unwrap();
     let file = snapshot.file(root).unwrap();
@@ -804,129 +728,6 @@ fn declared_source_aliases_cannot_conflict_with_supplied_package_bindings() {
             "right"
         );
     }
-}
-
-#[test]
-fn importer_scopes_bind_producer_aliases_only_for_selected_packages() {
-    let mut exports = SourceDatabase::default();
-    let bridge = insert(&mut exports, "bridge", "pub use core::Token;");
-    let token = exports
-        .set(
-            "foreign.kgr",
-            "pub struct Token {}".into(),
-            SourceLayer::Base,
-        )
-        .unwrap();
-    let inputs = exports.snapshot();
-    let target = inputs.file(token).unwrap().module_identity().clone();
-    let mut db = AnalysisDatabase::default();
-    db.set_import_environment(environment::ImportEnvironment {
-        modules: [(
-            identity("bridge"),
-            environment::ModuleScope {
-                packages: PackageScope {
-                    dependency_aliases: [("core".into(), target.package.clone())].into(),
-                    ..Default::default()
-                },
-                dependencies: [target].into(),
-                ..Default::default()
-            },
-        )]
-        .into(),
-    });
-    let snapshot = db.declarations(inputs, &Default::default()).unwrap();
-    let file = snapshot.file(bridge).unwrap();
-    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
-    let [directive] = file.names().imports.directives.as_slice() else {
-        panic!("expected one re-export")
-    };
-    assert!(
-        matches!(directive.resolution.target(), Some(ResolvedTarget::Source(source)) if source.unit.file == token)
-    );
-}
-
-#[test]
-fn importer_scopes_follow_inline_owners_not_logical_path_prefixes() {
-    let mut sources = SourceDatabase::default();
-    insert(
-        &mut sources,
-        "producer",
-        include_str!("../../tests/fixtures/analysis/external/inline_scopes.kgr"),
-    );
-    let scopes = ["left", "right"].map(|name| {
-        let target = ModuleIdentity {
-            package: PackageId(name.into()),
-            path: vec![],
-        };
-        sources.bind_module(name, target.clone()).unwrap();
-        sources
-            .set(name, "pub struct Token {}".into(), SourceLayer::Base)
-            .unwrap();
-        environment::ModuleScope {
-            packages: PackageScope {
-                dependency_aliases: [("selected".into(), target.package.clone())].into(),
-                ..Default::default()
-            },
-            dependencies: [target.clone()].into(),
-            preludes: [target].into(),
-        }
-    });
-    insert(&mut sources, "producer::separate", "");
-    let mut db = AnalysisDatabase::default();
-    db.set_import_environment(environment::ImportEnvironment {
-        modules: [
-            (identity("producer"), scopes[0].clone()),
-            (identity("producer::switched"), scopes[1].clone()),
-            (
-                identity("producer::separate"),
-                environment::ModuleScope {
-                    dependencies: [identity("producer")].into(),
-                    preludes: [identity("producer")].into(),
-                    ..Default::default()
-                },
-            ),
-        ]
-        .into(),
-    });
-    let snapshot = db
-        .declarations(sources.snapshot(), &Default::default())
-        .unwrap();
-    let graph = snapshot.module_graph();
-    for (name, scope) in [
-        ("producer::inherited", &scopes[0]),
-        ("producer::switched::nested", &scopes[1]),
-    ] {
-        let importer = identity(name);
-        assert_eq!(graph.catalog.environment.scope(&importer), Some(scope));
-        let file = snapshot
-            .files()
-            .find(|file| file.source().module_identity() == &importer)
-            .unwrap();
-        assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
-        let [directive] = file.names().imports.directives.as_slice() else {
-            panic!("expected one re-export")
-        };
-        let Some(ResolvedTarget::Source(target)) = directive.resolution.target() else {
-            panic!("expected source Token")
-        };
-        assert_eq!(
-            graph.catalog.identity(target.unit.module).package,
-            scope.packages.dependency_aliases["selected"]
-        );
-    }
-    let separate = graph
-        .catalog
-        .environment
-        .scope(&identity("producer::separate"))
-        .unwrap();
-    assert!(
-        !separate
-            .packages
-            .dependency_aliases
-            .contains_key("selected")
-    );
-    assert!(separate.dependencies.contains(&identity("producer")));
-    assert_eq!(separate.preludes, [identity("producer")].into());
 }
 
 #[test]
@@ -985,6 +786,7 @@ fn graph_traversal_is_cancellable_and_uses_an_explicit_stack() {
 
 mod aggregate;
 mod alias;
+mod authored;
 mod cache;
 mod prelude;
 mod provenance;
@@ -1070,11 +872,5 @@ fn cycles_are_reachable_without_invalidating_dependents() {
         ModuleGraph::build(lowered.iter().rev(), &definitions, &Default::default()).unwrap();
     assert_eq!(forward.catalog.modules, reverse.catalog.modules);
     assert_eq!(forward.catalog.namespaces, reverse.catalog.namespaces);
-    assert_eq!(forward.catalog.environment, reverse.catalog.environment);
-    assert_eq!(
-        forward.catalog.module_dependencies,
-        reverse.catalog.module_dependencies
-    );
-
     assert_eq!(forward.source_facts, reverse.source_facts);
 }

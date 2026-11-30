@@ -1,0 +1,19 @@
+use alloc::string::String;
+
+pub native fn raw_empty();
+
+pub native fn raw_scalar(value: i32) -> i32;
+
+pub native fn typed_empty();
+
+pub native fn typed_scalar(value: i32) -> i32;
+
+pub native fn owned(value: String) -> i32;
+
+pub native type Point;
+
+pub native fn point() -> Point;
+
+impl Point {
+    pub native fn read(self) -> i32;
+}

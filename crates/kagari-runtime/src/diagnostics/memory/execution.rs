@@ -48,7 +48,7 @@ fn lifecycle(
 #[test]
 #[ignore = "manual executable/metadata allocation accounting, not throughput"]
 fn prepared_execution_retention() {
-    let code = compile(SOURCE, None);
+    let code = compile(SOURCE);
     lifecycle(&code);
     let (phases, execution, total) = lifecycle(&code);
     assert_eq!(

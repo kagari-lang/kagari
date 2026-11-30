@@ -1,0 +1,3 @@
+use core::hash::Hash;
+
+pub native fn repeat<T: Hash>(item: T) -> i64;

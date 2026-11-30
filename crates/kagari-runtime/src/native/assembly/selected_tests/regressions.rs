@@ -3,18 +3,18 @@
 use crate::module::VerifiedProgram;
 use crate::{
     Runtime,
+    interpreter_tests::common::round_trip_bytecode,
     native::{
         binding::{Codec, NativeBinding},
         catalog::DeclarationCatalog,
         declarations::SelectedCall,
         module::NativeModule,
     },
-    test_support::{bytecode::load_bytecode, native::admit_rendered_callables},
+    test_support::{authored, bytecode::load_bytecode},
     value::view::ValueView,
 };
 use crate::{executor::Executor, native::conversion::arguments::ArgumentValues};
 use kagari_bytecode::{
-    artifact::KbcArtifact,
     instruction::{BytecodeInstruction, ConstantId, ConstantOperand},
     program::{
         BytecodeProgram,
@@ -26,9 +26,7 @@ use kagari_common::identity::{
 };
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_contract::types::PublicItem;
-use kagari_hir::{
-    analysis::AnalysisDatabase, compile_input::program::CheckedCompilation, program::CheckedProgram,
-};
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -92,79 +90,20 @@ fn module() -> (DeclarationCatalog, ModuleDecl) {
 fn compile_registered(
     module: &NativeModule,
     source: &str,
-    rendered: bool,
+    provider_source: &str,
 ) -> DefinitionMetadata<BytecodeProgram> {
-    let metadata = Arc::new(module.to_declaration());
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(vec![metadata.clone()]);
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set("regression.kgr", source.into(), SourceLayer::Base)
-        .unwrap();
-    if rendered {
-        let declarations = analysis
-            .declarations(sources.snapshot(), &Default::default())
-            .unwrap();
-        let document = declarations
-            .render_native_document(&metadata, &Default::default())
-            .unwrap();
-        let path = "exports/regression.kgr";
-        sources
-            .bind_module(path, metadata.records().identity.clone())
-            .unwrap();
-        sources.set(path, document.text, SourceLayer::Base).unwrap();
-        analysis = AnalysisDatabase::default();
-        analysis.set_import_environment(declarations.import_environment().clone());
-    }
-    let checked = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap()
-        .check_program(root, &Default::default())
-        .unwrap();
-    compile(&checked, rendered.then_some(module))
+    authored::compile("regression.kgr", source, &[(module, provider_source)]).into_unverified()
 }
 
-fn run(module: NativeModule, source: &str, rendered: bool) -> i32 {
-    let bytecode = compile_registered(&module, source, rendered);
+fn run(module: NativeModule, source: &str, provider_source: &str) -> i32 {
+    let bytecode = compile_registered(&module, source, provider_source);
     run_decoded(&module, bytecode)
 }
 
 fn run_decoded(module: &NativeModule, bytecode: DefinitionMetadata<BytecodeProgram>) -> i32 {
-    let context = DefinitionContext::new().unwrap();
-    let imported = bytecode.import_into(&context, &Default::default()).unwrap();
-    let artifact = KbcArtifact::from_program(
-        imported.into_records(),
-        Default::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    let decoded =
-        KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap()).unwrap();
-    let bytecode = DefinitionMetadata::checked(
-        decoded.definitions().clone(),
-        decoded.records().program.clone(),
-        &Default::default(),
-    )
-    .unwrap();
     let mut runtime = Runtime::default();
     module.install(&mut runtime).unwrap();
-    execute(&mut runtime, bytecode)
-}
-
-fn compile(
-    checked: &CheckedProgram,
-    rendered_provider: Option<&NativeModule>,
-) -> DefinitionMetadata<BytecodeProgram> {
-    let cancel = Default::default();
-    let admitted = match rendered_provider {
-        Some(provider) => admit_rendered_callables(checked, provider, &cancel),
-        None => CheckedCompilation::from_program(checked, &cancel).unwrap(),
-    };
-    let mir = lower_program_to_mir(&admitted, &Default::default()).unwrap();
-    lower_program_to_bytecode(&mir, &Default::default())
-        .unwrap()
-        .into_unverified()
+    execute(&mut runtime, round_trip_bytecode(bytecode))
 }
 
 fn execute(runtime: &mut Runtime, bytecode: DefinitionMetadata<BytecodeProgram>) -> i32 {
@@ -178,223 +117,147 @@ fn execute(runtime: &mut Runtime, bytecode: DefinitionMetadata<BytecodeProgram>)
 }
 
 #[test]
-fn default_selection_agrees_for_registration_and_generated_source() {
-    let catalog = DeclarationCatalog::default();
-    let context = catalog.types.context();
-    let package = PackageId("digits".into());
-    let mut api = ModuleDecl::new(ModuleIdentity {
-        package: package.clone(),
-        path: vec!["api".into()],
-    });
-    let root = context.intern_root(&api.identity).unwrap();
-    let owner = context
-        .intern_child(root, DefinitionKind::Trait, "Pair", 0)
+fn authored_default_and_override_keep_distinct_argument_order() {
+    let mut sources = SourceDatabase::default();
+    let owner = ModuleIdentity {
+        package: PackageId("digits".into()),
+        path: vec![],
+    };
+    sources.bind_module("digits.kgr", owner.clone()).unwrap();
+    let mut api = owner;
+    api.path.push("api".into());
+    sources.bind_module("pair.kgr", api).unwrap();
+    sources
+        .set(
+            "pair.kgr",
+            include_str!("../../../../tests/fixtures/providers/pair.kgr").into(),
+            SourceLayer::Base,
+        )
         .unwrap();
-    let swapped = context
-        .intern_child(owner, DefinitionKind::Method, "swapped", 0)
-        .unwrap();
-    let params = vec![
-        parameter("self", Ty::SelfType(owner)),
-        parameter(
-            "combine",
-            Ty::Function {
-                params: vec![scalar(), scalar()],
-                result: Box::new(scalar()),
-            },
-        ),
-        parameter("first", scalar()),
-        parameter("second", scalar()),
-    ];
-    api.traits.push(TraitDef {
-        name: "Pair".into(),
-        generic_params: vec![],
-        bounds: vec![],
-        supertraits: vec![],
-        associated_types: vec![],
-        associated_consts: vec![],
-        conversion_adapter: None,
-        methods: vec![function(
-            "swapped",
-            CallableImplementation::Script,
-            params,
-            scalar(),
-        )],
-    });
-    api.script_bodies.insert(
-        swapped,
-        ScriptExpr::Call {
-            callee: Box::new(ScriptExpr::Name("combine".into())),
-            type_arguments: vec![],
-            arguments: ["second", "first"]
-                .map(|name| ScriptExpr::Name(name.into()))
-                .into(),
-        },
+    let mut analysis = AnalysisDatabase::default();
+    let (input, root) = authored::input(
+        &mut sources,
+        "digits.kgr",
+        include_str!("../../../../tests/fixtures/native/swapped-default.kgr"),
+        &[],
     );
     let cancel = Default::default();
-    let module = NativeModule::checked(
-        api,
+    let checked = analysis
+        .snapshot(input, &cancel)
+        .unwrap()
+        .check_program(root, &cancel)
+        .unwrap();
+    let mir = lower_program_to_mir(&authored::admit(&checked, &[]), &Default::default()).unwrap();
+    let bytecode = lower_program_to_bytecode(&mir, &cancel)
+        .unwrap()
+        .into_unverified();
+    assert_eq!(
+        execute(&mut Runtime::default(), round_trip_bytecode(bytecode)),
+        4224
+    );
+
+    let (input, invalid) = authored::input(
+        &mut sources,
+        "digits.kgr",
+        include_str!("../../../../tests/fixtures/native/mismatched-default.kgr"),
+        &[],
+    );
+    let snapshot = analysis.snapshot(input, &cancel).unwrap();
+    let diagnostics = snapshot.file(invalid).unwrap().result().diagnostics();
+    assert!(
+        diagnostics.iter().any(|d| matches!(&d.kind,
+        DiagnosticKind::TraitMethodMismatch { method_name, reason, .. }
+            if method_name == "swapped" && reason == "return type expected `i32`, found `bool`")),
+        "{diagnostics:?}"
+    );
+    assert!(snapshot.check_program(invalid, &cancel).is_err());
+}
+
+#[test]
+fn explicit_definition_calls_the_module_helper_even_when_a_parameter_shadows_it() {
+    let (catalog, mut declaration) = module();
+    let context = catalog.types.context();
+    let root = context.intern_root(&declaration.identity).unwrap();
+    let helper = context
+        .intern_child(root, DefinitionKind::Function, "helper", 0)
+        .unwrap();
+    let run_id = context
+        .intern_child(root, DefinitionKind::Function, "run", 0)
+        .unwrap();
+    let identity = context
+        .intern_child(root, DefinitionKind::Function, "identity", 0)
+        .unwrap();
+    let generic = GenericParam {
+        owner: identity,
+        position: 0,
+    };
+    let mut identity_function = function(
+        "identity",
+        CallableImplementation::Native(identity),
+        vec![parameter("value", generic.as_type())],
+        generic.as_type(),
+    );
+    identity_function.generic_params.push(generic);
+    declaration.functions.push(identity_function);
+    declaration.functions.push(function(
+        "helper",
+        CallableImplementation::Native(helper),
         vec![],
+        scalar(),
+    ));
+    declaration.private_functions.insert(helper);
+    declaration.functions.push(function(
+        "run",
+        CallableImplementation::Script,
+        vec![parameter(
+            "helper",
+            Ty::Function {
+                params: vec![],
+                result: Box::new(scalar()),
+            },
+        )],
+        scalar(),
+    ));
+    declaration.script_bodies.insert(
+        run_id,
+        ScriptExpr::Call {
+            callee: Box::new(ScriptExpr::Definition(identity)),
+            type_arguments: vec![],
+            arguments: vec![ScriptExpr::Call {
+                callee: Box::new(ScriptExpr::Definition(helper)),
+                type_arguments: vec![],
+                arguments: vec![],
+            }],
+        },
+    );
+    let binding = NativeBinding::new(
+        vec![],
+        Codec::Exact(crate::native::types::Type::i32()),
+        |_| Ok(ValueView::from(42_i32)),
+    );
+    let module = NativeModule::checked(
+        declaration,
+        vec![
+            (helper, binding),
+            (
+                identity,
+                NativeBinding::new(vec![Codec::Value], Codec::Value, |call| call.argument(0)),
+            ),
+        ],
         Default::default(),
         vec![],
         Default::default(),
         &catalog,
     )
     .unwrap();
-    let registration = Arc::new(module.to_declaration());
-    let mut client = SourceDatabase::default();
-    client
-        .bind_module(
-            "digits.kgr",
-            ModuleIdentity {
-                package,
-                path: vec![],
-            },
-        )
-        .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(vec![registration]);
-    let declarations = analysis.declarations(client.snapshot(), &cancel).unwrap();
-    let [provider] = declarations.native_modules() else {
-        panic!("expected only the Pair provider")
-    };
-    let document = declarations
-        .render_native_document(provider, &cancel)
-        .unwrap();
-    let mut offline = AnalysisDatabase::default();
-    offline.set_import_environment(declarations.import_environment().clone());
-    for (route, db, document) in [
-        ("registered", &mut analysis, None),
-        ("generated", &mut offline, Some(document)),
-    ] {
-        if let Some(document) = document {
-            let path = "exports/pair.kgr";
-            client
-                .bind_module(path, provider.records().identity.clone())
-                .unwrap();
-            client.set(path, document.text, SourceLayer::Base).unwrap();
-            assert!(db.inputs().native_modules().is_empty());
-        }
-        let root = client
-            .set(
-                "digits.kgr",
-                include_str!("../../../../tests/fixtures/native/swapped-default.kgr").into(),
-                SourceLayer::Base,
-            )
-            .unwrap();
-        let snapshot = db.snapshot(client.snapshot(), &cancel).unwrap();
-        let program = snapshot
-            .check_program(root, &cancel)
-            .unwrap_or_else(|err| panic!("{route}: {err:?}"));
-        let product = compile(&program, None);
-        let selected = if route == "registered" {
-            run_decoded(&module, product)
-        } else {
-            execute(&mut Runtime::default(), product)
-        };
-        assert_eq!(selected, 4224, "{route}");
-        let invalid = client
-            .set(
-                "digits.kgr",
-                include_str!("../../../../tests/fixtures/native/mismatched-default.kgr").into(),
-                SourceLayer::Base,
-            )
-            .unwrap();
-        let snapshot = db.snapshot(client.snapshot(), &cancel).unwrap();
-        let diagnostics = snapshot.file(invalid).unwrap().result().diagnostics();
-        assert!(diagnostics.iter().any(|d| matches!(&d.kind,
-            DiagnosticKind::TraitMethodMismatch { method_name, reason, .. }
-                if method_name == "swapped" && reason == "return type expected `i32`, found `bool`")), "{route}: {diagnostics:?}");
-        assert!(snapshot.check_program(invalid, &cancel).is_err());
-    }
-}
-
-#[test]
-fn explicit_definition_calls_the_module_helper_even_when_a_parameter_shadows_it() {
-    for rendered in [false, true] {
-        let (catalog, mut declaration) = module();
-        let context = catalog.types.context();
-        let root = context.intern_root(&declaration.identity).unwrap();
-        let helper = context
-            .intern_child(root, DefinitionKind::Function, "helper", 0)
-            .unwrap();
-        let run_id = context
-            .intern_child(root, DefinitionKind::Function, "run", 0)
-            .unwrap();
-        let identity = context
-            .intern_child(root, DefinitionKind::Function, "identity", 0)
-            .unwrap();
-        let generic = GenericParam {
-            owner: identity,
-            position: 0,
-        };
-        let mut identity_function = function(
-            "identity",
-            CallableImplementation::Native(identity),
-            vec![parameter("value", generic.as_type())],
-            generic.as_type(),
-        );
-        identity_function.generic_params.push(generic);
-        declaration.functions.push(identity_function);
-        declaration.functions.push(function(
-            "helper",
-            CallableImplementation::Native(helper),
-            vec![],
-            scalar(),
-        ));
-        declaration.private_functions.insert(helper);
-        declaration.functions.push(function(
-            "run",
-            CallableImplementation::Script,
-            vec![parameter(
-                "helper",
-                Ty::Function {
-                    params: vec![],
-                    result: Box::new(scalar()),
-                },
-            )],
-            scalar(),
-        ));
-        declaration.script_bodies.insert(
-            run_id,
-            ScriptExpr::Call {
-                callee: Box::new(ScriptExpr::Definition(identity)),
-                type_arguments: vec![],
-                arguments: vec![ScriptExpr::Call {
-                    callee: Box::new(ScriptExpr::Definition(helper)),
-                    type_arguments: vec![],
-                    arguments: vec![],
-                }],
-            },
-        );
-        let binding = NativeBinding::new(
-            vec![],
-            Codec::Exact(crate::native::types::Type::i32()),
-            |_| Ok(ValueView::from(42_i32)),
-        );
-        let module = NativeModule::checked(
-            declaration,
-            vec![
-                (helper, binding),
-                (
-                    identity,
-                    NativeBinding::new(vec![Codec::Value], Codec::Value, |call| call.argument(0)),
-                ),
-            ],
-            Default::default(),
-            vec![],
-            Default::default(),
-            &catalog,
-        )
-        .unwrap();
-        assert_eq!(
-            run(
-                module,
-                include_str!("../../../../tests/fixtures/native/exact-definition.kgr"),
-                rendered
-            ),
-            42
-        );
-    }
+    assert_eq!(
+        run(
+            module,
+            include_str!("../../../../tests/fixtures/native/exact-definition.kgr"),
+            include_str!("../../../../tests/fixtures/providers/exact-definition.kgr")
+        ),
+        42
+    );
 }
 
 #[test]
@@ -464,7 +327,7 @@ fn inherited_generic_native_defaults_execute_direct_and_interface_calls() {
         run(
             module,
             include_str!("../../../../tests/fixtures/native/inherited-native-default.kgr"),
-            false
+            include_str!("../../../../tests/fixtures/providers/inherited-native-default.kgr")
         ),
         42
     );
@@ -564,7 +427,7 @@ fn native_callback_executes_an_omitted_native_default_requirement() {
         run(
             module,
             include_str!("../../../../tests/fixtures/native/required-native-default.kgr"),
-            false
+            include_str!("../../../../tests/fixtures/providers/required-native-default.kgr")
         ),
         42
     );
@@ -654,7 +517,15 @@ fn native_associated_method_keeps_its_non_receiver_first_argument() {
             run(
                 module,
                 include_str!("../../../../tests/fixtures/native/associated-native-default.kgr"),
-                false
+                if inherited {
+                    include_str!(
+                        "../../../../tests/fixtures/providers/associated-native-default.kgr"
+                    )
+                } else {
+                    include_str!(
+                        "../../../../tests/fixtures/providers/associated-native-override.kgr"
+                    )
+                }
             ),
             42
         );
@@ -918,7 +789,7 @@ fn source_free_inherited_script_rejects_a_same_signature_replacement() {
     let bytecode = compile_registered(
         &module,
         include_str!("../../../../tests/fixtures/native/inherited-script-default.kgr"),
-        false,
+        include_str!("../../../../tests/fixtures/providers/inherited-script-default.kgr"),
     );
     assert_inherited_body_authenticated(&module, &bytecode);
     assert_eq!(run_decoded(&module, bytecode), 42);

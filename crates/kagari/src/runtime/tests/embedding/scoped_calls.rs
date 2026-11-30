@@ -1,28 +1,30 @@
-use crate::test_support::standard::standard_library;
+use super::providers::{bind_host, check, declaration, host_type, provider_engine};
 use crate::{
     BytecodeArtifact,
     context::{ExecutionContext, JitPolicy},
-    engine::KagariEngine,
+    engine::{
+        KagariEngine,
+        source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
+    },
     program::Program,
     runtime::Runtime,
 };
+use kagari_common::identity::{DefinitionKind, metadata::DefinitionMetadata};
 use kagari_runtime::{
     error::{RuntimeError, RuntimeErrorKind},
     frame::ExecutionFrame,
     host::{HostObjectId, HostSchemaEpoch},
     native::{
-        builder::ModuleBuilder,
-        declarations::{FunctionDecl, MethodDecl},
+        assembly::authoring::PendingBinding,
         host,
+        installation::source::HostRegistrations,
         storage::NativeStorage,
         typed::{NativeContext, loans::LoanContext},
-        types::Type,
     },
     reload::ReloadValidationError,
     session::{ExecutionEvent, ExecutionObserver},
     value::view::ValueView,
 };
-use kagari_source::source::SourceFile;
 use kagari_types::{
     declaration::host::{
         HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
@@ -36,9 +38,8 @@ use std::sync::{
 };
 
 fn decoded_program(engine: &KagariEngine, filename: &str, source: &str) -> Program {
-    let artifact = engine
-        .compile_to_artifact(SourceFile::new(filename, source), Default::default())
-        .unwrap();
+    let checked = check(engine, "game", filename, source).unwrap();
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
     Program::from_artifact(
         BytecodeArtifact::from_bytes(&bytes).unwrap(),
@@ -52,41 +53,59 @@ kagari_runtime::native_data! { struct Stats { hp: i32 } }
 
 #[test]
 fn opaque_loans_accept_compatible_reloaded_descriptors() {
-    let mut engine = KagariEngine::builder().unwrap();
-    engine
-        .install_all(standard_library().modules().unwrap())
+    let decl = declaration(
+        "game",
+        &["reload"],
+        include_str!("../../../../tests/fixtures/embedding/reload/opaque-loans-provider.kgr"),
+    );
+    let mut bindings = NativeBindings::new(&decl);
+    bindings
+        .bind_storage("Stats", NativeStorage::data::<Stats>())
         .unwrap();
-    let mut module = ModuleBuilder::new("game::reload", engine.declarations()).unwrap();
-    let mut stats = module.define_type("Stats").unwrap();
-    stats
-        .native_storage(NativeStorage::data::<Stats>())
+    let receiver = |access| {
+        move |function: &DefinitionMetadata<_>, _: &_| {
+            Ok(DefinitionMetadata::checked(
+                function.definitions().clone(),
+                NativeCallableContract {
+                    receiver_access: Some(access),
+                    ..Default::default()
+                },
+                &Default::default(),
+            )
+            .unwrap())
+        }
+    };
+    bindings
+        .bind_contract(
+            NativeTarget::ImplMethod {
+                header: "impl Stats",
+                method: "read",
+            },
+            receiver(ReferenceAccess::Shared),
+            PendingBinding::implementation(|_: &mut LoanContext<'_>, (stats,): (&Stats,)| {
+                Ok(stats.hp)
+            }),
+        )
         .unwrap();
-    let stats = stats.finish().unwrap();
-    module
-        .implement(stats.clone(), |implementation| {
-            implementation.inherent_impl(|methods| {
-                let read = methods.define_method(
-                    MethodDecl::instance("read")
-                        .receiver_access(ReferenceAccess::Shared)
-                        .returns(Type::i32()),
-                )?;
-                methods.bind(read, |_: &mut LoanContext<'_>, (stats,): (&Stats,)| {
-                    Ok(stats.hp)
-                })?;
-                let heal = methods.define_method(
-                    MethodDecl::instance("heal")
-                        .receiver_access(ReferenceAccess::Mutable)
-                        .returns(Type::i32()),
-                )?;
-                methods.bind(heal, |_: &mut LoanContext<'_>, (stats,): (&mut Stats,)| {
-                    stats.hp += 1;
-                    Ok(stats.hp)
-                })
-            })
-        })
+    bindings
+        .bind_contract(
+            NativeTarget::ImplMethod {
+                header: "impl Stats",
+                method: "heal",
+            },
+            receiver(ReferenceAccess::Mutable),
+            PendingBinding::implementation(|_: &mut LoanContext<'_>, (stats,): (&mut Stats,)| {
+                stats.hp += 1;
+                Ok(stats.hp)
+            }),
+        )
         .unwrap();
-    engine.install(module.finish().unwrap()).unwrap();
-    let engine = engine.build().unwrap();
+    let engine = provider_engine(
+        Default::default(),
+        vec![bindings],
+        Default::default(),
+        false,
+    );
     let initial = decoded_program(
         &engine,
         "scoped-reload.kgr",
@@ -102,8 +121,13 @@ fn opaque_loans_accept_compatible_reloaded_descriptors() {
     let loaded = runtime.load_program(&initial, Default::default()).unwrap();
     let current = loaded.clone();
     let before = runtime.select_program(&loaded).unwrap();
+    let definitions = before.definitions();
+    let owner = definitions.lookup_module(decl.identity()).unwrap();
+    let stats = definitions
+        .lookup_child(owner.definition(), DefinitionKind::NativeType, "Stats", 0)
+        .unwrap();
     let descriptor = runtime
-        .bind_native_type::<Stats>(&loaded.root(), &stats, &[])
+        .bind_native_type_declaration::<Stats>(&loaded.root(), stats, definitions, &[])
         .unwrap();
     let value = descriptor
         .create(
@@ -185,20 +209,21 @@ fn scoped_host_entries_use_explicit_context_and_release_argument_loans() {
     const HP: HostObjectId = HostObjectId(1);
     const GOLD: HostObjectId = HostObjectId(2);
 
-    let mut engine = KagariEngine::builder().unwrap();
-    engine
-        .install_all(standard_library().modules().unwrap())
-        .unwrap();
-    let mut module = ModuleBuilder::new("game::scoped", engine.declarations()).unwrap();
-    let mut counter = module.define_type("Counter").unwrap();
-    counter
-        .external(HostTypePolicy {
+    let decl = declaration(
+        "game",
+        &["scoped"],
+        include_str!("../../../../tests/fixtures/embedding/host/scoped-provider.kgr"),
+    );
+    let mut bindings = NativeBindings::new(&decl);
+    let schema = host_type(
+        &decl,
+        "Counter",
+        HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
             reflection: HostReflectionPolicy::Hidden,
             path_access: PathAccess::ReadWrite,
-        })
-        .unwrap();
-    let counter = counter.finish().unwrap().apply([]).unwrap();
+        },
+    );
     let state = Arc::new(Mutex::new((40, 25)));
     let heal_policy = HostCallPolicy {
         passing: vec![HostPassingStyle::UniqueBorrow; 2],
@@ -207,68 +232,58 @@ fn scoped_host_entries_use_explicit_context_and_release_argument_loans() {
             ..Default::default()
         },
     };
-    let heal = module
-        .define_function(
-            FunctionDecl::new("heal")
-                .parameter("hp", counter.clone())
-                .parameter("gold", counter.clone())
-                .returns(Type::i32())
-                .host_policy(heal_policy.clone()),
-        )
-        .unwrap();
     let write = state.clone();
-    module
-        .bind(
-            heal,
-            host::callback(heal_policy, move |cx, _| {
-                for id in [HP, GOLD] {
-                    let root = cx.runtime().host().root(id).unwrap();
-                    assert_eq!(
-                        cx.borrows()
-                            .borrow_shared(id, root.type_id())
-                            .unwrap_err()
-                            .kind(),
-                        RuntimeErrorKind::HostBorrowConflict
-                    );
-                }
-                let mut state = write.lock().unwrap();
-                state.0 += 30;
-                state.1 -= 5;
-                Ok(ValueView::from(state.0))
-            }),
-        )
-        .unwrap();
-    let read_policy = HostCallPolicy {
-        passing: vec![HostPassingStyle::SharedBorrow],
-        effects: Default::default(),
-    };
-    let read = module
-        .define_function(
-            FunctionDecl::new("read")
-                .parameter("hp", counter)
-                .returns(Type::i32())
-                .host_policy(read_policy.clone()),
-        )
-        .unwrap();
-    let inspect = state.clone();
-    module
-        .bind(
-            read,
-            host::callback(read_policy, move |cx, _| {
-                let root = cx.runtime().host().root(HP).unwrap();
+    bind_host(
+        &mut bindings,
+        NativeTarget::Function { name: "heal" },
+        heal_policy.clone(),
+        host::callback(heal_policy, move |cx, _| {
+            for id in [HP, GOLD] {
+                let root = cx.runtime().host().root(id).unwrap();
                 assert_eq!(
                     cx.borrows()
-                        .borrow_unique(HP, root.type_id())
+                        .borrow_shared(id, root.type_id())
                         .unwrap_err()
                         .kind(),
                     RuntimeErrorKind::HostBorrowConflict
                 );
-                Ok(ValueView::from(inspect.lock().unwrap().0))
-            }),
-        )
-        .unwrap();
-    engine.install(module.finish().unwrap()).unwrap();
-    let engine = engine.build().unwrap();
+            }
+            let mut state = write.lock().unwrap();
+            state.0 += 30;
+            state.1 -= 5;
+            Ok(ValueView::from(state.0))
+        }),
+    );
+    let read_policy = HostCallPolicy {
+        passing: vec![HostPassingStyle::SharedBorrow],
+        effects: Default::default(),
+    };
+    let inspect = state.clone();
+    bind_host(
+        &mut bindings,
+        NativeTarget::Function { name: "read" },
+        read_policy.clone(),
+        host::callback(read_policy, move |cx, _| {
+            let root = cx.runtime().host().root(HP).unwrap();
+            assert_eq!(
+                cx.borrows()
+                    .borrow_unique(HP, root.type_id())
+                    .unwrap_err()
+                    .kind(),
+                RuntimeErrorKind::HostBorrowConflict
+            );
+            Ok(ValueView::from(inspect.lock().unwrap().0))
+        }),
+    );
+    let engine = provider_engine(
+        Default::default(),
+        vec![bindings],
+        HostRegistrations {
+            types: vec![schema],
+            ..Default::default()
+        },
+        false,
+    );
     let program = decoded_program(
         &engine,
         "scoped-sdk.kgr",

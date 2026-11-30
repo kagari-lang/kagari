@@ -1,6 +1,6 @@
 use super::program_for_source;
 use crate::bytecode_fixture::load_bytecode;
-use crate::standard_library::STANDARD;
+use crate::standard_library::catalog;
 use kagari_derive::KagariValue;
 use kagari_runtime::{
     Runtime, RuntimeConfig,
@@ -9,7 +9,6 @@ use kagari_runtime::{
         builder::ModuleBuilder,
         catalog::DeclarationCatalog,
         conversion::{KagariType, context::ConversionContext},
-        module::NativeModule,
         payload::Opaque,
         storage::{NativePayload, NativeStorage},
         typed::NativeContext,
@@ -29,7 +28,7 @@ struct BattleInput {
 
 #[test]
 fn derived_mixed_dto_keeps_opaque_identity_and_checked_data_capabilities() {
-    let providers = STANDARD.declarations().catalog();
+    let providers = catalog();
     let mut builder = ModuleBuilder::new("game::mixed", providers).unwrap();
     builder.register_type::<BattleInput>().unwrap();
     assert!(builder.register_type::<Opaque<GameConfig>>().is_err());
@@ -38,7 +37,11 @@ fn derived_mixed_dto_keeps_opaque_identity_and_checked_data_capabilities() {
     assert!(module.declaration().functions.is_empty());
     assert!(module.declaration().implementations.is_empty());
     let mapping = Opaque::<GameConfig>::kagari_type(&module.catalog()).unwrap();
-    let program = program_for_source(&module, include_str!("fixtures/native/schema_mixed.kgr"));
+    let program = program_for_source(
+        &module,
+        include_str!("fixtures/native/schema_mixed.kgr"),
+        include_str!("fixtures/native/schema-mixed-provider.kgr"),
+    );
     let mut runtime = Runtime::new(RuntimeConfig {
         gc: GcHeapConfig {
             collection_threshold: Some(1),
@@ -46,9 +49,7 @@ fn derived_mixed_dto_keeps_opaque_identity_and_checked_data_capabilities() {
         },
         ..Default::default()
     });
-    let mut modules = STANDARD.modules().unwrap();
-    modules.push(module);
-    NativeModule::install_all(&modules, &mut runtime).unwrap();
+    module.install(&mut runtime).unwrap();
     let owner_program = load_bytecode(&mut runtime, "mixed", program).unwrap();
     let owner = runtime.select_program(&owner_program).unwrap();
     let Ty::NativeObject(nominal) = mapping.abi() else {

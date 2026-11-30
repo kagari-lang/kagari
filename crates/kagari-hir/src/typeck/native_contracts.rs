@@ -5,16 +5,15 @@ use crate::{
     aggregates::{AggregateCatalog, implementations::ImplementationSearchError},
     collections::HashSet,
     declarations::{DeclarationId, Declarations},
-    hir::{ids::FunctionId, item::function::FunctionImplementation},
-    lower::LoweredModule,
+    hir::ids::FunctionId,
     resolver::resolved::ResolvedName,
     semantic::signatures::TypedFunction,
     typeck::{
-        GenericBounds, ModuleSignatures,
+        GenericBounds,
         applications::{self, ApplicationContext},
     },
     types::{
-        GenericParameterType, NominalType, TypeId, TypeSubstitution,
+        GenericParameterType, TypeId, TypeSubstitution,
         semantic::{raise_nominal_type, raise_type},
     },
 };
@@ -253,54 +252,6 @@ fn mentions_binder(ty: &TypeId, owner: DefinitionId) -> bool {
     false
 }
 
-pub(super) fn validate(
-    lowered: &LoweredModule,
-    declarations: &Declarations,
-    signatures: &ModuleSignatures,
-    catalog: &AggregateCatalog,
-    diagnostics: &mut DiagnosticBuffer,
-    cancel: &CancellationToken,
-) {
-    let check = NativeContractCheck {
-        declarations,
-        catalog,
-        cancel,
-        legacy_implicit_self: true,
-    };
-    for function in &lowered.module.functions {
-        if cancel.check().is_err() {
-            return;
-        }
-        let Some(signature) = signatures
-            .functions()
-            .iter()
-            .find(|signature| signature.id == function.id)
-        else {
-            continue;
-        };
-        let FunctionImplementation::Native(contract) = &function.implementation else {
-            continue;
-        };
-        if signature.return_type.is_unresolved()
-            || signature
-                .params
-                .iter()
-                .any(|param| param.ty.is_unresolved())
-        {
-            continue;
-        }
-
-        check.validate(
-            signature,
-            trait_self_owner(declarations, function.id, catalog),
-            &contract.callable_requirements,
-            contract.concrete_result.as_ref(),
-            function.origin.diagnostic_span(),
-            diagnostics,
-        );
-    }
-}
-
 pub(crate) fn trait_self_owner(
     declarations: &Declarations,
     function: FunctionId,
@@ -314,9 +265,6 @@ pub(crate) struct NativeContractCheck<'a> {
     pub declarations: &'a Declarations,
     pub catalog: &'a AggregateCatalog,
     pub cancel: &'a CancellationToken,
-    // Portable Native templates prove contracts from explicit signature bounds.
-    // Legacy source analysis also models the trait body's implicit Self assumption.
-    pub legacy_implicit_self: bool,
 }
 
 impl NativeContractCheck<'_> {
@@ -355,22 +303,7 @@ impl NativeContractCheck<'_> {
         let Some(owner) = self_owner.and_then(|owner| self.catalog.trait_(&owner)) else {
             return (substitution, signature.bounds.clone());
         };
-        if self.legacy_implicit_self {
-            let receiver = TypeId::SelfType(owner.id);
-            substitution.insert_receiver(owner.id, receiver.clone());
-            let mut bounds = signature.bounds.clone();
-            bounds.entry(receiver).or_default().push(NominalType {
-                declaration: owner.id,
-                arguments: owner
-                    .generic_params
-                    .iter()
-                    .cloned()
-                    .map(TypeId::Generic)
-                    .collect(),
-                associated_types: Default::default(),
-            });
-            return (substitution, bounds);
-        }
+
         // HIR gives Self its enclosing trait automatically. The portable proof
         // sees only written bounds: use an opaque, proof-local binder so it cannot
         // gain that implicit implementation or defer the obligation as unbound Self.
@@ -414,7 +347,6 @@ impl NativeContractCheck<'_> {
             declarations,
             catalog,
             cancel,
-            ..
         } = *self;
         let definitions = declarations.definitions();
         let params = signature

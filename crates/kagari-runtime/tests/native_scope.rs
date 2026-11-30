@@ -1,7 +1,6 @@
 //! Actual Native scopes keep one state value and retire per-step scratch.
+use crate::authored_fixture as authored;
 use crate::{bytecode_fixture::load_bytecode, internal_calls::string_catalog};
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
 use kagari_runtime::{
     Runtime,
     context::ExecutionContext,
@@ -17,12 +16,10 @@ use kagari_runtime::{
     },
     value::carriers::RootedValue,
 };
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::scalar::BuiltinType;
 use std::{
     ops::ControlFlow,
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::Arc,
     thread,
 };
 
@@ -111,28 +108,12 @@ fn native_scratch_replaces_managed_state_and_retires_on_all_exits() {
         )
         .unwrap();
     let provider = builder.finish().unwrap();
-    let mut sources = SourceDatabase::new("/native-scope").unwrap();
-    let root = sources
-        .set(
-            "native_scope.kgr",
-            include_str!("fixtures/native_scope.kgr").into(),
-            SourceLayer::Base,
-        )
-        .unwrap();
-    let mut analysis = AnalysisDatabase::new(sources.root()).unwrap();
-    analysis.set_native_modules(vec![Arc::new(provider.to_declaration())]);
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let mir = lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-        &Default::default(),
+    let bytecode = authored::compile(
+        "native_scope.kgr",
+        include_str!("fixtures/native_scope.kgr"),
+        &[(&provider, include_str!("fixtures/providers/scratch.kgr"))],
     )
-    .unwrap();
-    let bytecode = lower_program_to_bytecode(&mir, &Default::default())
-        .unwrap()
-        .into_unverified();
+    .into_unverified();
     let mut runtime = Runtime::default();
 
     provider.install(&mut runtime).unwrap();

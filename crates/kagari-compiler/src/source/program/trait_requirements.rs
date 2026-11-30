@@ -1,6 +1,6 @@
 //! Complete dependencies and portable trait requirements before candidate verification.
 
-use super::{InstallationTraitRequirements, SourceProgramError};
+use super::SourceProgramError;
 use crate::source::lower::MirLoweringError;
 use kagari_common::{
     cancellation::CancellationToken,
@@ -16,14 +16,8 @@ use kagari_mir::function::MirModule;
 use kagari_types::{callable::CallableImplementation, declaration::TraitDef, language::Protocol};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-struct TraitOwner<'a> {
-    abi: &'a TraitDef,
-    public: bool,
-}
-
 pub(super) fn attach(
     modules: &mut [MirModule],
-    installation: &InstallationTraitRequirements,
     definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<(), SourceProgramError> {
@@ -43,39 +37,18 @@ pub(super) fn attach(
                 let id = definitions
                     .lookup_child(root, DefinitionKind::Trait, &abi.name, 0)
                     .expect("checked public trait");
-                owners.insert(id, TraitOwner { abi, public: true });
+                owners.insert(id, abi);
             }
         }
         for contract in &module.abi.trait_contracts {
-            owners.insert(
-                contract.declaration,
-                TraitOwner {
-                    abi: &contract.abi,
-                    public: false,
-                },
-            );
-        }
-    }
-    for importer in installation.by_importer.keys() {
-        if !source_owners.contains(importer) {
-            return Err(error(
-                importer,
-                MirLoweringError::MissingBinding("installation trait importer"),
-            ));
+            owners.insert(contract.declaration, &contract.abi);
         }
     }
     let mut products = Vec::with_capacity(modules.len());
     for module in modules.iter() {
         products.push(
-            collect(
-                module,
-                installation,
-                &owners,
-                &source_owners,
-                definitions,
-                cancel,
-            )
-            .map_err(|e| error(&module.identity, e))?,
+            collect(module, &owners, &source_owners, definitions, cancel)
+                .map_err(|e| error(&module.identity, e))?,
         );
     }
     for (module, (references, dependencies)) in modules.iter_mut().zip(products) {
@@ -87,8 +60,7 @@ pub(super) fn attach(
 
 fn collect(
     module: &MirModule,
-    installation: &InstallationTraitRequirements,
-    owners: &HashMap<DefinitionId, TraitOwner<'_>>,
+    owners: &HashMap<DefinitionId, &TraitDef>,
     source_owners: &HashSet<&ModuleIdentity>,
     definitions: &DefinitionTable,
     cancel: &CancellationToken,
@@ -126,8 +98,8 @@ fn collect(
         }
         let abi = owners
             .get(&id)
-            .ok_or(DefinitionMappingError::InvalidContract)?
-            .abi;
+            .copied()
+            .ok_or(DefinitionMappingError::InvalidContract)?;
         if abi.conversion_adapter.is_none()
             && abi.methods.iter().all(|method| {
                 method.host_policy.is_none()
@@ -140,26 +112,7 @@ fn collect(
             });
         }
     }
-    if let Some(paths) = installation.by_importer.get(&module.identity) {
-        let inferred: HashSet<_> = references.iter().map(|r| r.declaration).collect();
-        for path in paths {
-            check_cancel(cancel)?;
-            // Lexical access can justify an inferred private reference, not a public pin.
-            let (id, owner) = definitions
-                .lookup(path)
-                .and_then(|id| Some((id, owners.get(&id)?)))
-                .filter(|(_, owner)| owner.public && path.module != module.identity)
-                .ok_or_else(|| MirLoweringError::MissingHostDeclaration(path.clone()))?;
-            // Mandatory identities cannot be silently filtered out. The portable
-            // verifier rejects an ineligible expectation, just as on decode.
-            if !inferred.contains(&id) {
-                references.push(TraitContract {
-                    declaration: id,
-                    abi: owner.abi.clone(),
-                });
-            }
-        }
-    }
+
     // These records can mention additional owners, but those mentions aren't
     // independent uses by the importer. Complete only the dependency edges.
     for reference in &references {

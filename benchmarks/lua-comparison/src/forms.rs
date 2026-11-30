@@ -3,73 +3,31 @@
 use crate::diagnostics;
 
 use crate::{Options, profile};
-use kagari::{context::ExecutionContext, engine::KagariEngine, program::Program};
-use kagari_bytecode::instruction::BinaryOp;
-use kagari_runtime::{
-    native::{
-        binding::NativeResult, builder::ModuleBuilder, context::NativeCall,
-        declarations::FunctionDecl, types::Type,
+use kagari::{
+    context::ExecutionContext,
+    declaration_export::ModuleDecl,
+    engine::{
+        KagariEngine,
+        source_bindings::{NativeBindings, NativeTarget},
     },
+    program::Program,
+};
+use kagari_bytecode::instruction::BinaryOp;
+use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_runtime::{
+    native::{binding::NativeResult, context::NativeCall},
     numeric,
     value::view::ValueView,
 };
-use kagari_source::source::SourceFile;
-use kagari_stdlib::StandardLibrary;
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source_database::{CapturedSource, SourceDatabase},
+};
 use mlua::{Error as LuaError, Function, Lua};
-use std::{hint::black_box, time::Instant};
+use std::{hint::black_box, slice, time::Instant};
 
 const N: i32 = 5_000;
-const SOURCE: &str = r#"
-use bench::numeric::native_step;
-use core::ops::Add;
-fn step(state: i32) -> i32 { (state * 3 + 7) % 251 }
-fn add<T: Add<T>>(a: T, b: T) -> T::Output { a + b }
-trait Step { fn step(self, state: i32) -> i32; }
-impl Step for i32 { fn step(self, state: i32) -> i32 { (state * 3 + 7) % 251 } }
-trait Forward { fn forward<T>(self, value: T) -> T { value } }
-impl Forward for i32 {}
-struct Counter { var value: i32 }
-pub fn direct() -> i32 { var state = 1; var sum = 0; var i = 0;
-    while i < 5000 { state = (state * 3 + 7) % 251; sum += state; i += 1; } sum }
-pub fn helper() -> i32 { var state = 1; var sum = 0; var i = 0;
-    while i < 5000 { state = step(state); sum += state; i += 1; } sum }
-pub fn concrete_generic() -> i32 { var state = 1; var sum = 0; var i = 0;
-    while i < 5000 { state = add(state * 3, 7) % 251; sum += state; i += 1; } sum }
-pub fn interface() -> i32 { val receiver: Step = 0; var state = 1; var sum = 0; var i = 0;
-    while i < 5000 { state = receiver.step(state); sum += state; i += 1; } sum }
-pub fn shared_generic() -> i32 { val receiver: Forward = 0; var state = 1; var sum = 0; var i = 0;
-    while i < 5000 { state = receiver.forward((state * 3 + 7) % 251); sum += state; i += 1; } sum }
-pub fn capture_cell() -> i32 { var state = 1; val next = || { state = (state * 3 + 7) % 251; state };
-    var sum = 0; var i = 0; while i < 5000 { sum += next(); i += 1; } sum }
-pub fn field() -> i32 { val counter = Counter { value: 1 }; var sum = 0; var i = 0;
-    while i < 5000 { counter.value = (counter.value * 3 + 7) % 251; sum += counter.value; i += 1; } sum }
-pub fn native() -> i32 { var state = 1; var sum = 0; var i = 0;
-    while i < 5000 { state = native_step(state); sum += state; i += 1; } sum }
-pub fn host_callback() -> i32 { var state = 1; var sum = 0; var i = 0;
-    while i < 5000 { state = native_step(state); sum += state; i += 1; } sum }
-fn string_identity(text: String) -> String { text }
-pub fn string_constants() -> i32 { var sum = 0; var i = 0;
-    while i < 5000 {
-        val text = if i % 2 == 0 { "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" }
-            else { "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-extra" };
-        sum += text.len() as i32; i += 1;
-    } sum }
-pub fn string_calls() -> i32 { var sum = 0; var i = 0;
-    while i < 5000 {
-        val text = if i % 2 == 0 { "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" }
-            else { "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-extra" };
-        val result = string_identity(text);
-        sum += result.len() as i32; i += 1;
-    } sum }
-pub fn byte_state() -> i32 { val memory: Vec<u8> = Vec::from([0u8; 256]); var state = 1u8; var sum = 0; var i = 0;
-    while i < 5000 {
-        state = (((state as u32) * 13u32 + 17u32) as u8) ^ (state >> 3u32);
-        val index = ((i as u32) & 255u32) as u64;
-        memory[index] = ((memory[index] as u32) + (state as u32)) as u8;
-        sum += memory[index] as i32;
-        i += 1;
-    } sum }
-"#;
+const SOURCE: &str = include_str!("../workloads/source_forms.kgr");
 
 fn native_step(_: &mut NativeCall<'_>, state: i32) -> NativeResult<i32> {
     host_step(state)
@@ -161,31 +119,83 @@ fn lua_source(name: &str) -> String {
 }
 
 pub(super) fn run(options: &Options) {
-    // This workload needs both std and a benchmark-owned Native provider. The
-    // checked std installer seals its own batch, so keep this route on the legacy
-    // batch until it can register both together without changing the workload.
-    let mut builder = KagariEngine::builder().unwrap();
-    let standard = StandardLibrary::new(builder.declarations()).unwrap();
-    builder.install_all(standard.modules().unwrap()).unwrap();
-    let mut native = ModuleBuilder::new("bench::numeric", builder.declarations())
-        .expect("benchmark native module");
-    let step = native
-        .define_function(
-            FunctionDecl::new("native_step")
-                .parameter("state", Type::i32())
-                .returns(Type::i32()),
+    let cancel = Default::default();
+    let bench = PackageId("bench".into());
+    let native = ModuleDecl::from_source(
+        ModuleIdentity {
+            package: bench.clone(),
+            path: vec!["numeric".into()],
+        },
+        include_str!("../workloads/source_forms_numeric.kgr"),
+    )
+    .unwrap();
+    let mut bindings = NativeBindings::new(&native);
+    bindings
+        .bind(
+            NativeTarget::Function {
+                name: "native_step",
+            },
+            native_step,
         )
         .unwrap();
-    native.bind(step, native_step).unwrap();
-    builder.install(native.finish().unwrap()).unwrap();
+    let mut builder = KagariEngine::builder().unwrap();
+    builder
+        .install_standard_and_providers(
+            None,
+            slice::from_ref(&native),
+            PackageEnvironment::new([(bench.clone(), Default::default())].into()).unwrap(),
+            vec![bindings],
+            Default::default(),
+            &cancel,
+        )
+        .unwrap();
     let engine = builder.build().unwrap();
     let start = Instant::now();
-    let artifact = engine
-        .compile_to_artifact(
-            SourceFile::new("source_forms.kgr", SOURCE),
-            Default::default(),
+    let root = ModuleIdentity {
+        package: PackageId("source-forms".into()),
+        path: vec![],
+    };
+    let packages = PackageEnvironment::new(
+        [
+            (
+                root.package.clone(),
+                PackageScope {
+                    dependency_aliases: [("bench".into(), bench.clone())].into(),
+                    ..Default::default()
+                },
+            ),
+            (bench, Default::default()),
+        ]
+        .into(),
+    )
+    .unwrap();
+    let snapshot = SourceDatabase::default()
+        .replace_captured(
+            vec![
+                CapturedSource {
+                    key: "memory://source_forms.kgr".into(),
+                    display_name: "source_forms.kgr".into(),
+                    module: root.clone(),
+                    text: SOURCE.into(),
+                },
+                CapturedSource {
+                    key: "memory://source_forms_numeric.kgr".into(),
+                    display_name: "source_forms_numeric.kgr".into(),
+                    module: native.identity().clone(),
+                    text: native.text().into(),
+                },
+            ],
+            packages,
+            &cancel,
         )
+        .unwrap();
+    let file = snapshot.module(&root).unwrap().id();
+    let checked = engine
+        .compile_snapshot(snapshot, file, &cancel)
         .expect("source forms compilation");
+    let artifact = engine
+        .emit_artifact(&checked, Default::default())
+        .expect("source forms emission");
     println!(
         "source_to_artifact,forms_module,kagari_vm,{N},1,0,{},0",
         start.elapsed().as_nanos()
@@ -250,12 +260,18 @@ pub(super) fn run(options: &Options) {
             continue;
         }
         let entry: Function = lua.load(lua_source(name)).eval().unwrap();
+        // Keep the benchmark row name stable; `native` is a Kagari keyword.
+        let export = if name == "native" {
+            "native_call"
+        } else {
+            name
+        };
         let expected = reference(name);
         let mut execute = |engine: &str| {
             if engine == "lua54" {
                 return entry.call::<i32>(()).unwrap();
             }
-            let report = runtime.execute(&loaded, name, &[], &context).unwrap();
+            let report = runtime.execute(&loaded, export, &[], &context).unwrap();
             report.return_value.as_i32().expect("i32 forms result")
         };
         #[cfg(feature = "diagnostics")]
@@ -269,7 +285,8 @@ pub(super) fn run(options: &Options) {
                 &mut diagnostic_runtime,
                 &diagnostic_module,
                 &context,
-                name.into(),
+                export.into(),
+                name,
                 expected,
             );
             continue;
@@ -281,7 +298,14 @@ pub(super) fn run(options: &Options) {
         }
         if options.profile.is_some() {
             profile::count_lua(&lua, &entry, expected);
-            profile::run(&mut runtime, &loaded, &context, name.into(), name, expected);
+            profile::run(
+                &mut runtime,
+                &loaded,
+                &context,
+                export.into(),
+                name,
+                expected,
+            );
             continue;
         }
         for sample in 0..options.samples {

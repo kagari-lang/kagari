@@ -1,6 +1,6 @@
 //! Scalar declarations own checked targets; Rust algorithm reuse is not target sharing.
 #[cfg(test)]
-use crate::test_support::bytecode::load_bytecode;
+use crate::test_support::{authored, bytecode::load_bytecode};
 use crate::{
     Runtime,
     frame::driver::ReturnAction,
@@ -22,11 +22,7 @@ use crate::{
 };
 use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget};
 use kagari_common::identity::{ModuleIdentity, PackageId};
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::callable::CallableImplementation;
-use std::sync::Arc;
 
 // One Rust function, not two per-scalar implementations or a spelling dispatcher.
 // The binding for each declaration still states its own exact conversion contract.
@@ -107,29 +103,15 @@ fn distinct_scalar_impls_reuse_one_algorithm_without_merging_checked_or_applied_
         declarations,
         "checked module preparation must preserve both exact declaration/target contracts"
     );
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(snapshot.modules().iter().cloned().map(Arc::new).collect());
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set(
-            "scalar-targets.kgr",
-            include_str!("../../../../tests/fixtures/native/scalar-targets.kgr").into(),
-            SourceLayer::Base,
-        )
-        .unwrap();
-    let checked = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap()
-        .check_program(root, &Default::default())
-        .unwrap();
-    let mir = lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-        &Default::default(),
+    let bytecode = authored::compile(
+        "scalar-targets.kgr",
+        include_str!("../../../../tests/fixtures/native/scalar-targets.kgr"),
+        &[(
+            &modules[0],
+            include_str!("../../../../tests/fixtures/providers/scalar-targets.kgr"),
+        )],
     )
-    .unwrap();
-    let bytecode = lower_program_to_bytecode(&mir, &Default::default())
-        .map(|program| program.into_unverified())
-        .unwrap();
+    .into_unverified();
     let mut runtime = Runtime::default();
     NativeModule::install_all(&modules, &mut runtime).unwrap();
     let loaded_program = load_bytecode(&mut runtime, "scalar-targets", bytecode).unwrap();

@@ -15,9 +15,9 @@ use kagari_runtime::{
     error::RuntimeErrorKind,
     module::entry::ProgramEntry,
     native::{
-        binding::NativeResult, builder::ModuleBuilder, conversion::context::ConversionContext,
-        declarations::FunctionDecl, installation::source::HostRegistrations, typed::NativeContext,
-        types::Type,
+        binding::NativeResult, builder::ModuleBuilder, catalog::DeclarationCatalog,
+        conversion::context::ConversionContext, declarations::FunctionDecl,
+        installation::source::HostRegistrations, typed::NativeContext, types::Type,
     },
 };
 use kagari_source::{
@@ -353,31 +353,41 @@ fn runtimes_from_one_installation_have_independent_native_state_and_heap_owners(
     let engine = KagariEngine::default();
     let mut first = engine.runtime(Default::default());
     let mut second = engine.runtime(Default::default());
-    let mut builder = KagariEngine::builder().unwrap();
-    let mut module = ModuleBuilder::new("application::local", builder.declarations()).unwrap();
+    let mut module =
+        ModuleBuilder::new("application::api", &DeclarationCatalog::default()).unwrap();
     let answer = module
         .define_function(FunctionDecl::new("answer").returns(Type::i32()))
         .unwrap();
     module
+        .bind(answer, |_: &mut NativeContext<'_>, (): ()| Ok(42_i32))
+        .unwrap();
+    module.finish().unwrap().install(&mut first).unwrap();
+    let declaration = ModuleDecl::from_source(
+        ModuleIdentity {
+            package: PackageId("application".into()),
+            path: vec!["api".into()],
+        },
+        include_str!("../../../tests/fixtures/embedding/registration-sources/answer-provider.kgr"),
+    )
+    .unwrap();
+    let mut bindings = NativeBindings::new(&declaration);
+    bindings
         .bind(
-            answer,
-            |_: &mut NativeContext<'_>, (): ()| -> NativeResult<i32> { Ok(42) },
+            NativeTarget::Function { name: "answer" },
+            |_: &mut NativeContext<'_>, (): ()| -> NativeResult<i32> {
+                panic!("the source producer's callback must not run in the independent Runtime")
+            },
         )
         .unwrap();
-    let module = module.finish().unwrap();
-    module.install(&mut first).unwrap();
-    builder.install(module).unwrap();
-    let artifact = builder
-        .build()
-        .unwrap()
-        .compile_to_artifact(
-            SourceFile::new(
-                "local.kgr",
-                "use application::local::answer; fn main() -> i32 { answer() }",
-            ),
-            Default::default(),
-        )
-        .unwrap();
+    let author = single_provider(bindings);
+    let checked = check_with_provider(
+        &author,
+        "memory://local.kgr",
+        include_str!("../../../tests/fixtures/embedding/registration-sources/answer.kgr"),
+        "application",
+        &declaration.identity().package,
+    );
+    let artifact = author.emit_artifact(&checked, Default::default()).unwrap();
     let program =
         Program::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
     let owner = first.load_program(&program, Default::default()).unwrap();

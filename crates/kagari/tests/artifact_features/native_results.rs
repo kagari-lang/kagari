@@ -1,17 +1,24 @@
-use crate::standard_library;
 use kagari::{
     context::ExecutionContext,
-    engine::{EngineConfig, KagariEngine},
+    declaration_export::ModuleDecl,
+    engine::{
+        EngineConfig, KagariEngine,
+        source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
+    },
     program::Program,
 };
 use kagari_bytecode::artifact::KbcArtifact;
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
+use kagari_common::identity::{
+    ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
+};
 use kagari_runtime::{
     error::RuntimeErrorKind,
     module::entry::ProgramEntry,
     native::{
+        assembly::authoring::PendingBinding,
         binding::{Codec, NativeBinding, NativeResult},
         builder::ModuleBuilder,
+        catalog::DeclarationCatalog,
         declarations::{FunctionDecl, MethodDecl},
         payload::{
             Opaque,
@@ -23,8 +30,14 @@ use kagari_runtime::{
     },
     value::view::ValueView,
 };
-use kagari_source::source::SourceFile;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source_database::SourceLayer,
+};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty},
+};
 use rstest::rstest;
 
 type Boxed = Opaque<Managed<()>>;
@@ -41,120 +54,155 @@ fn store_value(
     builder.finish(cx)
 }
 
-fn engine() -> KagariEngine {
-    let language = standard_library().declarations();
-    let mut module = ModuleBuilder::new("example::results", language.catalog()).unwrap();
-    let mut item = module.define_trait("Item").unwrap();
-    let parameter = item.type_parameter("T").unwrap().ty();
-    item.define_method(MethodDecl::instance("value").returns(parameter))
+fn provider_package() -> PackageId {
+    PackageId("example".into())
+}
+
+fn bind_result(
+    bindings: &mut NativeBindings<'_>,
+    target: NativeTarget<'_>,
+    implementation: PendingBinding,
+) {
+    let owner = bindings.declaration().identity().clone();
+    bindings
+        .bind_contract(
+            target,
+            move |signature, catalog| {
+                let Ty::Trait(interface) = &signature.records().return_type else {
+                    panic!("Native test target must return Item<T>");
+                };
+                let boxed = catalog.named_type(&owner, "Box")?;
+                let result = Ty::NativeObject(NominalTy {
+                    declaration: boxed.id(),
+                    arguments: interface.arguments.clone(),
+                    associated_types: Default::default(),
+                });
+                Ok(DefinitionMetadata::checked(
+                    catalog.definition_context().snapshot(),
+                    NativeCallableContract {
+                        concrete_result: Some(result),
+                        ..Default::default()
+                    },
+                    &Default::default(),
+                )
+                .unwrap())
+            },
+            implementation,
+        )
         .unwrap();
-    let item = item.finish().unwrap();
-    let mut boxed = module.define_type("Box").unwrap();
-    let parameter = boxed.type_parameter("T").unwrap();
+}
+
+fn engine() -> KagariEngine {
+    let declaration = ModuleDecl::from_source(
+        ModuleIdentity {
+            package: provider_package(),
+            path: vec!["results".into()],
+        },
+        include_str!("../fixtures/embedding/native-results/provider.kgr"),
+    )
+    .unwrap();
+    let mut bindings = NativeBindings::new(&declaration);
     let mut storage = ManagedStorage::<()>::new();
     let field = storage
-        .field::<ScriptValue>("value", parameter.ty())
+        .type_parameter_field::<ScriptValue>("value", 0)
         .unwrap();
-    boxed.native_storage(storage.finish()).unwrap();
-    let boxed = boxed.finish().unwrap();
+    bindings.bind_storage("Box", storage.finish()).unwrap();
     let stored_field = field.clone();
-    module
-        .implement(boxed.clone(), |group| {
-            let parameter = group.parameter("T")?.ty();
-            group.trait_impl(item.apply([parameter])?, |methods| {
-                methods.bind(
-                    "value",
-                    move |cx: &mut NativeContext<'_>,
-                          (stored,): (Boxed,)|
-                          -> NativeResult<ScriptValue> {
-                        let field = stored
-                            .native_type()
-                            .bind_field(cx.runtime_mut(), &stored_field)?;
-                        stored.get(cx, &field)
-                    },
-                )
-            })
-        })
-        .unwrap();
-    let singleton = module
-        .define_function(FunctionDecl::new("singleton"))
-        .unwrap();
-    module
-        .function(&singleton, |f| {
-            let t = f.type_parameter("T")?.ty();
-            f.parameter("value", t.clone())?;
-            f.returns(item.apply([t.clone()])?.ty())?;
-            f.produces(boxed.apply([t])?)?;
-            Ok(())
-        })
-        .unwrap();
-    let singleton_field = field.clone();
-    module
+    bindings
         .bind(
-            singleton,
-            move |cx: &mut NativeContext<'_>, (value,): (ScriptValue,)| -> NativeResult<Boxed> {
-                store_value(cx, &singleton_field, value)
+            NativeTarget::ImplMethod {
+                header: "impl<T> Item<T> for Box<T>",
+                method: "value",
+            },
+            move |cx: &mut NativeContext<'_>, (stored,): (Boxed,)| -> NativeResult<ScriptValue> {
+                let field = stored
+                    .native_type()
+                    .bind_field(cx.runtime_mut(), &stored_field)?;
+                stored.get(cx, &field)
             },
         )
         .unwrap();
-    let wrong = module
-        .define_function(
-            FunctionDecl::new("wrong").returns(item.apply([Type::i32()]).unwrap().ty()),
-        )
-        .unwrap();
-    module
-        .function(&wrong, |f| {
-            f.produces(boxed.apply([Type::i32()])?)?;
-            Ok(())
-        })
-        .unwrap();
-    module
-        .bind(
-            wrong,
-            NativeBinding::new([], Codec::Value, |_| Ok(ValueView::from(42_i32))),
-        )
-        .unwrap();
-    let mut factory = module.define_trait("Factory").unwrap();
-    let one = factory.define_method(MethodDecl::instance("one")).unwrap();
-    factory
-        .method(&one, |f| {
-            let t = f.type_parameter("T")?.ty();
-            f.parameter("value", t.clone())?;
-            f.returns(item.apply([t.clone()])?.ty())?;
-            f.produces(boxed.apply([t])?)?;
-            Ok(())
-        })
-        .unwrap();
-    factory
-        .bind(
-            one,
+    let singleton_field = field.clone();
+    bind_result(
+        &mut bindings,
+        NativeTarget::Function { name: "singleton" },
+        PendingBinding::implementation(
+            move |cx: &mut NativeContext<'_>, (value,): (ScriptValue,)| -> NativeResult<Boxed> {
+                store_value(cx, &singleton_field, value)
+            },
+        ),
+    );
+    bind_result(
+        &mut bindings,
+        NativeTarget::Function { name: "wrong" },
+        PendingBinding::implementation(NativeBinding::new([], Codec::Value, |_| {
+            Ok(ValueView::from(42_i32))
+        })),
+    );
+    bind_result(
+        &mut bindings,
+        NativeTarget::TraitDefault {
+            trait_name: "Factory",
+            method: "one",
+        },
+        PendingBinding::implementation(
             move |cx: &mut NativeContext<'_>,
                   (_receiver, value): (ScriptValue, ScriptValue)|
                   -> NativeResult<Boxed> { store_value(cx, &field, value) },
-        )
-        .unwrap();
-    factory.finish().unwrap();
-    let module = module.finish().unwrap();
+        ),
+    );
     let mut config = EngineConfig::default();
     config.default_runtime.gc.collection_threshold = Some(1);
-    {
-        let mut builder = KagariEngine::builder().unwrap();
-        builder
-            .install_all(standard_library().modules().unwrap())
-            .unwrap();
-        builder.config(config);
-        builder.install(module).unwrap();
-        builder.build().unwrap()
-    }
+    let mut builder = KagariEngine::builder().unwrap();
+    builder.config(config);
+    let packages =
+        PackageEnvironment::new([(provider_package(), PackageScope::default())].into()).unwrap();
+    builder
+        .install_source_providers(
+            std::slice::from_ref(&declaration),
+            packages,
+            vec![bindings],
+            Default::default(),
+            &Default::default(),
+        )
+        .unwrap();
+    builder.build().unwrap()
 }
 
 fn artifact(engine: &KagariEngine, source: &str) -> DefinitionMetadata<KbcArtifact> {
-    engine
-        .compile_to_artifact(
-            SourceFile::new("memory://native-result.kgr", source),
-            Default::default(),
+    let file = engine
+        .set_source(
+            "memory://native-result.kgr",
+            source.into(),
+            SourceLayer::Base,
         )
+        .unwrap();
+    let snapshot = engine.source_snapshot();
+    let caller = snapshot
+        .file(file)
         .unwrap()
+        .module_identity()
+        .package
+        .clone();
+    let provider = provider_package();
+    let packages = PackageEnvironment::new(
+        [
+            (
+                caller,
+                PackageScope {
+                    dependency_aliases: [("example".into(), provider.clone())].into(),
+                    ..Default::default()
+                },
+            ),
+            (provider, PackageScope::default()),
+        ]
+        .into(),
+    )
+    .unwrap();
+    let checked = engine
+        .compile_snapshot(snapshot.with_packages(packages), file, &Default::default())
+        .unwrap();
+    engine.emit_artifact(&checked, Default::default()).unwrap()
 }
 
 #[rstest]
@@ -223,7 +271,7 @@ fn forged_native_result_conversions_are_rejected() {
     let engine = engine();
     let original = artifact(
         &engine,
-        "use example::results::singleton; fn main() -> i32 { singleton(42).value() }",
+        include_str!("../fixtures/embedding/native-results/singleton-scalar.kgr"),
     );
     let context = DefinitionContext::new().unwrap();
     let original = original
@@ -303,7 +351,7 @@ fn native_result_conversion_validates_the_rust_body_value() {
     let program = Program::from_artifact(
         artifact(
             &engine,
-            "use example::results::wrong; fn main() -> i32 { wrong().value() }",
+            include_str!("../fixtures/embedding/native-results/wrong-result.kgr"),
         ),
         &Default::default(),
         &Default::default(),
@@ -333,11 +381,16 @@ fn native_result_conversion_validates_the_rust_body_value() {
 
 #[test]
 fn native_registration_rejects_an_unimplemented_result_interface() {
-    let language = standard_library().declarations();
-    let mut module = ModuleBuilder::new("example::bad_result", language.catalog()).unwrap();
+    let mut module =
+        ModuleBuilder::new("example::bad_result", &DeclarationCatalog::default()).unwrap();
+    let mut item = module.define_trait("Item").unwrap();
+    let parameter = item.type_parameter("T").unwrap().ty();
+    item.define_method(MethodDecl::instance("value").returns(parameter))
+        .unwrap();
+    let item = item.finish().unwrap();
     let function = module
         .define_function(
-            FunctionDecl::new("wrong").returns(language.list().apply([Type::i32()]).unwrap().ty()),
+            FunctionDecl::new("wrong").returns(item.apply([Type::i32()]).unwrap().ty()),
         )
         .unwrap();
     module
@@ -352,5 +405,11 @@ fn native_registration_rejects_an_unimplemented_result_interface() {
             NativeBinding::new([], Codec::Value, |_| Ok(ValueView::from(42_i32))),
         )
         .unwrap();
-    assert!(module.finish().is_err());
+    let error = module.finish().unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("native concrete result does not implement its return interface"),
+        "{error}"
+    );
 }

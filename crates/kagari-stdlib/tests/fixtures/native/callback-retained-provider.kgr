@@ -1,0 +1,3 @@
+pub native fn remember(callback: fn(i32) -> i32);
+
+pub native fn invoke(value: i32) -> i32;

@@ -1,0 +1,3 @@
+pub native type Payload;
+
+pub native fn new() -> Payload;

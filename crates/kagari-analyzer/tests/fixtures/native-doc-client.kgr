@@ -1,0 +1,5 @@
+use demo::echo;
+
+fn main() -> i32 {
+    echo(1)
+}

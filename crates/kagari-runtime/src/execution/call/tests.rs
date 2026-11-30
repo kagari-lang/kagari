@@ -1,7 +1,7 @@
 use super::Call;
 use crate::{
     error::RuntimeErrorKind,
-    interpreter_tests::common::{compile_native_test_bytecode, test_runtime},
+    interpreter_tests::common::{compile_test_bytecode, test_runtime},
     test_support::bytecode::load_bytecode,
 };
 use kagari_runtime::{
@@ -70,10 +70,9 @@ impl Drop for HostileDriverDrop {
 
 #[test]
 fn driver_release_fault_overrides_completion_and_preserves_trace() {
-    let program = compile_native_test_bytecode(
-        include_str!("../../../tests/fixtures/execution/call-driver-release.kgr"),
-        &[],
-    );
+    let program = compile_test_bytecode(include_str!(
+        "../../../tests/fixtures/execution/call-driver-release.kgr"
+    ));
     for fail in [false, true] {
         let mut runtime = test_runtime(Default::default());
         let module = load_bytecode(&mut runtime, "handoff", program.clone()).unwrap();

@@ -5,10 +5,10 @@ implementation; its signature does not grant permission to call Rust. A host
 must install the matching binding. Neither route infers a Kagari API from a Rust
 signature or requires a separate binary declaration product.
 
-The compiler checks project and bundled source with captured authored providers
-or legacy structured registrations. The editor checks the same Kagari surface
-using project, bundled and exported source. Neither analysis installs implementations. Runtime checks executable
-requirements against its own bindings and storage descriptors.
+The compiler checks project, bundled and captured provider source. The editor
+checks the same Kagari surface using project, bundled and exported documents. Each
+request supplies one `PackageEnvironment`. Neither analysis installs implementations;
+Runtime checks executable requirements against its own bindings and storage descriptors.
 [Architecture](../architecture.md#unified-library-registration) defines the owners.
 The [native registration guide](../native-registration.md) explains the authoring
 lifecycle, Local/Send preparation and a complete multi-owner fluent example.
@@ -39,7 +39,6 @@ Value aliases with the same spelling. Validation checks category agreement with
 the canonical target and rejects duplicates within one category. The supported
 portable aliases remain traits, registered types and enum variants. Canonical
 definition identities and native symbol uniqueness are independent of spelling.
-Generated source views follow the same two-space lookup rules as authored source.
 The [namespace and prelude inventory](builtins.md#namespaces-and-prelude) defines
 public paths and default name visibility.
 
@@ -57,16 +56,18 @@ sources](../../crates/kagari-stdlib/declarations/) enter ordinary analysis; a
 separate registration seals their Rust adapters and storage. A frontend-free host
 uses `kagari_stdlib::portable::installation` to verify and bind the bundled provider
 image independently of the application artifact. A core-only Script program needs
-neither installation. Structured Runtime registration APIs still install only the
-modules supplied by the caller.
-The fallible mutable builder uses `install`/`install_all` as atomic transactions;
-`build` consumes it. `builder.declarations()` supplies the installed authoring
-providers to application ModuleBuilders. Duplicate module identities, conflicting
-bindings, missing dependencies and declaration mismatches are rejected. A finished module contains
-both portable declarations and runtime-local Rust entries/storage descriptors.
-Compiler-only consumers can read the same declarations without a runtime or native
-adapter preparation. Stdlib's declaration view and prepared Native modules come from the same sealed
-bundle; its core references retain their separate verified source owners.
+neither installation. The SDK `stdlib` feature is optional and implies `source`;
+a frontend-free host depends on `kagari-stdlib` directly. `None` omits `std::io` on
+both routes; `Some(kagari_stdlib::io::bindings(write))` supplies a host sink.
+
+Runtime-only registration installs only the completed `NativeModule` values
+supplied by the caller. `install`/`install_all` are atomic, and the SDK's `build`
+consumes the builder. `builder.declarations()` provides an execution-authoring
+catalog, not a source input. A module carries portable contracts and separate Rust
+entries/storage descriptors. Duplicate owners, missing dependencies, conflicting
+bindings and mismatched contracts reject. To author independent Runtime modules
+against verified built-in contracts without a frontend, use `portable::core_catalog`
+or `portable::catalog`. Neither function installs providers.
 
 `ModuleBuilder::from_declaration` still adopts structured `ModuleDecl` records
 from `kagari_types` into its own definition scope. `declared_function(name)` selects a free function;
@@ -81,8 +82,8 @@ namespace prefix; supplied children populate a unique parent's namespace only wh
 no explicit declaration already owns that name. Explicit package aliases determine
 targets before dependency-derived spellings. All routes retain ordinary member
 visibility, ambiguity and selected-exposure checks; a dependency is not private-path
-access. The [common import environment](../../crates/kagari-hir/src/imports/environment.rs)
-retains explicit module dependencies and selected preludes independently of HIR nodes.
+access. The [package environment](../../crates/kagari-source/src/package.rs)
+selects importer-package aliases independently of HIR nodes.
 
 [`core::future::Future<T>`](../../library/core/future.kgr) is the canonical
 single-drive native storage type, with one invariant output parameter. Core
@@ -144,8 +145,8 @@ numeric casts. The [numeric inventory](builtins.md#numeric-scalar-methods) owns
 signatures and [value semantics](value-semantics.md#floating-point-utilities-and-math)
 owns exceptional values, power guards and precision.
 
-The same structured declarations feed in-memory previews and checked Native
-imports; the matching Rust bindings serve source-free runtime installation. These are ordinary
+Authored scalar declarations feed checked Native imports. The matching adapters
+also serve source-free Runtime installation from the verified provider image. These are ordinary
 registered calls, not names recognized specially by compiler or VM loops. Integer
 checked results use the pinned standard `Option<T>`; overflowing results use
 `(T, bool)` with the normal managed-result/root handoff. Float scalar codecs retain
@@ -167,7 +168,8 @@ selectors, without module-builder handles. The SDK validates a complete provider
 batch and prepares one `NativeInstallation`. That builder cannot also install
 structured modules.
 
-The existing structured paths still produce checked `NativeModule` values.
+The structured APIs produce checked `NativeModule` values for Runtime installation
+only; they cannot supply declarations for source compilation.
 `ModuleBuilder` uses already available explicit providers; module-owned assembly
 collects same-batch contracts before preparing implementations. No route infers a
 Kagari declaration from a Rust callback.
@@ -200,9 +202,7 @@ Local implementation terminals impose no additional `Send` bound. Explicit
 `implementation_send` / `implementation_with_send` terminals allow
 `try_into_send()` to move sealed pending work without invoking it. Configuration
 remains local; final callbacks retain their existing thread-safety requirements.
-The standard library privately caches collection/preparation results and terminal
-errors; this is not an extra requirement on ordinary `ModuleBuilder` users. See
-[the guide](../native-registration.md#local-versus-transferable-pending-work) for
+See [the guide](../native-registration.md#local-versus-transferable-pending-work) for
 transfer, reentry and failure boundaries, and its
 [runtime boundaries](../native-registration.md#the-standard-bundle-and-runtime-boundaries)
 for cooperative cancellation and generation-pinned handles.
@@ -247,8 +247,8 @@ implementation builders; `apply` produces `Ty::Enum` for an enum declaration.
 Enum and variant documentation use `documentation` and `variant_documentation`.
 Module completion checks the referenced enum providers and generic applications;
 installation rejects absent or conflicting dependencies atomically.
-These declarations use ordinary nominal enum HIR, constructed directly from
-registration or lowered from explicitly supplied complete source.
+These are executable nominal enum contracts. Only authored enum declarations
+are lowered to HIR.
 Native functions obtain scoped applied types through
 `NativeCall::result_type_argument` or `argument_type_argument`.
 `allocate_enum(&applied, &variant, fields)` checks the installed nominal owner,
@@ -313,42 +313,27 @@ of executable signatures and contract matching.
 
 ## Declaration analysis inputs
 
-Each logical module has **one declaration input** in a request:
+Each logical module is backed by authored text: project and captured provider
+source for compilation, project and exported `.kgr` for editing, and bundled
+core/alloc for both. With optional stdlib, analysis uses its authored provider
+documents too. One `PackageEnvironment` accompanies the request and selects
+importer-package bindings; it is not a metadata sidecar in the export tree.
+Competing source owners are not merged, and ordinary request documents cannot
+replace bundled owners.
 
-| Consumer | Inputs | What owns the declaration location? |
-| --- | --- | --- |
-| Compiler / SDK | Captured project and bundled core/alloc source; authored provider documents or scoped structured `ModuleDecl` registrations (`AnalysisDatabase::set_native_modules`) | Parsed source owns its ranges. A structured registration lowers directly to HIR and has a declaration identity and documentation, not an AST or physical span. |
-| Editor | Captured project and bundled source, exported `.kgr` documents and project-configured import scopes; **zero registrations** | Ordinary parsing gives each declaration its range in that exact document revision. |
-
-Bundled modules are supplied once per request; their `kagari-core:///` and
-`kagari-alloc:///` documents need no stdlib installation. A registration and a
-source document claiming the same module conflict; they are never merged.
-There is no declaration metadata sidecar in the export tree. Both kinds of
-source-analysis input enter the same module graph, resolver and type checker.
-For authored providers, checked Rust contracts enter executable admission
-separately; they do not replace declarations in the source graph. A scoped definition ID still
-requires a reachable, accessible declaration of the right kind and arity.
-
-In mixed project analysis, preparation remaps registration identities and validates
-records locally, without a `SourceHeaders` pass. At this input boundary, a portable
-`Ty` that names a declaration must agree with the referenced identity's kind tag.
-In particular, `Ty::NativeObject` requires `DefinitionKind::NativeType`, and `Ty::Host`
-requires `DefinitionKind::HostType`. The kind is part of the identity, so unchecked
-HIR does not need a separate expected category.
-
-Local validation does not prove that the target exists in the current program. Common
-type checking resolves the exact declaration and checks reachability, access, arity,
-bounds and exact associated members. For example, replacing `pub struct Token {}` with
-`pub native host type Token;` does not satisfy a well-formed registered reference to
-the struct: the path is the same but the identity is different. A missing or invalid
-signature target yields a recoverable signature diagnostic, not an adoption error.
-Type uses inside embedded Script expressions are checked with the containing body.
+Every lowered module retains its source and every file-level analysis exposes its
+matching logical AST. Declaration origins carry source ranges in the owning
+physical revision, including virtual bundled documents. Inline modules retain the
+physical parse and offsets. This does not require every recovered node to have a
+written name token. Executable evidence is supplied separately at admission, never
+as a replacement for source declarations. Portable Native references to exact
+types still require reachable, accessible declarations of the right kind and arity.
 
 ### Explicit Native syntax and fields
 
-The [ordinary grammar](syntax.md#native-declarations) and common static rules admit
-the same Kagari declarations from registration or source. Native
-spelling declares external implementation, never an installed Rust callback. This
+The [ordinary grammar](syntax.md#native-declarations) and static rules govern
+authored Native declarations. Native spelling declares external implementation,
+never an installed Rust callback. This
 example supplies declarations, not executable bindings:
 
 ```kagari
@@ -396,12 +381,8 @@ Function implementation kinds are **Required**, **Script** and **Native**.
 `Read.read` is Required; `Read.answer` is a complete Script default; the impl's
 `read` is Native. Script definitions, including embedded library source, retain
 all fields, bodies and defaults: do not replace them with signatures, empty bodies
-or synthetic implementations. Structured `ModuleDecl.script_bodies` can retain
-ordinary [ScriptExpr](../../crates/kagari-types/src/declaration/script.rs) expression
-bodies, including helper calls with explicit type/value arguments; complete supplied
-source retains full blocks. Missing bodies reject. Default authoring lowers library
-algorithms to ordinary Script methods calling private Native helpers, not executable
-default recipes. Helper references are module-qualified so same-named parameters do
+or synthetic implementations. Default authoring can use ordinary Script methods
+calling private Native helpers, not executable default recipes. Helper references are module-qualified so same-named parameters do
 not capture them. An authored `native fn` trait default remains Native; it is
 not rewritten into a Script forwarding method. Runtime may prepare its Rust
 adapter against a private template, but the checked member and executable
@@ -409,13 +390,13 @@ contract retain the authored default's identity. An impl that omits the method
 inherits that binding. An explicit Native override has its own binding and takes
 precedence; an explicit Script override needs no Native binding.
 
-A structured trait impl can supply an ordinary Script member with
+For independent executable authentication, a Runtime-only trait impl can record an
+ordinary Script member with
 `with_script_method`. At seal time its builder describes the expression; it is
 not a Rust callback at execution. For `<D as From<S>>::from(self)`, `trait_call`
 names the qualified static member, type receiver `D` and applied trait `From<S>`;
 `parameter(0)` supplies the value `self`. Impl binders `S` and `D` belong to the
-impl, not the method. Direct structured input and parsed declaration views use
-the same qualified-call checks.
+impl, not the method. The Runtime expression is a contract, not a source input.
 
 Native and Script fields share ownership, type, visibility and writeability
 checking. For `counter: Counter<i32>`, `counter.value = 1` type-checks, while
@@ -425,8 +406,8 @@ It does not freeze the referent: if `Child` declares `var hp: i32`, then
 `counter.child.hp = 1` writes `hp`, not `child`. If `hp` is `val`, the write is
 invalid regardless of the prefix. Scalar reads copy the scalar value.
 
-For Host fields, both structured declarations and parsed fields yield checked
-field IDs and result types on expressions and assignment targets. These facts
+Authored Host fields yield checked field IDs and result types on expressions
+and assignment targets. These facts
 do not depend on a registered path. Executable lowering must match the root and
 ordered field IDs to a unique registered path with the checked types and enough
 access. A type-correct write can therefore fail lowering. At execution, a
@@ -447,8 +428,7 @@ A document containing `pub native host type Player;` is enough to type-check a
 client. It is not a schema: executable admission reports `MissingHostSchema` if
 there is no checked schema for that owner, even if `Player` has no fields and the
 program makes no Host calls. Install the matching schema through `HostRegistrations`
-for an authored provider, or supply the owning structured registration **instead
-of** that document. The schema must agree with the checked field order, types,
+for the authored provider. The schema must agree with the checked field order, types,
 visibility and mutability; field operations still require matching paths.
 Source-free loading checks the program's requirements against the installation,
 not the exported text.
@@ -463,18 +443,17 @@ Rust storage, Host schemas and paths, receiver loans, call policies, the ordered
 operations invoked by a Native body and its concrete interface result are not
 annotations on an editor document. Registered callable requirements name the
 receiver, applied trait, member and method arguments; slot order and duplicates
-matter. A generic bound alone does not select such an operation. For structured inputs, signature completion checks the attached requirements and
-concrete result. For authored providers, `bind_contract` adds those facts to the
-checked signature, and Runtime validates them before preparing the binding. In
-both cases, the contract must agree with declarations, binders, bounds and
-associated outputs, including obligations on `Self`.
+matter. A generic bound alone does not select such an operation. `bind_contract`
+adds those facts to the checked signature, and Runtime validates them before
+preparing the binding. The contract must agree with declarations, binders, bounds
+and associated outputs, including obligations on `Self`.
 An editor sees the callable’s declared Kagari signature, not a proof about the
 unavailable Rust body. [Executable contracts](#checked-executable-contracts)
 are validated independently.
 
 String and range constructors require the exact canonical definition and a public,
-unbounded, fieldless Native declaration with the required arity. Neither declaration
-route can grant that interpretation to another owner.
+unbounded, fieldless Native declaration with the required arity. Another declaration
+owner cannot acquire this interpretation.
 [Reserved language roles](../../crates/kagari-hir/src/language/items.rs) require their
 canonical owners and independent visibility/binder/parent/member-shape checks,
 uniqueness and completeness, not an origin-granted foundation privilege. The canonical
@@ -483,15 +462,13 @@ and the canonical `Result` constructor. A validated custom conversion designatio
 is not an orphan exemption and does not redirect ordinary trait calls or change
 their result type.
 
-[Import scopes](../../crates/kagari-hir/src/imports/environment.rs) retain package
-aliases, explicit dependencies and selected preludes. Producer/package defaults are
-normalized before graph construction; an explicit module scope replaces those
-defaults. An inline child inherits its containing scope unless explicitly replaced;
-a separate physical file does not inherit by logical path prefix. Accessible
-prelude bindings enter the ordinary implicit tier; multiple selected preludes conflict. [AnalysisInputs](../../crates/kagari-hir/src/analysis/inputs.rs)
-retains explicit scopes for replay. Subsequent analysis uses the current scopes,
-and changes invalidate the environment fingerprint. A fingerprint identifies inputs;
-it is not evidence of successful checking or executable admission.
+One [`PackageEnvironment`](../../crates/kagari-source/src/package.rs) retains
+importer-package aliases and optional standard library selection in the request's
+`SourceSnapshot`. Inline and separate physical modules use their owning package's
+scope, with bundled imports from shared resource metadata. The solver publishes
+`ModuleImportFacts.scope` as the settled module name table. Accessible prelude names
+enter the implicit tier. Replay keeps core and limits in `AnalysisInputs` and
+requires the original documents and package selection separately.
 
 ## Engine source presentation
 
@@ -505,8 +482,8 @@ missing or invalid manifest fails export. Use `export_declarations(&modules, out
 for an explicit directory without a manifest. Both return
 `Result<(), DeclarationExportError>`. Engine construction and compilation do not
 export. The [runnable SDK example](../../crates/kagari/examples/export_declarations.rs) exports
-`acme-game::api::number` in `initial` mode and shows compilation against a scoped
-registration without exporting in `verify-no-export` mode. Export modes take an
+`acme-game::api::number` in `initial` mode and compiles and runs against the same
+authored declaration without exporting in `verify-no-export` mode. Export modes take an
 optional manifest path after the mode, defaulting to `Kagari.toml` in the working
 directory. `verify-no-export` takes no path.
 For example, from the Kagari repository:
@@ -523,8 +500,6 @@ signatures or validate executable bindings. The editor uses
 [project-configured import scopes](packages.md#editor-declaration-exports); syntax
 success at export does not establish that a project's imports will resolve.
 Supply the original authored provider text when publishing a declaration tree.
-The remaining [HIR previews](../../crates/kagari-hir/src/native/render.rs) are not
-compilation or export inputs for authored providers.
 
 ### Declaration tree filesystem contract
 
@@ -568,8 +543,7 @@ The editor captures the tree as disk bases at startup and on
 [rescan](packages.md#editor-declaration-exports). It combines those documents with
 project source and packaged core using project-owned scopes. Navigation uses the
 parsed range at the real file URI. The tree is a tooling copy, not an executable input or an
-import-scope sidecar. Export does not add source ranges or a complete source
-manifest to a structured compilation.
+import-scope sidecar. Export cannot attach source evidence to an executable.
 
 Artifact-only and native-only consumers can use a prepared `NativeInstallation`
 without a source frontend, exported KGR or a declaration binary. Structured
@@ -578,15 +552,15 @@ artifacts and linked verification remain independent execution features.
 
 ## Checked executable contracts
 
-Structured registrations and ordinary source declarations share binding-free HIR and
-static checking. Required/Script/Native remain distinct; Native has one checked
-semantic kind without an installed-entry selector. HIR retains caller-visible
-call facts, ordered callable requirements and result constraints. Method selection
+HIR checks only authored source. Required/Script/Native remain distinct; Native
+has one checked semantic kind without an installed-entry selector. HIR retains
+caller-visible call facts. Ordered Rust callable requirements and extra result
+constraints arrive as independently checked executable evidence. Method selection
 uses the declared Kagari `self`; the compiler obtains any receiver-loan requirement
 from the selected member's checked executable contract, not from HIR method lookup. The [compiler handoff](../../crates/kagari-hir/src/compile_input/program.rs)
-requires complete checked facts and supported executable operations, not a provider
-registry or an input-route privilege. Missing demanded implementations are a linking
-failure rather than a different type-checking result.
+requires complete checked facts, matching executable evidence and supported
+operations, not a Runtime registry. Linking still requires the actual matching
+installed implementations; their absence is not a different type-checking result.
 
 Executable lowering carries provider-qualified native imports with concrete
 types, signatures, bounds and selected callable dependencies. Portable validation
@@ -738,14 +712,12 @@ for the operand's checked carrier, not a hardcoded Option/Result branch.
 Exported `.kgr` supports navigation, completion, signatures and documentation.
 The editor parses it as ordinary source under its own import scopes. The export
 is not an independently installable library or a second signature authority;
-compilation uses its captured authored documents or structured registrations,
-not the export tree. Both compiler and editor check complete Script defaults
+compilation uses its captured authored documents, not the export tree. Both compiler and editor check complete Script defaults
 and their helper calls. No helper selector, HIR IDs or hidden contract
 accompanies the exported text.
 Authored core declarations and members own their source ranges and documentation,
-including when reached through an installed `std` re-export. They need no generated
-view. Native registrations own their own prose; structured inputs have no physical
-source range. Analyzer query views over a declaration snapshot provide
+including when reached through an installed `std` re-export. They need no generated view. Runtime registration metadata does not supply
+editor syntax or physical locations. Analyzer query views over a declaration snapshot provide
 `documentation` and `module_documentation`; full-snapshot views provide
 `documentation_at` and `module_documentation_at`. Editor navigation resolves parsed
 ranges from the captured exported file. The physical path is not a Rust
@@ -762,7 +734,6 @@ examples should include their own imports and run without stdlib unless they
 explicitly build on a preceding example or name an optional provider.
 
 The [publication tests](../../crates/kagari/src/engine/tests/registration_sources.rs)
-exercise physical navigation on exported documents and direct compilation of
-structured inputs.
+exercise physical navigation on authored documents and importer-scoped capture.
 The [authored provider tests](../../crates/kagari/src/engine/tests/authored_providers.rs)
 cover strict capture, default selection and [source-free loading](artifacts.md).

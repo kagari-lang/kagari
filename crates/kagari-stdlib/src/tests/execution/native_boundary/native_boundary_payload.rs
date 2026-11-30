@@ -73,8 +73,7 @@ unsafe impl GcObject for PlayerState {
 
 #[test]
 fn checked_data_edits_preserve_writes_and_release_exclusive_borrows_on_failure() {
-    let mut module =
-        ModuleBuilder::new("example::data", test_library::standard().catalog()).unwrap();
+    let mut module = ModuleBuilder::new("example::data", test_library::catalog()).unwrap();
     let mut declaration = module.define_type("Player").unwrap();
     declaration
         .native_storage(NativeStorage::data::<PlayerState>())
@@ -144,11 +143,17 @@ fn checked_data_edits_preserve_writes_and_release_exclusive_borrows_on_failure()
     let module = module.finish().unwrap();
     let (mut vm, owner) = fixture(
         include_str!("../../../../tests/fixtures/native/checked-data-edits.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/checked-data-provider.kgr"),
+        )),
     );
     let blocked = round_trip_program(compile_program(
         include_str!("../../../../tests/fixtures/native/readonly-receiver-loan.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/checked-data-provider.kgr"),
+        )),
     ));
     let error = load_bytecode(&mut vm, "blocked", blocked).unwrap_err();
     assert!(
@@ -344,8 +349,7 @@ unsafe impl GcObject for Edge {
 }
 
 fn module(dropped: Arc<AtomicUsize>) -> (NativeModule, TypeRef, TypeRef, TypeRef) {
-    let mut module =
-        ModuleBuilder::new("example::payload", test_library::standard().catalog()).unwrap();
+    let mut module = ModuleBuilder::new("example::payload", test_library::catalog()).unwrap();
     let mut declaration = module.define_type("Counter").unwrap();
     declaration
         .native_storage(NativeStorage::payload::<Counter>())
@@ -425,7 +429,13 @@ const SOURCE: &str = include_str!("../../../../tests/fixtures/native/opaque-coun
 fn retained_native_factories_share_aliases_and_check_nominal_and_runtime_identity() {
     let dropped = Arc::new(AtomicUsize::new(0));
     let (module, declaration, other, _) = module(dropped.clone());
-    let (mut vm, owner) = fixture(SOURCE, Some(&module));
+    let (mut vm, owner) = fixture(
+        SOURCE,
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/opaque-counter-provider.kgr"),
+        )),
+    );
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
     let runtime = &mut vm;
@@ -472,7 +482,13 @@ fn retained_native_factories_share_aliases_and_check_nominal_and_runtime_identit
         })
         .unwrap();
     assert!(cx.runtime_mut().call(&read, (wrong,)).is_err());
-    let (mut foreign, foreign_owner) = fixture(SOURCE, Some(&module));
+    let (mut foreign, foreign_owner) = fixture(
+        SOURCE,
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/opaque-counter-provider.kgr"),
+        )),
+    );
     let _foreign_owner_program = foreign_owner;
     let foreign_owner = foreign.select_program(&_foreign_owner_program).unwrap();
     let mut foreign_cx = foreign.context(&foreign_owner).unwrap();
@@ -503,7 +519,13 @@ fn retained_native_factories_share_aliases_and_check_nominal_and_runtime_identit
 #[test]
 fn native_borrows_release_on_error_and_unwind() {
     let (module, _, _, _) = module(Arc::new(AtomicUsize::new(0)));
-    let (mut vm, owner) = fixture(SOURCE, Some(&module));
+    let (mut vm, owner) = fixture(
+        SOURCE,
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/opaque-counter-provider.kgr"),
+        )),
+    );
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
     vm.collect_garbage().unwrap();
@@ -541,7 +563,13 @@ fn native_borrows_release_on_error_and_unwind() {
 fn payload_constructors_trace_children_and_reject_foreign_inputs_before_publication() {
     let dropped = Arc::new(AtomicUsize::new(0));
     let (module, _, _, edge) = module(dropped.clone());
-    let (mut vm, installed) = fixture(SOURCE, Some(&module));
+    let (mut vm, installed) = fixture(
+        SOURCE,
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/opaque-counter-provider.kgr"),
+        )),
+    );
     let owner = vm.select_program(&installed).unwrap();
     let element = ConversionContext::new(&mut vm, &owner)
         .unwrap()
@@ -574,7 +602,13 @@ fn payload_constructors_trace_children_and_reject_foreign_inputs_before_publicat
     vm.collect_garbage().unwrap();
     let retained = vm.gc_stats();
     assert_eq!(dropped.load(Ordering::Relaxed), 0);
-    let (mut foreign, foreign_installed) = fixture(SOURCE, Some(&module));
+    let (mut foreign, foreign_installed) = fixture(
+        SOURCE,
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/opaque-counter-provider.kgr"),
+        )),
+    );
     let child: Opaque<Counter> = foreign
         .execute_typed(&foreign_installed, "make", (0,), &Default::default())
         .unwrap();
@@ -599,7 +633,13 @@ fn payload_constructors_trace_children_and_reject_foreign_inputs_before_publicat
 fn native_handles_pin_old_scopes_and_transfer_with_their_runtime() {
     let dropped = Arc::new(AtomicUsize::new(0));
     let (module, declaration, _, _) = module(dropped.clone());
-    let (mut vm, old) = fixture(SOURCE, Some(&module));
+    let (mut vm, old) = fixture(
+        SOURCE,
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/opaque-counter-provider.kgr"),
+        )),
+    );
     let _old_program = old;
     let old = vm.select_program(&_old_program).unwrap();
     let native = vm
@@ -614,7 +654,13 @@ fn native_handles_pin_old_scopes_and_transfer_with_their_runtime() {
         &mut vm,
         &_old_program,
         Some("functions".into()),
-        compile_program(SOURCE, Some(&module)),
+        compile_program(
+            SOURCE,
+            Some((
+                &module,
+                include_str!("../../../../tests/fixtures/native/opaque-counter-provider.kgr"),
+            )),
+        ),
     )
     .unwrap();
     let _new_program = _old_program.clone();
@@ -658,14 +704,26 @@ fn native_handles_pin_old_scopes_and_transfer_with_their_runtime() {
 fn applied_native_handles_preserve_the_supplied_nominal_layout_scope() {
     let (module, _, _, edge) = module(Arc::new(AtomicUsize::new(0)));
     let source = include_str!("../../../../tests/fixtures/native/opaque-applied-layout.kgr");
-    let (mut vm, old) = fixture(source, Some(&module));
+    let (mut vm, old) = fixture(
+        source,
+        Some((
+            &module,
+            include_str!("../../../../tests/fixtures/native/opaque-counter-provider.kgr"),
+        )),
+    );
     let _old_program = old;
     let old = vm.select_program(&_old_program).unwrap();
     let old_item = vm.bind_type(&_old_program.root(), "Item", &[]).unwrap();
     let new = load_bytecode(
         &mut vm,
         "independent",
-        compile_program(&source.replace("value: i32", "value: i64"), Some(&module)),
+        compile_program(
+            &source.replace("value: i32", "value: i64"),
+            Some((
+                &module,
+                include_str!("../../../../tests/fixtures/native/opaque-counter-provider.kgr"),
+            )),
+        ),
     )
     .unwrap();
     let _new_program = new;

@@ -11,17 +11,12 @@ use crate::{
     value::view::ValueView,
 };
 use kagari_common::identity::map::DefinitionContext;
-use kagari_hir::{
-    analysis::AnalysisDatabase, declarations::DeclarationId, native::render::declaration_source,
-};
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_syntax::ast::borrow::AstNode;
 use kagari_types::{
     declaration::TypeDefKind,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 fn event(module: &mut ModuleBuilder) -> TypeRef {
     module.documentation("# Events\n\nApplication events with typed payloads.");
@@ -56,108 +51,30 @@ fn native_enum_authoring_uses_nominal_types_without_storage_or_frontend() {
     let empty = empty.finish().unwrap();
     assert!(empty.variant("Anything").is_err());
     let module = module.finish().unwrap();
-    let declaration = module.to_declaration();
-    assert!(
-        declaration
-            .records()
-            .types
-            .iter()
-            .all(|ty| ty.kind == TypeDefKind::Enum)
-    );
-    assert_eq!(declaration.records().types[0].variants[0].payload.len(), 2);
-    let text = declaration_source(&declaration, &[]).unwrap().text;
-    assert!(text.contains("pub enum Event<T>"), "{text}");
-    assert!(text.contains("Data(T, i32)"), "{text}");
-    assert!(text.contains("Nested(Event<T>)"), "{text}");
-    assert!(text.contains("pub enum Empty {"), "{text}");
-    module.install(&mut Runtime::default()).unwrap();
-}
-
-#[test]
-fn registered_enum_views_are_parsed_with_full_documentation_and_owning_sites() {
-    let mut module =
-        ModuleBuilder::new("application::events", &DeclarationCatalog::default()).unwrap();
-    let event = event(&mut module);
-    let data = event.variant("Data").unwrap();
-    let module = Arc::new(module.finish().unwrap().to_declaration());
-    let providers = vec![module.clone()];
-    let mut publisher = AnalysisDatabase::default();
-    publisher.set_native_modules(providers);
-    let declarations = publisher
-        .declarations(Default::default(), &Default::default())
-        .unwrap();
-    let generated = declarations
-        .render_native_document(&module, &Default::default())
-        .unwrap();
-    let mut database = AnalysisDatabase::default();
-    database.set_import_environment(declarations.import_environment().clone());
-    let mut sources = SourceDatabase::default();
-    let path = sources.source_name("exports/events.kgr").unwrap();
-    sources
-        .bind_module(&path, module.records().identity.clone())
-        .unwrap();
-    sources
-        .set(&path, generated.text.clone(), SourceLayer::Base)
-        .unwrap();
-    let snapshot = database
-        .declarations(sources.snapshot(), &Default::default())
-        .unwrap();
-    let file = snapshot
-        .files()
-        .find(|file| file.source().name() == path)
-        .unwrap();
-    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
-    let syntax = file
-        .syntax()
-        .expect("explicitly supplied declaration source");
-    for id in [event.id(), data.id()] {
-        let path = module.definitions().resolve(id).unwrap().to_path();
-        let declaration = snapshot
-            .declaration(&DeclarationId::Definition(
-                file.declarations().definitions().lookup(&path).unwrap(),
-            ))
-            .unwrap();
-        let site = &generated.sites[&generated.definitions.lookup(&path).unwrap()];
-        assert_eq!(
-            file.source()
-                .local_range(declaration.source_location().unwrap()),
-            Some(site.name_span)
-        );
-        let node = syntax
-            .descendants()
-            .find(|node| {
-                node.declaration_name()
-                    .is_some_and(|name| name.body_span() == site.name_span)
-            })
-            .unwrap();
-        assert_eq!(node.documentation(), module.records().documentation[&id]);
-    }
+    let [definition, empty] = module.declaration().types.as_slice() else {
+        panic!("two registered enums");
+    };
+    assert_eq!(definition.kind, TypeDefKind::Enum);
+    assert_eq!(empty.kind, TypeDefKind::Enum);
+    assert!(empty.variants.is_empty());
+    let [data, closed, nested] = definition.variants.as_slice() else {
+        panic!("three Event variants");
+    };
+    let item = Ty::Parameter {
+        owner: event.id(),
+        position: 0,
+    };
+    assert_eq!(data.payload, [item.clone(), Ty::Builtin(BuiltinType::I32)]);
+    assert!(closed.payload.is_empty());
     assert_eq!(
-        syntax.module_documentation(),
-        module.records().module_documentation
+        nested.payload,
+        [Ty::Enum(NominalTy {
+            declaration: event.id(),
+            arguments: vec![item],
+            associated_types: BTreeMap::new(),
+        })]
     );
-}
-
-#[test]
-fn source_analysis_uses_registered_enum_constructors_and_patterns() {
-    let mut module =
-        ModuleBuilder::new("application::events", &DeclarationCatalog::default()).unwrap();
-    event(&mut module);
-    let module = Arc::new(module.finish().unwrap().to_declaration());
-    let providers = vec![module];
-    let mut sources = SourceDatabase::default();
-    let file = sources.set("main.kgr", "use application::events::Event; fn main() -> i32 { val event = Event::Data(40, 2); match event { Event::Data(value, sequence) => value + sequence, Event::Closed => 0, Event::Nested(_) => 1 } }".into(), SourceLayer::Base).unwrap();
-    let mut database = AnalysisDatabase::default();
-    database.set_native_modules(providers);
-    let snapshot = database
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let analysis = snapshot.file(file).unwrap();
-    assert!(
-        analysis.result().diagnostics().is_empty(),
-        "{:?}",
-        analysis.result().diagnostics()
-    );
+    module.install(&mut Runtime::default()).unwrap();
 }
 
 #[test]

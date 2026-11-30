@@ -1,0 +1,5 @@
+pub trait Echo<T> {
+    native fn echo<U>(self, unused: T, value: U) -> U;
+}
+
+impl Echo<bool> for i32 {}

@@ -1,22 +1,15 @@
-use crate::{
-    source::{
-        lower::MirLoweringError,
-        program::{InstallationTraitRequirements, SourceProgramError},
-    },
-    tests::{bytecode::*, standard::io_module},
-};
+use crate::tests::{bytecode::*, standard};
 use kagari_bytecode::program::{ModuleRef, verify_program};
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_contract::types::{named::NamedContract, verify};
 use kagari_types::{
     declaration::{
-        TypeDeclaration, TypeDef, TypeDefKind,
+        TypeDeclaration, TypeDefKind,
         host::{HostPassingStyle, HostTypeOwnership},
         native::NativeTypeConstructor,
-        requirement::NativeCallableRequirement,
     },
     scalar::BuiltinType,
-    ty::{GenericBound, GenericParam, NominalTy, Ty},
+    ty::Ty,
 };
 
 mod fixtures;
@@ -28,7 +21,18 @@ fn host_imports_are_interned_and_checked_before_execution() {
         &context,
         common::bytecode_ok_with_io(include_str!("../../../tests/fixtures/native-print.kgr")),
     );
-    let declaration = common::adopt(&context, io_module().to_declaration());
+    let owner = ModuleIdentity {
+        package: PackageId("std".into()),
+        path: vec!["io".into()],
+    };
+    let declaration = common::adopt(
+        &context,
+        standard::evidence()
+            .iter()
+            .find(|module| module.records().identity == owner)
+            .unwrap()
+            .clone(),
+    );
     let provider = module
         .modules
         .iter()
@@ -61,9 +65,7 @@ fn host_imports_are_interned_and_checked_before_execution() {
     }));
     assert_eq!(
         module.modules[provider].native_declarations,
-        declaration
-            .native_declarations(&context.snapshot())
-            .unwrap()
+        declaration.native_declarations
     );
     verify_program(&module, &context.snapshot(), &Default::default()).unwrap();
     for mode in 0..4 {
@@ -254,75 +256,16 @@ fn public_host_trait_tables_are_rechecked_after_artifact_decode() {
 }
 
 #[test]
-fn provider_emits_bound_callable_and_mandatory_reference_only_requirements() {
+fn provider_emits_foreign_trait_references_for_actual_requirements() {
     let context = DefinitionContext::new().unwrap();
-    let source = include_str!("../../../tests/fixtures/native-reference-requirements.kgr");
-    let compile = |source: &str| {
-        fixtures::readable_sources_with(&[("root", source)], false, &context, |provider| {
-            let definitions = context.snapshot();
-            let source = definitions.lookup_root(&fixtures::root_owner()).unwrap();
-            let interface = context
-                .intern_child(source, DefinitionKind::Trait, "CallableOnly", 0)
-                .unwrap();
-            let member = context
-                .intern_child(interface, DefinitionKind::Method, "check", 0)
-                .unwrap();
-            let implementation = provider.implementation_id(0, &definitions).unwrap();
-            let get = definitions
-                .lookup_child(implementation, DefinitionKind::Method, "get", 0)
-                .unwrap();
-            provider.callable_requirements.insert(
-                get,
-                vec![NativeCallableRequirement {
-                    receiver: Ty::Builtin(BuiltinType::I32),
-                    interface: NominalTy {
-                        declaration: interface,
-                        arguments: vec![],
-                        associated_types: Default::default(),
-                    },
-                    member,
-                    arguments: vec![],
-                }],
-            );
-            let bounded = context
-                .intern_child(
-                    definitions.lookup_root(&provider.identity).unwrap(),
-                    DefinitionKind::Struct,
-                    "Bounded",
-                    0,
-                )
-                .unwrap();
-            let parameter = GenericParam {
-                owner: bounded,
-                position: 0,
-            };
-            provider.types.push(TypeDef {
-                name: "Bounded".into(),
-                kind: TypeDefKind::Struct,
-                bounds: vec![GenericBound {
-                    ty: parameter.as_type(),
-                    constraints: vec![NominalTy {
-                        declaration: context
-                            .intern_child(source, DefinitionKind::Trait, "BoundOnly", 0)
-                            .unwrap(),
-                        arguments: vec![],
-                        associated_types: Default::default(),
-                    }],
-                }],
-                generic_params: vec![parameter],
-                fields: vec![],
-                variants: vec![],
-            });
-            let mandatory = context
-                .intern_child(source, DefinitionKind::Trait, "ReferenceOnly", 0)
-                .unwrap();
-            let path = context.snapshot().resolve(mandatory).unwrap().to_path();
-            InstallationTraitRequirements {
-                by_importer: [(provider.identity.clone(), [path].into())].into(),
-            }
-        })
-    };
-    let program = compile(source).unwrap();
+    let program = fixtures::readable_sources_with(
+        &[(
+            "root",
+            include_str!("../../../tests/fixtures/native-reference-requirements.kgr"),
+        )],
+        include_str!("../../../tests/fixtures/readable-requirements-provider.kgr"),
+        &context,
+    );
     let provider = program
         .modules
         .iter()
@@ -333,18 +276,7 @@ fn provider_emits_bound_callable_and_mandatory_reference_only_requirements() {
         .iter()
         .map(|r| r.abi.name.as_str())
         .collect();
-    assert_eq!(
-        names,
-        ["BoundOnly", "CallableOnly", "Readable", "ReferenceOnly"]
-    );
-    let pin = &provider.trait_references.last().unwrap().declaration;
-    let path = context.snapshot().resolve(*pin).unwrap().to_path();
-    let hidden = source.replace("pub trait ReferenceOnly", "trait ReferenceOnly");
-    assert!(
-        matches!(compile(&hidden), Err(SourceProgramError::Lowering {
-        module, error: MirLoweringError::MissingHostDeclaration(missing),
-    }) if *module == provider.identity && missing == path)
-    );
+    assert_eq!(names, ["BoundOnly", "CallableOnly", "Readable"]);
 }
 
 #[test]

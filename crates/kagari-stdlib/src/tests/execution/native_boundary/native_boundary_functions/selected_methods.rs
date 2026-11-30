@@ -1,15 +1,21 @@
 use super::{fixture, fixture_without_foundation};
-use crate::test_library;
 use crate::tests::{
-    execution::native_boundary::{compile_without_foundation, publish_unused_version},
-    support::bytecode::reload_bytecode,
+    execution::native_boundary::{publish_unused_version, support::round_trip_program},
+    support::{
+        bytecode::{load_bytecode, reload_bytecode},
+        checked_provider,
+    },
 };
+use crate::{namespaces, test_library};
 
 use kagari_runtime::{
+    RuntimeConfig,
+    execution::memory::GcHeapConfig,
     native::{
-        binding::NativeResult,
+        assembly::authoring::PendingBinding,
+        binding::{NativeBinding, NativeResult},
         builder::ModuleBuilder,
-        declarations::{CallableRequirement, FunctionDecl, MethodDecl},
+        declarations::{CallableRequirement, FunctionDecl, MethodDecl, SelectedCall},
         objects::Object,
         selected_method::SelectedMethod,
         typed::NativeContext,
@@ -19,7 +25,7 @@ use kagari_runtime::{
 };
 
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -29,120 +35,117 @@ type Base = SelectedMethod<(), i32>;
 
 #[test]
 fn selected_handles_retain_generic_default_and_static_calls_across_gc_and_reload() {
-    let mut module =
-        ModuleBuilder::new("example::selected", test_library::standard().catalog()).unwrap();
     let effects = Arc::new(AtomicUsize::new(0));
-    let observed = effects.clone();
-    {
-        let registered_function = module.define_function(FunctionDecl::new("tick")).unwrap();
-        module
-            .bind(
-                registered_function.clone(),
-                move |cx: &mut NativeContext<'_>, (): ()| -> NativeResult<()> {
-                    observed.fetch_add(1, Ordering::Relaxed);
-                    cx.collect_garbage()?;
-                    Ok(())
-                },
-            )
-            .map(|()| registered_function)
-    }
-    .unwrap();
-    let mut contract = module.define_trait("Read").unwrap();
-    let read = contract
-        .define_method(
-            MethodDecl::instance("read")
-                .parameter("divisor", Type::i32())
-                .returns(Type::i32()),
-        )
-        .unwrap();
-    contract
-        .define_method(MethodDecl::static_method("base").returns(Type::i32()))
-        .unwrap();
-    let twice = contract
-        .define_method(MethodDecl::instance("twice").returns(Type::i32()))
-        .unwrap();
-    let operation = contract.operation(&read).unwrap();
-    let required = contract
-        .method(&twice, |method| method.requires(operation))
-        .unwrap();
-    contract
-        .bind(
-            twice,
-            move |cx: &mut NativeContext<'_>, receiver: Object, (): ()| -> NativeResult<i32> {
-                let read = cx.selected_method::<(Object, i32), i32>(&required)?;
-                Ok(read.call(cx, (receiver, 1))? * 2)
-            },
-        )
-        .unwrap();
-    let contract = contract.finish().unwrap();
-    let wrong = module
-        .define_function(FunctionDecl::new("wrong").returns(Type::i32()))
-        .unwrap();
-    let wrong_key = module
-        .function(&wrong, |function| {
-            let item = function.type_parameter("T")?.ty();
-            function.parameter("item", item.clone())?;
-            function.bound(item.clone(), contract.apply([])?)?;
-            function.requires(CallableRequirement::method(item, contract.method("read")?)?)
-        })
-        .unwrap();
-    module
-        .bind(
-            wrong,
-            |_: &mut NativeContext<'_>, (_item,): (Object,)| -> NativeResult<i32> { Ok(0) },
-        )
-        .unwrap();
-    let capture = module
-        .define_function(FunctionDecl::new("capture").returns(Type::i32()))
-        .unwrap();
-    let (read_key, twice_key, base_key) = module
-        .function(&capture, |function| {
-            let item = function.type_parameter("T")?.ty();
-            function.parameter("item", item.clone())?;
-            function.bound(item.clone(), contract.apply([])?)?;
-            Ok((
-                function.requires(CallableRequirement::method(
-                    item.clone(),
-                    contract.method("read")?,
-                )?)?,
-                function.requires(CallableRequirement::method(
-                    item.clone(),
-                    contract.method("twice")?,
-                )?)?,
-                function.requires(CallableRequirement::method(item, contract.method("base")?)?)?,
-            ))
-        })
-        .unwrap();
     let retained: Arc<Mutex<Option<(Read, Twice, Base)>>> = Arc::default();
-    let saved = retained.clone();
-    module
-        .bind(
-            capture,
-            move |cx: &mut NativeContext<'_>, (receiver,): (Object,)| -> NativeResult<i32> {
-                assert!(
-                    cx.selected_method::<(Object, i32), i32>(&wrong_key)
-                        .is_err()
-                );
-                assert!(cx.selected_method::<(Object,), i32>(&read_key).is_err());
-                assert!(
-                    cx.selected_method::<(Object, i32), bool>(&read_key)
-                        .is_err()
-                );
-                let read = cx.selected_method::<(Object, i32), i32>(&read_key)?;
-                let twice = cx.selected_method::<(Object,), i32>(&twice_key)?;
-                let base = cx.selected_method::<(), i32>(&base_key)?;
-                cx.collect_garbage()?;
-                assert_eq!(base.call(cx, ())?, 20);
-                let result = twice.call(cx, (receiver,))?;
-                *saved.lock().unwrap() = Some((read, twice, base));
-                Ok(result)
-            },
-        )
-        .unwrap();
-    let module = module.finish().unwrap();
+    let foreign_requirement = Arc::new(OnceLock::<SelectedCall>::new());
+    let provider = checked_provider::prepare(
+        namespaces::module("example", "selected"),
+        include_str!("../../../../../tests/fixtures/native/selected-read-provider.kgr"),
+        |definitions, _, signature| match signature.name.as_str() {
+            "tick" => {
+                let observed = effects.clone();
+                (
+                    vec![],
+                    PendingBinding::implementation_send(
+                        move |cx: &mut NativeContext<'_>, (): ()| -> NativeResult<()> {
+                            observed.fetch_add(1, Ordering::Relaxed);
+                            cx.collect_garbage()?;
+                            Ok(())
+                        },
+                    ),
+                )
+            }
+            "twice" => (
+                vec![checked_provider::receiver_requirement(
+                    definitions,
+                    signature,
+                    "read",
+                )],
+                PendingBinding::implementation_with_send(|view| {
+                    let read = SelectedCall::at_slot(view.declaration(), 0)?;
+                    Ok(NativeBinding::declared(
+                        view.declaration(),
+                        move |cx, (receiver,): (Object,)| {
+                            let read = cx.selected_method::<(Object, i32), i32>(&read)?;
+                            Ok(read.call(cx, (receiver, 1))? * 2)
+                        },
+                    ))
+                }),
+            ),
+            "wrong" | "capture" => {
+                let is_wrong = signature.name == "wrong";
+                let receiver = signature.generic_params[0].as_type();
+                let interface = signature.bounds[0].constraints[0].declaration;
+                let members = if is_wrong {
+                    &["read"][..]
+                } else {
+                    &["read", "twice", "base"][..]
+                };
+                let requirements = members
+                    .iter()
+                    .map(|name| {
+                        checked_provider::requirement(
+                            definitions,
+                            receiver.clone(),
+                            interface,
+                            name,
+                        )
+                    })
+                    .collect();
+                let foreign = foreign_requirement.clone();
+                let saved = retained.clone();
+                let callback = PendingBinding::implementation_with_send(move |view| {
+                    let read_key = SelectedCall::at_slot(view.declaration(), 0)?;
+                    if is_wrong {
+                        foreign.set(read_key).unwrap();
+                        return Ok(NativeBinding::declared(
+                            view.declaration(),
+                            |_, (_item,): (Object,)| -> NativeResult<i32> { Ok(0) },
+                        ));
+                    }
+                    let twice_key = SelectedCall::at_slot(view.declaration(), 1)?;
+                    let base_key = SelectedCall::at_slot(view.declaration(), 2)?;
+                    Ok(NativeBinding::declared(
+                        view.declaration(),
+                        move |cx, (receiver,): (Object,)| {
+                            let wrong_key = foreign.get().expect("other binding was prepared");
+                            assert!(cx.selected_method::<(Object, i32), i32>(wrong_key).is_err());
+                            assert!(cx.selected_method::<(Object,), i32>(&read_key).is_err());
+                            assert!(
+                                cx.selected_method::<(Object, i32), bool>(&read_key)
+                                    .is_err()
+                            );
+                            let read = cx.selected_method::<(Object, i32), i32>(&read_key)?;
+                            let twice = cx.selected_method::<(Object,), i32>(&twice_key)?;
+                            let base = cx.selected_method::<(), i32>(&base_key)?;
+                            cx.collect_garbage()?;
+                            assert_eq!(base.call(cx, ())?, 20);
+                            let result = twice.call(cx, (receiver,))?;
+                            *saved.lock().unwrap() = Some((read, twice, base));
+                            Ok(result)
+                        },
+                    ))
+                });
+                (requirements, callback)
+            }
+            name => panic!("unexpected Native provider entry {name}"),
+        },
+    );
     let source =
         include_str!("../../../../../tests/fixtures/native/function-selected-retained.kgr");
-    let (mut vm, old) = fixture_without_foundation(source, Some(&module));
+    let mut vm = provider.installation.runtime(RuntimeConfig {
+        gc: GcHeapConfig {
+            collection_threshold: Some(1),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let old = load_bytecode(
+        &mut vm,
+        "functions",
+        round_trip_program(provider.compile(source)),
+    )
+    .unwrap();
     let _old_program = old;
     let old = vm.select_program(&_old_program).unwrap();
     let run = vm
@@ -169,7 +172,7 @@ fn selected_handles_retain_generic_default_and_static_calls_across_gc_and_reload
         .stage_reload_program(
             &_old_program,
             Some("functions".into()),
-            compile_without_foundation(&updated, Some(&module)),
+            provider.compile(&updated),
         )
         .unwrap();
     {
@@ -188,7 +191,7 @@ fn selected_handles_retain_generic_default_and_static_calls_across_gc_and_reload
         &mut vm,
         &_old_program,
         Some("functions".into()),
-        compile_without_foundation(&updated, Some(&module)),
+        provider.compile(&updated),
     )
     .unwrap();
     let _published_program = _old_program.clone();
@@ -238,11 +241,8 @@ fn selected_handles_retain_generic_default_and_static_calls_across_gc_and_reload
 
 #[test]
 fn typed_generic_native_selected_member_keeps_applied_object_results_and_rejects_other_shapes() {
-    let mut module = ModuleBuilder::new(
-        "example::selected_generic",
-        test_library::standard().catalog(),
-    )
-    .unwrap();
+    let mut module =
+        ModuleBuilder::new("example::selected_generic", test_library::catalog()).unwrap();
     let mut contract = module.define_trait("Identity").unwrap();
     let method = contract
         .define_method(MethodDecl::instance("identity"))
@@ -291,7 +291,10 @@ fn typed_generic_native_selected_member_keeps_applied_object_results_and_rejects
     let module = module.finish().unwrap();
     let (mut vm, owner) = fixture(
         include_str!("../../../../../tests/fixtures/native/selected-generic-object-results.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/selected-generic-provider.kgr"),
+        )),
     );
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
@@ -328,9 +331,9 @@ fn typed_generic_native_selected_member_keeps_applied_object_results_and_rejects
 
 #[test]
 fn selected_primitive_operations_use_checked_typed_arguments() {
-    let declarations = test_library::standard();
-    let mut module = ModuleBuilder::new("example::selected_hash", declarations.catalog()).unwrap();
-    let hash = declarations.hash();
+    let declarations = test_library::catalog();
+    let mut module = ModuleBuilder::new("example::selected_hash", declarations).unwrap();
+    let hash = test_library::trait_ref("Hash");
     let function = module
         .define_function(FunctionDecl::new("repeat").returns(Type::i64()))
         .unwrap();
@@ -357,7 +360,10 @@ fn selected_primitive_operations_use_checked_typed_arguments() {
     let module = module.finish().unwrap();
     let (mut vm, owner) = fixture(
         include_str!("../../../../../tests/fixtures/native/function-selected-primitive.kgr"),
-        Some(&module),
+        Some((
+            &module,
+            include_str!("../../../../../tests/fixtures/native/selected-hash-provider.kgr"),
+        )),
     );
     let _owner_program = owner;
     let _owner = vm.select_program(&_owner_program).unwrap();

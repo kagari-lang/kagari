@@ -1,0 +1,5 @@
+pub trait Step {
+    fn step(self, value: i32) -> i32;
+}
+
+pub native fn repeat<T: Step>(item: T) -> i32;

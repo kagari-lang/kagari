@@ -1,12 +1,13 @@
 //! Source-side consumer of the same application-owned registration fixture.
-use super::{artifact, assert_provider_released, engine};
+use super::{artifact, assert_provider_released, engine, provider};
 use crate::{
-    context::ExecutionContext, engine::EngineConfig, program::Program,
-    runtime::tests::embedding::generic_reload::prepare_static_program,
+    context::ExecutionContext, engine::EngineConfig, program::Compilation, program::Program,
+    runtime::tests::embedding::providers::check,
 };
 use kagari_bytecode::artifact::KbcArtifact;
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_runtime::reload::ReloadValidationError;
+use kagari_stdlib::portable;
 use rstest::rstest;
 
 #[rstest]
@@ -23,12 +24,23 @@ pub fn fresh() -> i32 { provider::hold(2, |value| value + version() + STATE).app
 pub fn update() { STATE = 5; }
 "#;
     let engine = engine(Default::default());
-    let first = prepare_static_program(&engine, source, decoded);
-    let second = prepare_static_program(
-        &engine,
-        &source.replace("fn version() -> i32 { 10 }", "fn version() -> i32 { 20 }"),
-        decoded,
-    );
+    let prepare = |source: &str| {
+        let checked = check(&engine, "external", "static-values.kgr", source).unwrap();
+        if !decoded {
+            return engine.prepare(&checked, Default::default()).unwrap();
+        }
+        let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
+        let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+        Compilation::from_artifact(
+            KbcArtifact::from_bytes(&bytes).unwrap(),
+            &Default::default(),
+            &Default::default(),
+        )
+        .unwrap()
+    };
+    let first = prepare(source);
+    let second =
+        prepare(&source.replace("fn version() -> i32 { 10 }", "fn version() -> i32 { 20 }"));
     let mut runtime = engine.runtime(Default::default());
     let old = runtime
         .load_program(first.program(), Default::default())
@@ -81,8 +93,14 @@ fn an_embedding_owned_provider_can_allocate_and_chain_checked_callbacks() {
     let context = ExecutionContext::default();
     let mut config = EngineConfig::default();
     config.default_runtime.gc.collection_threshold = Some(1);
-    // A fresh engine installs the same checked module without source compilation.
-    let mut runtime = engine(config).runtime(context.clone());
+    // Link an independently registered Rust provider in a Runtime with no frontend.
+    let mut runtime = portable::installation(None, &context.cancellation)
+        .unwrap()
+        .runtime(config.default_runtime);
+    let catalog = portable::core_catalog(&context.cancellation).unwrap();
+    provider::module(&catalog, Default::default())
+        .install(&mut runtime)
+        .unwrap();
     let loaded = runtime.load_program(&program, Default::default()).unwrap();
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats();

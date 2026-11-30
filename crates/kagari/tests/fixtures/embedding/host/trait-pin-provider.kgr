@@ -1,0 +1,11 @@
+use rules::api::Readable;
+
+pub native host type Counter;
+
+pub native fn make() -> Counter;
+
+impl Readable for Counter {
+    type Output = i32;
+
+    native fn get(self) -> i32;
+}

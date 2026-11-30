@@ -1,7 +1,6 @@
 //! Serde visitors preserve immediate-child snapshots through reentry and unwind.
 use super::{module, program_for_source};
 use crate::bytecode_fixture::load_bytecode;
-use crate::standard_library::STANDARD;
 use kagari_derive::KagariSchema;
 use kagari_runtime::{
     Runtime,
@@ -12,7 +11,6 @@ use kagari_runtime::{
         binding::NativeResult,
         catalog::DeclarationCatalog,
         conversion::{FromKagari, KagariType, context::ConversionContext},
-        module::NativeModule,
         objects::{Object, fields::Field},
         schema::TypeRegistration,
         serde::{KagariSchema as Schema, Serde},
@@ -129,11 +127,13 @@ impl FromKagari for Reentrant {
 
 fn fixture() -> (Runtime, ExecutableModule) {
     let module = module();
-    let program = program_for_source(&module, include_str!("../fixtures/native/serde_graph.kgr"));
+    let program = program_for_source(
+        &module,
+        include_str!("../fixtures/native/serde_graph.kgr"),
+        include_str!("../fixtures/native/serde-provider.kgr"),
+    );
     let mut runtime = Runtime::default();
-    let mut modules = STANDARD.modules().unwrap();
-    modules.push(module);
-    NativeModule::install_all(&modules, &mut runtime).unwrap();
+    module.install(&mut runtime).unwrap();
     let owner_program = load_bytecode(&mut runtime, "serde", program).unwrap();
     let owner = runtime.select_program(&owner_program).unwrap();
     (runtime, owner)

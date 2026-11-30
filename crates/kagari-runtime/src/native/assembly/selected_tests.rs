@@ -1,6 +1,6 @@
 //! Execute selected calls, including the provenance retained by declared bindings.
 #[cfg(test)]
-use crate::test_support::bytecode::load_bytecode;
+use crate::test_support::{authored, bytecode::load_bytecode};
 use crate::{
     Runtime,
     frame::{
@@ -32,9 +32,6 @@ use kagari_bytecode::module::CallableTarget;
 use kagari_common::identity::{
     DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
 };
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     callable::CallableImplementation,
     declaration::{FnDecl, NativeDeclaration, requirement::NativeCallableRequirement},
@@ -318,29 +315,15 @@ fn authored_and_sealed_tokens_execute_the_actual_selected_default_call() {
         let definitions = snapshot.modules()[0].definitions();
         let modules = assembly.into_modules().unwrap();
         counts.assert(1, 1, 0, 0);
-        let mut analysis = AnalysisDatabase::default();
-        analysis.set_native_modules(snapshot.modules().iter().cloned().map(Arc::new).collect());
-        let mut sources = SourceDatabase::default();
-        let root = sources
-            .set(
-                "selected-default.kgr",
-                include_str!("../../../tests/fixtures/native/selected-default.kgr").into(),
-                SourceLayer::Base,
-            )
-            .unwrap();
-        let checked = analysis
-            .snapshot(sources.snapshot(), &Default::default())
-            .unwrap()
-            .check_program(root, &Default::default())
-            .unwrap();
-        let mir = lower_program_to_mir(
-            &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-            &Default::default(),
+        let bytecode = authored::compile(
+            "selected-default.kgr",
+            include_str!("../../../tests/fixtures/native/selected-default.kgr"),
+            &[(
+                &modules[0],
+                include_str!("../../../tests/fixtures/providers/selected-default.kgr"),
+            )],
         )
-        .unwrap();
-        let bytecode = lower_program_to_bytecode(&mir, &Default::default())
-            .map(|program| program.into_unverified())
-            .unwrap();
+        .into_unverified();
         let mut runtime = Runtime::default();
         for module in modules {
             module.install(&mut runtime).unwrap();

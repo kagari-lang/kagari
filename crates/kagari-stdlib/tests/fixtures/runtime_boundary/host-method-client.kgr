@@ -1,0 +1,5 @@
+use model::Player;
+
+pub fn add(p: Player) {
+    p.add_score(1);
+}

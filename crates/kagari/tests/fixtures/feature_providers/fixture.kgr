@@ -1,0 +1,9 @@
+pub native type Handler<T>;
+
+impl<T> Handler<T> {
+    pub native fn apply(self) -> T;
+}
+
+pub native fn from_fn<T>(count: u64, callback: fn(u64) -> T) -> [T];
+
+pub native fn hold<T>(value: T, callback: fn(T) -> T) -> Handler<T>;

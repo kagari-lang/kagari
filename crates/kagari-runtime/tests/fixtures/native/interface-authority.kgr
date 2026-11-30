@@ -1,4 +1,4 @@
-use authority::bindings::Shared;
+use crate::bindings::Shared;
 
 pub trait Counter {
     fn next(self) -> i32;

@@ -175,11 +175,11 @@ impl KagariEngineBuilder {
     }
 
     fn check_source_provider_mode(&self) -> CompileResult<()> {
-        if self.source_providers.is_some()
-            || !self.modules.is_empty()
-            || !self.imports.modules.is_empty()
-        {
-            return Err(EmbeddingError::Source { message: "source providers require one batch without structured registrations or module import overrides".into() });
+        if self.source_providers.is_some() || !self.modules.is_empty() {
+            return Err(EmbeddingError::Source {
+                message: "source providers require one batch without execution-only registrations"
+                    .into(),
+            });
         }
         Ok(())
     }

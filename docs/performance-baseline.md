@@ -6136,9 +6136,9 @@ took 1.416-1.473 s on the three reused-engine inputs: engine reuse alone does no
 remove the remaining compilation/preparation cost.
 
 Source inspection explains repeated work, but does not yet attribute the time
-inside those stages. [Engine declaration preparation](../crates/kagari/src/engine/declarations.rs)
-renders/prepares/checks installed declarations; each fresh engine enters that
-path. [Collection interface tests](../crates/kagari/src/runtime/tests/language/collection_interfaces.rs)
+inside those stages. At the measured revision, structured engine declaration
+preparation rendered, prepared and checked installed declarations on each fresh
+engine. The authored-only frontend no longer has that path. [Collection interface tests](../crates/kagari/src/runtime/tests/language/collection_interfaces.rs)
 exercise direct, serialized and JIT-enabled routes with GC threshold 1. Similar
 helpers exist in default_methods, type_inference and trait_inheritance; these
 other targets were not timed and are candidates, not measured hotspots.

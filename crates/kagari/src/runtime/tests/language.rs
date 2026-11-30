@@ -44,7 +44,7 @@ mod interface_identity;
 mod iteration_traits;
 
 #[cfg(feature = "source")]
-mod library_namespaces;
+pub(super) mod library_namespaces;
 
 #[cfg(feature = "source")]
 mod list_algorithms;

@@ -16,48 +16,29 @@ use kagari_syntax::{
 use std::sync::Arc;
 
 mod attribute;
-pub(crate) mod context;
+mod context;
 mod expr;
 mod identity;
 mod item;
 mod stmt;
 mod ty;
 
-/// A source unit's owned HIR and matching optional source origins.
+/// A source unit's owned HIR and its matching retained source.
 ///
 /// ```text
 /// LoweredModule
 /// +-- source: Arc<SourceFile>       // retained text + identity/revision
 /// +-- module: Module               // declaration vectors + shared HirNodes
-/// +-- input_kind: ModuleInputKind  // source or structured registration
 /// ```
 ///
-/// Source and structured inputs create ordinary declaration records.
-/// Lowering preserves incomplete shapes and unresolved
-/// names: this value is neither typed nor a code-generation authorization.
+/// Lowering preserves incomplete shapes and unresolved names: this value is
+/// neither typed nor a code-generation authorization.
 #[derive(Debug, Clone)]
 pub struct LoweredModule {
-    /// Retained source or a source-less registration's logical graph key.
-    /// Use `source_surface()` before treating this value as authored text.
+    /// Authored text and the identity/revision of this lowering's source.
     pub source: Arc<SourceFile>,
     /// Owned declaration collections and node storage.
     pub module: Module,
-    pub(crate) input_kind: ModuleInputKind,
-}
-
-/// Determines whether the retained source is authored or a structured registration key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ModuleInputKind {
-    Source,
-    Structured,
-}
-
-impl LoweredModule {
-    /// Authored source when available. A structured registration retains `source`
-    /// only as a logical graph key; it is not a navigation or implementation surface.
-    pub fn source_surface(&self) -> Option<&Arc<SourceFile>> {
-        (self.input_kind == ModuleInputKind::Source).then_some(&self.source)
-    }
 }
 
 /// Parses and lowers a source file using a fresh lowering identity and default cancellation.
@@ -119,19 +100,8 @@ pub(crate) fn lower_module_controlled(
 ) -> LoweredModule {
     let mut lowerer = Lowerer::new(cancel.clone());
     lowerer.lower_module(module);
-    LoweredModule::from_parts(source, lowerer.finish(), ModuleInputKind::Source)
-}
-
-impl LoweredModule {
-    pub(crate) fn from_parts(
-        source: Arc<SourceFile>,
-        module: Module,
-        input_kind: ModuleInputKind,
-    ) -> Self {
-        Self {
-            source,
-            module,
-            input_kind,
-        }
+    LoweredModule {
+        source,
+        module: lowerer.finish(),
     }
 }

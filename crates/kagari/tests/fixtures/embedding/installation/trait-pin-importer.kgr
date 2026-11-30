@@ -1,0 +1,3 @@
+pub struct Witness<T: contracts::Probe> {
+    val value: T
+}

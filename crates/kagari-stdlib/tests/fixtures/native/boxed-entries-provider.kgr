@@ -1,0 +1,5 @@
+pub native fn add(left: i32, right: i32) -> i32;
+
+pub native fn text() -> String;
+
+pub native fn through(f: fn(i32, i32) -> i32) -> i32;

@@ -1,0 +1,8 @@
+use demo::make;
+
+use interfaces::api::Reader;
+
+fn main() -> i32 {
+    val reader: Reader<i32, Item = i32> = make();
+    reader.read(42)
+}

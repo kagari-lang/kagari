@@ -1,23 +1,26 @@
-use super::schema::NominalSchema;
+use super::schema::{NominalSchema, bind_make};
 use super::*;
-use crate::error::EmbeddingError;
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
-use crate::test_support::standard::standard_library;
 use crate::{context::JitPolicy, program::Compilation};
+use crate::{
+    declaration_export::ModuleDecl,
+    engine::source_bindings::{NativeBindings, NativeTarget},
+    error::EmbeddingError,
+    runtime::tests::embedding::providers::{bind_host, check, declaration, try_provider_engine},
+};
 use kagari_bytecode::{artifact::KbcArtifact, instruction::BinaryOp};
-use kagari_common::identity::table::DefinitionTable;
-use kagari_runtime::native::types::TypeRef;
+use kagari_runtime::native::installation::source::HostRegistrations;
 use kagari_runtime::{
     host::{HostError, HostPathAdapter, HostPathOperation, PreparedHostPathWrite},
-    native::{builder::ModuleBuilder, declarations::FunctionDecl, host, types::Type},
+    native::host,
 };
 use kagari_runtime::{module::entry::ProgramEntry, value::carriers::RootedValue};
 
 use kagari_types::ty::Ty;
 use kagari_types::{
     declaration::{
-        FieldDef,
+        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
         host::{
             HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostReflectionPolicy,
             HostTypePolicy,
@@ -37,38 +40,34 @@ use std::sync::{
 
 #[test]
 fn source_field_chains_use_offline_contracts_and_evaluate_the_root_once() {
-    let mut schema = NominalSchema::with_count(PathAccess::ReadOnly);
+    let schema = NominalSchema::new(
+        include_str!("../../../../../tests/fixtures/embedding/host/nominal-field-provider.kgr"),
+        Some(PathAccess::ReadOnly),
+    );
     let trace = Arc::new(Mutex::new(Vec::new()));
-    schema.make(trace.clone(), "root");
-    let unbound = schema.builder.clone().finish().unwrap();
-    let path = schema.count_path(PathAccess::ReadOnly, 7);
+    let mut bindings = schema.bindings();
+    bind_make(&mut bindings, trace.clone(), "root");
+    let mut unbound = schema.bindings();
+    bind_make(&mut unbound, trace.clone(), "root");
+    let unbound_engine = schema.engine(unbound, None).unwrap();
     let definitions = DefinitionContext::new().unwrap();
-    let path = path.import_into(&definitions, &Default::default()).unwrap();
+    let path = schema
+        .count_path()
+        .import_into(&definitions, &Default::default())
+        .unwrap();
     let calls = trace.clone();
-    schema
-        .builder
-        .bind_path(
-            &path,
-            HostPathAdapter::new().with_read(move |context, _| {
-                calls.lock().unwrap().push("read");
-                context.runtime_mut().collect_garbage().unwrap();
-                Ok(ValueView::from(42))
-            }),
-        )
-        .unwrap();
+    let adapter = HostPathAdapter::new().with_read(move |context, _| {
+        calls.lock().unwrap().push("read");
+        context.runtime_mut().collect_garbage().unwrap();
+        Ok(ValueView::from(42))
+    });
     let expected = schema.required_types(&definitions);
-    let providers = schema.providers.clone();
-    let engine = schema.engine();
-
-    let artifact = engine
-        .compile_to_artifact(
-            SourceFile::new(
-                "field.kgr",
-                "use left as api; fn main() -> i32 { api::make().related.count }",
-            ),
-            Default::default(),
-        )
-        .unwrap();
+    let engine = schema.engine(bindings, Some(adapter)).unwrap();
+    let artifact = schema.artifact(
+        &engine,
+        "field.kgr",
+        "use left as api; fn main() -> i32 { api::make().related.count }",
+    );
     let artifact = adopt_artifact(&definitions, artifact);
     let required = &artifact.records().program.modules[artifact.records().program.root.index()];
     assert_eq!(required.path_declarations, vec![path.records().clone()]);
@@ -97,20 +96,6 @@ fn source_field_chains_use_offline_contracts_and_evaluate_the_root_once() {
             .register_host_root(HostObjectId(7), ty, HostSchemaEpoch::new(7))
             .unwrap();
         trace.lock().unwrap().clear();
-        let unbound_engine = KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library()
-                .modules()
-                .unwrap()
-                .into_iter()
-                .chain(vec![
-                    providers[0].clone(),
-                    providers[1].clone(),
-                    unbound.clone(),
-                ])
-                .collect(),
-        )
-        .unwrap();
         assert!(
             unbound_engine
                 .runtime(context.clone())
@@ -159,165 +144,172 @@ fn source_field_chains_use_offline_contracts_and_evaluate_the_root_once() {
     }
 }
 
-fn stats_field(
-    definitions: DefinitionTable,
-    name: &str,
-    ty: Ty,
-    access: PathAccess,
-) -> DefinitionMetadata<FieldDef> {
-    DefinitionMetadata::checked(
-        definitions,
-        FieldDef {
-            name: name.into(),
-            ty,
-            visibility: Visibility::Public,
-            mutable: access == PathAccess::ReadWrite,
-            host_policy: Some(HostFieldPolicy {
-                readable: true,
-                path_access: access,
-            }),
-        },
-        &Default::default(),
-    )
-    .unwrap()
+fn stats_field(name: &str, ty: Ty, access: PathAccess) -> FieldDef {
+    FieldDef {
+        name: name.into(),
+        ty,
+        visibility: Visibility::Public,
+        mutable: access == PathAccess::ReadWrite,
+        host_policy: Some(HostFieldPolicy {
+            readable: true,
+            path_access: access,
+        }),
+    }
 }
 
-fn stats_schema(hp_access: PathAccess) -> (ModuleBuilder, TypeRef, TypeRef) {
-    let mut builder =
-        ModuleBuilder::new("game", standard_library().declarations().catalog()).unwrap();
+fn stats_schema(
+    decl: &ModuleDecl,
+    hp_access: PathAccess,
+) -> (HostRegistrations, DefinitionMetadata<HostPathDeclaration>) {
+    let context = DefinitionContext::new().unwrap();
+    let owner = context.intern_root(decl.identity()).unwrap();
+    let [stats, player] = ["Stats", "Player"].map(|name| {
+        context
+            .intern_child(owner, DefinitionKind::HostType, name, 0)
+            .unwrap()
+    });
+    let [baseline, hp] = [(player, "baseline"), (stats, "hp")].map(|(id, name)| {
+        context
+            .intern_child(id, DefinitionKind::Field, name, 0)
+            .unwrap()
+    });
     let policy = HostTypePolicy {
         ownership: HostTypeOwnership::HostRoot,
         reflection: HostReflectionPolicy::Metadata,
         path_access: PathAccess::ReadWrite,
     };
-    let mut stats = builder.define_type("Stats").unwrap();
-    stats.external(policy).unwrap();
-    stats
-        .field(stats_field(
-            DefinitionContext::new().unwrap().snapshot(),
-            "hp",
-            Ty::Builtin(BuiltinType::I32),
-            hp_access,
-        ))
-        .unwrap();
-    let stats = stats.finish().unwrap();
-    let mut player = builder.define_type("Player").unwrap();
-    player.external(policy).unwrap();
-    for (name, access) in [
-        ("baseline", PathAccess::ReadOnly),
-        ("current", PathAccess::ReadWrite),
-    ] {
-        player
-            .field(stats_field(
-                stats.definitions().clone(),
-                name,
-                Ty::Host(stats.id()),
-                access,
-            ))
-            .unwrap();
-    }
-    let player = player.finish().unwrap();
-    (builder, player, stats)
-}
-
-fn stats_engine(builder: ModuleBuilder) -> KagariEngine {
-    let module = builder.finish().unwrap();
-    KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library()
-            .modules()
-            .unwrap()
-            .into_iter()
-            .chain([module])
-            .collect(),
-    )
-    .unwrap()
-}
-
-#[test]
-fn val_baseline_allows_a_committed_write_to_var_hp() {
-    let (mut builder, player, stats) = stats_schema(PathAccess::ReadWrite);
-    let definitions = player.definitions();
-    let segments = [(player.id(), "baseline"), (stats.id(), "hp")].map(|(owner, name)| {
-        HostPathSegmentDeclaration::Field(
-            definitions
-                .lookup_child(owner, DefinitionKind::Field, name, 0)
-                .unwrap(),
-        )
-    });
-    let path = builder
-        .define_path(
-            DefinitionMetadata::checked(
-                definitions.clone(),
-                HostPathDeclaration {
-                    root: player.id(),
-                    segments: segments.into(),
-                    access: PathAccess::ReadWrite,
-                    schema_epoch: 0,
+    let types = [
+        (
+            stats,
+            "Stats",
+            vec![stats_field("hp", Ty::Builtin(BuiltinType::I32), hp_access)],
+        ),
+        (
+            player,
+            "Player",
+            vec![
+                stats_field("baseline", Ty::Host(stats), PathAccess::ReadOnly),
+                stats_field("current", Ty::Host(stats), PathAccess::ReadWrite),
+            ],
+        ),
+    ]
+    .into_iter()
+    .map(|(declaration, name, fields)| {
+        DefinitionMetadata::checked(
+            context.snapshot(),
+            TypeDeclaration {
+                declaration,
+                definition: TypeDef {
+                    name: name.into(),
+                    fields,
+                    kind: TypeDefKind::Host(policy),
+                    generic_params: vec![],
+                    bounds: vec![],
+                    variants: vec![],
                 },
-                &Default::default(),
-            )
-            .unwrap(),
+            },
+            &Default::default(),
         )
-        .unwrap();
-    let hp = Arc::new(AtomicI32::new(40));
-    let before = hp.clone();
-    let read = HostPathAdapter::new()
-        .with_read(move |_, _| Ok(ValueView::from(before.load(Ordering::SeqCst))));
-    let error = builder.bind_path(&path, read.clone()).unwrap_err();
-    assert_eq!(error.code(), "KG_RUNTIME_METADATA_CONFLICT");
-    assert!(error.to_string().contains("read/write access"), "{error}");
-    let target = hp.clone();
-    builder
-        .bind_path(
-            &path,
-            read.with_prepare_write(move |_, _, record| {
-                let next = record
-                    .new_value
-                    .as_i32()
-                    .ok_or_else(|| HostError::new("expected hp: i32"))?;
-                let target = target.clone();
-                Ok(PreparedHostPathWrite::new(move || {
-                    target.store(next, Ordering::SeqCst)
-                }))
-            }),
-        )
-        .unwrap();
-    let make_policy = HostCallPolicy {
+        .unwrap()
+    })
+    .collect();
+    let path = DefinitionMetadata::checked(
+        context.snapshot(),
+        HostPathDeclaration {
+            root: player,
+            segments: vec![
+                HostPathSegmentDeclaration::Field(baseline),
+                HostPathSegmentDeclaration::Field(hp),
+            ],
+            access: hp_access,
+            schema_epoch: 0,
+        },
+        &Default::default(),
+    )
+    .unwrap();
+    (
+        HostRegistrations {
+            types,
+            paths: vec![],
+        },
+        path,
+    )
+}
+
+fn bind_stats_player(decl: &ModuleDecl) -> NativeBindings<'_> {
+    let mut bindings = NativeBindings::new(decl);
+    let policy = HostCallPolicy {
         passing: vec![],
         effects: HostFunctionEffects {
             may_allocate: true,
             ..Default::default()
         },
     };
-    let make = builder
-        .define_function(
-            FunctionDecl::new("player")
-                .returns(player.apply([]).unwrap())
-                .host_policy(make_policy.clone()),
-        )
-        .unwrap();
-    builder
-        .bind(
-            make,
-            host::callback(make_policy, |cx, _| {
-                let root = cx.runtime().host().root(HostObjectId(1)).unwrap();
-                let value = cx.runtime_mut().host_root_value(root).unwrap();
-                cx.import(&value)
-                    .map_err(|error| HostError::new(error.to_string()))
-            }),
-        )
-        .unwrap();
-    let engine = stats_engine(builder);
-    let artifact = engine
-        .compile_to_artifact(
-            SourceFile::new(
-                "write-baseline-hp.kgr",
-                include_str!("../../../../../tests/fixtures/embedding/host/write-baseline-hp.kgr"),
-            ),
-            Default::default(),
-        )
-        .unwrap();
+    bind_host(
+        &mut bindings,
+        NativeTarget::Function { name: "player" },
+        policy.clone(),
+        host::callback(policy, |cx, _| {
+            let root = cx.runtime().host().root(HostObjectId(1)).unwrap();
+            let value = cx.runtime_mut().host_root_value(root).unwrap();
+            cx.import(&value)
+                .map_err(|error| HostError::new(error.to_string()))
+        }),
+    );
+    bindings
+}
+
+#[test]
+fn val_baseline_allows_a_committed_write_to_var_hp() {
+    let decl = declaration(
+        "game",
+        &[],
+        include_str!("../../../../../tests/fixtures/embedding/host/stats-mutable-provider.kgr"),
+    );
+    let (mut schema, path) = stats_schema(&decl, PathAccess::ReadWrite);
+    let hp = Arc::new(AtomicI32::new(40));
+    let before = hp.clone();
+    let read = HostPathAdapter::new()
+        .with_read(move |_, _| Ok(ValueView::from(before.load(Ordering::SeqCst))));
+    let (mut incomplete, _) = stats_schema(&decl, PathAccess::ReadWrite);
+    incomplete.paths.push((path.clone(), read.clone()));
+    let error = try_provider_engine(
+        Default::default(),
+        vec![bind_stats_player(&decl)],
+        incomplete,
+        false,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(error.code(), "KG_RUNTIME_METADATA_CONFLICT");
+    assert!(error.to_string().contains("read/write access"), "{error}");
+    let target = hp.clone();
+    let adapter = read.with_prepare_write(move |_, _, record| {
+        let next = record
+            .new_value
+            .as_i32()
+            .ok_or_else(|| HostError::new("expected hp: i32"))?;
+        let target = target.clone();
+        Ok(PreparedHostPathWrite::new(move || {
+            target.store(next, Ordering::SeqCst)
+        }))
+    });
+    schema.paths.push((path, adapter));
+    let engine = try_provider_engine(
+        Default::default(),
+        vec![bind_stats_player(&decl)],
+        schema,
+        false,
+    )
+    .unwrap();
+    let checked = check(
+        &engine,
+        "game",
+        "write-baseline-hp.kgr",
+        include_str!("../../../../../tests/fixtures/embedding/host/write-baseline-hp.kgr"),
+    )
+    .unwrap();
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     let program =
         Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
     let context = ExecutionContext::default();
@@ -347,13 +339,22 @@ fn val_baseline_allows_a_committed_write_to_var_hp() {
 
 #[test]
 fn val_stats_fields_reject_replacement_at_the_selected_leaf() {
-    let (builder, _, _) = stats_schema(PathAccess::ReadOnly);
-    let engine = stats_engine(builder);
+    let decl = declaration(
+        "game",
+        &[],
+        include_str!("../../../../../tests/fixtures/embedding/host/stats-readonly-provider.kgr"),
+    );
+    let (schema, _) = stats_schema(&decl, PathAccess::ReadOnly);
+    let engine = try_provider_engine(
+        Default::default(),
+        vec![NativeBindings::new(&decl)],
+        schema,
+        false,
+    )
+    .unwrap();
     let source =
         include_str!("../../../../../tests/fixtures/embedding/host/immutable-stats-fields.kgr");
-    let error = engine
-        .compile_source(SourceFile::new("immutable-stats-fields.kgr", source))
-        .unwrap_err();
+    let error = check(&engine, "game", "immutable-stats-fields.kgr", source).unwrap_err();
     let EmbeddingError::Diagnostics { diagnostics } = error else {
         panic!("expected assignment diagnostics, got {error:?}")
     };
@@ -388,64 +389,63 @@ fn source_host_field_index_paths_skip_intermediate_reads() {
 
 #[test]
 fn source_multi_index_virtual_and_trailing_field_use_one_host_path() {
-    let catalog = standard_library().declarations().catalog();
-    let mut builder = ModuleBuilder::new("game::objects", catalog).unwrap();
-    let policy = HostTypePolicy {
-        ownership: HostTypeOwnership::HostRoot,
-        reflection: HostReflectionPolicy::Metadata,
-        path_access: PathAccess::ReadWrite,
-    };
-    let mut player = builder.define_type("Player").unwrap();
-    player.external(policy).unwrap();
-    let player = player.finish().unwrap();
-    let mut child = builder.define_type("Child").unwrap();
-    child.external(policy).unwrap();
-    child
-        .field(
-            DefinitionMetadata::checked(
-                player.definitions().clone(),
-                FieldDef {
-                    name: "score".into(),
-                    ty: Ty::Builtin(BuiltinType::I32),
-                    visibility: Visibility::Public,
-                    mutable: true,
-                    host_policy: Some(HostFieldPolicy {
-                        readable: true,
-                        path_access: PathAccess::ReadWrite,
-                    }),
-                },
-                &Default::default(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    let child = child.finish().unwrap();
-    let definitions = child.definitions().clone();
+    let decl = declaration(
+        "game",
+        &["objects"],
+        include_str!("../../../../../tests/fixtures/embedding/host/index-multi-provider.kgr"),
+    );
+    let definitions = DefinitionContext::new().unwrap();
+    let owner = definitions.intern_root(decl.identity()).unwrap();
+    let [player, child] = ["Player", "Child"].map(|name| {
+        definitions
+            .intern_child(owner, DefinitionKind::HostType, name, 0)
+            .unwrap()
+    });
     let score = definitions
-        .lookup_child(child.id(), DefinitionKind::Field, "score", 0)
+        .intern_child(child, DefinitionKind::Field, "score", 0)
         .unwrap();
+    let types = vec![
+        score_schema(
+            &definitions,
+            player,
+            "Player",
+            HostReflectionPolicy::Metadata,
+            vec![],
+        ),
+        score_schema(
+            &definitions,
+            child,
+            "Child",
+            HostReflectionPolicy::Metadata,
+            vec![stats_field(
+                "score",
+                Ty::Builtin(BuiltinType::I32),
+                PathAccess::ReadWrite,
+            )],
+        ),
+    ];
     let path = DefinitionMetadata::checked(
-        definitions,
+        definitions.snapshot(),
         HostPathDeclaration {
-            root: player.id(),
+            root: player,
             segments: vec![
                 HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
                     slot: 1,
-                    collection: Ty::Host(player.id()),
+                    collection: Ty::Host(player),
                     index: Ty::Builtin(BuiltinType::I32),
-                    result: Ty::Host(child.id()),
+                    result: Ty::Host(child),
                     access: PathAccess::ReadWrite,
                 }),
                 HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
                     slot: 0,
-                    collection: Ty::Host(child.id()),
+                    collection: Ty::Host(child),
                     index: Ty::Builtin(BuiltinType::I32),
-                    result: Ty::Host(child.id()),
+                    result: Ty::Host(child),
                     access: PathAccess::ReadWrite,
                 }),
                 HostPathSegmentDeclaration::Virtual(HostVirtualSegmentDeclaration {
                     name: "selected".into(),
-                    result: Ty::Host(child.id()),
+                    result: Ty::Host(child),
                     access: PathAccess::ReadWrite,
                 }),
                 HostPathSegmentDeclaration::Field(score),
@@ -458,58 +458,6 @@ fn source_multi_index_virtual_and_trailing_field_use_one_host_path() {
     .unwrap();
     let trace = Arc::new(Mutex::new(Vec::new()));
     let state = Arc::new(AtomicI32::new(10));
-    let make_policy = HostCallPolicy {
-        passing: vec![],
-        effects: HostFunctionEffects {
-            may_allocate: true,
-            ..Default::default()
-        },
-    };
-    let make = builder
-        .define_function(
-            FunctionDecl::new("make")
-                .returns(player.apply([]).unwrap())
-                .host_policy(make_policy.clone()),
-        )
-        .unwrap();
-    let calls = trace.clone();
-    builder
-        .bind(
-            make,
-            host::callback(make_policy, move |cx, _| {
-                calls.lock().unwrap().push("make");
-                let root = cx.runtime().host().root(HostObjectId(1)).unwrap();
-                {
-                    let root = cx.runtime_mut().host_root_value(root).unwrap();
-                    cx.import(&root)
-                }
-                .map_err(|error| HostError::new(error.to_string()))
-            }),
-        )
-        .unwrap();
-    for (name, result) in [("first", 1), ("second", 2), ("rhs", 3)] {
-        let function_policy = HostCallPolicy {
-            passing: vec![],
-            effects: Default::default(),
-        };
-        let function = builder
-            .define_function(
-                FunctionDecl::new(name)
-                    .returns(Type::i32())
-                    .host_policy(function_policy.clone()),
-            )
-            .unwrap();
-        let calls = trace.clone();
-        builder
-            .bind(
-                function,
-                host::callback(function_policy, move |_, _| {
-                    calls.lock().unwrap().push(name);
-                    Ok(ValueView::from(result))
-                }),
-            )
-            .unwrap();
-    }
     let (reads, value) = (trace.clone(), state.clone());
     let (writes, target) = (trace.clone(), state.clone());
     let adapter = HostPathAdapter::new()
@@ -540,60 +488,48 @@ fn source_multi_index_virtual_and_trailing_field_use_one_host_path() {
                 target.store(next, Ordering::SeqCst);
             }))
         });
-    let methods = score_methods(
-        &mut builder,
-        &player,
-        &["first", "second"],
-        &[
-            NativePathOperationKind::Read,
-            NativePathOperationKind::Add,
-            NativePathOperationKind::Set,
-        ],
-    );
-    let path = builder.define_path(path).unwrap();
-    builder.bind_path(&path, adapter.clone()).unwrap();
-    let mut changed = builder.clone();
     let mut other = path.records().clone();
     for segment in &mut other.segments {
         if let HostPathSegmentDeclaration::Index(index) = segment {
             index.slot = 1 - index.slot;
         }
     }
-    let other = changed
-        .define_path(
-            DefinitionMetadata::checked(path.definitions().clone(), other, &Default::default())
-                .unwrap(),
-        )
+    let other = DefinitionMetadata::checked(path.definitions().clone(), other, &Default::default())
         .unwrap();
-    changed.bind_path(&other, adapter).unwrap();
-    for (method, kind) in methods {
-        changed
-            .bind_path_operation(method.clone(), &other, kind)
-            .unwrap();
-        builder.bind_path_operation(method, &path, kind).unwrap();
-    }
-    let make_engine = |builder: ModuleBuilder| {
-        KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library()
-                .modules()
-                .unwrap()
-                .into_iter()
-                .chain([builder.finish().unwrap()])
-                .collect(),
-        )
-        .unwrap()
-    };
-    let engine = make_engine(builder);
+    let make_engine =
+        |selected: &DefinitionMetadata<HostPathDeclaration>,
+         alternate: Option<&DefinitionMetadata<HostPathDeclaration>>| {
+            let mut bindings =
+                bind_score_functions(&decl, &trace, &[("first", 1), ("second", 2), ("rhs", 3)]);
+            bind_score_methods(
+                &mut bindings,
+                selected,
+                2,
+                &[
+                    NativePathOperationKind::Read,
+                    NativePathOperationKind::Add,
+                    NativePathOperationKind::Set,
+                ],
+            );
+            let paths = std::iter::once(selected)
+                .chain(alternate)
+                .map(|path| (path.clone(), adapter.clone()))
+                .collect();
+            provider_engine(
+                Default::default(),
+                vec![bindings],
+                HostRegistrations {
+                    types: types.clone(),
+                    paths,
+                },
+                false,
+            )
+        };
+    let engine = make_engine(&path, None);
     let source =
         include_str!("../../../../../tests/fixtures/embedding/host/mixed-score-operations.kgr");
-
-    let artifact = engine
-        .compile_to_artifact(
-            SourceFile::new("multi-index.kgr", source),
-            Default::default(),
-        )
-        .unwrap();
+    let checked = check(&engine, "game", "multi-index.kgr", source).unwrap();
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     {
         let decoded =
             KbcArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
@@ -610,7 +546,7 @@ fn source_multi_index_virtual_and_trailing_field_use_one_host_path() {
             .unwrap_err();
         assert!(error.to_string().contains("read/write access"), "{error}");
         // Both descriptors are present; the same-signature methods select the wrong one.
-        let mut wrong = make_engine(changed).runtime(Default::default());
+        let mut wrong = make_engine(&other, Some(&path)).runtime(Default::default());
         assert!(wrong.resolve_host_path(&path).is_ok());
         let error = wrong
             .load_program(compilation.program(), Default::default())
@@ -739,8 +675,13 @@ fn source_host_writes_commit_after_rhs_and_preserve_completed_rhs_effects_on_fai
                     "use left as api; fn main() {{ api::make().related.count {op} api::rhs(); }}"
                 )
             };
-            let mut schema = NominalSchema::with_count(PathAccess::ReadWrite);
-            let path = schema.count_path(PathAccess::ReadWrite, 0);
+            let schema = NominalSchema::new(
+                include_str!(
+                    "../../../../../tests/fixtures/embedding/host/nominal-write-provider.kgr"
+                ),
+                Some(PathAccess::ReadWrite),
+            );
+            let mut bindings = schema.bindings();
             let trace = Arc::new(Mutex::new(Vec::new()));
             let state = Arc::new(AtomicI32::new(10));
             let removed = Arc::new(AtomicBool::new(false));
@@ -752,33 +693,24 @@ fn source_host_writes_commit_after_rhs_and_preserve_completed_rhs_effects_on_fai
                     ..Default::default()
                 },
             };
-            let make = schema
-                .builder
-                .define_function(
-                    FunctionDecl::new("make")
-                        .returns(schema.item.apply([]).unwrap())
-                        .host_policy(make_policy.clone()),
-                )
-                .unwrap();
             let (calls, times) = (trace.clone(), root_calls.clone());
-            schema
-                .builder
-                .bind(
-                    make,
-                    host::callback(make_policy, move |cx, _| {
-                        calls.lock().unwrap().push("root");
-                        let object = if times.fetch_add(1, Ordering::SeqCst) == 0 {
-                            7
-                        } else {
-                            8
-                        };
-                        let root = cx.runtime().host().root(HostObjectId(object)).unwrap();
-                        let root = cx.runtime_mut().host_root_value(root).unwrap();
-                        cx.import(&root)
-                            .map_err(|error| HostError::new(error.to_string()))
-                    }),
-                )
-                .unwrap();
+            bind_host(
+                &mut bindings,
+                NativeTarget::Function { name: "make" },
+                make_policy.clone(),
+                host::callback(make_policy, move |cx, _| {
+                    calls.lock().unwrap().push("root");
+                    let object = if times.fetch_add(1, Ordering::SeqCst) == 0 {
+                        7
+                    } else {
+                        8
+                    };
+                    let root = cx.runtime().host().root(HostObjectId(object)).unwrap();
+                    let root = cx.runtime_mut().host_root_value(root).unwrap();
+                    cx.import(&root)
+                        .map_err(|error| HostError::new(error.to_string()))
+                }),
+            );
             let rhs_policy = HostCallPolicy {
                 passing: vec![],
                 effects: HostFunctionEffects {
@@ -786,67 +718,47 @@ fn source_host_writes_commit_after_rhs_and_preserve_completed_rhs_effects_on_fai
                     ..Default::default()
                 },
             };
-            let rhs = schema
-                .builder
-                .define_function(
-                    FunctionDecl::new("rhs")
-                        .returns(Type::i32())
-                        .host_policy(rhs_policy.clone()),
-                )
-                .unwrap();
             let (calls, value, absent) = (trace.clone(), state.clone(), removed.clone());
-            schema
-                .builder
-                .bind(
-                    rhs,
-                    host::callback(rhs_policy, move |_, _| {
-                        calls.lock().unwrap().push("rhs");
-                        value.store(after_rhs, Ordering::SeqCst);
-                        absent.store(deleted, Ordering::SeqCst);
-                        Ok(ValueView::from(rhs_value))
-                    }),
-                )
-                .unwrap();
+            bind_host(
+                &mut bindings,
+                NativeTarget::Function { name: "rhs" },
+                rhs_policy.clone(),
+                host::callback(rhs_policy, move |_, _| {
+                    calls.lock().unwrap().push("rhs");
+                    value.store(after_rhs, Ordering::SeqCst);
+                    absent.store(deleted, Ordering::SeqCst);
+                    Ok(ValueView::from(rhs_value))
+                }),
+            );
             let (reads, value, absent) = (trace.clone(), state.clone(), removed.clone());
             let (writes, target) = (trace.clone(), state.clone());
-            schema
-                .builder
-                .bind_path(
-                    &path,
-                    HostPathAdapter::new()
-                        .with_read(move |cx, path| {
-                            assert_eq!(
-                                path.root,
-                                cx.runtime().host().root(HostObjectId(7)).unwrap()
-                            );
-                            reads.lock().unwrap().push("read");
-                            if absent.load(Ordering::SeqCst) {
-                                return Err(HostError::new("target removed by RHS"));
-                            }
-                            Ok(ValueView::from(value.load(Ordering::SeqCst)))
-                        })
-                        .with_prepare_write(move |context, _, record| {
-                            writes.lock().unwrap().push("prepare");
-                            context.runtime_mut().collect_garbage().unwrap();
-                            let next = record
-                                .new_value
-                                .as_i32()
-                                .ok_or_else(|| HostError::new("expected i32"))?;
-                            let (writes, target) = (writes.clone(), target.clone());
-                            Ok(PreparedHostPathWrite::new(move || {
-                                writes.lock().unwrap().push("commit");
-                                target.store(next, Ordering::SeqCst);
-                            }))
-                        }),
-                )
-                .unwrap();
-            let engine = schema.engine();
-            let artifact = engine
-                .compile_to_artifact(
-                    SourceFile::new("write.kgr", text.clone()),
-                    Default::default(),
-                )
-                .unwrap();
+            let adapter = HostPathAdapter::new()
+                .with_read(move |cx, path| {
+                    assert_eq!(
+                        path.root,
+                        cx.runtime().host().root(HostObjectId(7)).unwrap()
+                    );
+                    reads.lock().unwrap().push("read");
+                    if absent.load(Ordering::SeqCst) {
+                        return Err(HostError::new("target removed by RHS"));
+                    }
+                    Ok(ValueView::from(value.load(Ordering::SeqCst)))
+                })
+                .with_prepare_write(move |context, _, record| {
+                    writes.lock().unwrap().push("prepare");
+                    context.runtime_mut().collect_garbage().unwrap();
+                    let next = record
+                        .new_value
+                        .as_i32()
+                        .ok_or_else(|| HostError::new("expected i32"))?;
+                    let (writes, target) = (writes.clone(), target.clone());
+                    Ok(PreparedHostPathWrite::new(move || {
+                        writes.lock().unwrap().push("commit");
+                        target.store(next, Ordering::SeqCst);
+                    }))
+                });
+            let engine = schema.engine(bindings, Some(adapter)).unwrap();
+            let artifact = schema.artifact(&engine, "write.kgr", &text);
             for (encoded, jit) in [(false, false), (true, false), (true, true)] {
                 let artifact = if encoded {
                     KbcArtifact::from_bytes(

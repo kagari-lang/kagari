@@ -1,4 +1,5 @@
 use super::compile_program;
+use crate::authored_standard;
 use crate::test_library;
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
@@ -49,9 +50,7 @@ fn native_slot(owner: &ExecutableModule, provider: &NativeModule, name: &str) ->
 }
 
 fn runtime() -> Runtime {
-    let mut runtime = Runtime::new(RuntimeConfig::default());
-    NativeModule::install_all(&test_library::modules().unwrap(), &mut runtime).unwrap();
-    runtime
+    authored_standard::STANDARD.runtime(RuntimeConfig::default())
 }
 
 fn value_owner(runtime: &mut Runtime) -> ExecutableModule {
@@ -79,13 +78,13 @@ fn nested_arguments_and_results_obey_the_complete_host_signature() {
     )
     .unwrap();
     let loaded = runtime.select_program(&installed).unwrap();
-    let standard = test_library::standard();
+    let standard = test_library::catalog();
     let string = Type::scalar(BuiltinType::String);
     let array = Type::array(Type::i32()).unwrap();
-    let option = standard.option(Type::i32()).unwrap();
-    let result = standard
-        .enumeration("Result")
-        .unwrap()
+    let option = test_library::enum_ref("Option")
+        .apply([Type::i32()])
+        .unwrap();
+    let result = test_library::enum_ref("Result")
         .apply([Type::i32(), string.clone()])
         .unwrap();
     let cases = [
@@ -101,10 +100,11 @@ fn nested_arguments_and_results_obey_the_complete_host_signature() {
         ("result_error_type", "Result<i32, String>", result.clone()),
         ("result_option", "Result<i32, String>", result),
     ];
-    let catalog = standard.catalog();
+    let catalog = standard;
     let mut builder = ModuleBuilder::new("fixtures::composites", catalog).unwrap();
     let mut source = format!("{fixture_source}\nuse fixtures::composites;\n");
     let mut checks = Vec::new();
+    let mut declarations = String::from("use core::option::Option; use core::result::Result;\n");
     for (index, (entry, syntax, ty)) in cases.into_iter().enumerate() {
         let report = runtime
             .execute_module(&loaded, entry, runtime.execution_options())
@@ -161,10 +161,11 @@ fn nested_arguments_and_results_obey_the_complete_host_signature() {
         source.push_str(&format!(
             "fn echo{index}(value: {syntax}) -> {syntax} {{ composites::echo{index}(value) }} fn bad{index}() -> {syntax} {{ composites::bad{index}() }}\n"
         ));
+        declarations.push_str(&format!("pub native fn echo{index}(value: {syntax}) -> {syntax};\npub native fn bad{index}() -> {syntax};\n"));
         checks.push((good, bad, calls));
     }
     let provider = builder.finish().unwrap();
-    let program = compile_program(&source, Some(&provider));
+    let program = compile_program(&source, Some((&provider, &declarations)));
     provider.install(&mut runtime).unwrap();
     // The additive reload preserves installation/nominal identity for values
     // constructed before the external Host declarations were installed.
@@ -261,8 +262,7 @@ fn composite_arguments_survive_callback_collection_and_reject_foreign_ownership(
             Some(7)
         );
     }
-    let mut other = Runtime::default();
-    NativeModule::install_all(&test_library::modules().unwrap(), &mut other).unwrap();
+    let mut other = authored_standard::STANDARD.runtime(Default::default());
     let other_owner = value_owner(&mut other);
     let foreign = other
         .execute_module(&other_owner, "make", other.execution_options())

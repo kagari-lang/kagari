@@ -1,0 +1,3 @@
+pub use demo::echo as call;
+
+pub use demo as service;

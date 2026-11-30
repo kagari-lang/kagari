@@ -24,7 +24,7 @@ use std::ops::Range;
 /// collection. Analysis owns child-source preparation and physical-offset routing.
 #[derive(Debug, Clone)]
 pub struct ModuleDecl {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Exact written name when available.
     pub name_span: Option<Span>,
@@ -45,7 +45,7 @@ pub struct ModuleDecl {
 /// The record origin contains the complete declaration range.
 #[derive(Debug, Clone)]
 pub struct UseDecl {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     pub id: UseId,
     pub imports: Range<usize>,

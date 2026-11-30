@@ -1,5 +1,0 @@
-pub struct Token {}
-
-pub trait Reader {
-    fn read() -> i32;
-}

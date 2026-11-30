@@ -14,7 +14,7 @@ use crate::{
         GenericBounds, ModuleSignatures,
         aliases::{self, AliasValidation},
         check::{self, MethodComparison},
-        constraints, families, interfaces, native_contracts,
+        constraints, families, interfaces,
     },
     types::{NominalType, TypeId, TypeSubstitution},
 };
@@ -578,14 +578,7 @@ pub(crate) fn validate_signatures(
         cancel,
     );
     families::validate(lowered, declarations, catalog, diagnostics, cancel);
-    native_contracts::validate(
-        lowered,
-        declarations,
-        signatures,
-        catalog,
-        diagnostics,
-        cancel,
-    );
+
     AliasValidation {
         lowered,
         declarations,

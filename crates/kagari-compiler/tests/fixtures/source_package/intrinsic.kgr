@@ -1,0 +1,21 @@
+use std::fmt::Debug;
+
+use std::hash::Hash;
+
+fn first() -> i32 {
+    7
+}
+
+fn main() -> String {
+    val view: Debug = 42;
+    view.debug()
+}
+
+fn hashed<T: Hash>(value: T) -> i64 {
+    val boxed: Hash = value;
+    boxed.hash()
+}
+
+fn tuple() -> i64 {
+    hashed((42, 3))
+}

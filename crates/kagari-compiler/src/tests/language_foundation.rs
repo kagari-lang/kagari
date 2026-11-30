@@ -15,9 +15,8 @@ fn compile_success(#[case] text: &str) {
         .set("foundation.kgr", text.into(), SourceLayer::Base)
         .unwrap();
     let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(standard_modules());
     let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap();
     let checked = snapshot.check_program(root, &Default::default()).unwrap();
     let mir = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();

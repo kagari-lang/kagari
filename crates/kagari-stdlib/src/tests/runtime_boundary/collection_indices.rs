@@ -1,25 +1,22 @@
 //! Native stdlib contracts keep wide script indices until the storage boundary.
-use crate::test_library;
-use crate::tests::runtime_boundary::support::compile_program;
+use crate::authored_standard;
 use crate::tests::support::bytecode::load_bytecode;
 use crate::tests::support::native::invoke::invoke;
 use kagari_runtime::{
-    Runtime,
-    error::RuntimeErrorKind,
-    module::ExecutableModule,
-    native::{conversion::context::ConversionContext, module::NativeModule},
-    value::carriers::RootedValue,
+    Runtime, error::RuntimeErrorKind, module::ExecutableModule,
+    native::conversion::context::ConversionContext, value::carriers::RootedValue,
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::collections::BTreeMap;
 
 fn fixture() -> (Runtime, ExecutableModule, BTreeMap<String, usize>) {
-    let modules = test_library::modules().unwrap();
-    let program = compile_program(
-        &modules,
+    let program = authored_standard::compile(
         "collection_indices.kgr",
         include_str!("../../../tests/fixtures/runtime_boundary/collection_indices.kgr"),
-    );
+        false,
+        &Default::default(),
+    )
+    .into_unverified();
     let slots = program.records().modules[program.records().root.index()]
         .native_imports
         .iter()
@@ -36,8 +33,7 @@ fn fixture() -> (Runtime, ExecutableModule, BTreeMap<String, usize>) {
             (key.to_owned(), slot)
         })
         .collect();
-    let mut runtime = Runtime::default();
-    NativeModule::install_all(&modules, &mut runtime).unwrap();
+    let mut runtime = authored_standard::STANDARD.runtime(Default::default());
     let owner = load_bytecode(&mut runtime, "collection_indices", program).unwrap();
     let _owner_program = owner;
     let owner = runtime.select_program(&_owner_program).unwrap();

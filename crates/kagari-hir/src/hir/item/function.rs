@@ -61,7 +61,7 @@ use kagari_types::{
 /// resolution, checking and compiler lowering consume these source records later.
 #[derive(Debug, Clone)]
 pub struct Function {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Exact written name when available.
     pub name_span: Option<Span>,
@@ -111,14 +111,12 @@ impl FunctionImplementation {
     }
 }
 
-/// Static requirements supplied by a native declaration, without binding authority.
+/// Static Native requirements, without binding authority.
 ///
-/// These reuse the existing scoped declaration vocabulary: definition identities
-/// and generic binders belong to the enclosing analysis's retained definition
-/// table. Structured registrations supply these facts; a parsed `native fn` has
-/// no registration evidence. Requirements are ordered slots; repeated operations remain distinct.
-/// Parameter/result syntax stays on `Function`.
-/// Rust adapters and internal payload loans remain outside this declaration.
+/// Written `native fn` declarations lower with no executable evidence. Independent
+/// evidence is checked against the authored signature at admission. Requirements
+/// are ordered slots; repeated operations remain distinct. Parameter and result
+/// syntax stays on `Function`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NativeContract {
     pub host_policy: Option<HostCallPolicy>,
@@ -203,7 +201,7 @@ pub enum FunctionKind {
 /// inference-enabled `None`.
 #[derive(Debug, Clone)]
 pub struct Param {
-    /// Source range or structured declaration attribution.
+    /// Source range in the matching lowering.
     pub origin: NodeOrigin,
     /// Exact written name when available.
     pub name_span: Option<Span>,

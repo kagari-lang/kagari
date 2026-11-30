@@ -1,6 +1,5 @@
 use crate::AnalyzerQueries;
-use crate::query_tests::native_fixture as fixture;
-use crate::query_tests::{native_document_path, publish_native_documents};
+use crate::query_tests::{native::insert_bindings, project_packages};
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_hir::{
     aggregates::{
@@ -40,11 +39,15 @@ fn native_and_script_defaults_keep_source_identity() {
     let root = insert(
         &mut sources,
         "root",
-        "use demo::bindings::NativeRead; trait Local { fn required(self) -> i32; fn map(self) -> i32 { 1 } fn join(self) -> i32 { 2 } } struct Point {} impl Local for Point { fn required(self) -> i32 { 3 } fn join(self) -> i32 { 4 } }",
+        include_str!("../../tests/fixtures/native-default-catalog.kgr"),
     );
-    let (mut editor, _) = publish_native_documents(&mut sources, &[fixture::module()]);
-    let fixture_path = sources.source_name(&native_document_path(0)).unwrap();
-    let snapshot = analyze(&mut editor, &sources);
+    let provider = insert_bindings(&mut sources);
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(
+            project_packages(sources.snapshot(), &[("pkg", "demo", "demo")]),
+            &Default::default(),
+        )
+        .unwrap();
     let file = snapshot.file(root).unwrap();
     assert!(
         file.result().diagnostics().is_empty(),
@@ -77,7 +80,7 @@ fn native_and_script_defaults_keep_source_identity() {
         let source = snapshot
             .source(method.declaration.source_location().unwrap().file)
             .unwrap();
-        assert_eq!(source.name(), fixture_path);
+        assert_eq!(source.id(), provider);
         let native = snapshot
             .file(method.declaration.source_location().unwrap().file)
             .unwrap();

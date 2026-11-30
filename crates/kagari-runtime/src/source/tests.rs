@@ -12,14 +12,13 @@ use crate::{
         conversion::{arguments::ArgumentValues, context::ConversionContext},
         declarations::FunctionDecl,
         future::claims::FutureContract,
-        module::NativeModule,
         types::Type,
     },
     source::{
         FunctionSource, FunctionSourceTarget, ProgramSourceSnapshot, SourceDeclaration,
         SourceQuery, SourceUnavailableReason,
     },
-    test_support::native::admit_rendered_callables,
+    test_support::authored::{self, ProviderSource},
 };
 use kagari_bytecode::{
     artifact::{ArtifactCompatibility, KbcArtifact},
@@ -39,8 +38,8 @@ use kagari_compiler::{
     },
 };
 use kagari_contract::source::ExecutableOrigin;
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use kagari_hir::analysis::AnalysisDatabase;
+use kagari_source::source_database::SourceDatabase;
 use rstest::rstest;
 use std::sync::Arc;
 
@@ -48,45 +47,22 @@ fn compiled(
     text: &str,
     baseline: Option<&ExecutableModule>,
 ) -> (VerifiedBytecodeProgram, VerifiedSourcePackage) {
-    compiled_in(text, baseline, None)
+    compiled_in(text, baseline, &[])
 }
 
 fn compiled_in(
     text: &str,
     baseline: Option<&ExecutableModule>,
-    provider: Option<&NativeModule>,
+    providers: &[ProviderSource<'_>],
 ) -> (VerifiedBytecodeProgram, VerifiedSourcePackage) {
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set("exact.kgr", text.into(), SourceLayer::Base)
-        .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    if let Some(provider) = provider {
-        let metadata = Arc::new(provider.to_declaration());
-        let mut publisher = AnalysisDatabase::default();
-        publisher.set_native_modules(vec![metadata.clone()]);
-        let declarations = publisher
-            .declarations(sources.snapshot(), &Default::default())
-            .unwrap();
-        let view = declarations
-            .render_native_document(&metadata, &Default::default())
-            .unwrap();
-        let path = "exports/provider.kgr";
-        sources
-            .bind_module(path, metadata.records().identity.clone())
-            .unwrap();
-        sources.set(path, view.text, SourceLayer::Base).unwrap();
-        analysis.set_import_environment(declarations.import_environment().clone());
-    }
-    let checked = analysis
-        .snapshot(sources.snapshot(), &Default::default())
+    let (input, root) =
+        authored::input(&mut SourceDatabase::default(), "exact.kgr", text, providers);
+    let checked = AnalysisDatabase::default()
+        .snapshot(input, &Default::default())
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap();
-    let admitted = match provider {
-        Some(provider) => admit_rendered_callables(&checked, provider, &Default::default()),
-        None => CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-    };
+    let admitted = authored::admit(&checked, providers);
     let mir = match baseline {
         Some(baseline) => {
             let demands = baseline.retained_demands();
@@ -419,7 +395,10 @@ fn native_origins_never_fabricate_text() {
     let (bytecode, package) = compiled_in(
         include_str!("../../tests/fixtures/source/native-origin.kgr"),
         None,
-        Some(&provider),
+        &[(
+            &provider,
+            include_str!("../../tests/fixtures/providers/read-i32.kgr"),
+        )],
     );
     let mut runtime = Runtime::default();
     provider.install(&mut runtime).unwrap();

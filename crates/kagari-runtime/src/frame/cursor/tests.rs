@@ -1,4 +1,5 @@
 //! Region results remain inspectable only after successful publication and released borrows.
+use crate::test_support::authored;
 #[cfg(test)]
 use crate::test_support::bytecode::load_bytecode;
 use crate::{
@@ -30,10 +31,7 @@ use kagari_bytecode::{
     program::updates,
 };
 use kagari_common::identity::metadata::DefinitionMetadata;
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_contract::ids::FunctionRef;
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -147,24 +145,13 @@ fn native_completion_fixture(
         // for the second native destination to reuse.
         include_str!("../../../tests/fixtures/execution/native-completion-value.kgr")
     };
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set("completion.kgr", source.into(), SourceLayer::Base)
-        .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(vec![Arc::new(native.to_declaration())]);
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let mir = lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
-    let code = lower_program_to_bytecode(&mir, &Default::default())
-        .map(|program| program.into_unverified())
-        .unwrap();
+    let signature = if discard {
+        include_str!("../../../tests/fixtures/providers/completion-discard.kgr")
+    } else {
+        include_str!("../../../tests/fixtures/providers/completion-value.kgr")
+    };
+    let code =
+        authored::compile("completion.kgr", source, &[(&native, signature)]).into_unverified();
     let code = if discard {
         let (definitions, mut program) = code.into_parts();
         for function in &mut program.modules[program.root.index()].functions {

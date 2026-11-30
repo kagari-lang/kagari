@@ -1,7 +1,8 @@
 //! Static capability rejection, separate from successful execution fixtures.
 use crate::runtime::tests::language::library_namespaces::standard_engine;
 use crate::{engine::KagariEngine, error::EmbeddingError};
-use kagari_source::source::SourceFile;
+use kagari_source::{source::SourceFile, source_database::SourceLayer};
+use kagari_stdlib::namespaces;
 
 #[test]
 fn char_does_not_acquire_numeric_or_traversal_capabilities() {
@@ -61,18 +62,27 @@ fn invalid_standard_trait_uses_report_semantic_diagnostics() {
         );
     }
 
-    let error = KagariEngine::new(Default::default())
-        .compile_source(SourceFile::new(
-            "primitive-debug-override.kgr",
-            include_str!(
-                "../../../../../tests/fixtures/language/standard_traits/diagnostics/primitive-debug-override.kgr"
-            ),
-        ))
+    let engine = KagariEngine::new(Default::default());
+    let name = "primitive-debug-override.kgr";
+    // Use the trait's package so the orphan rule does not mask the formatting rule.
+    engine
+        .bind_module(name, namespaces::module("core", "primitive_format_checks"))
+        .unwrap();
+    let source = include_str!(
+        "../../../../../tests/fixtures/language/standard_traits/diagnostics/primitive-debug-override.kgr"
+    );
+    let root = engine
+        .set_source(name, source.into(), SourceLayer::Base)
+        .unwrap();
+    let error = engine
+        .compile_snapshot(engine.source_snapshot(), root, &Default::default())
         .unwrap_err();
     assert!(
-        matches!(&error, EmbeddingError::Diagnostics { diagnostics } if diagnostics.iter().any(|d|
-            d.code == "KG_TYPE_INVALID_TRAIT_IMPL"
-                && d.message.contains("formatting for primitive types is supplied by the language"))),
+        matches!(&error, EmbeddingError::Diagnostics { diagnostics } if matches!(
+            diagnostics.as_slice(),
+            [d] if d.code == "KG_TYPE_INVALID_TRAIT_IMPL"
+                && d.message.contains("formatting for primitive types is supplied by the language")
+        )),
         "{error:?}"
     );
 }

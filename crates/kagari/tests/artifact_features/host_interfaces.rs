@@ -1,7 +1,3 @@
-use crate::standard_library;
-#[cfg(feature = "native")]
-use bytecode::load_bytecode;
-use kagari::program::native::NativeCompiler;
 // Share the Runtime-owned verified bytecode preparation helper.
 #[path = "../../../kagari-runtime/tests/support/bytecode.rs"]
 mod bytecode;
@@ -9,11 +5,12 @@ mod bytecode;
 #[path = "host_interfaces/common.rs"]
 mod common;
 
+use bytecode::load_bytecode;
 use kagari::{
     BytecodeArtifact,
     context::{ExecutionContext, JitPolicy},
-    engine::KagariEngine,
-    program::Compilation,
+    engine::source_bindings::{NativeBindings, NativeTarget},
+    program::{Compilation, native::NativeCompiler},
 };
 use kagari_bytecode::{
     instruction::NativeImportId,
@@ -21,26 +18,18 @@ use kagari_bytecode::{
     program::{BytecodeProgram, identity, verify_program},
 };
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_common::identity::{
-    ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
 use kagari_contract::types::{InterfaceBridge, PublicItem};
-use kagari_runtime::execution::reentry::reenter;
 use kagari_runtime::{
     error::RuntimeErrorKind,
-    host::{HostError, HostObjectId},
+    execution::reentry::reenter,
+    host::HostError,
     module::entry::ProgramEntry,
-    native::{
-        conversion::context::ConversionContext, declarations::FunctionDecl, host, types::Type,
-    },
+    native::{conversion::context::ConversionContext, host},
     value::{carriers::RootedValue, view::ValueView},
 };
-use kagari_source::source_database::SourceLayer;
 use kagari_types::{
-    declaration::host::{
-        HostCallPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
-        PathAccess,
-    },
+    declaration::host::{HostCallPolicy, HostPassingStyle, HostTypeOwnership, PathAccess},
     scalar::BuiltinType,
     ty::Ty,
 };
@@ -48,11 +37,6 @@ use std::{
     slice,
     sync::{Arc, Mutex},
 };
-
-const SOURCE: &str = concat!(
-    include_str!("../../../../examples/host-interfaces.kgr"),
-    "\nfn answer() -> i32 { 42 }\npub fn fail() -> i32 { boxed().read(-1) }\n"
-);
 
 fn context(jit: bool) -> ExecutionContext {
     ExecutionContext {
@@ -74,28 +58,28 @@ fn host_associated_types_and_dynamic_interfaces_share_the_host_call_boundary() {
         .program
         .modules
         .iter()
-        .find(|module| module.identity == fixture.module.declaration().identity)
+        .find(|module| &module.identity == fixture.provider_owner())
         .unwrap();
     assert_eq!(native_module.interface_tables.len(), 1);
     for (encoded, jit) in [(false, false), (true, false), (true, true)] {
         fixture.trace.lock().unwrap().clear();
         let artifact = if encoded {
-            BytecodeArtifact::from_bytes(
-                &fixture
-                    .artifact
-                    .records()
-                    .to_bytes(fixture.artifact.definitions())
-                    .unwrap(),
-            )
-            .unwrap()
+            fixture.decoded_artifact()
         } else {
             fixture.artifact.clone()
         };
         let context = context(jit);
-        let mut runtime = fixture.engine.runtime(context.clone());
+        let mut runtime = fixture.runtime();
         common::register_root(&mut runtime);
         let loaded_program =
             Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+        assert!(
+            loaded_program
+                .program()
+                .bytecode()
+                .source_package()
+                .is_none()
+        );
         let loaded = runtime
             .load_program(loaded_program.program(), Default::default())
             .unwrap();
@@ -127,31 +111,21 @@ fn host_associated_types_and_dynamic_interfaces_share_the_host_call_boundary() {
 
 #[test]
 fn host_child_interfaces_upcast_through_precompiled_parent_bridges() {
-    let mut config = common::Config {
-        source: SOURCE.replace("pub fn boxed() -> Reader<Item = i32>", "pub trait Child: Reader<Item = i32> {}\npub fn boxed() -> Child")
-            .replace("fn main() -> i32 {
-    read(make()) + boxed().read(22)
-}", "fn main() -> i32 { val child = boxed(); val parent: Reader<Item = i32> = child; parent.read(20) + child.read(22) }"),
-        child: true,
-        ..Default::default()
-    };
-    config
-        .trait_source
-        .push_str("\npub trait Child: Reader<Item = i32> {}");
-    let fixture = common::Fixture::new(config, |_, args| Ok(args[1]));
-    let artifact = BytecodeArtifact::from_bytes(
-        &fixture
-            .artifact
-            .records()
-            .to_bytes(fixture.artifact.definitions())
-            .unwrap(),
-    )
-    .unwrap();
+    let fixture = common::Fixture::new(
+        common::Config {
+            client: include_str!("../fixtures/host_interfaces/client-child.kgr"),
+            provider: include_str!("../fixtures/host_interfaces/counter-child.kgr"),
+            ..Default::default()
+        },
+        |_, args| Ok(args[1]),
+    );
+    let artifact = fixture.decoded_artifact();
     let context = context(false);
-    let mut runtime = fixture.engine.runtime(context.clone());
+    let mut runtime = fixture.runtime();
     common::register_root(&mut runtime);
     let program =
         Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+    assert!(program.program().bytecode().source_package().is_none());
     let loaded = runtime
         .load_program(program.program(), Default::default())
         .unwrap();
@@ -187,7 +161,7 @@ fn invalid_host_associated_schemas_and_dispatch_targets_are_rejected() {
         .program
         .modules
         .iter()
-        .position(|module| module.identity == fixture.module.declaration().identity)
+        .position(|module| &module.identity == fixture.provider_owner())
         .unwrap();
     let make = artifact
         .program
@@ -257,15 +231,9 @@ fn invalid_host_associated_schemas_and_dispatch_targets_are_rejected() {
 
 #[test]
 fn rooted_host_interfaces_survive_gc_reentry_reload_and_trap_cleanup() {
-    let source = SOURCE.replace(
-        "pub fn boxed() -> Reader<Item = i32> {
-    make()
-}",
-        "pub fn boxed() -> Reader<Item = i32> { val eraser: EraseReader = 0; eraser.erase(make()) }",
-    );
     let fixture = common::Fixture::new(
         common::Config {
-            source: source.clone(),
+            client: include_str!("../fixtures/host_interfaces/client-reentry.kgr"),
             ..Default::default()
         },
         |ctx, args| {
@@ -317,10 +285,11 @@ fn rooted_host_interfaces_survive_gc_reentry_reload_and_trap_cleanup() {
             .unwrap(),
         42
     );
-    assert!(
-        vm.execute_module(&loaded, "fail", vm.execution_options())
-            .is_err()
-    );
+    let error = vm
+        .execute_module(&loaded, "fail", vm.execution_options())
+        .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+    assert!(error.to_string().contains("expected host trap"), "{error}");
     vm.collect_garbage().unwrap();
     assert_eq!(vm.gc_stats().root_registrations, roots + 1);
     {
@@ -333,22 +302,9 @@ fn rooted_host_interfaces_survive_gc_reentry_reload_and_trap_cleanup() {
                 .is_ok()
         );
     }
-    let file = fixture
-        .engine
-        .set_source(
-            "mem://host-interface",
-            source.replace("fn answer() -> i32 { 42 }", "fn answer() -> i32 { 43 }"),
-            SourceLayer::Base,
-        )
-        .unwrap();
-    let checked = fixture
-        .engine
-        .compile_snapshot(fixture.engine.source_snapshot(), file, &Default::default())
-        .unwrap();
-    let artifact = fixture
-        .engine
-        .emit_artifact(&checked, Default::default())
-        .unwrap();
+    let artifact = fixture.compile(include_str!(
+        "../fixtures/host_interfaces/client-reloaded.kgr"
+    ));
     vm.stage_reload_artifact(
         &_loaded_program,
         Some("host-interfaces".into()),
@@ -403,78 +359,45 @@ fn rooted_host_interfaces_survive_gc_reentry_reload_and_trap_cleanup() {
 
 #[test]
 fn host_associated_outputs_are_checked_against_trait_bounds_without_calls() {
-    let source = "pub trait Describe<T> { fn number(self) -> i32; } pub trait Reader { type Item: Describe<Self>; } use demo::Counter; fn accept(value: Counter) {} fn main() -> i32 { 42 }";
-    let (mut module, source_identity) =
-        common::pinned_builder(source.split(" use demo").next().unwrap(), None);
-    let reader = module
-        .reference_trait(&common::trait_path(&source_identity, "Reader"))
-        .unwrap();
-    let describe = module
-        .reference_trait(&common::trait_path(&source_identity, "Describe"))
-        .unwrap();
-    let mut counter = module.define_type("Counter").unwrap();
-    counter
-        .external(HostTypePolicy {
-            ownership: HostTypeOwnership::HostRoot,
-            reflection: HostReflectionPolicy::Hidden,
-            path_access: PathAccess::ReadOnly,
-        })
-        .unwrap();
-    let counter = counter.finish().unwrap();
-    let mut other = module.define_type("Other").unwrap();
-    other
-        .external(HostTypePolicy {
-            ownership: HostTypeOwnership::Opaque,
-            reflection: HostReflectionPolicy::Hidden,
-            path_access: PathAccess::None,
-        })
-        .unwrap();
-    let other = other.finish().unwrap();
-    module
-        .implement(other.clone(), |group| {
-            let receiver = group.receiver();
-            group.trait_impl(describe.apply([counter.apply([])?])?, |methods| {
-                let method_policy = HostCallPolicy {
-                    passing: vec![HostPassingStyle::SharedBorrow],
-                    effects: Default::default(),
-                };
-                methods.define_method(
-                    FunctionDecl::new("number")
-                        .parameter("self", receiver)
-                        .returns(Type::i32())
-                        .host_policy(method_policy.clone()),
-                    host::callback(method_policy, |_, _| {
-                        panic!("cold bound checking called Rust")
-                    }),
-                )
-            })
-        })
-        .unwrap();
-    module
-        .implement(counter, |group| {
-            group.trait_impl(reader.apply([])?, |methods| {
-                methods.associated_type("Item", other.apply([])?)
-            })
-        })
-        .unwrap();
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library()
-            .modules()
-            .unwrap()
-            .into_iter()
-            .chain(vec![module.finish().unwrap()])
-            .collect(),
-    )
-    .unwrap();
-    let file = engine.bind_module(common::URI, source_identity).unwrap();
-    engine
-        .set_source(common::URI, source.into(), SourceLayer::Base)
-        .unwrap();
-    let checked = engine
-        .compile_snapshot(engine.source_snapshot(), file, &Default::default())
-        .unwrap();
-    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
+    let provider = common::Provider::new(
+        &[],
+        include_str!("../fixtures/host_interfaces/reader-bounds.kgr"),
+        include_str!("../fixtures/host_interfaces/counter-bounds.kgr"),
+    );
+    let demo = provider.demo();
+    let mut bindings = NativeBindings::new(demo);
+    let policy = HostCallPolicy {
+        passing: vec![HostPassingStyle::SharedBorrow],
+        effects: Default::default(),
+    };
+    let callback = host::callback(policy.clone(), |_, _| {
+        panic!("cold bound checking called Rust")
+    });
+    common::bind_host(
+        &mut bindings,
+        NativeTarget::ImplMethod {
+            header: "impl Describe<Counter> for Other",
+            method: "number",
+        },
+        policy,
+        callback,
+    );
+    let engine = provider.engine(
+        bindings,
+        vec![
+            common::counter_type(demo.identity()),
+            common::host_type(
+                demo.identity(),
+                "Other",
+                HostTypeOwnership::Opaque,
+                PathAccess::None,
+            ),
+        ],
+    );
+    let artifact = provider.compile(
+        &engine,
+        include_str!("../fixtures/host_interfaces/client-bounds.kgr"),
+    );
     let definitions = DefinitionContext::new().unwrap();
     let artifact = artifact
         .import_into(&definitions, &Default::default())
@@ -530,28 +453,23 @@ fn host_associated_outputs_are_checked_against_trait_bounds_without_calls() {
 
 #[test]
 fn imported_host_interfaces_preserve_generic_inputs_and_associated_outputs() {
-    let source = "use std::hash::Hash; pub trait Reader<T: Eq + Hash> { type Item: Eq + Hash; fn read(self, amount: T) -> Self::Item; }";
-    let fixture = common::Fixture::new(common::Config {
-        source: source.into(),
-        trait_source: source.into(),
-        owner: Some(ModuleIdentity {package: PackageId("pkg".into()), path: vec!["api".into()]}),
-        reader_arguments: vec![Type::i32()],
-        consumer: Some("use pkg::api::Reader; use demo::make; fn main() -> i32 { val reader: Reader<i32, Item = i32> = make(); reader.read(42) }".into()),
-        ..Default::default()
-    }, |_, args| Ok(args[1]));
-    let artifact = BytecodeArtifact::from_bytes(
-        &fixture
-            .artifact
-            .records()
-            .to_bytes(fixture.artifact.definitions())
-            .unwrap(),
-    )
-    .unwrap();
+    let fixture = common::Fixture::new(
+        common::Config {
+            traits: include_str!("../fixtures/host_interfaces/reader-generic.kgr"),
+            provider: include_str!("../fixtures/host_interfaces/counter-generic.kgr"),
+            client: include_str!("../fixtures/host_interfaces/client-generic.kgr"),
+            interface_path: &["api"],
+            read_impl: "impl Reader<i32> for Counter",
+        },
+        |_, args| Ok(args[1]),
+    );
+    let artifact = fixture.decoded_artifact();
     let context = context(false);
-    let mut runtime = fixture.engine.runtime(context.clone());
+    let mut runtime = fixture.runtime();
     common::register_root(&mut runtime);
     let program =
         Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+    assert!(program.program().bytecode().source_package().is_none());
     let loaded = runtime
         .load_program(program.program(), Default::default())
         .unwrap();
@@ -606,47 +524,41 @@ fn dynamic_host_calls_enforce_permissions_and_registered_output_contracts() {
 
     // Same source-owned trait ABI, different installed associated output. The
     // portable requirement rejects it before any callback can run.
-    for mismatch in [false, true] {
-        let mut config = common::Config::default();
-        if mismatch {
-            config.output = |_| Type::i64();
-            config.source = SOURCE
-                .replace("Item = i32", "Item = i64")
-                .replace("-> i32", "-> i64");
-            // Keep the trait input and the ordinary reentry helper unchanged.
-            config.source = config.source.replace("amount: i64", "amount: i32");
-        }
-        let registered = common::Fixture::new(config, |_, _| panic!("load called Rust"));
-        let mut runtime = registered.runtime();
-        assert_eq!(
-            load_bytecode(
-                &mut runtime,
-                "registered-outputs",
-                artifact_program(fixture.artifact.clone())
-            )
-            .is_err(),
-            mismatch
-        );
-    }
+    let mut runtime =
+        common::output_installation(include_str!("../fixtures/host_interfaces/counter.kgr"));
+    load_bytecode(
+        &mut runtime,
+        "registered-outputs",
+        artifact_program(fixture.artifact.clone()),
+    )
+    .unwrap();
+    let mut runtime =
+        common::output_installation(include_str!("../fixtures/host_interfaces/counter-wide.kgr"));
+    let error = load_bytecode(
+        &mut runtime,
+        "registered-outputs",
+        artifact_program(fixture.artifact.clone()),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
+    assert!(
+        error
+            .to_string()
+            .contains("native declaration differs from its installed contract"),
+        "{error}"
+    );
 }
 
 #[test]
 fn interface_method_results_validate_nested_host_roots() {
-    let mut config = common::Config::default();
-    config.source = SOURCE
-        .replace("type Item: Eq + Hash;", "type Item;")
-        .replace("Item = i32", "Item = (Counter, i32)")
-        .replace(
-            "read(make()) + boxed().read(22)",
-            "read(make())[1] + boxed().read(22)[1]",
-        )
-        .replace("boxed().read(-1)", "boxed().read(-1)[1]");
-    config.trait_source = config
-        .trait_source
-        .replace("type Item: Eq + Hash;", "type Item;");
-    config.output = |counter| Type::tuple([counter.apply([]).unwrap(), Type::i32()]).unwrap();
+    let config = common::Config {
+        client: include_str!("../fixtures/host_interfaces/client-nested.kgr"),
+        traits: include_str!("../fixtures/host_interfaces/reader-nested.kgr"),
+        provider: include_str!("../fixtures/host_interfaces/counter-nested.kgr"),
+        ..Default::default()
+    };
     let fixture = common::Fixture::new(config, |cx, args| {
-        let root = cx.runtime().host().root(HostObjectId(7)).unwrap();
+        let root = cx.runtime().host().root(common::COUNTER).unwrap();
         let root = cx.runtime_mut().host_root_value(root).unwrap();
         let amount = args[1].as_i32().unwrap();
         let owner = cx.runtime().execution_root().unwrap();
@@ -657,7 +569,7 @@ fn interface_method_results_validate_nested_host_roots() {
         .map_err(|error| HostError::new(error.to_string()))
     });
     let context = context(false);
-    let mut runtime = fixture.engine.runtime(context.clone());
+    let mut runtime = fixture.runtime();
     let root = common::register_root(&mut runtime);
     let loaded_program = Compilation::from_artifact(
         fixture.artifact.clone(),
@@ -700,7 +612,7 @@ fn interface_method_results_validate_nested_host_roots() {
     runtime
         .validate_interface_method_result(&method, &output)
         .unwrap();
-    let mut foreign = fixture.engine.runtime(context.clone());
+    let mut foreign = fixture.runtime();
     let foreign_root = common::register_root(&mut foreign);
     let foreign_program = foreign
         .load_program(loaded_program.program(), Default::default())

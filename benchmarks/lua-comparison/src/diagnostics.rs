@@ -13,14 +13,15 @@ pub(super) fn measure(
     module: &InstalledProgram,
     context: &ExecutionContext,
     entry: ProgramEntry<'_>,
+    label: &str,
     expected: i32,
 ) {
-    count(runtime, module, context, entry, expected, "cold");
+    count(runtime, module, context, entry, label, expected, "cold");
     for _ in 0..2 {
         let report = runtime.execute(module, entry, &[], context).unwrap();
         assert_eq!(report.return_value.as_i32(), Some(expected));
     }
-    count(runtime, module, context, entry, expected, "warm");
+    count(runtime, module, context, entry, label, expected, "warm");
 }
 
 fn count(
@@ -28,6 +29,7 @@ fn count(
     module: &InstalledProgram,
     context: &ExecutionContext,
     entry: ProgramEntry<'_>,
+    label: &str,
     expected: i32,
     phase: &str,
 ) {
@@ -38,9 +40,8 @@ fn count(
     let report = report.unwrap();
     assert_eq!(report.return_value.as_i32(), Some(expected));
     let after = runtime.gc_stats();
-    let entry = entry.label();
     println!(
-        "DIAGNOSTIC,{entry},phase={phase},requests={},requested_bytes={},net_bytes={},live_objects_delta={},completed_cycles={},provider_units_delta={},root_registrations_delta={},method_preparations={},interface_call_preparations={},shared_preparations={},operation_preparations={},native_preparations={},layout_scope_preparations={},layout_operand_preparations={},layout_comparisons={},environment_allocations={},metadata_graph_admissions={},slow_boundaries={},driver_admissions={},await_polls={}",
+        "DIAGNOSTIC,{label},phase={phase},requests={},requested_bytes={},net_bytes={},live_objects_delta={},completed_cycles={},provider_units_delta={},root_registrations_delta={},method_preparations={},interface_call_preparations={},shared_preparations={},operation_preparations={},native_preparations={},layout_scope_preparations={},layout_operand_preparations={},layout_comparisons={},environment_allocations={},metadata_graph_admissions={},slow_boundaries={},driver_admissions={},await_polls={}",
         allocations.requests,
         allocations.requested_bytes,
         allocations.net_bytes,
@@ -63,7 +64,7 @@ fn count(
         execution.await_polls,
     );
     println!(
-        "TRANSITION,{entry},phase={phase},selections={},admissions={},returns={},descriptors={},bank_reservations={},execution_root_slots_examined={},initialized_bytes={},reallocated_capacity_bytes={},arguments={},root_registrations={}",
+        "TRANSITION,{label},phase={phase},selections={},admissions={},returns={},descriptors={},bank_reservations={},execution_root_slots_examined={},initialized_bytes={},reallocated_capacity_bytes={},arguments={},root_registrations={}",
         execution.call_selections,
         execution.call_admissions,
         execution.call_returns,

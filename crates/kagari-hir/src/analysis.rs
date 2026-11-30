@@ -1,16 +1,13 @@
 //! Protocol-independent immutable source analysis. Queries never execute code.
 
 pub mod core_source;
-mod environment;
 #[cfg(test)]
 pub(crate) mod external;
 mod input_fingerprint;
 pub mod inputs;
 pub(crate) mod records;
-pub(crate) mod registered_fields;
 pub(crate) mod source_preparation;
 
-use crate::imports::environment::ImportEnvironment;
 #[cfg(test)]
 use crate::tests::cancellation::{Checkpoint, checkpoint};
 
@@ -26,7 +23,6 @@ use crate::{
     collections::HashMap,
     declarations::{Declaration, DeclarationId},
     imports::ModuleGraph,
-    native::api::preparation::NativeFiles,
     typeck::{ModuleSignatures, const_budget::ConstLimits},
 };
 use kagari_common::{
@@ -43,7 +39,6 @@ use kagari_source::{
     source_database::{SourceDatabase, SourceDatabaseError, SourceSnapshot},
 };
 use kagari_syntax::{ast::module::ModuleSyntax, parser::ParseLimits};
-use kagari_types::declaration::module::ModuleDecl;
 use std::{cell::OnceCell, collections::BTreeMap, sync::Arc};
 
 const DEFAULT_MAX_SEMANTIC_DIAGNOSTICS: usize = 1_000;
@@ -80,8 +75,8 @@ impl FileAnalysis {
         &self.result.records().facts().signatures
     }
 
-    /// Returns the retained source AST, or `None` for a structured declaration input.
-    pub fn syntax(&self) -> Option<ModuleSyntax> {
+    /// Returns the retained AST for this logical module and source revision.
+    pub fn syntax(&self) -> ModuleSyntax {
         self.parsed.syntax()
     }
 
@@ -107,7 +102,7 @@ impl FileAnalysis {
 /// Choose the required depth explicitly:
 ///
 /// ```text
-/// SourceSnapshot + authored core documents + scoped registrations + import environment
+/// SourceSnapshot (documents + package bindings) + bundled core documents
 ///   declarations() -> DeclarationSnapshot: parse, lower, imports, declaration names
 ///   signatures()   -> SignatureSnapshot: declarations + checked signatures
 ///   body(owner)    -> FunctionAnalysis: signatures + selected body/constant prerequisites
@@ -119,8 +114,8 @@ impl FileAnalysis {
 /// solver failure or invalid inputs/identity metadata; ordinary source errors are retained as diagnostics.
 ///
 /// Each request computes source facts from its current inputs. Clones share the
-/// definition context and can share validated Native inputs, not previous analysis
-/// results. Returned snapshots retain the exact source, records and identity owner.
+/// definition context and core documents, not previous analysis results. Returned
+/// snapshots retain the exact source, records and identity owner.
 #[derive(Debug, Clone)]
 pub struct AnalysisDatabase {
     source_root: String,
@@ -133,13 +128,8 @@ pub struct AnalysisDatabase {
     max_semantic_diagnostics: usize,
     /// Stable synthetic file IDs keyed by parent file and inline-module name.
     inline_ids: HashMap<(FileId, String), FileId>,
-    import_environment: ImportEnvironment,
-    native_modules: Vec<Arc<DefinitionMetadata<ModuleDecl>>>,
     core: Arc<[Arc<SourceFile>]>,
-    /// Validated, adopted registration metadata.
-    /// Reused only while registrations, importer spellings and selected source headers match.
-    native_files: OnceCell<NativeFiles>,
-    /// Portable provider/settings identity, invalidated by every environment setter.
+    /// Portable core/settings identity, invalidated when either changes.
     environment_fingerprint: OnceCell<String>,
 }
 
@@ -150,12 +140,11 @@ impl Default for AnalysisDatabase {
 }
 
 impl AnalysisDatabase {
-    /// Create analysis with packaged core and an explicit absolute root for native origins.
+    /// Creates analysis with packaged core and an explicit absolute root for replay.
     /// Core resources are shared; parsing and semantic checking start only on query.
     ///
-    /// No filesystem access or working-directory lookup is performed. Relative
-    /// declaration names use this captured root; virtual URI identities are preserved.
-    /// Invalid or relative roots return an error. User snapshots retain their own names.
+    /// No filesystem access or working-directory lookup is performed. Invalid or
+    /// relative roots return an error. Supplied snapshots retain their own source names.
     pub fn new(source_root: &str) -> Result<Self, SourceDatabaseError> {
         let sources = SourceDatabase::new(source_root)?;
         let definitions = DefinitionContext::new().expect("analysis definition context exhausted");
@@ -168,25 +157,13 @@ impl AnalysisDatabase {
             const_limits: Default::default(),
             max_semantic_diagnostics: DEFAULT_MAX_SEMANTIC_DIAGNOSTICS,
             inline_ids: HashMap::default(),
-            import_environment: Default::default(),
-            native_modules: vec![],
             core: core_source::shared_modules(),
-            native_files: OnceCell::new(),
             environment_fingerprint: OnceCell::new(),
         })
     }
 }
 
 impl AnalysisDatabase {
-    /// Native declarations are explicit snapshot inputs. Existing snapshots keep their owners.
-    /// The first declaration query imports the complete batch into this database's context;
-    /// providers may originate in independent identity scopes.
-    pub fn set_native_modules(&mut self, modules: Vec<Arc<DefinitionMetadata<ModuleDecl>>>) {
-        self.environment_fingerprint.take();
-        self.native_modules = modules;
-        self.native_files.take();
-    }
-
     /// Sets the per-analysis diagnostic budget.
     pub fn set_max_semantic_diagnostics(&mut self, limit: usize) {
         if self.max_semantic_diagnostics != limit {
@@ -220,9 +197,9 @@ impl AnalysisDatabase {
     ///
     /// # Errors
     ///
-    /// Returns [`AnalysisError`] on cancellation, invalid installed declarations or
-    /// identity mapping or import solver failure. Failed preparation is not published as a new
-    /// complete analysis snapshot.
+    /// Returns [`AnalysisError`] on cancellation, invalid source inputs, identity
+    /// mapping failure or import solver failure. Failed preparation does not publish
+    /// a complete analysis snapshot.
     pub fn snapshot(
         &mut self,
         source: SourceSnapshot,
@@ -323,12 +300,12 @@ pub struct AnalysisSnapshot {
 }
 
 impl AnalysisSnapshot {
-    /// Declaration environment and settings captured when these facts were checked.
+    /// Bundled core and settings captured when these facts were checked.
     pub fn inputs(&self) -> &Arc<AnalysisInputs> {
         &self.inputs
     }
 
-    /// Exact supplied documents, excluding derived inline and native declaration views.
+    /// Exact supplied documents and package bindings, excluding bundled core and derived inline views.
     pub fn physical_sources(&self) -> &SourceSnapshot {
         &self.source
     }
@@ -377,7 +354,7 @@ impl AnalysisSnapshot {
             .find_map(|file| file.result.records().facts().declarations.get(&id))
     }
 
-    /// Read a source owned by this analysis, including its installed standard package.
+    /// Reads a source owned by this analysis, including bundled core.
     pub fn source(&self, file: FileId) -> Option<&SourceFile> {
         self.declaration_snapshot().source(file)
     }

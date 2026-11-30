@@ -160,7 +160,7 @@ impl AnalysisDatabase {
     ///
     /// # Errors
     ///
-    /// Returns [`AnalysisError`] for cancellation, invalid native inputs or identity mapping.
+    /// Returns [`AnalysisError`] for cancellation, failed signature preparation or invalid identities.
     /// Cancellation is checked before publishing the selected-body result.
     pub fn body(
         &mut self,

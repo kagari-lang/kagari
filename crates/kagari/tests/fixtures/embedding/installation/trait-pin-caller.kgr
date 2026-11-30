@@ -1,0 +1,5 @@
+use host as _;
+
+fn main() -> i32 {
+    42
+}

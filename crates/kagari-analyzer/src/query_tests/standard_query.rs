@@ -1,5 +1,7 @@
 use crate::AnalyzerQueries;
-use crate::query_tests::{native_fixture, publish_native_documents, with_standard_sources};
+use crate::query_tests::{
+    fixture_module, native::insert_bindings, project_packages, set_fixture, with_standard_sources,
+};
 // Source query regressions, including native implementations and protocol views.
 use kagari_hir::{
     analysis::AnalysisDatabase, declarations::DeclarationId,
@@ -57,22 +59,21 @@ mod trait_tests {
     use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
     #[test]
-    fn registered_defaults_navigate_to_source_and_expose_checked_signatures() {
-        let text = "use demo::bindings::NativeRead; struct Reader {} impl NativeRead for Reader {} fn main() { val value = Reader {}; value.read(); value.fixed(); }";
+    fn authored_defaults_navigate_to_source_and_expose_checked_signatures() {
+        let text = include_str!("../../tests/fixtures/native-default-query.kgr");
         let mut sources = SourceDatabase::default();
-        let file = sources
-            .set("defaults.kgr", text.into(), SourceLayer::Base)
-            .unwrap();
-        let fixture = native_fixture::module();
-        let (mut editor, _) =
-            publish_native_documents(&mut sources, std::slice::from_ref(&fixture));
-        let expected_file = sources
-            .snapshot()
-            .module(&fixture.records().identity)
-            .unwrap()
-            .id();
-        let snapshot = editor
-            .snapshot(sources.snapshot(), &Default::default())
+        let file = set_fixture(
+            &mut sources,
+            "defaults.kgr",
+            fixture_module("pkg", &[]),
+            text,
+        );
+        let expected_file = insert_bindings(&mut sources);
+        let snapshot = AnalysisDatabase::default()
+            .snapshot(
+                project_packages(sources.snapshot(), &[("pkg", "demo", "demo")]),
+                &Default::default(),
+            )
             .unwrap();
         let analysis = snapshot.file(file).unwrap();
         assert!(

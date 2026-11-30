@@ -1,0 +1,10 @@
+pub native host type Stats {
+    pub var hp: i32,
+}
+
+pub native host type Player {
+    pub val baseline: Stats,
+    pub var current: Stats,
+}
+
+pub native fn player() -> Player;

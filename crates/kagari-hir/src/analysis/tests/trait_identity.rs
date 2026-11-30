@@ -1,5 +1,5 @@
 use crate::analysis::*;
-use crate::{declarations::DeclarationId, tests::test_analysis, typeck::table::CallTarget};
+use crate::{declarations::DeclarationId, typeck::table::CallTarget};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 const SOURCE: &str = "trait Get { fn get(self) -> i32; } struct Point { val n: i32 } impl Get for Point { fn get(self) -> i32 { self.n } } fn read<T: Get>(p: T) -> i32 { p.get() } fn main() -> i32 { read(Point { n: 7 }) }";
@@ -15,7 +15,7 @@ fn selected_method_receivers_follow_their_lowering_and_keep_nominal_targets() {
     let file = sources
         .set("cache.kgr", SOURCE.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
     let authoring_before = old
         .file(file)
@@ -77,7 +77,7 @@ fn selected_method_receivers_follow_their_lowering_and_keep_nominal_targets() {
         old_call.1.receiver.unwrap().arena(),
         new_call.receiver.unwrap().arena()
     );
-    let mut fresh_db = test_analysis();
+    let mut fresh_db = AnalysisDatabase::default();
     let fresh_declarations = fresh_db
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();

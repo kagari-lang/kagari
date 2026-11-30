@@ -1,0 +1,10 @@
+native host type Item;
+
+fn save(input: Item) {
+    val saved = input;
+    val _ = saved;
+}
+
+fn decompose(input: Item) {
+    val Item { .. } = input;
+}

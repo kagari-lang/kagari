@@ -1,18 +1,15 @@
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
 use crate::{
-    test_library::modules,
+    authored_standard,
     tests::{
         execution::native_boundary::{compile_program, support::round_trip_program},
         support::{bytecode::reload_bytecode, invoke},
     },
 };
 use kagari_runtime::{
-    Runtime,
-    closure::ClosureRecord,
-    module::ExecutableModule,
-    native::{conversion::context::ConversionContext, module::NativeModule},
-    value::carriers::RootedValue,
+    Runtime, closure::ClosureRecord, module::ExecutableModule,
+    native::conversion::context::ConversionContext, value::carriers::RootedValue,
 };
 
 use kagari_bytecode::program::BytecodeProgram;
@@ -148,9 +145,7 @@ fn detached_closure_records_do_not_retain_released_executable_dependencies() {
 }
 
 fn vm() -> Runtime {
-    let mut runtime = Runtime::default();
-    NativeModule::install_all(&modules().unwrap(), &mut runtime).unwrap();
-    runtime
+    authored_standard::STANDARD.runtime(Default::default())
 }
 
 fn assert_reclaimed(runtime: &mut Runtime, old: &ExecutableModule) {

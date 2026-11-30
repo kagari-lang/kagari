@@ -3,19 +3,22 @@
 use crate::engine::tests::source_snapshots::standard_session;
 use crate::{
     BytecodeArtifact,
-    engine::{KagariEngine, packages::PackageBuildSet, source::CheckedModule},
-    error::{CompilationPhase, EmbeddingError},
+    declaration_export::ModuleDecl,
+    engine::{
+        KagariEngine, packages::PackageBuildSet, source::CheckedModule,
+        source_bindings::BindingError,
+    },
+    error::EmbeddingError,
     program::Program,
     update::Update,
 };
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
-        map::DefinitionContext,
+        DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, PackageId,
+        map::DefinitionContext, metadata::DefinitionMetadata,
     },
 };
-use kagari_hir::imports::environment::ImportEnvironment;
 use kagari_package::{
     filesystem::FilesystemSources,
     input::InputTree,
@@ -25,8 +28,17 @@ use kagari_package::{
     snapshot::ProgramInputs,
     workspace::MemberSelection,
 };
-use kagari_runtime::reload::ReloadValidationError;
-use kagari_runtime::{module::entry::ProgramEntry, native::builder::ModuleBuilder};
+use kagari_runtime::{
+    Runtime,
+    error::RuntimeErrorKind,
+    module::entry::ProgramEntry,
+    native::{builder::ModuleBuilder, catalog::DeclarationCatalog},
+    reload::ReloadValidationError,
+};
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source_database::SourceLayer,
+};
 use std::{
     fs,
     path::PathBuf,
@@ -87,11 +99,18 @@ fn virtual_inputs(
     .unwrap()
 }
 
-fn prepare(engine: &KagariEngine, checked: &CheckedModule) -> Program {
+fn roundtrip(
+    engine: &KagariEngine,
+    checked: &CheckedModule,
+) -> DefinitionMetadata<BytecodeArtifact> {
     let artifact = engine.emit_artifact(checked, Default::default()).unwrap();
     let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    BytecodeArtifact::from_bytes(&bytes).unwrap()
+}
+
+fn prepare(engine: &KagariEngine, checked: &CheckedModule) -> Program {
     Program::from_artifact(
-        BytecodeArtifact::from_bytes(&bytes).unwrap(),
+        roundtrip(engine, checked),
         &Default::default(),
         &Default::default(),
     )
@@ -371,126 +390,168 @@ fn captured_packages_share_the_sdk_pipeline_and_select_current_calls() {
     );
 }
 
-// An authored provider must capture the source dependency's exact bytes. This test
-// needs an independent ABI pin for that owner, and separate selected/unselected
-// importers, before it can replace the structured installation pin witness.
 #[test]
-fn detached_emission_checks_the_captured_installation_pin_even_without_trait_uses() {
-    const ORIGINAL: &str = "pub trait Probe {}";
-    const CHANGED: &str = "pub trait Probe { fn extra(self) -> i32 { 1 } }";
+fn detached_provider_dependency_and_independent_runtime_pin_require_the_exact_trait() {
+    const ORIGINAL: &str =
+        include_str!("../../../tests/fixtures/embedding/installation/trait-pin-original.kgr");
+    const CHANGED: &str =
+        include_str!("../../../tests/fixtures/embedding/installation/trait-pin-changed.kgr");
+    const IMPORTER: &str =
+        include_str!("../../../tests/fixtures/embedding/installation/trait-pin-importer.kgr");
+    const CALLER: &str =
+        include_str!("../../../tests/fixtures/embedding/installation/trait-pin-caller.kgr");
     let cancel = CancellationToken::default();
-    let package = |text: &str| {
-        let files = virtual_inputs(
-            vec![
-                (
-                    "Kagari.toml",
-                    "[package]\nname = 'contracts'\nversion = '1.0.0'".into(),
-                ),
-                ("src/lib.kgr", text.into()),
-            ],
-            "tests/pins",
-            &cancel,
-        );
-        capture(&files, "")
+    let [app, importer, owner] = ["app", "host", "contracts"].map(|name| ModuleIdentity {
+        package: PackageId(name.into()),
+        path: vec![],
+    });
+    let alias = |name: &str, target: &ModuleIdentity| (name.into(), target.package.clone());
+    let scopes = [
+        (
+            importer.package.clone(),
+            PackageScope {
+                dependency_aliases: [alias("contracts", &owner)].into(),
+                ..Default::default()
+            },
+        ),
+        (owner.package.clone(), PackageScope::default()),
+    ];
+    let configuration = |contract| {
+        let declarations = [
+            ModuleDecl::from_source(importer.clone(), IMPORTER).unwrap(),
+            ModuleDecl::from_source(owner.clone(), contract).unwrap(),
+        ];
+        let mut builder = KagariEngine::builder().unwrap();
+        builder
+            .install_source_providers(
+                &declarations,
+                PackageEnvironment::new(scopes.clone().into()).unwrap(),
+                vec![],
+                Default::default(),
+                &cancel,
+            )
+            .unwrap();
+        builder.build().unwrap()
     };
-    let authorized = package(ORIGINAL);
-    let changed = package(CHANGED);
+    let check = |engine: &KagariEngine, name, text: &str| {
+        engine.bind_module(name, app.clone()).unwrap();
+        let root = engine
+            .set_source(name, text.into(), SourceLayer::Base)
+            .unwrap();
+        let packages = PackageEnvironment::new(
+            scopes
+                .clone()
+                .into_iter()
+                .chain([(
+                    app.package.clone(),
+                    PackageScope {
+                        dependency_aliases: [alias("host", &importer), alias("contracts", &owner)]
+                            .into(),
+                        ..Default::default()
+                    },
+                )])
+                .collect(),
+        )
+        .unwrap();
+        engine
+            .compile_snapshot(
+                engine.source_snapshot().with_packages(packages),
+                root,
+                &cancel,
+            )
+            .unwrap()
+    };
+
+    let (base, prepared, edit, catalog) = {
+        let author = configuration(ORIGINAL);
+        let owner_only = check(
+            &author.new_session(Default::default()),
+            "owner-only.kgr",
+            "use contracts as _; fn main() -> i32 { 42 }",
+        );
+        let context = DefinitionContext::new().unwrap();
+        let unselected = roundtrip(&author, &owner_only)
+            .import_into(&context, &cancel)
+            .unwrap()
+            .into_records()
+            .into_verified(&Default::default(), &context, &cancel)
+            .unwrap();
+        assert!(
+            unselected
+                .bytecode()
+                .program()
+                .modules
+                .iter()
+                .all(|module| module.identity != importer)
+        );
+        let catalog = DeclarationCatalog::default()
+            .with_verified_modules(unselected.bytecode(), [&owner])
+            .unwrap();
+
+        let base = check(&author, "caller.kgr", CALLER);
+        let prepared = author.prepare(&base, Default::default()).unwrap();
+        let dependency = base.inputs().sources().module(&owner).unwrap();
+        let mut edit = Update::new();
+        edit.replace_file(dependency.name(), CHANGED);
+        (base, prepared, edit, catalog)
+    };
+    let later = configuration(CHANGED);
+    let changed = check(&later, "caller.kgr", CALLER);
+    let later_program = prepare(&later, &changed);
+    let old_program = prepare(&later, &base);
+    assert!(matches!(prepared.prepare_update(edit),
+        Err(EmbeddingError::ProviderBinding(error))
+            if matches!(error.as_ref(), BindingError::CaptureMismatch(module) if module == &owner)));
+
     let path = DefinitionPath {
-        module: ModuleIdentity {
-            package: authorized.root().family.package_id(),
-            path: vec![],
-        },
+        module: owner.clone(),
         path: vec![DefinitionPathSegment {
             kind: DefinitionKind::Trait,
             name: "Probe".into(),
             occurrence: 0,
         }],
     };
-    let author = KagariEngine::default();
-    let configuration = |owner: &ProgramInputs| {
-        let checked = author.compile_package(owner, &cancel).unwrap();
-        let context = DefinitionContext::new().unwrap();
-        let verified = author
-            .emit_artifact(&checked, Default::default())
-            .unwrap()
-            .import_into(&context, &cancel)
-            .unwrap()
-            .into_records()
-            .into_verified(&Default::default(), &context, &cancel)
-            .unwrap();
-        let mut builder = KagariEngine::builder().unwrap();
-        let catalog = builder
-            .declarations()
-            .with_verified_modules(verified.bytecode(), [&path.module])
-            .unwrap();
-        let mut importer = ModuleBuilder::new("host::probe", &catalog).unwrap();
-        importer.reference_trait(&path).unwrap();
-        builder.install(importer.finish().unwrap()).unwrap();
-        builder.build().unwrap()
-    };
-    let old = configuration(&authorized);
-    let new = configuration(&changed);
-    let session = old.new_session(Default::default());
-    let old_key = old.package_fingerprint(&changed, &cancel).unwrap();
-    assert_eq!(
-        session.package_fingerprint(&changed, &cancel).unwrap(),
-        old_key
-    );
-    assert_ne!(new.package_fingerprint(&changed, &cancel).unwrap(), old_key);
-    // Declaration checking sees the actual owner, not the old installation's ABI.
-    let stale = session.compile_package(&changed, &cancel).unwrap();
-    let current = new.compile_package(&changed, &cancel).unwrap();
-    let base = old.compile_package(&authorized, &cancel).unwrap();
-    let prepared = old.prepare(&base, Default::default()).unwrap();
-    let executable = prepared.program().bytecode();
-    let importer = executable
+    let bytecode = old_program.bytecode();
+    let selected = bytecode
         .modules()
         .iter()
-        .find(|m| m.identity.package.0 == "host")
+        .find(|module| module.identity == importer)
         .unwrap();
-    let [reference] = importer.trait_references.as_slice() else {
-        panic!("unused pin must still be emitted")
+    let [reference] = selected.trait_references.as_slice() else {
+        panic!("selected importer's ABI must retain its trait dependency without a trait call")
     };
     assert_eq!(
-        executable
+        bytecode
             .definitions()
             .resolve(reference.declaration)
             .unwrap()
             .to_path(),
         path
     );
-    // The same installation must not pull an unselected importer into the executable.
-    session
-        .set_import_environment(ImportEnvironment {
-            modules: [(path.module.clone(), Default::default())].into(),
-        })
+
+    // The later product is valid without a pin. An independent Runtime pins the
+    // importer's old public trait ABI; it never sees either engine's capture.
+    let mut unpinned = Runtime::default();
+    unpinned
+        .load_program(&later_program, Default::default())
         .unwrap();
-    let owner_only = session.compile_package(&authorized, &cancel).unwrap();
-    let artifact = session
-        .emit_artifact(&owner_only, Default::default())
-        .unwrap();
-    assert!(
-        artifact
-            .records()
-            .program
-            .modules
-            .iter()
-            .all(|m| m.identity != importer.identity)
+
+    let mut module = ModuleBuilder::new("host", &catalog).unwrap();
+    module.reference_trait(&path).unwrap();
+    let mut pinned = Runtime::default();
+    module.finish().unwrap().install(&mut pinned).unwrap();
+    let error = pinned
+        .load_program(&later_program, Default::default())
+        .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
+    assert_eq!(
+        error.to_string(),
+        "module validation failed: reserved or native trait differs from its installed contract: Probe"
     );
-    let mut edit = Update::new();
-    edit.replace_file(&base.source_name, CHANGED);
-    drop(old);
-    drop(session);
-    assert!(new.emit_artifact(&current, Default::default()).is_ok());
-    for result in [
-        new.emit_artifact(&stale, Default::default()).map(|_| ()),
-        prepared.prepare_update(edit).map(|_| ()),
-    ] {
-        assert!(
-            matches!(result, Err(EmbeddingError::Compilation { phase: CompilationPhase::MirLowering, ref message }) if message.contains("source trait references differ") && message.contains("Probe")),
-            "{result:?}"
-        );
-    }
+    assert_eq!(pinned.modules().loaded_count(), 0);
+    pinned
+        .load_program(&old_program, Default::default())
+        .unwrap();
 }
 
 #[test]

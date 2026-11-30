@@ -51,7 +51,7 @@ impl FileAnalysis {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::test_analysis;
+    use crate::analysis::AnalysisDatabase;
     use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
     #[test]
@@ -69,7 +69,7 @@ mod tests {
                         SourceLayer::Base,
                     )
                     .unwrap();
-                let mut db = test_analysis();
+                let mut db = AnalysisDatabase::default();
                 db.set_max_semantic_diagnostics(limit);
                 let snapshot = db.snapshot(source.snapshot(), &Default::default()).unwrap();
                 let analysis = snapshot.file(file).unwrap();

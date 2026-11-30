@@ -335,8 +335,7 @@ pub(crate) fn alias_references(
         result.push(id);
         match &module.type_ref(id).kind {
             TypeKind::Named(_) => {}
-            TypeKind::Generic { args, bindings, .. }
-            | TypeKind::Definition { args, bindings, .. } => {
+            TypeKind::Generic { args, bindings, .. } => {
                 pending.extend(args);
                 pending.extend(bindings.iter().map(|(_, ty)| ty));
             }

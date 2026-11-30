@@ -3,7 +3,7 @@
 use crate::source::{
     lower::instances::MirLoweringOptions,
     program::{
-        InstallationTraitRequirements, SourceProgramError,
+        SourceProgramError,
         scheduler::ProgramSnapshot,
         trait_requirements,
         update_records::{self, SourceInputs},
@@ -25,7 +25,6 @@ use kagari_contract::{
 use kagari_mir::program::{VerifiedMirProgram, records::MirProgram, updates, verify_program};
 
 pub(super) struct CandidateInputs<'a> {
-    pub installation: &'a InstallationTraitRequirements,
     pub root: &'a ModuleIdentity,
     pub context: &'a DefinitionContext,
     pub options: &'a MirLoweringOptions,
@@ -48,12 +47,7 @@ pub(super) fn build(
     let options = inputs.options;
     let source_inputs = inputs.sources;
     let definitions = context.snapshot();
-    trait_requirements::attach(
-        &mut modules,
-        inputs.installation,
-        &definitions,
-        &options.cancel,
-    )?;
+    trait_requirements::attach(&mut modules, &definitions, &options.cancel)?;
 
     let mut evidence = updates::build(
         &modules,

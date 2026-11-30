@@ -107,8 +107,7 @@ impl Drop for Observer {
 type Callback = Function<(i32,), i32>;
 
 fn module(held: &Arc<Mutex<Option<Callback>>>, drops: Sender<ThreadId>) -> NativeModule {
-    let mut builder =
-        ModuleBuilder::new("fixture::transfer", test_library::standard().catalog()).unwrap();
+    let mut builder = ModuleBuilder::new("fixture::transfer", test_library::catalog()).unwrap();
     let mut declaration = builder.define_type("Counter").unwrap();
     declaration
         .native_storage(NativeStorage::payload::<Counter>())
@@ -222,7 +221,10 @@ fn native_operation_guards_release_on_unwind() {
     let native = module(&Arc::new(Mutex::new(None)), drops);
     let (mut vm, loaded) = compile(
         include_str!("../../../../tests/fixtures/native/operation-unwind.kgr"),
-        Some(&native),
+        Some((
+            &native,
+            include_str!("../../../../tests/fixtures/native/payload-transfer-provider.kgr"),
+        )),
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
@@ -253,7 +255,13 @@ fn live_runtime_moves_with_send_only_payloads_observer_and_pinned_closure() {
     let (observer_drops, dropped_observers) = mpsc::channel();
     let native = module(&held, payload_drops);
     let source = include_str!("../../../../tests/fixtures/native/thread-transfer.kgr");
-    let (mut vm, loaded) = compile(source, Some(&native));
+    let (mut vm, loaded) = compile(
+        source,
+        Some((
+            &native,
+            include_str!("../../../../tests/fixtures/native/payload-transfer-provider.kgr"),
+        )),
+    );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
     vm.set_execution_observer(Observer {
@@ -273,7 +281,13 @@ fn live_runtime_moves_with_send_only_payloads_observer_and_pinned_closure() {
         &mut vm,
         &_loaded_program,
         Some("boundary".into()),
-        compile_program(&source.replace("[40]", "[99]"), Some(&native)),
+        compile_program(
+            &source.replace("[40]", "[99]"),
+            Some((
+                &native,
+                include_str!("../../../../tests/fixtures/native/payload-transfer-provider.kgr"),
+            )),
+        ),
     )
     .unwrap();
     let _replacement_program = _loaded_program.clone();

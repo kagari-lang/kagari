@@ -1,16 +1,16 @@
-fn descend(n: i32, kept: Vec<i32>) -> Vec<i32> {
+fn descend(n: i32, kept: [i32]) -> [i32] {
     if n == 0 {
         kept
     } else {
-        val inner = Vec::from([n]);
+        val inner = [n, 0];
         val returned = descend(n - 1, inner);
-        kept.push(returned[0]);
+        kept[1] = returned[0];
         kept
     }
 }
 
 fn main() -> i32 {
-    val original = Vec::from([42]);
+    val original = [42, 0];
     val returned = descend(32, original);
     returned[0] + returned[1]
 }

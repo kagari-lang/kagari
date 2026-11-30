@@ -1,7 +1,6 @@
 //! Custom serializers preserve work limits and validation-before-child effects.
 use super::{Transformed, module, program_for_source};
 use crate::bytecode_fixture::load_bytecode;
-use crate::standard_library::STANDARD;
 use kagari_runtime::{
     Runtime,
     module::ExecutableModule,
@@ -12,7 +11,6 @@ use kagari_runtime::{
             KagariType,
             context::{ConversionContext, ConversionLimits},
         },
-        module::NativeModule,
         schema::TypeRegistration,
         serde::{KagariSchema, Serde},
         types::Type,
@@ -79,11 +77,10 @@ fn fixture() -> (Runtime, ExecutableModule) {
     let program = program_for_source(
         &module,
         include_str!("../fixtures/native/serde_transformed.kgr"),
+        include_str!("../fixtures/native/serde-provider.kgr"),
     );
     let mut runtime = Runtime::default();
-    let mut modules = STANDARD.modules().unwrap();
-    modules.push(module);
-    NativeModule::install_all(&modules, &mut runtime).unwrap();
+    module.install(&mut runtime).unwrap();
     let owner_program = load_bytecode(&mut runtime, "serde", program).unwrap();
     let owner = runtime.select_program(&owner_program).unwrap();
     (runtime, owner)

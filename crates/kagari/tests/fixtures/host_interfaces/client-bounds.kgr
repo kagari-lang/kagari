@@ -1,0 +1,7 @@
+use demo::Counter;
+
+fn accept(value: Counter) {}
+
+fn main() -> i32 {
+    42
+}

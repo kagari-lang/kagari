@@ -5,7 +5,6 @@ use crate::{
         stmt::StmtKind,
     },
     resolver::resolved::ResolvedName,
-    tests::test_analysis,
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
@@ -23,7 +22,7 @@ fn identical_local_slots_from_different_lowerings_cannot_resolve() {
     let right_id = sources
         .set("right.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut test_analysis(), &sources);
+    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let left = snapshot.file(left_id).unwrap().result().facts();
     let right = snapshot.file(right_id).unwrap().result().facts();
     assert_ne!(
@@ -128,7 +127,7 @@ fn edited_lowerings_reject_old_local_ids_without_changing_retained_facts() {
     let id = sources
         .set("edit.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
     let old_facts = old.file(id).unwrap().result().facts();
     let old_expr = old_facts
@@ -167,7 +166,7 @@ fn interleaved_query_revisions_rebase_even_identical_source_revisions() {
         .set("stages.kgr", text.into(), SourceLayer::Base)
         .unwrap();
     let old_source = sources.snapshot();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
     let old_arena = old
         .file(id)
@@ -210,7 +209,7 @@ fn interleaved_query_revisions_rebase_even_identical_source_revisions() {
             .type_ref(ty)
             .is_some()
     );
-    let fresh = analyze(&mut test_analysis(), &sources);
+    let fresh = analyze(&mut AnalysisDatabase::default(), &sources);
     let latest = analyze(&mut db, &sources);
     latest
         .file(id)

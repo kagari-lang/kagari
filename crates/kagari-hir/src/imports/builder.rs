@@ -8,7 +8,6 @@ use crate::{
         ModuleOrderError, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
         bindings::LookupOutcome,
         catalog::{NamespaceCatalog, NamespaceTable},
-        environment::ImportEnvironment,
         participation,
         solver::{ImportSolveError, SolvedImports, SolverLimits, solve},
     },
@@ -62,28 +61,9 @@ impl ModuleGraph {
     ) -> Result<Self, ImportSolveError> {
         let (units, mut base) = index_modules(sources, definitions, packages, cancel)?;
         base.seed_bundled_imports(&units.sources, bundled, &units.members, cancel)?;
-        build_graph(units, base, cancel, limits)
-    }
-
-    /// Temporary entry point for structured declarations and their published scopes.
-    pub(crate) fn build_with_environment<'a>(
-        sources: impl IntoIterator<Item = &'a LoweredModule>,
-        definitions: &DefinitionContext,
-        packages: &PackageEnvironment,
-        environment: &ImportEnvironment,
-        cancel: &CancellationToken,
-        limits: Option<SolverLimits>,
-    ) -> Result<Self, ImportSolveError> {
-        cancel.check()?;
-        if packages.standard_library_enabled() {
-            return Err(ImportSolveError::Packages(
-                "source standard-library selection cannot be combined with legacy import scopes"
-                    .into(),
-            ));
-        }
-        let (units, mut base) = index_modules(sources, definitions, packages, cancel)?;
-        environment.install(&units.order, definitions, &mut base, cancel)?;
-        build_graph(units, base, cancel, limits)
+        seed_namespaces(&units.sources, &mut base, cancel)?;
+        let solved = solve(&units.sources, base, cancel, limits)?;
+        Ok(finish_graph(units, solved, cancel)?)
     }
 
     /// Returns facts for an exact source unit, retaining duplicate logical modules separately.
@@ -199,17 +179,6 @@ fn index_modules<'a>(
     ))
 }
 
-fn build_graph(
-    units: IndexedModules<'_>,
-    mut base: NamespaceCatalog,
-    cancel: &CancellationToken,
-    limits: Option<SolverLimits>,
-) -> Result<ModuleGraph, ImportSolveError> {
-    seed_namespaces(&units.sources, &mut base, cancel)?;
-    let solved = solve(&units.sources, base, cancel, limits)?;
-    Ok(finish_graph(units, solved, cancel)?)
-}
-
 fn seed_namespaces(
     sources: &[&LoweredModule],
     catalog: &mut NamespaceCatalog,
@@ -290,7 +259,7 @@ fn finish_graph(
 }
 
 pub(super) fn source_location(module: &LoweredModule, span: Option<Span>) -> Option<FileSpan> {
-    module.source_surface()?.span(span?)
+    module.source.span(span?)
 }
 
 pub(super) fn candidate(

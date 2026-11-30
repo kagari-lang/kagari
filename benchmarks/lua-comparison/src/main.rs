@@ -194,6 +194,7 @@ impl ExecutionRoutes {
                 &self.module,
                 &self.context,
                 ProgramEntry::Main,
+                ProgramEntry::Main.label(),
                 expected,
             );
             return;
