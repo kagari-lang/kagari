@@ -1,28 +1,121 @@
 //! Numeric reductions use checked iterator calls and source-width arithmetic.
-use crate::foundation::enumerations::value::{self as enums, EnumSymbols};
+use crate::{
+    foundation::enumerations::value::{self as enums, Entry, EnumSymbols},
+    identity,
+};
 use kagari_bytecode::instruction::BinaryOp;
+use kagari_common::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, metadata::DefinitionMetadata, table::DefinitionId},
+};
 use kagari_contract::numeric::NumericOperation;
 use kagari_runtime::{
     error::RuntimeError,
-    native::{binding::NativeResult, context::NativeCall},
+    native::{
+        assembly::authoring::PendingBinding, binding::NativeResult, catalog::DeclarationCatalog,
+        context::NativeCall, types::TraitRef,
+    },
     numeric,
     value::view::ValueView,
 };
-use kagari_types::{integer::IntegerOp, scalar::BuiltinType, ty::Ty};
-use std::slice;
+use kagari_types::{
+    declaration::{FnDecl, requirement::NativeCallableRequirement},
+    integer::IntegerOp,
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty},
+};
+use std::{collections::BTreeMap, slice};
+
+pub(super) const OPERATIONS: [(&str, &str, Entry); 2] =
+    [("Sum", "sum", sum), ("Product", "product", product)];
+
+pub(super) fn pending(callback: Entry) -> PendingBinding {
+    enums::pending(1, &[enums::OPTION], callback)
+}
+
+pub(super) fn requirements(
+    signature: &DefinitionMetadata<FnDecl>,
+    catalog: &DeclarationCatalog,
+) -> NativeResult<DefinitionMetadata<Vec<NativeCallableRequirement>>> {
+    let cancel = CancellationToken::default();
+    let context = catalog.definition_context();
+    let signature = signature
+        .import_into(context, &cancel)
+        .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
+    let function = signature.records();
+    let [source] = function.params.as_slice() else {
+        return Err(invalid());
+    };
+    let item = &function.return_type;
+    let iterable = catalog.trait_reference(&identity::trait_id("Iterable"))?;
+    let iterator = catalog.trait_reference(&identity::trait_id("Iterator"))?;
+    let iterable_item = associated_type(&iterable, "Item")?;
+    let iterable_bound = function
+        .bounds
+        .iter()
+        .filter(|bound| bound.ty == source.ty)
+        .flat_map(|bound| &bound.constraints)
+        .find(|bound| {
+            bound.declaration == iterable.id()
+                && bound.associated_types.get(&iterable_item) == Some(item)
+        })
+        .ok_or_else(|| {
+            RuntimeError::metadata_conflict("numeric reduction requires Iterable<Item = result>")
+        })?;
+    let cursor = Ty::Projection {
+        receiver: Box::new(source.ty.clone()),
+        interface: Box::new(iterable_bound.clone()),
+        member: associated_type(&iterable, "Iter")?,
+        arguments: vec![],
+    };
+    let iterator_bound = NominalTy {
+        declaration: iterator.id(),
+        arguments: vec![],
+        associated_types: BTreeMap::from([(associated_type(&iterator, "Item")?, item.clone())]),
+    };
+
+    // The callback selects iter at slot 0 and next at slot 1.
+    DefinitionMetadata::checked(
+        context.snapshot(),
+        vec![
+            NativeCallableRequirement {
+                receiver: source.ty.clone(),
+                interface: iterable_bound.clone(),
+                member: iterable.method("iter")?.id(),
+                arguments: vec![],
+            },
+            NativeCallableRequirement {
+                receiver: cursor,
+                interface: iterator_bound,
+                member: iterator.method("next")?.id(),
+                arguments: vec![],
+            },
+        ],
+        &cancel,
+    )
+    .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))
+}
+
+fn associated_type(contract: &TraitRef, name: &str) -> NativeResult<DefinitionId> {
+    contract
+        .definitions()
+        .lookup_child(contract.id(), DefinitionKind::AssociatedType, name, 0)
+        .ok_or_else(|| {
+            RuntimeError::metadata_conflict(format!(
+                "numeric reduction missing associated type {name}"
+            ))
+        })
+}
 
 fn invalid() -> RuntimeError {
     RuntimeError::module_validation("foundation construction contract")
 }
 
-pub(crate) fn sum<'call>(
-    symbols: &EnumSymbols,
-    cx: &mut NativeCall<'call>,
-) -> NativeResult<ValueView<'call>> {
+fn sum<'call>(symbols: &EnumSymbols, cx: &mut NativeCall<'call>) -> NativeResult<ValueView<'call>> {
     aggregate(symbols, cx, false)
 }
 
-pub(crate) fn product<'call>(
+fn product<'call>(
     symbols: &EnumSymbols,
     cx: &mut NativeCall<'call>,
 ) -> NativeResult<ValueView<'call>> {

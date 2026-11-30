@@ -1,5 +1,6 @@
-use crate::query_tests::standard_modules;
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use kagari_hir::analysis::AnalysisDatabase;
+
+use crate::AnalyzerQueries;
 use kagari_common::identity::*;
 use kagari_hir::imports::*;
 use kagari_source::identity::*;
@@ -26,18 +27,14 @@ pub(super) fn insert(db: &mut SourceDatabase, name: &str, text: &str) -> FileId 
 }
 
 pub(super) fn analyze(db: &SourceDatabase) -> AnalysisSnapshot {
-    test_analysis()
+    AnalysisDatabase::default()
         .snapshot(db.snapshot(), &Default::default())
         .unwrap()
 }
 
 fn expected_modules(names: &[&str]) -> Vec<ModuleIdentity> {
     let mut expected = names.iter().map(|name| identity(name)).collect::<Vec<_>>();
-    expected.extend(
-        standard_modules()
-            .into_iter()
-            .map(|module| module.records().identity.clone()),
-    );
+
     expected.extend(
         packaged_modules()
             .iter()
@@ -53,7 +50,7 @@ fn inline_module_queries_use_physical_offsets_and_stable_child_identity() {
     let text = "// 中文😀\r\nmod child {
     use super::*; pub fn value() -> i32 { 42 } pub fn call() -> i32 { value() } }";
     let root = insert(&mut db, "root", text);
-    let mut analysis = test_analysis();
+    let mut analysis = AnalysisDatabase::default();
     let first = analysis
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
@@ -272,7 +269,7 @@ fn dependency_overlay_updates_import_locations_and_preserves_old_snapshot() {
     let text = "use pkg::library::value; fn good() -> i32 { 42 }";
     let offset = text.find("value;").unwrap();
     let root = insert(&mut db, "root", text);
-    let mut analysis = test_analysis();
+    let mut analysis = AnalysisDatabase::default();
     let first = analysis
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
@@ -350,7 +347,7 @@ fn adding_and_removing_an_overlay_module_reanalyzes_unchanged_importers() {
     let mut db = SourceDatabase::default();
     let text = "use pkg::editor::value; fn good() -> i32 { 42 }";
     let root = insert(&mut db, "root", text);
-    let mut analysis = test_analysis();
+    let mut analysis = AnalysisDatabase::default();
     let missing = analysis
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();

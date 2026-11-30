@@ -5,7 +5,6 @@ use crate::{
     engine::{EngineConfig, KagariEngine},
     error::EmbeddingError,
 };
-use kagari_common::identity::PackageId;
 #[cfg(feature = "source")]
 use kagari_compiler::source::core_library;
 #[cfg(feature = "source")]
@@ -15,15 +14,13 @@ use kagari_hir::{
 use kagari_runtime::{
     error::RuntimeError,
     native::{
-        binding::NativeResult,
-        catalog::DeclarationCatalog,
-        installation::NativeInstallation,
-        module::{NativeModule, NativePackage},
+        binding::NativeResult, catalog::DeclarationCatalog, installation::NativeInstallation,
+        module::NativeModule,
     },
 };
 #[cfg(feature = "source")]
 use kagari_source::source_database::SourceDatabase;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 #[cfg(feature = "source")]
 use std::sync::Arc;
 
@@ -31,7 +28,6 @@ use std::sync::Arc;
 pub struct KagariEngineBuilder {
     pub(super) config: EngineConfig,
     pub(super) modules: Vec<NativeModule>,
-    pub(super) package_bindings: BTreeMap<PackageId, BTreeMap<String, PackageId>>,
     catalog: DeclarationCatalog,
     pub(super) installation: NativeInstallation,
     #[cfg(feature = "source")]
@@ -47,7 +43,6 @@ impl KagariEngineBuilder {
         Ok(Self {
             config: EngineConfig::default(),
             modules: Vec::new(),
-            package_bindings: BTreeMap::new(),
             catalog: authoring_catalog(&[])?,
             installation: NativeInstallation::prepare(&[])?,
             #[cfg(feature = "source")]
@@ -101,26 +96,6 @@ impl KagariEngineBuilder {
         self.modules = staged;
         self.catalog = catalog;
         self.installation = installation;
-        Ok(())
-    }
-
-    /// Install a batch with importer-owned package names. Names do not select implementations.
-    pub fn install_packages(&mut self, packages: &[NativePackage]) -> NativeResult<()> {
-        let mut staged = self.package_bindings.clone();
-        for package in packages {
-            let bindings = package
-                .declarations()
-                .bindings()
-                .map_err(|e| RuntimeError::module_validation(e.0))?;
-            if staged.insert(package.id.clone(), bindings).is_some() {
-                return Err(RuntimeError::module_validation(format!(
-                    "duplicate native package {:?}",
-                    package.id
-                )));
-            }
-        }
-        self.install_all(packages.iter().flat_map(|p| p.modules.iter().cloned()))?;
-        self.package_bindings = staged;
         Ok(())
     }
 

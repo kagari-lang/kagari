@@ -1,12 +1,10 @@
 use super::compile;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
 use crate::test_support::bytecode::load_bytecode;
-use crate::test_support::standard::standard_library;
 use kagari_common::identity::{
     DefinitionKind, DefinitionPath, DefinitionPathSegment, metadata::DefinitionMetadata,
 };
-use kagari_runtime::{
-    Runtime, error::RuntimeErrorKind, module::entry::ProgramEntry, native::module::NativeModule,
-};
+use kagari_runtime::{error::RuntimeErrorKind, module::entry::ProgramEntry};
 use kagari_types::ty::{NominalTy, Ty};
 
 #[test]
@@ -22,11 +20,9 @@ pub fn boxed() -> Child { Number {} }
 fn main() -> i32 { boxed().read() }
 "#;
     let artifact = compile(source).unwrap();
-    let mut vm = {
-        let mut registered = Runtime::default();
-        NativeModule::install_all(&standard_library().modules().unwrap(), &mut registered).unwrap();
-        registered
-    };
+    let mut vm = standard_engine(Default::default())
+        .native_installation()
+        .runtime(Default::default());
     let (definitions, artifact) = artifact.into_parts();
     let program =
         DefinitionMetadata::checked(definitions, artifact.program, &Default::default()).unwrap();
@@ -118,11 +114,9 @@ fn main() -> i32 { boxed().read() }
             .name,
         "Read"
     );
-    let mut foreign = {
-        let mut registered = Runtime::default();
-        NativeModule::install_all(&standard_library().modules().unwrap(), &mut registered).unwrap();
-        registered
-    };
+    let mut foreign = standard_engine(Default::default())
+        .native_installation()
+        .runtime(Default::default());
     assert_eq!(
         foreign
             .resolve_interface_method(&value, &method)

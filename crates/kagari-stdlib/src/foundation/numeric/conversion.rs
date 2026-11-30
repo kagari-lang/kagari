@@ -2,12 +2,23 @@
 use crate::foundation::enumerations::value::{self as enums, EnumSymbols};
 use kagari_runtime::{
     error::RuntimeError,
-    native::{binding::NativeResult, context::NativeCall, scalar::NativeScalar},
+    native::{
+        assembly::authoring::PendingBinding, binding::NativeResult, context::NativeCall,
+        scalar::NativeScalar,
+    },
     numeric,
     value::view::ValueView,
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::num::{IntErrorKind, ParseIntError};
+
+pub(super) fn from_str_binding() -> PendingBinding {
+    enums::pending(1, &[enums::RESULT, enums::PARSE_ERROR], from_str)
+}
+
+pub(super) fn try_from_binding() -> PendingBinding {
+    enums::pending(1, &[enums::RESULT, enums::CONVERSION_ERROR], try_from)
+}
 
 fn invalid() -> RuntimeError {
     RuntimeError::module_validation("foundation construction contract")

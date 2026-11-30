@@ -1,5 +1,5 @@
 use crate::analysis::*;
-use crate::tests::standard::standard_modules;
+use crate::tests::analyze_with_standard;
 use crate::types::*;
 use kagari_types::scalar::BuiltinType;
 
@@ -15,8 +15,7 @@ fn make<T: Family>(x: T) -> T::Item<i32> { x.make(42) }
 fn main() -> i32 { make(Number {}) }
 "#,
     );
-    let result =
-        crate::analyze_source(&source, standard_modules()).expect("installed declaration analysis");
+    let result = analyze_with_standard(&source).expect("installed declaration analysis");
     assert!(
         result.diagnostics().is_empty(),
         "{:?}",

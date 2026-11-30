@@ -1,17 +1,16 @@
-use super::package;
 use crate::{
     analysis::{
         AnalysisDatabase, AnalysisSnapshot, declarations::DeclarationSnapshot, error::AnalysisError,
     },
     declarations::DeclarationId,
-    native::render::{DeclarationExport, declaration_source_with_core},
+    native::render::declaration_source_with_core,
     program::ProgramCheckError,
     types::TypeId,
 };
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, ModuleIdentity, PackageDependency, PackageId, map::DefinitionContext,
+        DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext,
         metadata::DefinitionMetadata,
     },
 };
@@ -27,7 +26,7 @@ use kagari_types::{
 use std::sync::Arc;
 
 #[test]
-fn independent_signature_binds_the_importers_name_and_rejects_a_reselected_kind() {
+fn registered_signature_rejects_a_reselected_kind_or_arity() {
     let cancel = CancellationToken::default();
     let owner = ModuleIdentity {
         package: PackageId("inventory".into()),
@@ -37,13 +36,13 @@ fn independent_signature_binds_the_importers_name_and_rejects_a_reselected_kind(
         package: PackageId("shop".into()),
         path: vec![],
     };
-    let inventory = |kind| {
+    let inventory = {
         let context = DefinitionContext::new().unwrap();
         let mut module = ModuleDecl::new(owner.clone());
-        module.package_alias = Some("producer".into());
+
         module.types.push(TypeDef {
             name: "Token".into(),
-            kind,
+            kind: TypeDefKind::Struct,
             generic_params: vec![],
             bounds: vec![],
             fields: vec![],
@@ -56,9 +55,9 @@ fn independent_signature_binds_the_importers_name_and_rejects_a_reselected_kind(
         )
         .unwrap()
     };
-    let original = inventory(TypeDefKind::Struct);
+
     let context = DefinitionContext::new().unwrap();
-    let token = TypeRef::from_module(&original, "Token")
+    let token = TypeRef::from_module(&inventory, "Token")
         .unwrap()
         .apply([])
         .unwrap();
@@ -84,47 +83,6 @@ fn independent_signature_binds_the_importers_name_and_rejects_a_reselected_kind(
             &cancel,
         )
         .unwrap(),
-    );
-    let batch = |selected: &DefinitionMetadata<ModuleDecl>, dependencies| {
-        DeclarationExport::assemble(
-            &[
-                package(&owner.package, vec![selected], vec![]),
-                package(&shop.package, vec![&shop_record], dependencies),
-            ],
-            &cancel,
-        )
-    };
-    let names = || {
-        vec![PackageDependency {
-            name: "items".into(),
-            target: owner.package.clone(),
-        }]
-    };
-    let view = batch(&original, names())
-        .unwrap()
-        .render(&shop, &cancel)
-        .unwrap();
-    assert!(
-        view.text.contains("use items::api as __kagari_export_0;"),
-        "{}",
-        view.text
-    );
-    assert!(view.text.contains("-> __kagari_export_0::Token"));
-    assert!(
-        batch(&original, vec![])
-            .unwrap()
-            .render(&shop, &cancel)
-            .unwrap_err()
-            .0
-            .contains("no dependency name")
-    );
-    let replacement = inventory(TypeDefKind::Enum);
-    assert!(
-        batch(&replacement, names())
-            .err()
-            .unwrap()
-            .0
-            .contains("signature does not match")
     );
 
     let mut db = AnalysisDatabase::default();

@@ -2,6 +2,8 @@
 
 mod defaults;
 #[cfg(test)]
+mod storage_tests;
+#[cfg(test)]
 mod tests;
 
 use crate::{
@@ -17,7 +19,8 @@ use crate::{
         installation::{NativeInstallation, PreparedInstallation},
         module::NativeModule,
         registry::{BindingRegistration, NativeRegistry},
-        types::same_definition,
+        storage::NativeStorage,
+        types::{TypeRef, same_definition},
     },
 };
 use defaults::{PreparedTarget, TargetOwner};
@@ -38,6 +41,7 @@ use kagari_types::{
         path::{HostPathDeclaration, HostPathSegmentDeclaration},
         verify::{type_definition_valid, validate_native_declarations},
     },
+    language::{binding::future_declaration, schema::future_shape_valid},
     ty::substitution::TypeTransformError,
 };
 use std::{
@@ -58,14 +62,42 @@ pub struct HostRegistrations {
     pub paths: Vec<(DefinitionMetadata<HostPathDeclaration>, HostPathAdapter)>,
 }
 
+/// Physical storage for checked source Native types, separate from Host schemas.
+///
+/// Use a scoped `TypeRef` from the checked provider catalog. Each local
+/// `NativeStorage` declaration needs one matching descriptor, except the
+/// built-in core Future. Language constructors such as String and Range are
+/// not storage registration targets.
+#[derive(Default)]
+pub struct NativeStorageRegistrations {
+    pub types: Vec<(TypeRef, NativeStorage)>,
+}
+
+/// Additional Runtime facts for the selected checked source providers.
+#[derive(Default)]
+pub struct SourceRegistrations {
+    pub host: HostRegistrations,
+    pub storage: NativeStorageRegistrations,
+}
+
+impl From<HostRegistrations> for SourceRegistrations {
+    fn from(host: HostRegistrations) -> Self {
+        Self {
+            host,
+            storage: NativeStorageRegistrations::default(),
+        }
+    }
+}
+
 impl NativeInstallation {
     /// Seal the complete checked source provider batch and prepare its adapters once.
     ///
     /// `catalog` comes from `DeclarationCatalog::from_checked_source`. Each local
     /// Native signature requires exactly one scoped declaration and binding.
-    /// Supply the checked signature plus Host facts, never a replacement signature
-    /// or an inherited placement. Runtime validates the whole batch's semantic facts
-    /// before invoking any factory. No installation is returned on error.
+    /// Supply the checked signature, Host facts and Native storage separately,
+    /// never a replacement declaration or an inherited placement. Runtime validates
+    /// the whole batch's semantic facts before invoking any adapter factory.
+    /// No installation is returned on error.
     ///
     /// `modules` supplies independently prepared structured Native providers; the
     /// source projection must not claim their definitions. Source provenance and
@@ -74,10 +106,11 @@ impl NativeInstallation {
         modules: &[NativeModule],
         catalog: DeclarationCatalog,
         bindings: impl IntoIterator<Item = (DefinitionMetadata<NativeDeclaration>, PendingBinding)>,
-        host: HostRegistrations,
+        registrations: impl Into<SourceRegistrations>,
         cancel: &CancellationToken,
     ) -> NativeResult<Self> {
         check_cancel(cancel)?;
+        let SourceRegistrations { host, storage } = registrations.into();
         let mut registry = NativeRegistry::default();
         NativeModule::install_batch(modules, &mut registry)?;
         let mut imports = CatalogImports::new(registry.catalog.definition_context().clone());
@@ -88,6 +121,7 @@ impl NativeInstallation {
             ));
         }
         let mut evidence = BTreeMap::new();
+        seal_native_storage(&catalog, &mut registry, &mut evidence, storage, cancel)?;
         seal_host(&mut catalog, &mut registry, &mut evidence, host, cancel)?;
         let targets = seal_bindings(&mut catalog, &mut evidence, bindings, cancel)?;
         registry.source_validation = Some(catalog.clone());
@@ -339,6 +373,77 @@ fn validate_contracts(
     check_cancel(cancel)
 }
 
+fn seal_native_storage(
+    catalog: &DeclarationCatalog,
+    registry: &mut NativeRegistry,
+    evidence: &mut BTreeMap<ModuleIdentity, ExecutableModule>,
+    registrations: NativeStorageRegistrations,
+    cancel: &CancellationToken,
+) -> NativeResult<()> {
+    let context = catalog.definition_context();
+    let definitions = catalog.definitions();
+    let future = definitions.lookup(&future_declaration());
+    let mut expected = BTreeSet::new();
+    for (id, ty) in catalog.types.entries() {
+        check_cancel(cancel)?;
+        if future == Some(id) {
+            if !future_shape_valid(id, ty, &definitions) {
+                return Err(conflict("invalid checked core Future declaration"));
+            }
+        } else if matches!(ty.kind, TypeDefKind::NativeStorage(_)) {
+            let owner = definitions.resolve(id).map_err(conflict)?.module();
+            if catalog.authored_origin(owner).is_none() {
+                expected.insert(id);
+            }
+        }
+    }
+    for (target, storage) in registrations.types {
+        check_cancel(cancel)?;
+        let target = adopt(
+            TypeDeclaration {
+                declaration: target.id(),
+                definition: target.declaration.as_ref().clone(),
+            },
+            target.definitions(),
+            context,
+            cancel,
+        )?;
+        let id = target.declaration;
+        if !expected.remove(&id)
+            || registry.storage.get_id(id).is_some()
+            || registry.catalog.types.get_id(id).is_some()
+        {
+            return Err(conflict(
+                "unknown or duplicate checked Native storage target",
+            ));
+        }
+        let checked = catalog
+            .types
+            .get_id(id)
+            .expect("checked Native storage type");
+        if &target.definition != checked
+            || checked.kind != TypeDefKind::NativeStorage(storage.layout())
+            || !checked.fields.is_empty()
+        {
+            return Err(conflict(
+                "Native storage differs from its checked source declaration",
+            ));
+        }
+        let owner = definitions.resolve(id).map_err(conflict)?.module();
+        registry
+            .catalog
+            .insert_type(id, target.definition.clone())?;
+        registry.storage.insert_id(id, storage).map_err(conflict)?;
+        executable_module(evidence, owner)
+            .native_storage
+            .push(target);
+    }
+    if !expected.is_empty() {
+        return Err(conflict("missing storage for a checked source Native type"));
+    }
+    Ok(())
+}
+
 fn seal_host(
     catalog: &mut DeclarationCatalog,
     registry: &mut NativeRegistry,
@@ -454,6 +559,7 @@ fn executable_module<'a>(
         .or_insert_with(|| ExecutableModule {
             identity: owner.clone(),
             native_declarations: vec![],
+            native_storage: vec![],
             host_schemas: vec![],
             host_paths: vec![],
         })

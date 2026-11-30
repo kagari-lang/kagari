@@ -129,7 +129,7 @@ fn type_bindings_shadow_standard_constructors_independently_of_value_bindings() 
         ] {
             let text = format!("{declaration} fn bad(x: {name}<{args}>) {{}}");
             let source = SourceFile::new("shadow.kgr", &text);
-            let analysis = crate::analyze_source(&source, standard_modules())
+            let analysis = crate::tests::analyze_with_standard(&source)
                 .expect("installed declaration analysis");
             let facts = analysis.facts();
             let function = facts
@@ -159,9 +159,8 @@ fn type_bindings_shadow_standard_constructors_independently_of_value_bindings() 
         ] {
             let text =
                 format!("use {module}::{name}; {declaration} fn accept(x: {name}<{args}>) {{}}");
-            let analysis = crate::analyze_source(
+            let analysis = crate::tests::analyze_with_standard(
                 &SourceFile::new("independent.kgr", &text),
-                standard_modules(),
             )
             .expect("installed declaration analysis");
             assert!(

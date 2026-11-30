@@ -2,7 +2,6 @@ use super::*;
 use crate::{
     analysis::{AnalysisDatabase, core_source::packaged_modules},
     declare_analysis, lower,
-    tests::standard::standard_modules,
 };
 use kagari_common::identity::map::DefinitionContext;
 use kagari_source::{
@@ -151,8 +150,7 @@ fn application_traits_cannot_claim_roles() {
         "memory://application-role.kgr",
         "#[lang = \"add\"] trait Add<Rhs> { type Output; fn add(self, rhs: Rhs) -> Self::Output; }",
     );
-    let result =
-        crate::analyze_source(&source, standard_modules()).expect("installed declaration analysis");
+    let result = crate::analyze_source(&source).expect("installed declaration analysis");
     assert!(
         result.diagnostics().iter().any(|diagnostic| matches!(
             diagnostic.kind,

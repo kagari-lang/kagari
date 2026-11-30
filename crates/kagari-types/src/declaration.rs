@@ -48,6 +48,26 @@ pub struct FnDecl {
     pub return_type: Ty,
 }
 
+impl FnDecl {
+    /// Project a callable signature into a member table that carries the enclosing scope.
+    ///
+    /// Remove only binders and exact obligations already listed on the same owner.
+    /// Types may still refer to the enclosing binders. Keep the full signature for
+    /// standalone Native declarations and their callable proofs.
+    pub fn remove_enclosing_scope(&mut self, parameters: &[GenericParam], bounds: &[GenericBound]) {
+        self.generic_params
+            .retain(|parameter| !parameters.contains(parameter));
+        for bound in &mut self.bounds {
+            bound.constraints.retain(|constraint| {
+                !bounds
+                    .iter()
+                    .any(|outer| outer.ty == bound.ty && outer.constraints.contains(constraint))
+            });
+        }
+        self.bounds.retain(|bound| !bound.constraints.is_empty());
+    }
+}
+
 /// Declaration contract for native entrypoints, including inherent and private
 /// methods absent from the public ABI. The function uses the same checked model.
 #[derive(Debug, Clone, PartialEq, Eq)]

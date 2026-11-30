@@ -1,5 +1,6 @@
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use crate::AnalyzerQueries;
 use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::{
     analysis::eligibility::BodyEligibility, resolver::resolved::ResolvedName, types::TypeId,
 };
@@ -36,7 +37,7 @@ fn static_imports_reexports_inline_modules_and_navigation_keep_original_identity
     let text = "use pkg::facade::exposed as count; static val start: i32 = count; fn run() -> i32 { count += 1; count } mod child {
     use super::*; pub static val nested: i32 = 2; } fn nested() -> i32 { child::nested }";
     let root = insert(&mut sources, "root", text);
-    let snapshot = test_analysis()
+    let snapshot = AnalysisDatabase::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     snapshot.check_program(root, &Default::default()).unwrap();
@@ -118,7 +119,7 @@ static val EDITING: i32 = { val packet = Packet { value: SEED }; packet. };
 "#;
     let mut sources = SourceDatabase::default();
     let root = insert(&mut sources, "tooling", text);
-    let snapshot = test_analysis()
+    let snapshot = AnalysisDatabase::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let file = snapshot.file(root).unwrap();

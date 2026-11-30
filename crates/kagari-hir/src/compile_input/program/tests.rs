@@ -36,6 +36,7 @@ fn host_provider(identity: &ModuleIdentity) -> (ExecutableModule, DefinitionCont
     let provider = ExecutableModule {
         identity: identity.clone(),
         native_declarations: vec![],
+        native_storage: vec![],
         host_paths: vec![],
         host_schemas: vec![TypeDeclaration {
             declaration: player,

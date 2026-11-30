@@ -1,5 +1,5 @@
-use crate::test_support::standard::standard_library;
-use crate::{BytecodeArtifact, engine::KagariEngine};
+use crate::BytecodeArtifact;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_common::identity::{DefinitionKind, map::DefinitionContext};
 use kagari_contract::types::PublicItem;
 use kagari_source::source::SourceFile;
@@ -7,11 +7,7 @@ use kagari_types::{declaration::AssociatedConstDef, scalar::BuiltinType, ty::Ty}
 
 #[test]
 fn malformed_constant_records_and_dynamic_interface_forgery_are_rejected() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_engine(Default::default());
     let artifact = engine.compile_to_artifact(SourceFile::new("constants.kgr", "pub trait Limit { const VALUE: i32; } struct Number {} impl Limit for Number { const VALUE: i32 = 42; } fn main() -> i32 { Number::VALUE }"),  Default::default()).unwrap();
     let definitions = DefinitionContext::new().unwrap();
     let artifact = artifact

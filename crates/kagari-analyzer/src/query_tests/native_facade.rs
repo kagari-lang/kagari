@@ -1,6 +1,6 @@
 use crate::query_tests::native_fixture::function_module;
-use crate::query_tests::standard_modules;
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+
+use crate::AnalyzerQueries;
 use std::sync::Arc;
 // Native facade queries retain common declaration identity and immutable snapshots.
 use kagari_common::identity::{
@@ -40,9 +40,7 @@ fn install_echo(
     );
     let module =
         Arc::new(DefinitionMetadata::checked(definitions, records, &Default::default()).unwrap());
-    let mut modules = standard_modules();
-    modules.push(module.clone());
-    db.set_native_modules(modules);
+    db.set_native_modules(vec![module.clone()]);
     module
 }
 
@@ -75,7 +73,7 @@ fn facade_bindings_keep_offline_host_identity_queries_and_revision_invalidation(
     );
     let text = "use pkg::relay::call as invoke; use pkg::relay::service as api; use pkg::relay; fn main() -> i32 { invoke(api::echo(relay::call(relay::service::echo(1)))) }";
     let root = insert(&mut sources, "root", text);
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let declaration = install_echo(&mut db, BuiltinType::I32);
     let echo = declaration
         .records()
@@ -181,7 +179,7 @@ fn host_facades_do_not_override_local_shadowing_or_duplicate_export_errors() {
         insert(&mut sources, "facade", facade);
         let text = "use pkg::facade::invoke; fn bad() { val invoke = 1; invoke(2); } fn good() -> i32 { 7 }";
         let root = insert(&mut sources, "root", text);
-        let mut db = test_analysis();
+        let mut db = AnalysisDatabase::default();
         install_echo(&mut db, BuiltinType::I32);
         let snapshot = db
             .snapshot(sources.snapshot(), &Default::default())
@@ -225,7 +223,7 @@ fn invalid_imports_and_calls_keep_neighbor_facts_but_block_codegen() {
         let file = sources
             .set("bad.kgr", text.into(), SourceLayer::Base)
             .unwrap();
-        let mut database = test_analysis();
+        let mut database = AnalysisDatabase::default();
         install_echo(&mut database, BuiltinType::I32);
         let snapshot = database
             .snapshot(sources.snapshot(), &Default::default())

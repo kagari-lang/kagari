@@ -1,7 +1,7 @@
 use super::*;
+use crate::engine::tests::source_snapshots::standard_session;
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
-use crate::test_support::standard::standard_library;
 use crate::{context::JitPolicy, program::Compilation};
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_runtime::execution::{JitExecutionStatus, native::PreparedNativeEntry};
@@ -9,11 +9,7 @@ use kagari_runtime::module::entry::ProgramEntry;
 
 #[test]
 fn public_source_glob_reexports_members_through_artifacts() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     insert(
         &engine,
         "model",
@@ -84,11 +80,7 @@ fn public_source_glob_reexports_members_through_artifacts() {
 
 #[test]
 fn parent_module_can_execute_pub_super_child_function() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     let root = insert(
         &engine,
         "root",
@@ -115,11 +107,7 @@ fn parent_module_can_execute_pub_super_child_function() {
 
 #[test]
 fn imported_public_inherent_method_executes_from_source_and_artifact() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     insert(
         &engine,
         "model",
@@ -180,11 +168,7 @@ fn imported_public_inherent_method_executes_from_source_and_artifact() {
 
 #[test]
 fn parent_module_can_call_pub_super_inherent_method() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     let root = insert(
         &engine,
         "root",
@@ -211,11 +195,7 @@ fn parent_module_can_call_pub_super_inherent_method() {
 
 #[test]
 fn qualified_public_module_alias_does_not_expose_private_members() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     insert(
         &engine,
         "model",
@@ -258,11 +238,7 @@ fn qualified_public_module_alias_does_not_expose_private_members() {
 
 #[test]
 fn wildcard_import_can_expose_a_public_inline_child_module() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     insert(
         &engine,
         "library",
@@ -294,11 +270,7 @@ fn wildcard_import_can_expose_a_public_inline_child_module() {
 
 #[test]
 fn wildcard_import_follows_a_public_module_alias() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     insert(
         &engine,
         "library",
@@ -330,16 +302,14 @@ fn wildcard_import_follows_a_public_module_alias() {
     );
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
-fn wildcard_import_follows_a_public_native_module_alias() {
-    let engine =
-        KagariEngine::with_native_modules(Default::default(), standard_library().modules().unwrap()).unwrap();
-    insert(&engine, "facade", "pub use std::collections;");
+fn wildcard_import_follows_a_public_standard_module_alias() {
+    let engine = standard_session();
+    insert(&engine, "facade", "pub use std::cmp;");
     let root = insert(
         &engine,
         "root",
-        "use pkg::facade::collections::*; fn main() -> i32 { var total = 0; for value in Vec::from([22, 20]).iter().map(|value| value) { total += value; } total }",
+        include_str!("../../../../tests/fixtures/embedding/source-modules/standard-glob.kgr"),
     );
     let artifact = compile(&engine, root);
     let context = ExecutionContext::default();
@@ -359,15 +329,10 @@ fn wildcard_import_follows_a_public_native_module_alias() {
         42
     );
 }
-*/
 
 #[test]
 fn declared_external_child_module_resolves_qualified_calls() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     engine
         .bind_module(
             "mem://child",
@@ -441,19 +406,17 @@ fn duplicate_inline_and_external_module_identity_is_rejected() {
         .compile_snapshot(engine.source_snapshot(), root, &Default::default())
         .unwrap_err();
     assert!(
-        matches!(&error, EmbeddingError::Source { message }
-            if message == "native API: source conflicts with library declaration input"),
+        matches!(&error, EmbeddingError::Diagnostics { diagnostics }
+            if diagnostics.iter().any(|diagnostic|
+                diagnostic.code == "KG_RESOLVE_DUPLICATE_DECLARATION"
+                    && diagnostic.message.contains("pkg::root::child"))),
         "{error:?}"
     );
 }
 
 #[test]
 fn reachable_cycles_compile_without_initialization() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     let root = insert(&engine, "root", "use pkg::a; fn main() -> i32 { 7 }");
     insert(&engine, "a", "use pkg::b;");
     insert(&engine, "b", "use pkg::a;");

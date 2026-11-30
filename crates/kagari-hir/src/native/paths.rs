@@ -63,16 +63,12 @@ impl LibraryPaths {
         native: &[Arc<DefinitionMetadata<ModuleDecl>>],
         environment: &ImportEnvironment,
         packages: &PackageEnvironment,
-        installed: &BTreeMap<PackageId, PackageScope>,
     ) -> Self {
         for module in native {
             let id = &module.records().identity;
             if let Some(scope) = environment.scope(id) {
                 self.explicit.insert(id.clone(), scope.clone());
-            } else if let Some(scope) = installed
-                .get(&id.package)
-                .or_else(|| packages.scope(&id.package))
-            {
+            } else if let Some(scope) = packages.scope(&id.package) {
                 self.package_scopes
                     .insert(id.package.clone(), scope.clone());
             }

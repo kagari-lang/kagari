@@ -1,78 +1,9 @@
-//! Publishable module records and type-only inputs from selected declaration owners.
-use crate::declaration::{
-    TraitDef, TypeDef,
-    module::{DeclarationError, ModuleDecl},
-};
+//! Type-only inputs from selected declaration owners.
+use crate::declaration::{TraitDef, TypeDef, module::DeclarationError};
 use kagari_common::{
     cancellation::CancellationToken,
-    identifier::is_package_alias,
-    identity::{
-        DefinitionKind, ModuleIdentity, PackageDependency, PackageId, map::DefinitionMap,
-        metadata::DefinitionMetadata,
-    },
+    identity::{DefinitionKind, ModuleIdentity, map::DefinitionMap, metadata::DefinitionMetadata},
 };
-
-use std::collections::BTreeMap;
-
-/// Bind dependencies once per importer. Type-only owners participate in signature
-/// checking but do not publish source files, value names, or implementations.
-pub struct DeclarationPackage<'a> {
-    pub id: PackageId,
-    pub dependencies: Vec<PackageDependency>,
-    pub modules: Vec<&'a DefinitionMetadata<ModuleDecl>>,
-    pub type_providers: Vec<ModuleTypeCatalog>,
-}
-
-impl<'a> DeclarationPackage<'a> {
-    /// Check ownership and normalize direct dependency names without adding module edges.
-    pub fn bindings(&self) -> Result<BTreeMap<String, PackageId>, DeclarationError> {
-        if self.id.0.is_empty() {
-            return Err(DeclarationError("empty package identity".into()));
-        }
-        let mut bindings = BTreeMap::new();
-        for dependency in &self.dependencies {
-            if !is_package_alias(&dependency.name)
-                || dependency.target.0.is_empty()
-                || dependency.target == self.id
-                || bindings
-                    .insert(dependency.name.clone(), dependency.target.clone())
-                    .is_some()
-            {
-                return Err(DeclarationError(format!(
-                    "invalid dependency {dependency:?} of {:?}",
-                    self.id
-                )));
-            }
-        }
-        for owner in self
-            .modules
-            .iter()
-            .map(|m| &m.records().identity)
-            .chain(self.type_providers.iter().map(ModuleTypeCatalog::owner))
-        {
-            if owner.package != self.id {
-                return Err(DeclarationError(format!(
-                    "{owner} does not belong to package {:?}",
-                    self.id
-                )));
-            }
-        }
-        Ok(bindings)
-    }
-
-    pub fn new(
-        id: PackageId,
-        dependencies: impl IntoIterator<Item = PackageDependency>,
-        modules: impl IntoIterator<Item = &'a DefinitionMetadata<ModuleDecl>>,
-    ) -> Self {
-        Self {
-            id,
-            dependencies: dependencies.into_iter().collect(),
-            modules: modules.into_iter().collect(),
-            type_providers: vec![],
-        }
-    }
-}
 
 /// Nominal and trait definitions selected from an owner's catalog. This is not a
 /// complete module namespace and cannot establish what an ordinary `pub use` binds.

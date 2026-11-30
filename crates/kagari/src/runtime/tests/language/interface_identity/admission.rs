@@ -1,6 +1,5 @@
-use crate::{
-    BytecodeArtifact, engine::EngineConfig, error::EmbeddingError, test_support::execution,
-};
+use crate::runtime::tests::language::library_namespaces::standard_session;
+use crate::{BytecodeArtifact, engine::EngineConfig, error::EmbeddingError};
 use kagari_bytecode::{
     artifact::KbcArtifact,
     instruction::{BinaryOp, BytecodeInstruction, CallTarget, ScalarOperand},
@@ -14,7 +13,7 @@ use kagari_types::ty::Ty;
 
 #[test]
 fn portable_comparisons_cannot_bypass_static_object_or_protocol_rules() {
-    let engine = execution::engine(EngineConfig::default());
+    let engine = standard_session(EngineConfig::default());
     let artifact = engine
         .compile_to_artifact(
             SourceFile::new(
@@ -182,7 +181,7 @@ fn main() -> bool { val a: Read = Item { value: 1 }; a.read() == a.read() }
 
 #[test]
 fn portable_unused_signatures_require_dynamic_compatibility() {
-    let engine = execution::engine(EngineConfig::default());
+    let engine = standard_session(EngineConfig::default());
     let source = "pub trait Read { fn read(self) -> i32; } pub fn unused(value: Read) -> i32 { 42 } fn main() -> i32 { 42 }";
     let artifact = engine
         .compile_to_artifact(
@@ -250,7 +249,7 @@ fn portable_unused_signatures_require_dynamic_compatibility() {
 
 #[test]
 fn intrinsic_interface_bridges_retain_checked_protocol_targets() {
-    let engine = execution::engine(EngineConfig::default());
+    let engine = standard_session(EngineConfig::default());
     let artifact = engine
         .compile_to_artifact(
             SourceFile::new(

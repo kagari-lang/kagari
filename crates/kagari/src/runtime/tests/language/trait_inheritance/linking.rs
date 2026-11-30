@@ -1,16 +1,11 @@
 use super::execute;
-use crate::engine::KagariEngine;
-use crate::test_support::standard::standard_library;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_source::source_database::SourceLayer;
 
 #[test]
 fn imported_child_bounds_keep_hidden_parent_declarations_and_projections() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_engine(Default::default());
     let mut root = None;
     for (name, source) in [
         (

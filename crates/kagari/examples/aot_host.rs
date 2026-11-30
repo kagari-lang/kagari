@@ -2,15 +2,11 @@
 use kagari::{
     aot::AotBundle,
     context::{ExecutionContext, JitPolicy},
-    engine::KagariEngine,
 };
 use kagari_runtime::{execution::JitExecutionStatus, host::HostError};
-#[path = "../tests/support/portable_standard.rs"]
-mod portable_standard;
-use kagari_contract::native_bundle::BYTECODE_FILE;
-use kagari_stdlib::{StandardLibrary, io as script_io, namespaces};
+use kagari_stdlib::{io as script_io, portable};
 use std::{
-    env, fs,
+    env,
     io::{self, Write},
     path::PathBuf,
 };
@@ -32,18 +28,7 @@ fn main() {
     let bundle = unsafe { AotBundle::load(&path, &context.cancellation) }.expect("trusted bundle");
     // The CLI producer installs std::io. Loading validates all carried native
     // declarations, including services unused by the selected scalar entry.
-    let mut engine = KagariEngine::builder().expect("engine registrations");
-    let library = if engine
-        .declarations()
-        .authored_origin(&namespaces::module("core", "cmp"))
-        .is_some()
-    {
-        StandardLibrary::new(engine.declarations()).unwrap()
-    } else {
-        portable_standard::from_bytes(&fs::read(path.join(BYTECODE_FILE)).unwrap()).unwrap()
-    };
-    engine.install_all(library.modules().unwrap()).unwrap();
-    let output = script_io::module(library.declarations().catalog(), |cx, message, suffix| {
+    let output = script_io::bindings(|cx, message, suffix| {
         let mut stdout = io::stdout().lock();
         cx.read_string(message, |text| {
             stdout.write_all(text.as_bytes())?;
@@ -52,10 +37,11 @@ fn main() {
         })
         .map_err(|error| HostError::new(error.to_string()))?
         .map_err(|error| HostError::new(error.to_string()))
-    })
-    .expect("std::io module");
-    engine.install(output).expect("install std::io");
-    let mut runtime = engine.build().expect("engine").runtime(context.clone());
+    });
+    let installation = portable::installation(Some(output), &context.cancellation)
+        .expect("standard provider installation");
+    let mut runtime = installation.runtime(Default::default());
+    runtime.set_default_context(context.clone());
     let loaded = runtime
         .load_program(bundle.program(), Default::default())
         .expect("load program");

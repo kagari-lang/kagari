@@ -1,8 +1,9 @@
+use crate::runtime::tests::language::library_namespaces::standard_session;
 use crate::test_support::execution::{self, Route};
 use kagari_source::source::SourceFile;
 
 fn execute_contextual_source(source: &str, expected: i32) {
-    let engine = execution::engine(Default::default());
+    let engine = standard_session(Default::default());
     let artifact = engine
         .compile_source(SourceFile::new("context.kgr", source))
         .unwrap();

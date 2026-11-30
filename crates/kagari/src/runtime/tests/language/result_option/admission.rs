@@ -1,5 +1,5 @@
-use crate::test_support::standard::standard_library;
-use crate::{BytecodeArtifact, engine::KagariEngine};
+use crate::BytecodeArtifact;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_bytecode::instruction::BytecodeInstruction;
 use kagari_common::identity::map::DefinitionContext;
 use kagari_source::source::SourceFile;
@@ -7,16 +7,12 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[test]
 fn malformed_nominal_enum_operations_are_rejected_before_execution() {
-    let artifact = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap()
-    .compile_to_artifact(
-        SourceFile::new("verified.kgr", "fn main()->Option<i32> { Some(42) }"),
-        Default::default(),
-    )
-    .unwrap();
+    let artifact = standard_engine(Default::default())
+        .compile_to_artifact(
+            SourceFile::new("verified.kgr", "fn main()->Option<i32> { Some(42) }"),
+            Default::default(),
+        )
+        .unwrap();
     let context = DefinitionContext::new().unwrap();
     let artifact = artifact
         .import_into(&context, &Default::default())

@@ -12,7 +12,7 @@ diagnostics = ["kagari-runtime/execution-diagnostics"]
 kagari-stdlib.workspace = true
 kagari-source.workspace = true
 kagari-bytecode.workspace = true
-kagari = { workspace = true, features = ["source", "native"] }
+kagari = { workspace = true, features = ["source", "native", "stdlib"] }
 kagari-runtime.workspace = true
 kagari-gc.workspace = true
 kagari-codegen-cranelift.workspace = true

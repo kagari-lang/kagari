@@ -1,4 +1,4 @@
-use crate::test_support::standard::standard_library;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
 use crate::{
     BytecodeArtifact,
     context::{ExecutionContext, JitPolicy},
@@ -83,7 +83,7 @@ impl Float {
 fn engine() -> KagariEngine {
     let mut config = EngineConfig::default();
     config.default_runtime.gc.collection_threshold = Some(1);
-    KagariEngine::with_native_modules(config, standard_library().modules().unwrap()).unwrap()
+    standard_engine(config)
 }
 
 fn context() -> ExecutionContext {

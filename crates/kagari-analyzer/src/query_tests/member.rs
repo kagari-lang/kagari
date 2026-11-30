@@ -1,4 +1,4 @@
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use crate::AnalyzerQueries;
 use kagari_common::{identity::DefinitionKind, span::Span};
 use kagari_hir::declarations::DeclarationId;
 use kagari_hir::{analysis::*, types::*};
@@ -20,7 +20,7 @@ fn member_queries_use_cst_name_ranges_with_trailing_trivia() {
     let id = sources
         .set("member-trivia.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let snapshot = analyze(&mut db, &sources);
     let file = snapshot.file(id).unwrap();
     assert!(
@@ -47,7 +47,7 @@ fn missing_member_names_do_not_claim_their_recovery_spans() {
     let id = sources
         .set("missing-member-names.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut test_analysis(), &sources);
+    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let header = snapshot.declaration_snapshot().file(id).unwrap();
     let authoring_facts = snapshot
         .file(id)
@@ -107,7 +107,7 @@ fn struct_initializer_labels_follow_checked_field_targets_after_errors() {
     let id = sources
         .set("initializer-labels.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut test_analysis(), &sources);
+    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let file = snapshot.file(id).unwrap();
     let authoring_fields = file.to_unverified(&Default::default()).unwrap();
     let fields = &authoring_fields.records().facts().lowered.module.structs[0].fields;
@@ -153,7 +153,7 @@ fn struct_update_navigation_keeps_explicit_labels_and_base_references_separate()
     let file = sources
         .set("update-navigation.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut test_analysis(), &sources);
+    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let analysis = snapshot.file(file).unwrap();
     for label in ["first: 1", "first: false"] {
         assert_eq!(
@@ -202,7 +202,7 @@ fn members_keep_module_ownership_and_exact_declaration_locations() {
     let right = sources
         .set("right.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let headers = db
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();
@@ -296,7 +296,7 @@ fn variant_reordering_preserves_nominal_identity_and_retires_raw_ids() {
     let file = sources
         .set("state.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
     let old_file = old.file(file).unwrap();
     let authoring_old_facts = old_file.to_unverified(&Default::default()).unwrap();
@@ -343,7 +343,7 @@ fn duplicate_variants_remain_queryable_but_cannot_reach_codegen() {
     let file = sources
         .set("duplicate.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let headers = db
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();
@@ -396,7 +396,7 @@ fn typed_field_navigation_retains_owners_through_errors_and_source_edits() {
     let id = sources
         .set("typed-members.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
 
     let first = db
         .snapshot(sources.snapshot(), &Default::default())
@@ -490,7 +490,7 @@ fn partial_receiver_arguments_do_not_hide_independent_missing_fields() {
         let id = sources
             .set("partial-member.kgr", text.clone(), SourceLayer::Base)
             .unwrap();
-        let snapshot = test_analysis()
+        let snapshot = AnalysisDatabase::default()
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();
         let file = snapshot.file(id).unwrap();
@@ -540,7 +540,7 @@ fn unresolved_assignment_receivers_preserve_independent_index_facts() {
         let id = sources
             .set("index-recovery.kgr", text.clone(), SourceLayer::Base)
             .unwrap();
-        let snapshot = analyze(&mut test_analysis(), &sources);
+        let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
         let file = snapshot.file(id).unwrap();
         assert!(file.result().clone().into_codegen().is_err());
         assert_eq!(
@@ -594,7 +594,7 @@ fn readonly_assignments_retain_target_and_contextual_initializer_types() {
         let id = sources
             .set("readonly-recovery.kgr", text.clone(), SourceLayer::Base)
             .unwrap();
-        let snapshot = analyze(&mut test_analysis(), &sources);
+        let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
         let file = snapshot.file(id).unwrap();
         assert!(file.result().clone().into_codegen().is_err());
         assert_eq!(
@@ -640,7 +640,7 @@ fn erroneous_array_indexes_retain_element_members_without_accepting_codegen() {
         let id = sources
             .set("index-members.kgr", text.clone(), SourceLayer::Base)
             .unwrap();
-        let snapshot = analyze(&mut test_analysis(), &sources);
+        let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
         let file = snapshot.file(id).unwrap();
         assert!(!file.result().diagnostics().is_empty(), "{index}");
         assert!(snapshot.check_program(id, &Default::default()).is_err());
@@ -692,7 +692,7 @@ fn invalid_write_indexes_preserve_target_context_and_projected_members() {
             let id = sources
                 .set("write-index.kgr", text.clone(), SourceLayer::Base)
                 .unwrap();
-            let snapshot = analyze(&mut test_analysis(), &sources);
+            let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
             let file = snapshot.file(id).unwrap();
             assert!(!file.result().diagnostics().is_empty());
             assert!(snapshot.check_program(id, &Default::default()).is_err());
@@ -728,7 +728,7 @@ fn field_navigation_targets_only_member_names() {
     let id = sources
         .set("member-names.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut test_analysis(), &sources);
+    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let file = snapshot.file(id).unwrap();
     assert!(
         file.result().diagnostics().is_empty(),

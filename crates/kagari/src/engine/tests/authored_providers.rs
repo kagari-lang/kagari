@@ -56,8 +56,8 @@ use kagari_types::{
             HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
         },
         path::{
-            HostPathDeclaration, HostPathSegmentDeclaration, NativePathOperation,
-            NativePathOperationKind,
+            HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration,
+            HostVirtualSegmentDeclaration, NativePathOperation, NativePathOperationKind,
         },
         requirement::NativeCallableRequirement,
     },
@@ -344,65 +344,111 @@ fn scoped<T: DefinitionReferences>(
 }
 
 fn player_registrations(
+    context: &DefinitionContext,
     owner: &ModuleIdentity,
     hp: Arc<AtomicI32>,
-) -> (HostRegistrations, DefinitionMetadata<HostPathDeclaration>) {
+) -> HostRegistrations {
     // Rust declares storage policy in its own scope, before the SDK checks the provider source.
-    let context = DefinitionContext::new().unwrap();
     let root = context.intern_root(owner).unwrap();
-    let player = context
-        .intern_child(root, DefinitionKind::HostType, "Player", 0)
-        .unwrap();
-    let field = context
-        .intern_child(player, DefinitionKind::Field, "hp", 0)
-        .unwrap();
-    let schema = scoped(
-        context.snapshot(),
-        TypeDeclaration {
-            declaration: player,
-            definition: TypeDef {
-                name: "Player".into(),
-                kind: TypeDefKind::Host(HostTypePolicy {
-                    ownership: HostTypeOwnership::HostRoot,
-                    reflection: HostReflectionPolicy::Metadata,
-                    path_access: PathAccess::ReadOnly,
-                }),
-                generic_params: vec![],
-                bounds: vec![],
-                fields: vec![FieldDef {
-                    name: "hp".into(),
-                    ty: Ty::Builtin(BuiltinType::I32),
-                    visibility: Visibility::Public,
-                    mutable: false,
-                    host_policy: Some(HostFieldPolicy {
-                        readable: true,
-                        path_access: PathAccess::ReadOnly,
+    let schema = |name: &str, field: &str, ownership, path_access| {
+        let declaration = context
+            .intern_child(root, DefinitionKind::HostType, name, 0)
+            .unwrap();
+        let field_id = context
+            .intern_child(declaration, DefinitionKind::Field, field, 0)
+            .unwrap();
+        let schema = scoped(
+            context.snapshot(),
+            TypeDeclaration {
+                declaration,
+                definition: TypeDef {
+                    name: name.into(),
+                    kind: TypeDefKind::Host(HostTypePolicy {
+                        ownership,
+                        reflection: HostReflectionPolicy::Hidden,
+                        path_access,
                     }),
-                }],
-                variants: vec![],
+                    generic_params: vec![],
+                    bounds: vec![],
+                    fields: vec![FieldDef {
+                        name: field.into(),
+                        ty: Ty::Builtin(BuiltinType::I32),
+                        visibility: Visibility::Public,
+                        mutable: false,
+                        host_policy: Some(HostFieldPolicy {
+                            readable: true,
+                            path_access: PathAccess::ReadOnly,
+                        }),
+                    }],
+                    variants: vec![],
+                },
             },
-        },
+        );
+        (schema, field_id)
+    };
+    let (player, field) = schema(
+        "Player",
+        "hp",
+        HostTypeOwnership::HostRoot,
+        PathAccess::ReadOnly,
     );
-    let path = scoped(
-        context.snapshot(),
-        HostPathDeclaration {
-            root: player,
-            segments: vec![HostPathSegmentDeclaration::Field(field)],
+    let (child, score) = schema(
+        "Child",
+        "score",
+        HostTypeOwnership::Opaque,
+        PathAccess::None,
+    );
+    let path = |segments| {
+        scoped(
+            context.snapshot(),
+            HostPathDeclaration {
+                root: player.records().declaration,
+                segments,
+                access: PathAccess::ReadOnly,
+                schema_epoch: u64::from(PLAYER_SCHEMA_EPOCH),
+            },
+        )
+    };
+    let field_path = path(vec![HostPathSegmentDeclaration::Field(field)]);
+    let child_type = Ty::Host(child.records().declaration);
+    let index = |slot, collection| {
+        HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
+            slot,
+            collection,
+            index: Ty::Builtin(BuiltinType::I32),
+            result: child_type.clone(),
             access: PathAccess::ReadOnly,
-            schema_epoch: u64::from(PLAYER_SCHEMA_EPOCH),
-        },
-    );
-    let adapter = HostPathAdapter::new().with_read(move |_, invocation| {
+        })
+    };
+    let nested_path = path(vec![
+        index(0, Ty::Host(player.records().declaration)),
+        index(1, child_type.clone()),
+        HostPathSegmentDeclaration::Virtual(HostVirtualSegmentDeclaration {
+            name: "selected".into(),
+            result: child_type.clone(),
+            access: PathAccess::ReadOnly,
+        }),
+        HostPathSegmentDeclaration::Field(score),
+    ]);
+    let field_value = hp.clone();
+    let read_field = HostPathAdapter::new().with_read(move |_, invocation| {
         assert_eq!(invocation.root.object_id(), PLAYER);
-        Ok(ValueView::from(hp.load(Ordering::Relaxed)))
+        assert!(invocation.dynamic_args.as_slice().is_empty());
+        Ok(ValueView::from(field_value.load(Ordering::Relaxed)))
     });
-    (
-        HostRegistrations {
-            types: vec![schema],
-            paths: vec![(path.clone(), adapter)],
-        },
-        path,
-    )
+    let read_nested = HostPathAdapter::new().with_read(move |_, invocation| {
+        assert_eq!(invocation.root.object_id(), PLAYER);
+        let [first, second] = invocation.dynamic_args.as_slice() else {
+            return Err(HostError::new("expected two path indexes"));
+        };
+        let first = first.value.as_i32().unwrap();
+        let second = second.value.as_i32().unwrap();
+        Ok(ValueView::from(hp.load(Ordering::Relaxed) * first + second))
+    });
+    HostRegistrations {
+        types: vec![player, child],
+        paths: vec![(field_path, read_field), (nested_path, read_nested)],
+    }
 }
 
 fn bind_player_operations(
@@ -446,13 +492,16 @@ fn bind_player_operations(
         .unwrap();
     bindings
         .bind_contract(
-            NativeTarget::Function { name: "read_hp" },
+            NativeTarget::ImplMethod {
+                header: "impl Player",
+                method: "read_nested_score",
+            },
             move |_, _| {
                 Ok(scoped(
                     path.definitions().clone(),
                     NativeCallableContract {
                         host_policy: Some(HostCallPolicy {
-                            passing: vec![HostPassingStyle::Owned],
+                            passing: vec![HostPassingStyle::Owned; 3],
                             effects: Default::default(),
                         }),
                         path_operation: Some(NativePathOperation {
@@ -524,9 +573,15 @@ fn host_path_and_generic_callable_contracts_execute_from_source_free_artifact() 
     let owner = root(PackageId("sdk-advanced".into()));
     let declaration = ModuleDecl::from_source(owner.clone(), ADVANCED).unwrap();
     let hp = Arc::new(AtomicI32::new(17));
-    let (host, path) = player_registrations(&owner, hp.clone());
+    let definitions = DefinitionContext::new().unwrap();
+    let host = player_registrations(&definitions, &owner, hp.clone());
+    let schemas = host.types.clone();
+    let [(field_path, _), (nested_path, _)] = host.paths.as_slice() else {
+        panic!("expected a direct field path and a mixed path");
+    };
+    let (field_path, nested_path) = (field_path.clone(), nested_path.clone());
     let mut bindings = NativeBindings::new(&declaration);
-    bind_player_operations(&mut bindings, path.clone());
+    bind_player_operations(&mut bindings, nested_path.clone());
     bind_produce(&mut bindings);
     let engine = install_source(bindings, host, &cancel);
     let checked = compile_caller(
@@ -541,11 +596,47 @@ fn host_path_and_generic_callable_contracts_execute_from_source_free_artifact() 
     drop(checked);
     drop(engine);
 
+    let bytecode = program.bytecode();
+    let caller = &bytecode.modules()[bytecode.root().index()];
+    let decoded_paths: Vec<_> = caller
+        .path_declarations
+        .iter()
+        .map(|path| {
+            scoped(bytecode.definitions().clone(), path.clone())
+                .import_into(&definitions, &cancel)
+                .unwrap()
+                .into_records()
+        })
+        .collect();
+    assert_eq!(decoded_paths.len(), 2);
+    for path in [&field_path, &nested_path] {
+        assert!(decoded_paths.contains(path.records()), "missing {path:?}");
+    }
+    let decoded_schemas: Vec<_> = caller
+        .external_types
+        .iter()
+        .map(|schema| {
+            scoped(bytecode.definitions().clone(), schema.clone())
+                .import_into(&definitions, &cancel)
+                .unwrap()
+                .into_records()
+        })
+        .collect();
+    assert_eq!(decoded_schemas.len(), schemas.len());
+    for schema in &schemas {
+        assert!(
+            decoded_schemas.contains(schema.records()),
+            "missing {schema:?}"
+        );
+    }
+
     let mut runtime = installation.runtime(Default::default());
     let loaded = runtime
         .load_program(&program, Default::default())
         .expect("link the source-free artifact's Host and Native imports");
-    let path_id = runtime.resolve_host_path(&path).expect("installed hp path");
+    let path_id = runtime
+        .resolve_host_path(&field_path)
+        .expect("installed hp path");
     let player = runtime.host().path_descriptor(path_id).unwrap().root_type;
     runtime
         .register_host_root(
@@ -554,7 +645,7 @@ fn host_path_and_generic_callable_contracts_execute_from_source_free_artifact() 
             HostSchemaEpoch::new(usize::from(PLAYER_SCHEMA_EPOCH)),
         )
         .unwrap();
-    for (value, expected) in [(17, 192), (8, 93)] {
+    for (value, expected) in [(17, 231), (8, 114)] {
         hp.store(value, Ordering::Relaxed);
         let result = runtime
             .execute(
@@ -656,6 +747,27 @@ fn strict_host_package_uses_captured_bytes_and_selection_not_the_export_director
     assert_capture_mismatch(
         engine.compile_package(&edited, &cancel).unwrap_err(),
         &owner,
+    );
+
+    // The cache key also identifies the sealed declaration environment: with the
+    // same requested inputs and Native ABI, a changed provider capture is distinct.
+    let edited_declaration = ModuleDecl::from_source(owner.clone(), format!("{NUMBER}\n")).unwrap();
+    let mut edited_builder = KagariEngine::builder().unwrap();
+    edited_builder
+        .install_package_providers(
+            &edited,
+            vec![number_binding(&edited_declaration)],
+            Default::default(),
+            &cancel,
+        )
+        .unwrap();
+    assert_ne!(
+        engine.package_fingerprint(&exact, &cancel).unwrap(),
+        edited_builder
+            .build()
+            .unwrap()
+            .package_fingerprint(&exact, &cancel)
+            .unwrap(),
     );
     let error = engine.compile_package(&reselected, &cancel).unwrap_err();
     assert!(

@@ -1,5 +1,6 @@
+use crate::AnalyzerQueries;
 use crate::query_tests::imports_tests::{analyze, insert};
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::{typeck::table::CallTarget, types::TypeId};
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -131,7 +132,7 @@ fn facade_signature_changes_retype_unchanged_transitive_callers() {
     let text = "use pkg::facade::value; fn main() -> i32 { val x = value(); x }";
     let root = insert(&mut db, "root", text);
 
-    let mut analysis = test_analysis();
+    let mut analysis = AnalysisDatabase::default();
     let first = analysis
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();

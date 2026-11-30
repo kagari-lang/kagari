@@ -1,0 +1,11 @@
+fn stop(task: std::task::Task<i32>) {
+    task.cancel();
+}
+
+fn submit(scope: TaskScope) -> Result<Task<i32>, SpawnError> {
+    scope.spawn(async || 42)
+}
+
+fn retain(future: Future<i32>) -> Future<i32> {
+    future
+}

@@ -1,9 +1,8 @@
-use crate::query_tests::standard_modules;
-use crate::query_tests::{native_fixture::module, test_analysis};
+use crate::query_tests::native_fixture::module;
 use kagari_hir::analysis::AnalysisDatabase;
 
 pub(crate) fn database() -> AnalysisDatabase {
-    let mut database = test_analysis();
-    database.set_native_modules(standard_modules().into_iter().chain([module()]).collect());
+    let mut database = AnalysisDatabase::default();
+    database.set_native_modules(vec![module()]);
     database
 }

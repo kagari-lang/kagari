@@ -233,8 +233,10 @@ impl Context<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::standard::standard_modules;
-    use crate::{tests::test_analysis, types::NominalType};
+    use crate::{
+        tests::{analyze_with_standard, test_analysis},
+        types::NominalType,
+    };
     use kagari_common::identity::{
         DefinitionKind, ModuleIdentity,
         map::DefinitionContext,
@@ -360,7 +362,7 @@ fn make<T: Eq>() -> Cell<T> { loop {} }
         ] {
             let source =
                 SourceFile::new("interface-inference.kgr", format!("{declarations}\n{body}"));
-            let analysis = crate::analyze_source(&source, standard_modules()).unwrap();
+            let analysis = analyze_with_standard(&source).unwrap();
             if accepted {
                 assert!(
                     analysis.diagnostics().is_empty(),

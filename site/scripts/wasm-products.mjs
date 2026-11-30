@@ -146,7 +146,7 @@ async function inputs(identity) {
   }
   await visit(join(repositoryRoot, 'crates'), 'crates');
   await visit(join(repositoryRoot, 'library'), 'library');
-  for (const name of ['Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'rust-toolchain.toml', '.cargo/config', '.cargo/config.toml', 'site/scripts/wasm-products.mjs']) {
+  for (const name of ['Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'rust-toolchain.toml', '.cargo/config', '.cargo/config.toml', 'site/scripts/wasm-products.mjs', 'crates/kagari-stdlib/image/standard.kbc', 'crates/kagari-stdlib/image/standard.map']) {
     const bytes = await optionalFile(join(repositoryRoot, name));
     files[name] = bytes === null ? null : sha256(bytes);
   }

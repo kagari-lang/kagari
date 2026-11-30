@@ -1,6 +1,7 @@
 //! Actual command/output contracts; semantic rule cases live in kagari-lint.
 
 use kagari::{
+    BytecodeArtifact,
     context::ExecutionContext,
     engine::{KagariEngine, source::ArtifactOptions},
     error::EmbeddingError,
@@ -14,10 +15,23 @@ use kagari_package::{
     snapshot::ProgramInputs,
     workspace::MemberSelection,
 };
-use kagari_runtime::module::entry::ProgramEntry;
-use kagari_stdlib::StandardLibrary;
+use kagari_runtime::{
+    error::RuntimeErrorKind,
+    execution::owned::DriveResult,
+    host::HostError,
+    module::entry::ProgramEntry,
+    task::{CancellationCause, drive::TaskDriveResult},
+    value::carriers::RootedValue,
+};
+use kagari_stdlib::{StandardLibrary, io, portable};
 use serde_json::{Value as JsonValue, from_slice};
-use std::{fs, process::Output};
+use std::{
+    fs,
+    num::NonZeroUsize,
+    process::Output,
+    sync::Arc,
+    task::{Context, Waker},
+};
 
 mod support;
 mod ui;
@@ -49,6 +63,108 @@ fn std_io_writes_exact_stdout_from_source_and_artifact() {
     let artifact = project.run(&["run-artifact", "output.kbc"]);
     assert!(artifact.status.success(), "{artifact:?}");
     assert_eq!(artifact.stdout, output.stdout);
+}
+
+#[test]
+fn std_tasks_from_cli_artifact_run_in_a_host_scope() {
+    let project = Project::new();
+    project.write("tasks.kgr", include_str!("fixtures/std-tasks.kgr"));
+
+    let output = project.run(&["run", "tasks.kgr"]);
+    assert!(output.status.success(), "{output:?}");
+    let emitted = project.run(&["emit", "tasks.kgr", "-o", "tasks.kbc"]);
+    assert!(emitted.status.success(), "{emitted:?}");
+    fs::remove_file(project.0.join("tasks.kgr")).unwrap();
+    let artifact = BytecodeArtifact::from_bytes(&fs::read(project.0.join("tasks.kbc")).unwrap())
+        .expect("decode the artifact emitted by kg");
+    assert!(artifact.records().source.is_none());
+    let program = Program::from_artifact(artifact, &Default::default(), &Default::default())
+        .expect("prepare the source-free program");
+
+    // CLI emits an artifact against the standard installation that includes std::io.
+    // The artifact cannot authorize a missing provider, even without a call to it.
+    let mut missing = portable::installation(None, &Default::default())
+        .unwrap()
+        .runtime(Default::default());
+    let rejected = missing
+        .load_program(&program, LoadOptions::default())
+        .unwrap_err();
+    assert!(
+        rejected
+            .to_string()
+            .contains("native declaration is not installed"),
+        "{rejected}"
+    );
+    let output = Arc::new(std::sync::Mutex::new(String::new()));
+    let seen = output.clone();
+    let bindings = io::bindings(move |cx, value, suffix| {
+        cx.read_string(value, |text| {
+            let mut output = seen.lock().unwrap();
+            output.push_str(text);
+            output.push_str(suffix);
+        })
+        .map_err(|error| HostError::new(error.to_string()))
+    });
+    let installation = portable::installation(Some(bindings), &Default::default()).unwrap();
+    let mut runtime = installation.runtime(Default::default());
+    let installed = runtime
+        .load_program(&program, LoadOptions::default())
+        .unwrap();
+    let owner = runtime.select_program(&installed).unwrap();
+    let scope = runtime
+        .create_dispatched_task_scope(&owner, Default::default(), Arc::new(|_| Ok(())))
+        .unwrap();
+    let budget = NonZeroUsize::new(1024).unwrap();
+
+    for cancel in [false, true] {
+        let submit = runtime
+            .start(
+                &owner,
+                "submit",
+                &[scope.capability().clone(), RootedValue::from(cancel)],
+                Default::default(),
+            )
+            .unwrap();
+        let DriveResult::Complete(admitted) = runtime.drive(&submit, budget).unwrap() else {
+            panic!("the synchronous submission did not finish");
+        };
+        assert!(admitted.unwrap().as_bool().unwrap());
+        let [task] = runtime.ready_tasks(&scope).unwrap().try_into().unwrap();
+        assert!(runtime.take_task_report(&scope, task).unwrap().is_none());
+        for _ in 0..16 {
+            match runtime.drive_task(&scope, task, budget).unwrap() {
+                TaskDriveResult::Complete => break,
+                TaskDriveResult::Runnable => {}
+                TaskDriveResult::Waiting => {
+                    // `join` runs its internal branches on the Runtime scheduler.
+                    assert!(
+                        runtime
+                            .poll(&mut Context::from_waker(Waker::noop()))
+                            .is_pending()
+                    );
+                }
+                state => panic!("unexpected task state: {state:?}"),
+            }
+        }
+
+        let report = runtime
+            .take_task_report(&scope, task)
+            .unwrap()
+            .expect("task must finish within the bounded drive loop");
+        assert_eq!(report.task, task);
+        if cancel {
+            let failure = report.outcome.unwrap_err();
+            assert_eq!(failure.error.kind(), RuntimeErrorKind::Cancelled);
+            assert_eq!(failure.cancellation, Some(CancellationCause::Explicit));
+        } else {
+            assert_eq!(report.outcome.unwrap().as_i32().unwrap(), 42);
+        }
+        assert_eq!(
+            runtime.drive_task(&scope, task, budget).unwrap(),
+            TaskDriveResult::Stale
+        );
+    }
+    assert!(output.lock().unwrap().is_empty());
 }
 
 #[test]

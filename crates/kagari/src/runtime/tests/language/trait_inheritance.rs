@@ -1,10 +1,10 @@
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
-use crate::test_support::standard::standard_library;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
 use crate::{
     BytecodeArtifact,
     context::{ExecutionContext, JitPolicy},
-    engine::{KagariEngine, source::ArtifactOptions},
+    engine::source::ArtifactOptions,
     error::EmbeddingError,
     program::Compilation,
 };
@@ -21,12 +21,10 @@ mod lifecycle;
 mod linking;
 
 fn compile(source: &str) -> Result<DefinitionMetadata<BytecodeArtifact>, EmbeddingError> {
-    KagariEngine::with_native_modules(Default::default(), standard_library().modules().unwrap())
-        .unwrap()
-        .compile_to_artifact(
-            SourceFile::new("inheritance.kgr", source),
-            ArtifactOptions::default(),
-        )
+    standard_engine(Default::default()).compile_to_artifact(
+        SourceFile::new("inheritance.kgr", source),
+        ArtifactOptions::default(),
+    )
 }
 
 fn execute(artifact: DefinitionMetadata<BytecodeArtifact>) {
@@ -47,12 +45,7 @@ fn execute(artifact: DefinitionMetadata<BytecodeArtifact>) {
             },
             ..Default::default()
         };
-        let mut runtime = KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library().modules().unwrap(),
-        )
-        .unwrap()
-        .runtime(context.clone());
+        let mut runtime = standard_engine(Default::default()).runtime(context.clone());
         let program =
             Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
         let loaded = runtime
@@ -116,12 +109,7 @@ fn interpreter_execution(
         } else {
             artifact.clone()
         };
-        let mut runtime = KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library().modules().unwrap(),
-        )
-        .unwrap()
-        .runtime(context.clone());
+        let mut runtime = standard_engine(Default::default()).runtime(context.clone());
         let program_program =
             Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
         let program = runtime
@@ -156,12 +144,7 @@ fn encoded_execution(
         BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
             .unwrap();
     let context = ExecutionContext::default();
-    let mut runtime = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap()
-    .runtime(context.clone());
+    let mut runtime = standard_engine(Default::default()).runtime(context.clone());
     let program_program =
         Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
     let program = runtime
@@ -192,12 +175,7 @@ fn direct_execution(
     });
     let artifact = compile(&source).unwrap();
     let context = ExecutionContext::default();
-    let mut runtime = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap()
-    .runtime(context.clone());
+    let mut runtime = standard_engine(Default::default()).runtime(context.clone());
     let program_program =
         Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
     let program = runtime

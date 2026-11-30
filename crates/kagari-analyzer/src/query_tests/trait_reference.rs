@@ -1,4 +1,5 @@
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use crate::AnalyzerQueries;
+use crate::query_tests::with_standard_sources;
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_hir::{analysis::*, types::*};
 use kagari_hir::{
@@ -23,7 +24,7 @@ fn impl_headers_keep_trait_targets_arguments_and_exact_source_positions() {
     let file = sources
         .set("impl.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let signatures = db
         .signatures(sources.snapshot(), &Default::default())
         .unwrap();
@@ -134,7 +135,7 @@ fn imported_generic_traits_require_arguments_and_keep_their_navigation_target() 
         let file = sources
             .set("root", text.clone(), SourceLayer::Base)
             .unwrap();
-        let snapshot = analyze(&mut test_analysis(), &sources);
+        let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
         let analysis = snapshot.file(file).unwrap();
         let bad = text.find("T: Protocol>").unwrap() + 3;
         let good = text.find("T: Protocol<i32>").unwrap() + 3;
@@ -190,7 +191,7 @@ fn imported_trait_headers_keep_distinct_executable_identities() {
     insert("facade", "pub use pkg::left::View;");
     let text = "use pkg::facade::View as L; use pkg::right as r; struct Point {} impl L for Point {} impl r::View for Point {} fn bound<T: L>(x: T) {} fn good(x: i32) -> i32 { x }";
     let root = insert("root", text);
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let signatures = db
         .signatures(sources.snapshot(), &Default::default())
         .unwrap();
@@ -260,8 +261,13 @@ fn untouched()->i32 {1}
     let file = sources
         .set("callables.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
-    let old = analyze(&mut db, &sources);
+    let mut db = AnalysisDatabase::default();
+    let old = db
+        .snapshot(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
+        .unwrap();
     assert!(old.file(file).unwrap().result().diagnostics().is_empty());
     let bound = text.find("Fn(i32)").unwrap();
     let definition = old.queries().documentation_at(file, bound).unwrap();
@@ -273,7 +279,12 @@ fn untouched()->i32 {1}
             SourceLayer::Overlay,
         )
         .unwrap();
-    let updated = analyze(&mut db, &sources);
+    let updated = db
+        .snapshot(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
+        .unwrap();
     let current = updated.queries().documentation_at(file, bound).unwrap();
     assert_eq!(current.declaration, definition.declaration);
     assert!(

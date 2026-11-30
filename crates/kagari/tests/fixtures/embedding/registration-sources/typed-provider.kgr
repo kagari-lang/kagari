@@ -1,0 +1,35 @@
+//! # Text tools
+//!
+//! Owned Unicode text conversions.
+
+use alloc::string::String;
+
+/// # Registered API
+///
+/// Paragraph with [a link](https://example.com).
+///
+/// - First item
+/// - Second item
+///
+/// ```kgr
+/// fn sample() -> i32 { 42 }
+/// ```
+///
+/// 中文 😀
+///
+/// # Parameters
+///
+/// ## `text`
+///
+/// Input text.
+///
+/// Unicode is preserved.
+///
+/// # Returns
+///
+/// Two independent strings.
+///
+/// ```kgr
+/// duplicate("雪")
+/// ```
+pub native fn duplicate(text: String) ->(String, String);

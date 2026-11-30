@@ -9,7 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["source"]
-source = ["kagari/source", "dep:kagari-source"]
+source = ["kagari/stdlib", "dep:kagari-source"]
 
 [dependencies]
 kagari-common.workspace = true

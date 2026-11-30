@@ -1,5 +1,4 @@
-use crate::engine::KagariEngine;
-use crate::test_support::standard::standard_library;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_source::source::SourceFile;
 
 #[test]
@@ -17,16 +16,12 @@ fn invalid_iterator_outputs_and_overrides_are_diagnostics() {
         "fn bad(it:Iterator<Item=i32>){it.for_each(|x|x);}",
     ] {
         assert!(
-            KagariEngine::with_native_modules(
-                Default::default(),
-                standard_library().modules().unwrap()
-            )
-            .unwrap()
-            .compile_to_artifact(
-                SourceFile::new("invalid-iterator.kgr", source),
-                Default::default()
-            )
-            .is_err(),
+            standard_engine(Default::default())
+                .compile_to_artifact(
+                    SourceFile::new("invalid-iterator.kgr", source),
+                    Default::default()
+                )
+                .is_err(),
             "{source}"
         );
     }
@@ -39,16 +34,12 @@ fn removed_iterator_apis_are_rejected() {
         "fn consume<I:IntoIterator>(values:I){}",
     ] {
         assert!(
-            KagariEngine::with_native_modules(
-                Default::default(),
-                standard_library().modules().unwrap()
-            )
-            .unwrap()
-            .compile_to_artifact(
-                SourceFile::new("removed-iterator-api.kgr", source),
-                Default::default(),
-            )
-            .is_err(),
+            standard_engine(Default::default())
+                .compile_to_artifact(
+                    SourceFile::new("removed-iterator-api.kgr", source),
+                    Default::default(),
+                )
+                .is_err(),
             "{source}"
         );
     }

@@ -1,5 +1,4 @@
-use crate::engine::KagariEngine;
-use crate::test_support::standard::standard_library;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_source::source::SourceFile;
 
 #[test]
@@ -29,12 +28,7 @@ fn readonly_operations_cannot_recover_write_access() {
         "use std::collections::{Set};\nfn main() { val a: Set<i32> = std::set::new(); }",
     ];
     for source in cases {
-        let result = KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library().modules().unwrap(),
-        )
-        .unwrap()
-        .compile_to_artifact(
+        let result = standard_engine(Default::default()).compile_to_artifact(
             SourceFile::new("readonly-negative.kgr", source),
             Default::default(),
         );

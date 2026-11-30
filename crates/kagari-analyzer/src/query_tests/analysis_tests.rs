@@ -1,5 +1,6 @@
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use crate::AnalyzerQueries;
 use kagari_common::cancellation::*;
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::{hir::ids::*, resolver::resolved::*, types::*};
 
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -12,7 +13,7 @@ fn broken_body_preserves_neighbor_and_member_receiver() {
     let file = sources
         .set("a.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = test_analysis()
+    let snapshot = AnalysisDatabase::default()
         .snapshot(sources.snapshot(), &CancellationToken::default())
         .unwrap();
     let facts = snapshot.file(file).unwrap();
@@ -56,7 +57,7 @@ fn local_function_signature_edits_refresh_facts_and_retain_old_navigation() {
     let file = sources
         .set("local.kgr", original.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let first = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
@@ -106,7 +107,7 @@ fn local_function_signature_edits_refresh_facts_and_retain_old_navigation() {
 fn local_function_navigation_distinguishes_shadowed_blocks_and_moved_sources() {
     let source = "fn outer() -> i32 { fn same() -> i32 { 1 } val first = same(); { fn same() -> i32 { 2 } same(); } same() }";
     let mut sources = SourceDatabase::default();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let mut retained = Vec::new();
     for prefix in ["", "// moved 😀\r\n"] {
         let text = format!("{prefix}{source}");

@@ -68,6 +68,7 @@ mod contracts;
 
 #[path = "artifact_features/async_tasks.rs"]
 mod async_tasks;
+#[cfg(any(feature = "stdlib", not(feature = "source")))]
 #[path = "artifact_features/reverse_conversions.rs"]
 mod reverse_conversions;
 

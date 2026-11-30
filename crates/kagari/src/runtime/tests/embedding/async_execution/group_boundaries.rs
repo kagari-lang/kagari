@@ -1,12 +1,18 @@
 //! Fault, context and generation boundaries distinct from pair scheduling policy.
 use super::{
     Fixture,
+    lifecycle::providers,
     scheduler::{HostLoop, decode, result, scheduled},
     slice,
 };
 use crate::{
-    BytecodeArtifact, context::ExecutionContext, engine::EngineConfig, program::Compilation,
+    context::ExecutionContext,
+    engine::{
+        EngineConfig,
+        source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
+    },
 };
+use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_runtime::{
     Runtime,
@@ -19,20 +25,17 @@ use kagari_runtime::{
     module::ExecutableModule,
     native::{
         adapter::Async,
+        assembly::authoring::PendingBinding,
         binding::NativeResult,
-        builder::ModuleBuilder,
         completion::{Completion, CompletionStatus},
-        declarations::FunctionDecl,
         future::NativeStart,
         host,
-        types::Type,
     },
     scheduler::tasks::TaskEvent,
     session::{ExecutionEvent, ExecutionObserver},
     value::view::ValueView,
 };
 
-use kagari_source::source::SourceFile;
 use kagari_types::declaration::host::{HostCallPolicy, HostFunctionEffects};
 use std::{
     sync::{
@@ -68,16 +71,9 @@ impl ExecutionObserver for FatalBranchEntry {
 #[test]
 fn groups_fatal_branch_entry_preserves_selected_failure() {
     for (nested, task_root) in [(false, false), (true, false), (true, true)] {
-        let mut f = Fixture::source(
-            r#"
-use core::task::join;
-use test::async_sdk::request;
-async fn right() -> i32 { request(20).await }
-async fn pair() -> i32 { val (a,b)=join(request(10),right()).await; a+b }
-pub async fn direct() -> i32 { pair().await }
-pub async fn nested() -> i32 { val (a,b)=join(pair(),async { 1 }).await; a+b }
-pub fn factory() -> fn()->Future<i32> { || nested() }
-"#,
+        let mut f = Fixture::authored(
+            include_str!("../../../../../tests/fixtures/embedding/async/group-fatal-entry.kgr"),
+            Default::default(),
         );
         let members = f
             .runtime
@@ -179,46 +175,39 @@ fn group_cleanup_fault_case(fatal_entry: bool) {
     let starts = Arc::new(AtomicUsize::new(0));
     let cancels = Arc::new(AtomicUsize::new(0));
     let completions = Arc::new(Mutex::new(Vec::new()));
-    let mut f = Fixture::with_source(
-        r#"
-use core::task::{join,try_join};
-use test::fault::wait;
-use test::async_sdk::request;
-pub async fn run() -> Result<(i32,i32),String> {
-    try_join(async { val (a,b)=join(wait(10),wait(20)).await; Ok(a+b) },
-        async { request(30).await; Err("selected") }).await
-}
-"#,
+    let declaration = providers::declaration(
+        "test",
+        &["fault"],
+        include_str!("../../../../../tests/fixtures/embedding/async/group-fault-provider.kgr"),
+    );
+    let mut bindings = NativeBindings::new(&declaration);
+    let (started, cancelled, sent) = (starts.clone(), cancels.clone(), completions.clone());
+    bindings
+        .bind::<Async<(i32,)>, i32>(
+            NativeTarget::Function { name: "wait" },
+            move |(input,), done: Completion<i32>| {
+                started.fetch_add(1, Ordering::SeqCst);
+                sent.lock().unwrap().push(done);
+                let cancelled = cancelled.clone();
+                Ok(NativeStart::cancellable(move || {
+                    cancelled.fetch_add(1, Ordering::SeqCst);
+                    assert_ne!(input, 10, "host cancellation cleanup fault");
+                }))
+            },
+        )
+        .unwrap();
+    let mut f = Fixture::with_authored(
         Default::default(),
-        |engine| {
-            let mut module = ModuleBuilder::new("test::fault", engine.declarations()).unwrap();
-            let future = module
-                .declarations()
-                .future_type()
-                .unwrap()
-                .apply([Type::i32()])
-                .unwrap();
-            let call = module
-                .define_function(
-                    FunctionDecl::new("wait")
-                        .parameter("input", Type::i32())
-                        .returns(future),
-                )
-                .unwrap();
-            let (starts, cancels, completions) =
-                (starts.clone(), cancels.clone(), completions.clone());
-            module
-                .bind::<Async<(i32,)>, i32>(call, move |(input,): (i32,), done: Completion<i32>| {
-                    starts.fetch_add(1, Ordering::SeqCst);
-                    completions.lock().unwrap().push(done);
-                    let cancels = cancels.clone();
-                    Ok(NativeStart::cancellable(move || {
-                        cancels.fetch_add(1, Ordering::SeqCst);
-                        assert_ne!(input, 10, "host cancellation cleanup fault");
-                    }))
-                })
-                .unwrap();
-            engine.install(module.finish().unwrap()).unwrap();
+        vec![bindings],
+        Default::default(),
+        |engine, packages| {
+            providers::decode(
+                engine,
+                include_str!(
+                    "../../../../../tests/fixtures/embedding/async/group-cleanup-fault.kgr"
+                ),
+                packages,
+            )
         },
     );
 
@@ -290,13 +279,9 @@ pub async fn run() -> Result<(i32,i32),String> {
 
 #[test]
 fn groups_child_trap_and_sticky_parent_cancel_close_waits() {
-    let mut f = Fixture::source(
-        r#"
-use core::task::join;
-use test::async_sdk::request;
-pub async fn trap() -> i32 { val (a,b)=join(request(10),async { val zero=0; 1/zero }).await; a+b }
-pub async fn waiting() -> i32 { val (a,b)=join(request(10),request(20)).await; a+b }
-"#,
+    let mut f = Fixture::authored(
+        include_str!("../../../../../tests/fixtures/embedding/async/group-sticky-cancel.kgr"),
+        Default::default(),
     );
     let host = HostLoop::new();
     assert!(f.runtime.poll(&mut host.context()).is_pending());
@@ -336,53 +321,61 @@ pub async fn waiting() -> i32 { val (a,b)=join(request(10),request(20)).await; a
 #[test]
 fn groups_share_parent_inputs_rng_and_host_recording() {
     let random = Arc::new(Mutex::new(Vec::new()));
-    let source = r#"
-use test::context::probe;
-pub fn reentry() -> i32 { 1 }
-pub async fn grouped() -> i32 { probe(); val (a,b)=core::task::join(async { probe() },async { probe() }).await; probe()+a+b }
-pub async fn serial() -> i32 { probe(); val a=probe(); val b=probe(); probe()+a+b }
-"#;
-    let mut f = Fixture::with_source(source, Default::default(), |engine| {
-        let mut module = ModuleBuilder::new("test::context", engine.declarations()).unwrap();
-        let function_policy = HostCallPolicy {
-            passing: vec![],
-            effects: HostFunctionEffects {
-                may_call_host_services: true,
-                ..Default::default()
+    let source = include_str!("../../../../../tests/fixtures/embedding/async/group-context.kgr");
+    let declaration = providers::declaration(
+        "test",
+        &["context"],
+        include_str!("../../../../../tests/fixtures/embedding/async/group-context-provider.kgr"),
+    );
+    let mut bindings = NativeBindings::new(&declaration);
+    let policy = HostCallPolicy {
+        passing: vec![],
+        effects: HostFunctionEffects {
+            may_call_host_services: true,
+            ..Default::default()
+        },
+    };
+    let observed = random.clone();
+    let contract_policy = policy.clone();
+    bindings
+        .bind_contract(
+            NativeTarget::Function { name: "probe" },
+            move |function, _| {
+                Ok(DefinitionMetadata::checked(
+                    function.definitions().clone(),
+                    NativeCallableContract {
+                        host_policy: Some(contract_policy),
+                        ..Default::default()
+                    },
+                    &Default::default(),
+                )
+                .unwrap())
             },
-        };
-        let function = module
-            .define_function(
-                FunctionDecl::new("probe")
-                    .returns(Type::i32())
-                    .host_policy(function_policy.clone()),
-            )
-            .unwrap();
-        let random = random.clone();
-        module
-            .bind(
-                function,
-                host::callback(function_policy, move |cx, _| {
-                    assert_eq!(cx.execution_time_millis().unwrap(), 123);
-                    random
-                        .lock()
-                        .unwrap()
-                        .push(cx.next_execution_random_u64().unwrap());
-                    let root = cx.runtime().execution_root().unwrap();
-                    let execution = cx.runtime().execution_id();
-                    let options = cx.runtime().execution_options();
-                    let value = cx
-                        .runtime_mut()
-                        .execute_module(&root, "reentry", options)
-                        .unwrap();
-                    assert_eq!(cx.runtime().execution_id(), execution);
-                    assert_eq!(value.return_value.as_i32(), Some(1));
-                    Ok(ValueView::from(1_i32))
-                }),
-            )
-            .unwrap();
-        engine.install(module.finish().unwrap()).unwrap();
-    });
+            PendingBinding::implementation(host::callback(policy, move |cx, _| {
+                assert_eq!(cx.execution_time_millis().unwrap(), 123);
+                observed
+                    .lock()
+                    .unwrap()
+                    .push(cx.next_execution_random_u64().unwrap());
+                let root = cx.runtime().execution_root().unwrap();
+                let execution = cx.runtime().execution_id();
+                let options = cx.runtime().execution_options();
+                let value = cx
+                    .runtime_mut()
+                    .execute_module(&root, "reentry", options)
+                    .unwrap();
+                assert_eq!(cx.runtime().execution_id(), execution);
+                assert_eq!(value.return_value.as_i32(), Some(1));
+                Ok(ValueView::from(1_i32))
+            })),
+        )
+        .unwrap();
+    let mut f = Fixture::with_authored(
+        Default::default(),
+        vec![bindings],
+        Default::default(),
+        |engine, packages| providers::decode(engine, source, packages),
+    );
 
     let mut context = ExecutionContext {
         tracing_enabled: true,
@@ -416,7 +409,7 @@ pub async fn serial() -> i32 { probe(); val a=probe(); val b=probe(); probe()+a+
         host.until(&mut f.runtime, || ticket.is_finished());
         assert_eq!(result(&mut ticket).unwrap(), 3);
         let old = f.runtime.select_program(&f.module).unwrap().key();
-        let replacement = super::prepare_source(&f.engine, source);
+        let replacement = providers::replacement(&f.engine, source);
         let candidate = f
             .runtime
             .program(&f.module)
@@ -450,15 +443,10 @@ pub async fn serial() -> i32 { probe(); val a=probe(); val b=probe(); probe()+a+
 
 #[test]
 fn groups_keep_admitted_bodies_but_call_current_helpers_after_reload() {
-    let source = r#"
-use test::async_sdk::request;
-pub fn version() -> i32 { 1 }
-async fn branch() -> i32 { request(10).await+version() }
-pub async fn run() -> i32 { val (a,b)=core::task::join(branch(),branch()).await; a+b+version() }
-"#;
+    let source = include_str!("../../../../../tests/fixtures/embedding/async/group-reload.kgr");
     let mut config = EngineConfig::default();
     config.default_runtime.gc.collection_threshold = Some(1);
-    let mut f = Fixture::configured_source(source, config);
+    let mut f = Fixture::authored(source, config);
     f.runtime.collect_garbage().unwrap();
     let baseline = f.runtime.gc_stats();
     let old = f.runtime.select_program(&f.module).unwrap().key();
@@ -467,18 +455,12 @@ pub async fn run() -> i32 { val (a,b)=core::task::join(branch(),branch()).await;
     let host = HostLoop::new();
     assert!(f.runtime.poll(&mut host.context()).is_pending());
     host.until(&mut f.runtime, || f.starts.load(Ordering::SeqCst) == 2);
-    let artifact = f
-        .engine
-        .compile_to_artifact(
-            SourceFile::new("async-script.kgr", source.replace("{ 1 }", "{ 100 }")),
-            Default::default(),
-        )
-        .unwrap();
-    let artifact =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
-    let program =
-        Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+    let original_version = "pub fn version() -> i32 {\n    1\n}";
+    assert_eq!(source.matches(original_version).count(), 1);
+    let program = providers::replacement(
+        &f.engine,
+        &source.replace(original_version, "pub fn version() -> i32 {\n    100\n}"),
+    );
     f.runtime
         .program(&f.module)
         .map_err(ReloadValidationError::Runtime)

@@ -11,6 +11,7 @@ mod proofs;
 mod rust_types;
 pub mod source;
 mod validation;
+mod verified_provider;
 use crate::{error::RuntimeError, native::catalog::rust_types::RustTypes};
 use kagari_bytecode::program::verified::VerifiedProductIdentity;
 use kagari_common::identity::{

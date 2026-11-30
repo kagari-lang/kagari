@@ -25,11 +25,11 @@ source-enabled SDK, or keep using the structured runtime
   declarations without preparing native adapters.
 
 The two structured routes still produce `NativeModule` values for `install` or
-`install_all`, or for grouping into a `NativePackage` for `install_packages`. A prepared module does not prove that its
-external providers are installed in the destination engine: installation checks the
-actual closed batch again. Use `builder.declarations()` as the structured authoring
-catalog. An engine builder accepts either one authored provider batch or structured
-registrations, not both. This includes the optional structured stdlib bundle.
+`install_all`. A prepared module does not prove that its external providers are
+installed in the destination engine: installation checks the actual closed batch
+again. Use `builder.declarations()` as the structured authoring catalog. An engine
+builder accepts either one authored provider batch or structured
+registrations, not both. The optional standard sources can be part of the authored batch.
 
 ## Authored source providers
 
@@ -558,8 +558,6 @@ find it, call `kagari::declaration_export::export_project_declarations(&modules,
 Pass the path to `Kagari.toml`, not its parent directory. The exporter checks
 syntax and layout, then copies the exact text; it does not render structured
 registrations, rewrite import names, resolve dependencies or prepare bindings.
-`NativePackage` and its declaration view remain part of structured registration,
-not inputs to disk export.
 
 The exporter and the language server resolve the same directory relative to the
 manifest: top-level `declarations_dir`, or `target/kagari/declarations` if the key
@@ -633,21 +631,29 @@ views, and the Native boundary owns result publication.
 ## The standard bundle and runtime boundaries
 
 Engine and Runtime constructors start with no optional Native providers. A source-enabled
-builder exposes the verified core declarations before installation. To add stdlib:
+builder exposes the verified core declarations before installation. To add stdlib,
+enable the SDK's `stdlib` feature:
 
 ```rust
-let library = kagari_stdlib::StandardLibrary::new(builder.declarations())?;
-builder.install_all(library.modules()?)?;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let mut builder = kagari::engine::KagariEngine::builder()?;
+builder.install_standard_library(None, &Default::default())?;
+let engine = builder.build()?;
+let mut runtime = engine.runtime(Default::default());
+# Ok(())
+# }
 ```
 
-A frontend-free host can use `StandardLibrary::from_verified_program` with verified
-bytecode selected by the host that contains the packaged core owners; application modules in that image
-are not stdlib providers. Composing the bundle validates declarations but installs
-nothing. Only install it if needed. For example, `String` is a core type, but its
-`trim` method requires `std::string`. Script-only core calls need neither `.kgr`
-files nor stdlib at execution. Missing or mismatched native bindings fail admission.
+Supply `Some(kagari_stdlib::io::bindings(write))` only if the host offers output.
+For a manifest-free batch that adds its own providers, use
+`install_standard_and_providers`. Their names still require package edges.
+A frontend-free host uses `kagari_stdlib::portable::installation` to build the
+registry from the bundled verified provider image and the same Rust callbacks.
+The image is independent of the application artifact. For example, `String` is
+a core type, but its `trim` method requires `std::string`. Missing or mismatched
+bindings fail admission. A core-only Script program needs neither installation.
 
-The standard library's private [Bundle](../crates/kagari-stdlib/src/assembly.rs)
+The remaining structured standard-library callers use the private [Bundle](../crates/kagari-stdlib/src/assembly.rs)
 retains one collected semantic projection and one terminal preparation result.
 `library.declarations()` borrows that sealed product without preparing callbacks.
 Its [catalog](../crates/kagari-stdlib/src/catalog/semantic.rs) includes the verified

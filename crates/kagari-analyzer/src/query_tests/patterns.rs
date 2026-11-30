@@ -1,4 +1,5 @@
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use crate::AnalyzerQueries;
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::{analysis::FileAnalysis, hir::stmt::StmtKind, types::TypeId};
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
@@ -14,7 +15,7 @@ fn analyze_source(source: &str) -> Arc<FileAnalysis> {
     let root = sources
         .set("patterns.kgr", source.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = test_analysis()
+    let snapshot = AnalysisDatabase::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     snapshot.file(root).unwrap().clone()

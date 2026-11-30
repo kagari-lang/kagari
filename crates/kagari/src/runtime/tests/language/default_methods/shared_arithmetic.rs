@@ -1,5 +1,6 @@
 //! Shared arithmetic callable supply for primitive and explicit implementations.
 use super::editable_artifact;
+use crate::runtime::tests::language::library_namespaces::standard_session;
 use crate::{BytecodeArtifact, engine::EngineConfig, test_support::execution};
 use kagari_bytecode::instruction::{BytecodeInstruction, CallTarget};
 use kagari_common::identity::DefinitionKind;
@@ -89,7 +90,7 @@ impl ArithmeticCase {
     fn check(&self, custom: bool) {
         let mut config = EngineConfig::default();
         config.default_runtime.gc.collection_threshold = Some(1);
-        let engine = execution::engine(config);
+        let engine = standard_session(config);
         let artifact = engine
             .compile_source(SourceFile::new(
                 "shared-arithmetic.kgr",
@@ -144,7 +145,6 @@ arithmetic_contract!(div, "Div", "div", "/", 126, Some(3));
 arithmetic_contract!(rem, "Rem", "rem", "%", 127, Some(85));
 
 /* Temporarily paused: stdlib restoration (NC01-NC06).
-use crate::test_support::standard::standard_library;
 
 #[test]
 fn shared_numeric_traps_preserve_effects_and_release_roots() {
@@ -308,7 +308,7 @@ enum OperatorForgery {
 
 #[test]
 fn shared_operator_contracts_reject_forgeries_without_source() {
-    let engine = execution::engine(Default::default());
+    let engine = standard_session(Default::default());
     let artifact = engine
         .compile_to_artifact(
             SourceFile::new(

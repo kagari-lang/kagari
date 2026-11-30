@@ -10,13 +10,13 @@ use crate::{
     protocol::{OwnedResult, Response, WebError},
 };
 
-use kagari::{
-    BytecodeArtifact, engine::KagariEngine, error::EmbeddingError, program::Program,
-    runtime::Runtime,
-};
+#[cfg(feature = "source")]
+use kagari::engine::KagariEngine;
+use kagari::{BytecodeArtifact, error::EmbeddingError, program::Program, runtime::Runtime};
 use kagari_runtime::execution::owned::DriveResult;
 use kagari_runtime::{
     module::{InstalledProgram, entry::ProgramEntry},
+    native::installation::NativeInstallation,
     session::owned::OwnedExecution,
 };
 #[cfg(feature = "source")]
@@ -40,7 +40,9 @@ const MAX_SLICE: u32 = 100_000;
 /// A Rust panic or fatal WASM fault invalidates the entire instance.
 #[cfg_attr(all(target_arch = "wasm32", target_os = "unknown"), wasm_bindgen)]
 pub struct BrowserSession {
+    #[cfg(feature = "source")]
     engine: KagariEngine,
+    installation: NativeInstallation,
     runtime: Runtime,
     module: Option<InstalledProgram>,
     active: Option<OwnedExecution>,
@@ -49,32 +51,30 @@ pub struct BrowserSession {
 
 #[cfg_attr(all(target_arch = "wasm32", target_os = "unknown"), wasm_bindgen)]
 impl BrowserSession {
-    #[cfg(feature = "source")]
     /// Install the standard library and a bounded `std::io` output sink.
+    /// The source-free product uses a bundled verified provider image.
     #[cfg_attr(
         all(target_arch = "wasm32", target_os = "unknown"),
         wasm_bindgen(constructor)
     )]
     pub fn new() -> Result<BrowserSession, String> {
-        Self::create(output::engine)
-    }
-
-    /// Install the standard library and bounded `std::io` sink against a trusted core image.
-    /// The independently loaded application never chooses the host's declarations.
-    #[cfg(not(feature = "source"))]
-    #[cfg_attr(
-        all(target_arch = "wasm32", target_os = "unknown"),
-        wasm_bindgen(constructor)
-    )]
-    pub fn new(core_artifact: &[u8]) -> Result<BrowserSession, String> {
-        if core_artifact.len() > ARTIFACT_BYTES {
-            return Err(to_string(&Response::error(WebError::new(
-                "WEB_ARTIFACT_LIMIT",
-                "core artifact exceeds 16777216 bytes",
-            )))
-            .expect("JSON records"));
-        }
-        Self::create(|output| output::engine(output, core_artifact))
+        let output = Arc::new(Mutex::new(Output::default()));
+        #[cfg(feature = "source")]
+        let engine = output::engine(output.clone()).map_err(construction_error)?;
+        #[cfg(feature = "source")]
+        let installation = engine.native_installation().clone();
+        #[cfg(not(feature = "source"))]
+        let installation = output::installation(output.clone()).map_err(construction_error)?;
+        let runtime = installation.runtime(Default::default());
+        Ok(Self {
+            #[cfg(feature = "source")]
+            engine,
+            installation,
+            runtime,
+            module: None,
+            active: None,
+            output,
+        })
     }
 
     /// Compile one `memory://main.kgr` directly to verified code and load a fresh runtime.
@@ -218,7 +218,7 @@ impl BrowserSession {
             return self.respond(Response::error(WebError::sdk(&EmbeddingError::from(error))));
         }
         self.module = None;
-        self.runtime = self.engine.runtime(Default::default());
+        self.runtime = self.installation.runtime(Default::default());
         self.respond(Response::new("idle"))
     }
 
@@ -229,25 +229,8 @@ impl BrowserSession {
 }
 
 impl BrowserSession {
-    fn create(
-        prepare: impl FnOnce(Arc<Mutex<Output>>) -> Result<KagariEngine, EmbeddingError>,
-    ) -> Result<Self, String> {
-        let output = Arc::new(Mutex::new(Output::default()));
-        let engine = prepare(output.clone()).map_err(|error| {
-            to_string(&Response::error(WebError::sdk(&error))).expect("JSON records")
-        })?;
-        let runtime = engine.runtime(Default::default());
-        Ok(Self {
-            engine,
-            runtime,
-            module: None,
-            active: None,
-            output,
-        })
-    }
-
     fn load(&mut self, program: Program) -> String {
-        let mut runtime = self.engine.runtime(Default::default());
+        let mut runtime = self.installation.runtime(Default::default());
         match runtime.load_program(&program, Default::default()) {
             Ok(module) => {
                 self.module = Some(module);
@@ -275,6 +258,10 @@ impl BrowserSession {
         }
         to_string(&response).expect("bounded JSON records")
     }
+}
+
+fn construction_error(error: EmbeddingError) -> String {
+    to_string(&Response::error(WebError::sdk(&error))).expect("JSON records")
 }
 
 impl Drop for BrowserSession {

@@ -1,4 +1,5 @@
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use crate::AnalyzerQueries;
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::types::*;
 use kagari_source::source_database::*;
 use kagari_types::scalar::*;
@@ -10,7 +11,7 @@ fn explicit_constructor_type_queries_follow_each_snapshot_after_neighbor_edits()
     let root = sources
         .set("explicit-constructors.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();

@@ -5,7 +5,10 @@ use kagari_runtime::{
     error::RuntimeError,
     frame::types::arguments::TypeArgument,
     native::{
-        assembly::draft::ModuleDraft,
+        assembly::{
+            authoring::{PendingBinding, SealedPreparation},
+            draft::ModuleDraft,
+        },
         binding::{Codec, NativeBinding, NativeResult},
         composition::{PairContext, PairDecision, PairPolicy},
         declarations::FunctionDecl,
@@ -47,30 +50,36 @@ pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
                     function.returns(future.apply([output])?)?;
                     Ok(())
                 })
-                .implementation_with_send(move |view| {
-                    let policy: Arc<dyn PairPolicy> = if fallible {
-                        let result = view
-                            .catalog()
-                            .type_reference(&identity::type_id("Result", DefinitionKind::Enum))?;
-                        Arc::new(TryJoin {
-                            ok: result.variant("Ok")?,
-                            error: result.variant("Err")?,
-                        })
-                    } else {
-                        Arc::new(Join)
-                    };
-                    Ok(NativeBinding::scoped(
-                        vec![Codec::Value; 2],
-                        Codec::Value,
-                        move |cx| {
-                            let value = cx.compose_pair(policy.clone())?;
-                            cx.set_result(value)
-                        },
-                    ))
-                }),
+                .implementation_with_send(move |view| callback(view, fallible)),
         )?;
     }
     Ok(())
+}
+
+pub(crate) fn pending(fallible: bool) -> PendingBinding {
+    PendingBinding::implementation_with_send(move |view| callback(view, fallible))
+}
+
+fn callback(preparation: &SealedPreparation<'_>, fallible: bool) -> NativeResult<NativeBinding> {
+    let policy: Arc<dyn PairPolicy> = if fallible {
+        let result = preparation
+            .catalog()
+            .type_reference(&identity::type_id("Result", DefinitionKind::Enum))?;
+        Arc::new(TryJoin {
+            ok: result.variant("Ok")?,
+            error: result.variant("Err")?,
+        })
+    } else {
+        Arc::new(Join)
+    };
+    Ok(NativeBinding::scoped(
+        vec![Codec::Value; 2],
+        Codec::Value,
+        move |cx| {
+            let value = cx.compose_pair(policy.clone())?;
+            cx.set_result(value)
+        },
+    ))
 }
 
 fn invalid() -> RuntimeError {

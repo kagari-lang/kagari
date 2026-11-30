@@ -100,15 +100,16 @@ def write_consumer_manifest(output: Path, mode: str) -> Path:
     if not minimal:
         lines += [
             'source = ["kagari/source", "dep:kagari-source"]',
+            'stdlib = ["source", "kagari/stdlib"]',
             'native = ["kagari/native", "dep:kagari-codegen", "dep:kagari-mir", "dep:kagari-codegen-cranelift"]',
         ]
     lines.append('[dependencies]')
     dependencies = ["kagari", "kagari-runtime"]
     if mode != "core":
-        dependencies += ["kagari-common", "kagari-stdlib"]
+        dependencies.append("kagari-stdlib")
     if not minimal:
         dependencies += [
-            "kagari-source", "kagari-abi", "kagari-contract", "kagari-types",
+            "kagari-common", "kagari-source", "kagari-abi", "kagari-contract", "kagari-types",
             "kagari-bytecode", "kagari-gc", "kagari-codegen", "kagari-mir", "kagari-codegen-cranelift",
         ]
     for name in dependencies:
@@ -149,15 +150,15 @@ def run(mode: str) -> None:
     (output / "Cargo.lock").write_bytes((ROOT / "Cargo.lock").read_bytes())
     locked = tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]
     external = {(item["name"], item["version"]) for item in locked if "source" in item}
-    def emit_fixture(source: Path, name: str, *producer_options: str) -> Path:
+    def emit_fixture(source: Path, name: str, *, providers: bool = True) -> Path:
         # Never accept a stale product after a failed producer invocation.
         artifact = ROOT / "target/fixtures" / name
         artifact.unlink(missing_ok=True)
         subprocess.run([
             "cargo", "run", "--locked", "--offline", "-p", "kagari",
-            "--no-default-features", "--features", "source",
+            "--no-default-features", "--features", "stdlib" if providers else "source",
             "--example", "regenerate_feature_artifact", "--",
-            *producer_options, str(source), str(artifact),
+            *([] if providers else ["--no-providers"]), str(source), str(artifact),
         ], cwd=ROOT, check=True)
         return artifact
 
@@ -165,7 +166,7 @@ def run(mode: str) -> None:
     if mode == "core":
         test_env["KAGARI_POINT_ARTIFACT"] = str(emit_fixture(
             ROOT / "crates/kagari/tests/fixtures/embedding/installation/authored-point.kgr",
-            "authored_point.kbc", "--no-providers"))
+            "authored_point.kbc", providers=False))
     elif mode == "numeric":
         test_env["KAGARI_NUMERIC_ARTIFACT"] = str(emit_fixture(
             ROOT / "examples/numeric-sampling.kgr", "numeric_sampling.kbc"))
@@ -175,14 +176,14 @@ def run(mode: str) -> None:
     elif mode == "matrix":
         subprocess.run([
             "cargo", "run", "--locked", "--offline", "-p", "kagari",
-            "--no-default-features", "--features", "source",
+            "--no-default-features", "--features", "stdlib",
             "--example", "regenerate_feature_artifact",
         ], cwd=ROOT, check=True)
         emit_fixture(ROOT / "crates/kagari/tests/fixtures/async_pairs.kgr", "async_pairs.kbc")
     if mode in {"matrix", "async"}:
         subprocess.run([
             "cargo", "run", "--locked", "--offline", "-p", "kagari",
-            "--no-default-features", "--features", "source", "--example", "async_tasks",
+            "--no-default-features", "--features", "stdlib", "--example", "async_tasks",
             "--", str(ROOT / "target/fixtures/async_tasks.kbc"),
         ], cwd=ROOT, check=True)
     focused = mode != "matrix"

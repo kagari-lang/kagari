@@ -374,11 +374,9 @@ fn scoped_task_contract() {
 
 #[test]
 fn scoped_task_shutdown_contract() {
-    let mut f = Fixture::source(
-        r#"
-use test::async_sdk::request;
-pub fn work() -> fn()->Future<i32> { async || request(10).await }
-"#,
+    let mut f = Fixture::authored(
+        include_str!("../../../../../tests/fixtures/embedding/async/task-shutdown.kgr"),
+        Default::default(),
     );
     let scope = f
         .runtime

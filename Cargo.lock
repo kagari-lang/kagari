@@ -561,7 +561,6 @@ dependencies = [
 name = "kagari-analyzer"
 version = "0.1.0"
 dependencies = [
- "kagari",
  "kagari-common",
  "kagari-contract",
  "kagari-hir",
@@ -637,7 +636,6 @@ dependencies = [
  "cranelift-module",
  "cranelift-native",
  "cranelift-object",
- "kagari",
  "kagari-abi",
  "kagari-bytecode",
  "kagari-codegen",
@@ -648,7 +646,6 @@ dependencies = [
  "kagari-mir",
  "kagari-runtime",
  "kagari-source",
- "kagari-stdlib",
  "rstest",
  "thiserror",
 ]
@@ -754,11 +751,9 @@ dependencies = [
 name = "kagari-lint"
 version = "0.1.0"
 dependencies = [
- "kagari",
  "kagari-common",
  "kagari-hir",
  "kagari-source",
- "kagari-stdlib",
  "kagari-syntax",
  "rstest",
  "serde",

@@ -1,16 +1,15 @@
 //! Explicit script output, copied only up to the remaining transport budget.
 use crate::protocol::prefix;
-#[cfg(not(feature = "source"))]
-use kagari::BytecodeArtifact;
-use kagari::{engine::KagariEngine, error::EmbeddingError};
-#[cfg(not(feature = "source"))]
-use kagari_common::identity::map::DefinitionContext;
-#[cfg(not(feature = "source"))]
-use kagari_runtime::error::RuntimeError;
+#[cfg(feature = "source")]
+use kagari::engine::KagariEngine;
+use kagari::error::EmbeddingError;
 use kagari_runtime::host::HostError;
-use kagari_stdlib::{StandardLibrary, io};
 #[cfg(not(feature = "source"))]
-use std::error::Error;
+use kagari_runtime::native::installation::NativeInstallation;
+use kagari_stdlib::io;
+#[cfg(not(feature = "source"))]
+use kagari_stdlib::portable;
+
 use std::{
     mem,
     sync::{Arc, Mutex},
@@ -55,53 +54,34 @@ impl Output {
     }
 }
 
-#[cfg(not(feature = "source"))]
-fn portable_library(bytes: &[u8]) -> Result<StandardLibrary, Box<dyn Error>> {
-    let artifact = BytecodeArtifact::from_bytes(bytes)?;
-    let cancel = Default::default();
-    artifact
-        .records()
-        .validate_resource_limits(artifact.definitions(), &cancel)?;
-    let context = DefinitionContext::new()?;
-    let verified = artifact
-        .import_into(&context, &cancel)?
-        .into_records()
-        .into_verified(&Default::default(), &context, &cancel)?;
-    Ok(StandardLibrary::from_verified_program(verified.bytecode())?)
+#[cfg(feature = "source")]
+pub(crate) fn engine(output: Arc<Mutex<Output>>) -> Result<KagariEngine, EmbeddingError> {
+    let mut builder =
+        KagariEngine::builder().map_err(|error| EmbeddingError::Registration { error })?;
+    // The adapter owns this lexical root; memory:// inputs never access a filesystem.
+    builder.source_root("/kagari-browser")?;
+    builder.install_standard_library(Some(bindings(output)), &Default::default())?;
+    builder.build()
 }
 
-pub(crate) fn engine(
+#[cfg(not(feature = "source"))]
+pub(crate) fn installation(
     output: Arc<Mutex<Output>>,
-    #[cfg(not(feature = "source"))] seed: &[u8],
-) -> Result<KagariEngine, EmbeddingError> {
-    let registration = |error| EmbeddingError::Registration { error };
-    let mut builder = KagariEngine::builder().map_err(registration)?;
-    #[cfg(feature = "source")]
-    let standard = StandardLibrary::new(builder.declarations()).map_err(registration)?;
-    #[cfg(not(feature = "source"))]
-    let standard = portable_library(seed)
-        .map_err(|error| registration(RuntimeError::module_validation(error.to_string())))?;
-    builder
-        .install_all(standard.modules().map_err(registration)?)
-        .map_err(registration)?;
-    // The adapter owns this lexical root; memory:// inputs never access a filesystem.
-    #[cfg(feature = "source")]
-    builder.source_root("/kagari-browser")?;
-    let module = io::module(
-        standard.declarations().catalog(),
-        move |context, text, suffix| {
-            // Lock outside the payload loan and copy only the admitted prefix.
-            let mut output = output
-                .lock()
-                .map_err(|_| HostError::new("output queue poisoned"))?;
-            context
-                .read_string(text, |text| output.push(text, suffix))
-                .map_err(|error| HostError::new(error.to_string()))
-        },
-    )
-    .map_err(registration)?;
-    builder.install(module).map_err(registration)?;
-    builder.build()
+) -> Result<NativeInstallation, EmbeddingError> {
+    portable::installation(Some(bindings(output)), &Default::default())
+        .map_err(|error| EmbeddingError::Registration { error })
+}
+
+fn bindings(output: Arc<Mutex<Output>>) -> io::OutputBindings {
+    io::bindings(move |context, text, suffix| {
+        // Lock outside the payload loan and copy only the admitted prefix.
+        let mut output = output
+            .lock()
+            .map_err(|_| HostError::new("output queue poisoned"))?;
+        context
+            .read_string(text, |text| output.push(text, suffix))
+            .map_err(|error| HostError::new(error.to_string()))
+    })
 }
 
 #[cfg(test)]

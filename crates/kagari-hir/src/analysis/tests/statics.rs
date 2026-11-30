@@ -1,8 +1,7 @@
-use crate::tests::standard::standard_modules;
+use crate::tests::analyze_with_standard;
 use crate::{
     AnalysisResult, AnalyzedModule,
     analysis::eligibility::BodyEligibility,
-    analyze_source,
     declarations::DeclarationId,
     hir::{
         expr::ExprKind,
@@ -22,7 +21,7 @@ use kagari_source::{
 };
 
 fn analyze(text: &str) -> AnalysisResult<AnalyzedModule> {
-    analyze_source(&SourceFile::new("static.kgr", text), standard_modules()).unwrap()
+    analyze_with_standard(&SourceFile::new("static.kgr", text)).unwrap()
 }
 
 fn insert(sources: &mut SourceDatabase, name: &str, text: &str) -> FileId {

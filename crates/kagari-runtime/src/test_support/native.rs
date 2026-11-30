@@ -23,6 +23,7 @@ pub(crate) fn admit_rendered_callables<'a>(
         ExecutableModule {
             identity: module.identity.clone(),
             native_declarations: module.native_declarations(definitions).unwrap(),
+            native_storage: vec![],
             host_schemas: vec![],
             host_paths: vec![],
         },

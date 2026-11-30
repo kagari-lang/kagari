@@ -1,13 +1,14 @@
 //! Shared generic construction has its own capability, including methodless traits.
 use super::editable_artifact;
-use crate::{BytecodeArtifact, test_support::execution};
+use crate::BytecodeArtifact;
+use crate::runtime::tests::language::library_namespaces::standard_session;
 use kagari_bytecode::instruction::{BytecodeInstruction, ConstructionTarget};
 use kagari_source::source::SourceFile;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[test]
 fn bound_construction_requires_the_declared_capability_and_actual_input_type() {
-    let artifact = execution::engine(Default::default())
+    let artifact = standard_session(Default::default())
         .compile_to_artifact(
             SourceFile::new(
                 "bound-construction.kgr",

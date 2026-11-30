@@ -65,9 +65,11 @@ fn public_enum_valid(
         .unwrap_or(false)
 }
 
-/// Registered value/external schemas remain exact even without callable imports.
+/// Registered value/external schemas and checked source storage remain exact
+/// even without callable imports.
 pub(super) fn validate_installed_values(
     installed: &DeclarationCatalog,
+    checked_source: Option<&DeclarationCatalog>,
     module: &BytecodeModule,
     program: &VerifiedProgram,
     admission: &DefinitionAdmission,
@@ -150,12 +152,17 @@ pub(super) fn validate_installed_values(
             )));
         }
     }
-    for (id, expected) in installed.types.entries().filter(|(_, ty)| {
-        matches!(
-            ty.kind,
-            TypeDefKind::Struct | TypeDefKind::Enum | TypeDefKind::Host(_)
-        )
-    }) {
+    for (id, expected) in installed.types.entries() {
+        let source_storage = matches!(expected.kind, TypeDefKind::NativeStorage(_))
+            && checked_source.is_some_and(|catalog| catalog.types.get_id(id).is_some());
+        if !source_storage
+            && !matches!(
+                expected.kind,
+                TypeDefKind::Struct | TypeDefKind::Enum | TypeDefKind::Host(_)
+            )
+        {
+            continue;
+        }
         let owner = definitions
             .resolve(id)
             .map_err(|error| RuntimeError::module_validation(error.to_string()))?;
@@ -163,7 +170,14 @@ pub(super) fn validate_installed_values(
             continue;
         }
         let actual = source.lookup(&owner.to_path()).and_then(|product| {
-            type_contract(&module.identity, &module.public_items, &product, source)
+            type_contract(&module.identity, &module.public_items, &product, source).or_else(|| {
+                if !source_storage {
+                    return None;
+                }
+                module.private_types.iter().find_map(|record| {
+                    (record.declaration == product).then_some(&record.definition)
+                })
+            })
         });
         if actual
             .map(|record| admission.runtime(record, &Default::default()))
@@ -171,9 +185,11 @@ pub(super) fn validate_installed_values(
             .as_ref()
             != Some(expected)
         {
-            return Err(RuntimeError::module_validation(
-                "registered value schema differs from its installed contract",
-            ));
+            return Err(RuntimeError::module_validation(if source_storage {
+                "checked source Native storage differs from its installed contract"
+            } else {
+                "registered value schema differs from its installed contract"
+            }));
         }
     }
     for required in &module.external_types {
@@ -534,14 +550,7 @@ pub(super) fn implementation_matches(
         && actual.associated_type_families.is_empty()
         && actual.associated_consts.is_empty()
         && matches!(&actual.trait_type, Ty::Trait(interface) if Some(interface) == expected.trait_type.as_ref())
-        && expected.methods.iter().all(|method| {
-            let mut method = method.clone();
-            method
-                .generic_params
-                .retain(|parameter| !expected.generic_params.contains(parameter));
-            matching::method(*id, &method, definitions)
-                .is_some_and(|expected| actual.methods.contains(&expected))
-        })
+        && matching::implementation_methods(*id, expected, &actual.methods, definitions)
 }
 
 fn inherent_matches(
@@ -555,18 +564,12 @@ fn inherent_matches(
         && actual.generic_params == expected.generic_params
         && actual.bounds == expected.bounds
         && actual.for_type == expected.for_type
-        && expected.methods.iter().all(|method| {
-            let mut method = method.clone();
-            method
-                .generic_params
-                .retain(|parameter| !expected.generic_params.contains(parameter));
-            matching::method(id, &method, definitions)
-                .is_some_and(|expected| actual.methods.contains(&expected))
-        })
+        && matching::implementation_methods(id, expected, &actual.methods, definitions)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::inherent_matches;
     use crate::test_support::bytecode::load_bytecode;
     use crate::test_support::native::program::ProgramFixture;
     use crate::{Runtime, RuntimeConfig, module::VerifiedProgram};
@@ -578,21 +581,98 @@ mod tests {
     use kagari_compiler::source::lower::module_contract;
     use kagari_contract::{
         layout::{EnumLayout, EnumVariantLayout},
-        types::{PublicItem, type_contract},
+        types::{PublicItem, inherent::InherentTable, type_contract},
     };
     use kagari_hir::{
         analysis::{AnalysisDatabase, core_source::packaged_modules},
         compile_input::program::CheckedCompilation,
     };
     use kagari_types::{
+        callable::CallableImplementation,
         declaration::{
-            TypeDeclaration, TypeDef, TypeDefKind, VariantDef,
+            FnDecl, Param, TypeDeclaration, TypeDef, TypeDefKind, VariantDef,
             host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
-            module::ModuleDecl,
+            module::{ImplDecl, ModuleDecl},
         },
         language::{Protocol, binding},
-        ty::{GenericParam, NominalTy, Ty},
+        scalar::BuiltinType,
+        ty::{GenericBound, GenericParam, NominalTy, Ty},
     };
+
+    #[test]
+    fn registered_impl_methods_drop_only_exact_enclosing_obligations() {
+        let context = DefinitionContext::new().unwrap();
+        let root = context
+            .intern_root(&ModuleIdentity::single_file("bounded.kgr"))
+            .unwrap();
+        let child = |parent, kind, name| context.intern_child(parent, kind, name, 0).unwrap();
+        let implementation = child(root, DefinitionKind::Impl, "");
+        let method = child(implementation, DefinitionKind::Method, "check");
+        let interface = child(root, DefinitionKind::Trait, "Check");
+        let outer = GenericParam {
+            owner: implementation,
+            position: 0,
+        };
+        let local = GenericParam {
+            owner: method,
+            position: 0,
+        };
+        let receiver = Ty::Array(Box::new(outer.as_type()));
+        let constraint = |argument| NominalTy {
+            declaration: interface,
+            arguments: vec![argument],
+            associated_types: Default::default(),
+        };
+        let inherited = constraint(Ty::Builtin(BuiltinType::I32));
+        let own = constraint(local.as_type());
+        let bound = |constraints| GenericBound {
+            ty: outer.as_type(),
+            constraints,
+        };
+        let member = FnDecl {
+            name: "check".into(),
+            implementation: CallableImplementation::Native(method),
+            host_policy: None,
+            method_policy: Default::default(),
+            generic_params: vec![local.clone()],
+            bounds: vec![bound(vec![own.clone()])],
+            params: vec![Param {
+                name: "self".into(),
+                ty: receiver.clone(),
+                mutable: false,
+            }],
+            return_type: Ty::Builtin(BuiltinType::Bool),
+        };
+        let mut table = InherentTable {
+            declaration: implementation,
+            name: "array".into(),
+            generic_params: vec![outer.clone()],
+            bounds: vec![bound(vec![inherited.clone()])],
+            for_type: receiver.clone(),
+            methods: vec![member.clone()],
+        };
+        let registered = ImplDecl {
+            generic_params: vec![outer.clone()],
+            bounds: table.bounds.clone(),
+            trait_type: None,
+            for_type: receiver,
+            methods: vec![FnDecl {
+                generic_params: vec![outer.clone(), local],
+                bounds: vec![bound(vec![inherited, own])],
+                ..member
+            }],
+        };
+        let definitions = context.snapshot();
+        let matches = |table: &InherentTable| {
+            inherent_matches(implementation, &registered, table, &definitions)
+        };
+        assert!(matches(&table));
+        let missing = table.methods[0].bounds.pop().unwrap();
+        assert!(!matches(&table), "method-only obligation was lost");
+        table.methods[0].bounds.push(missing);
+        table.bounds.clear();
+        assert!(!matches(&table), "enclosing obligation was lost");
+    }
 
     fn option_schema(owner: DefinitionId) -> TypeDef {
         let parameter = GenericParam { owner, position: 0 };

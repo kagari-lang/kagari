@@ -1,6 +1,6 @@
 #[cfg(feature = "jit")]
 use kagari::program::native::NativeCompiler;
-use kagari_stdlib::{StandardLibrary, io as script_io};
+use kagari_stdlib::{io as script_io, portable};
 mod aot;
 mod args;
 mod checking;
@@ -28,12 +28,13 @@ use kagari::{
 use kagari_bytecode::artifact::ArtifactCompatibility;
 #[cfg(feature = "jit")]
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_common::identity::metadata::DefinitionMetadata;
+
 use kagari_runtime::execution::ExecutionReport;
 use kagari_runtime::{
     error::RuntimeError,
     host::HostError,
     module::{InstalledProgram, entry::ProgramEntry},
+    native::installation::NativeInstallation,
 };
 use kagari_source::{
     diagnostic::Diagnostic, presentation::DiagnosticRecord, source::SourceFile,
@@ -140,7 +141,7 @@ fn run_source(path: &Path, jit: bool) -> Result<(), CliError> {
         .compile(source, source_preparation(jit))
         .map_err(|error| print_source_error(&engine, error))?;
     run_prepared_program(
-        &engine,
+        engine.native_installation(),
         &program,
         LoadOptions {
             program_name: Some(path.display().to_string()),
@@ -158,27 +159,19 @@ fn run_artifact(path: &Path, jit: bool) -> Result<(), CliError> {
     })?;
     let artifact = BytecodeArtifact::from_bytes(&bytes)
         .map_err(|error| CliError::message(1, error.to_string()))?;
-    run_loaded_artifact(&cli_engine()?, artifact, LoadOptions::default(), jit)
-}
-
-fn run_loaded_artifact(
-    engine: &KagariEngine,
-    artifact: DefinitionMetadata<BytecodeArtifact>,
-    load_options: LoadOptions,
-
-    jit: bool,
-) -> Result<(), CliError> {
     let program = Compilation::from_artifact(
         artifact,
         &ArtifactCompatibility::default(),
         &Default::default(),
     )
     .map_err(print_program_error)?;
-    run_prepared_program(engine, &program, load_options, jit)
+    let installation = portable::installation(Some(output_bindings()), &Default::default())
+        .map_err(print_embedding_error)?;
+    run_prepared_program(&installation, &program, LoadOptions::default(), jit)
 }
 
 fn run_prepared_program(
-    engine: &KagariEngine,
+    installation: &NativeInstallation,
     program: &Compilation,
     load_options: LoadOptions,
     jit: bool,
@@ -191,7 +184,8 @@ fn run_prepared_program(
         },
         ..Default::default()
     };
-    let mut runtime = engine.runtime(context.clone());
+    let mut runtime = installation.runtime(Default::default());
+    runtime.set_default_context(context.clone());
     let loaded = runtime
         .load_program(program.program(), load_options)
         .map_err(print_embedding_error)?;
@@ -264,11 +258,14 @@ fn read_source(path: &Path) -> Result<SourceFile, CliError> {
 fn cli_engine() -> Result<KagariEngine, CliError> {
     let registration = |error: RuntimeError| CliError::message(1, error.to_string());
     let mut engine = KagariEngine::builder().map_err(registration)?;
-    let standard = StandardLibrary::new(engine.declarations()).map_err(registration)?;
     engine
-        .install_all(standard.modules().map_err(registration)?)
-        .map_err(registration)?;
-    let output = script_io::module(engine.declarations(), |cx, message, suffix| {
+        .install_standard_library(Some(output_bindings()), &Default::default())
+        .map_err(print_embedding_error)?;
+    engine.build().map_err(print_embedding_error)
+}
+
+fn output_bindings() -> script_io::OutputBindings {
+    script_io::bindings(|cx, message, suffix| {
         let mut stdout = io::stdout().lock();
         cx.read_string(message, |text| {
             stdout.write_all(text.as_bytes())?;
@@ -278,9 +275,6 @@ fn cli_engine() -> Result<KagariEngine, CliError> {
         .map_err(|error| HostError::new(error.to_string()))?
         .map_err(|error| HostError::new(error.to_string()))
     })
-    .map_err(registration)?;
-    engine.install(output).map_err(registration)?;
-    engine.build().map_err(print_embedding_error)
 }
 
 fn print_common_diagnostics(diagnostics: &[Diagnostic]) {

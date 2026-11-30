@@ -504,23 +504,36 @@ fn source_error(message: impl Into<String>) -> EmbeddingError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{
-        KagariEngine,
-        source::{PreparationOptions, compilation::Compilation},
+    use crate::{
+        declaration_export::ModuleDecl,
+        engine::{
+            KagariEngine,
+            source::{PreparationOptions, compilation::Compilation},
+            source_bindings::{NativeBindings, NativeTarget},
+        },
     };
-    use crate::test_support::standard::standard_library;
     use kagari_common::identity::PackageId;
     use kagari_hir::typeck::const_budget::ConstLimits;
     use kagari_package::{modules::VirtualSources, project::ProjectInputs};
-    use kagari_runtime::native::{
-        builder::ModuleBuilder, context::NativeCall, declarations::FunctionDecl, types::Type,
-    };
+    use kagari_runtime::native::typed::NativeContext;
     use kagari_source::{
         package::{PackageEnvironment, PackageScope},
         source::SourceFile,
+        source_database::SourceLayer,
     };
     use kagari_syntax::parser::ParseLimits;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::{
+        slice,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    fn standard_engine() -> KagariEngine {
+        let mut builder = KagariEngine::builder().unwrap();
+        builder
+            .install_standard_library(None, &Default::default())
+            .unwrap();
+        builder.build().unwrap()
+    }
 
     #[test]
     fn resulting_source_size_preflight_counts_retained_replacements_and_additions() {
@@ -603,21 +616,37 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let weak = Arc::downgrade(&calls);
         let mut builder = KagariEngine::builder().unwrap();
-        builder
-            .install_all(standard_library().modules().unwrap())
-            .unwrap();
         builder.source_root("/capsule").unwrap();
-        let mut native = ModuleBuilder::new("host", builder.declarations()).unwrap();
-        let function = native
-            .define_function(FunctionDecl::new("number").returns(Type::i32()))
+        let declaration = ModuleDecl::from_source(
+            ModuleIdentity {
+                package: PackageId("host".into()),
+                path: vec![],
+            },
+            include_str!("../../../tests/fixtures/embedding/installation/capsule-provider.kgr"),
+        )
+        .unwrap();
+        let mut bindings = NativeBindings::new(&declaration);
+        bindings
+            .bind(
+                NativeTarget::Function { name: "number" },
+                move |_: &mut NativeContext<'_>, (): ()| {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    Ok(42i32)
+                },
+            )
             .unwrap();
-        native
-            .bind(function, move |_: &mut NativeCall<'_>| {
-                calls.fetch_add(1, Ordering::Relaxed);
-                Ok(42i32)
-            })
+        let host = declaration.identity().package.clone();
+        let provider_packages =
+            PackageEnvironment::new([(host.clone(), PackageScope::default())].into()).unwrap();
+        builder
+            .install_source_providers(
+                slice::from_ref(&declaration),
+                provider_packages,
+                vec![bindings],
+                Default::default(),
+                &Default::default(),
+            )
             .unwrap();
-        builder.install(native.finish().unwrap()).unwrap();
         let engine = builder.build().unwrap();
         let const_limits = ConstLimits {
             max_steps: 1234,
@@ -631,18 +660,39 @@ mod tests {
         engine.set_parse_limits(parse_limits);
         engine.set_max_semantic_diagnostics(23);
         let cancel = CancellationToken::default();
-        let analysis = engine
-            .analyze_source(
-                SourceFile::new("main.kgr", "pub fn answer() -> i32 { host::number() }"),
-                &cancel,
+        let file = engine
+            .set_source(
+                "main.kgr",
+                "pub fn answer() -> i32 { host::number() }".into(),
+                SourceLayer::Base,
             )
             .unwrap();
+        let source = engine.source_snapshot();
+        let caller = source.file(file).unwrap().module_identity().package.clone();
+        let packages = PackageEnvironment::new(
+            [
+                (host.clone(), PackageScope::default()),
+                (
+                    caller,
+                    PackageScope {
+                        dependency_aliases: [("host".into(), host)].into(),
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into(),
+        )
+        .unwrap();
+        let snapshot = engine
+            .analyze(source.with_packages(packages), &cancel)
+            .unwrap();
+        let analysis = SourceAnalysis::capture(snapshot, file, None, engine.pins.clone()).unwrap();
         let environment = analysis.inputs().environment().clone();
         // Change the host session between analysis and its strict checked-program gate.
         engine.set_const_limits(Default::default());
         engine.set_parse_limits(Default::default());
         engine.set_max_semantic_diagnostics(1);
-        engine.analysis.borrow_mut().set_native_modules(vec![]);
+
         let checked = analysis.check(&cancel).unwrap();
         assert!(Arc::ptr_eq(checked.inputs().environment(), &environment));
         let options = MirLoweringOptions {
@@ -688,6 +738,15 @@ mod tests {
         );
         assert_eq!(lowering.optimization.as_ref().unwrap().max_work, 1_000_001);
         let rebuilt = capsule.checked().recheck(&request).unwrap();
+        assert_eq!(
+            rebuilt
+                .inputs()
+                .sources()
+                .module(declaration.identity())
+                .unwrap()
+                .text(),
+            declaration.text(),
+        );
         Compilation::lower(&rebuilt, &lowering).unwrap();
         assert!(matches!(
             capsule.checked().recheck(&cancel),
@@ -697,21 +756,17 @@ mod tests {
 
     #[test]
     fn direct_candidates_recheck_whole_inputs_without_changing_the_engine() {
-        let engine = KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library().modules().unwrap(),
-        )
-        .unwrap();
+        let engine = standard_engine();
         let checked = engine
             .compile_source(SourceFile::new(
                 "main.kgr",
-                "pub fn answer() -> i32 { 40 + 2 }",
+                "pub fn answer() -> i32 { [0, 0].len() as i32 + 40 }",
             ))
             .unwrap();
         let capsule = CompilationInputs::capture(checked.inputs().clone(), &Default::default());
         let cancel = CancellationToken::default();
         let rebuilt = capsule.checked().recheck(&cancel).unwrap();
-        assert_eq!(execute(&engine, &checked), execute(&engine, &rebuilt));
+        assert_eq!(execute(&engine, &rebuilt), 42);
         let name = checked.source_name.clone();
         let candidate = capsule
             .with_edits(
@@ -732,7 +787,7 @@ mod tests {
                 .next()
                 .unwrap()
                 .text()
-                .contains("40 + 2")
+                .contains("[0, 0].len()")
         );
         assert_eq!(candidate.checked().root(), checked.module_identity());
         assert!(candidate.checked().provenance().is_none());
@@ -836,14 +891,26 @@ mod tests {
         ], &cancel).unwrap().with_source_id("tests/capsule").unwrap();
         let project = ProjectInputs::load(&sources, "", &Default::default(), &cancel).unwrap();
         let package = project.programs().values().next().unwrap();
-        let engine = KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library().modules().unwrap(),
-        )
-        .unwrap();
+        let engine = standard_engine();
         let checked = engine.compile_package(package, &cancel).unwrap();
         let capture = checked.inputs();
-        assert_eq!(capture.sources().files().count(), 2);
+        let packages = capture.sources().packages();
+        let rules = &packages
+            .scope(&capture.root().package)
+            .unwrap()
+            .dependency_aliases["rules"];
+        assert_eq!(
+            capture
+                .sources()
+                .files()
+                .filter(|file| {
+                    let owner = &file.module_identity().package;
+                    owner == &capture.root().package || owner == rules
+                })
+                .count(),
+            2
+        );
+        assert!(packages.standard_library_enabled());
         let rebuilt = capture.recheck(&cancel).unwrap();
         assert_eq!(execute(&engine, &checked), execute(&engine, &rebuilt));
         assert_eq!(checked.package_fingerprint(), rebuilt.package_fingerprint());
@@ -885,11 +952,7 @@ mod tests {
 
     #[test]
     fn explicit_snapshot_replay_does_not_collapse_equal_display_origins() {
-        let engine = KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library().modules().unwrap(),
-        )
-        .unwrap();
+        let engine = standard_engine();
         let cancel = CancellationToken::default();
         let root = ModuleIdentity {
             package: PackageId("app".into()),
@@ -944,7 +1007,15 @@ mod tests {
         let checked = engine.compile_snapshot(snapshot, file, &cancel).unwrap();
         let rebuilt = checked.inputs().recheck(&cancel).unwrap();
         assert_eq!(execute(&engine, &rebuilt), 42);
-        assert_eq!(rebuilt.inputs().sources().files().count(), 2);
+        assert_eq!(
+            rebuilt
+                .inputs()
+                .sources()
+                .files()
+                .filter(|file| file.name() == "src/lib.kgr")
+                .count(),
+            2
+        );
         assert!(rebuilt.package_inputs().is_none());
         assert!(matches!(
             checked.inputs().with_edits(

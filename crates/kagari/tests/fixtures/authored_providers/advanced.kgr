@@ -4,7 +4,13 @@ pub native host type Player {
 
 pub native fn player() -> Player;
 
-pub native fn read_hp(player: Player) -> i32;
+pub native host type Child {
+    pub val score: i32,
+}
+
+impl Player {
+    pub native fn read_nested_score(self, first: i32, second: i32) -> i32;
+}
 
 pub trait Read {
     fn baseline(self) -> i32;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::tests::standard::standard_modules;
+use crate::tests::analyze_with_standard;
 use crate::typeck::scalar::ScalarValue;
 use kagari_types::scalar::IntegerType;
 
@@ -9,8 +9,7 @@ fn unresolved_body_holes_preserve_neighbor_facts_without_leaking_variables() {
         "holes.kgr",
         "use std::collections::{List};\nfn bad() { val partial: (i32, List<_>) = (42, Vec::from([])); partial } fn good() -> u8 { 42 }",
     );
-    let result =
-        crate::analyze_source(&source, standard_modules()).expect("installed declaration analysis");
+    let result = analyze_with_standard(&source).expect("installed declaration analysis");
     assert!(!result.diagnostics().is_empty());
     let facts = result.facts();
     let good = facts
@@ -64,8 +63,7 @@ fn const_arithmetic_failures_preserve_other_semantic_facts() {
                 "const BAD: i32 = {expression}; const GOOD: i32 = 6 * 7; fn good() -> i32 {{ GOOD }}"
             ),
         );
-        let result = crate::analyze_source(&source, standard_modules())
-            .expect("installed declaration analysis");
+        let result = analyze_with_standard(&source).expect("installed declaration analysis");
         let diagnostic = result.diagnostics().iter().find(|diagnostic| matches!(
             &diagnostic.kind, DiagnosticKind::InvalidConstInitializer { const_name, reason: actual }
                 if const_name == "BAD" && actual == reason
@@ -98,8 +96,7 @@ fn invalid_literals_and_patterns_retain_neighbor_types() {
         "const BAD: i32 = 2147483648;",
     ] {
         let source = SourceFile::new("literal.kgr", format!("{source} fn good() -> i32 {{ 42 }}"));
-        let result = crate::analyze_source(&source, standard_modules())
-            .expect("installed declaration analysis");
+        let result = analyze_with_standard(&source).expect("installed declaration analysis");
         assert!(
             result
                 .diagnostics()
@@ -126,8 +123,7 @@ fn invalid_literals_and_patterns_retain_neighbor_types() {
         "literal.kgr",
         "fn main() -> i32 { match true { 1 => 1, _ => 2 } }",
     );
-    let result =
-        crate::analyze_source(&source, standard_modules()).expect("installed declaration analysis");
+    let result = analyze_with_standard(&source).expect("installed declaration analysis");
     assert!(
         result.diagnostics().iter().any(|diagnostic| matches!(
             diagnostic.kind,
@@ -143,8 +139,7 @@ fn const_type_mismatch_is_rejected_before_codegen() {
         "const.kgr",
         "const BAD: i32 = true; fn main() -> i32 { BAD }",
     );
-    let result =
-        crate::analyze_source(&source, standard_modules()).expect("installed declaration analysis");
+    let result = analyze_with_standard(&source).expect("installed declaration analysis");
     assert!(result.diagnostics().iter().any(|diagnostic| matches!(
         &diagnostic.kind, DiagnosticKind::InvalidConstInitializer { reason, .. }
             if reason == "expected `i32`, found `bool`"
@@ -159,11 +154,8 @@ fn wide_const_dependencies_keep_values_and_error_owners_by_declaration_slot() {
         text.push_str(&format!("const C{index}: i32 = BASE + {index}; "));
     }
     text.push_str("const BASE: i32 = 42; const BAD: i32 = BASE / 0; fn good() -> i32 { C1999 }");
-    let result = crate::analyze_source(
-        &SourceFile::new("wide-const.kgr", text.clone()),
-        standard_modules(),
-    )
-    .expect("installed declaration analysis");
+    let result = analyze_with_standard(&SourceFile::new("wide-const.kgr", text.clone()))
+        .expect("installed declaration analysis");
     let facts = result.facts();
     assert_eq!(facts.typed.const_values.len(), 2_001);
     for (index, item) in facts.lowered.module.consts.iter().take(2_000).enumerate() {
@@ -191,11 +183,8 @@ fn forward_const_annotations_preserve_cycle_and_initializer_errors() {
             "KG_TYPE_INVALID_CONST_INITIALIZER",
         ),
     ] {
-        let result = crate::analyze_source(
-            &SourceFile::new("const-errors.kgr", text),
-            standard_modules(),
-        )
-        .expect("installed declaration analysis");
+        let result = analyze_with_standard(&SourceFile::new("const-errors.kgr", text))
+            .expect("installed declaration analysis");
         assert!(
             result
                 .diagnostics()

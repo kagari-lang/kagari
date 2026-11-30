@@ -1,6 +1,6 @@
 use crate::AnalyzerQueries;
-use crate::query_tests::standard_modules;
-use crate::query_tests::{native, native_fixture};
+
+use crate::query_tests::native_fixture;
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_hir::{analysis::*, types::*};
 use kagari_hir::{
@@ -47,19 +47,19 @@ fn setup(text: &str) -> (SourceDatabase, AnalysisDatabase, FileId) {
     let file = sources
         .set("root.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = native::database();
-    let mut modules = standard_modules();
-    modules.push(native_fixture::module());
-    modules.push(native_fixture::function_module(
-        ModuleIdentity {
-            package: PackageId("demo".into()),
-            path: vec![],
-        },
-        "number",
-        vec![],
-        Ty::Builtin(BuiltinType::I32),
-    ));
-    db.set_native_modules(modules);
+    let mut db = AnalysisDatabase::default();
+    db.set_native_modules(vec![
+        native_fixture::module(),
+        native_fixture::function_module(
+            ModuleIdentity {
+                package: PackageId("demo".into()),
+                path: vec![],
+            },
+            "number",
+            vec![],
+            Ty::Builtin(BuiltinType::I32),
+        ),
+    ]);
     (sources, db, file)
 }
 

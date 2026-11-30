@@ -1,5 +1,5 @@
-use crate::test_support::standard::standard_library;
-use crate::{BytecodeArtifact, engine::KagariEngine};
+use crate::BytecodeArtifact;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
     program::{identity, verify_program},
@@ -11,24 +11,20 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[test]
 fn forged_constraint_operations_are_rejected_before_execution() {
-    let artifact = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap()
-    .compile_to_artifact(
-        SourceFile::new(
-            "witnesses.kgr",
-            r#"
+    let artifact = standard_engine(Default::default())
+        .compile_to_artifact(
+            SourceFile::new(
+                "witnesses.kgr",
+                r#"
 trait Invoke { fn invoke<F: Fn(i32) -> i32>(self, f: F) -> i32 { f(21) } }
 struct Runner {}
 impl Invoke for Runner {}
 fn main() -> i32 { val runner: Invoke = Runner {}; runner.invoke(|x| x * 2) }
 "#,
-        ),
-        Default::default(),
-    )
-    .unwrap();
+            ),
+            Default::default(),
+        )
+        .unwrap();
     let context = DefinitionContext::new().unwrap();
     let artifact = artifact
         .import_into(&context, &Default::default())

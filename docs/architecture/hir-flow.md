@@ -160,10 +160,10 @@ manifest-free batch can supply missing selected documents to a non-strict snapsh
 adds no aliases to the caller's graph. Binding evidence goes to admission, not source preparation.
 
 On the **legacy structured SDK route**, [engine preparation](../../crates/kagari/src/engine/declarations.rs)
-uses `to_declaration()` and `set_native_modules`. `install_packages` also supplies the registered
-packages' alias maps. The SDK can check the closed subset before user source exists and restore
-deferred registrations and scopes for the real request. The SDK builder cannot mix that route with
-an authored provider batch. The editor submits export documents, never registrations.
+uses `to_declaration()` and `set_native_modules`. Structured importers use the request's
+`PackageEnvironment` unless an explicit module scope replaces it. The SDK can check the closed
+subset before user source exists and restore deferred registrations and scopes for the real request.
+The SDK builder cannot mix that route with an authored provider batch. The editor submits export documents, never registrations.
 
 ## 4. How HIR prepares import inputs
 
@@ -437,10 +437,7 @@ resolve declarations. The editor query uses the project scopes from
 [step 2](#2-how-the-editor-projects-a-packageenvironment), not a serialized HIR graph or a scope
 table from export. The compiler does not read the export tree on either route.
 
-**Compatibility only:** The [HIR renderer](../../crates/kagari-hir/src/native/render.rs) can
-still adapt legacy `DeclarationPackage` records into text. Standalone assembly validates
-applications against supplied owner records; an independent preview can use headers from supplied
-documents. Rendering from an existing project snapshot instead uses the solved scope to check
-signatures and written Script type operands without checking calls. These are text-producing
-APIs, not analysis stages or the disk export signature. A caller publishing rendered text must
-explicitly wrap it with its canonical owner as a source `ModuleDecl`.
+The [HIR renderer](../../crates/kagari-hir/src/native/render.rs) remains for tests that still
+start from structured providers. The preview can use headers from supplied documents. Snapshot
+rendering uses the solved scope to check signatures and written Script type operands without
+checking calls. Neither renderer runs during source analysis or SDK export.

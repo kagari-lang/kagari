@@ -51,13 +51,14 @@ part of the current bundle either.
 `Runtime::new` constructs an empty native registry. Low-level consumers explicitly
 install the Native providers their programs require. A source-enabled engine builder
 exposes verified core contracts in `declarations()` before installation. To request
-stdlib, compose `StandardLibrary::new(builder.declarations())?`, then install
-`library.modules()?`. A frontend-free host can instead compose that library with
-`StandardLibrary::from_verified_program` from verified bytecode containing the
-required core owners. Neither construction path installs callbacks. A core-only
-Script program runs without stdlib, `.kgr` files or a frontend at execution. The builder's `install(module)` adds
-a module, and `with_native_modules` installs exactly the supplied modules, without
-an implicit foundation. The SDK has no production stdlib dependency.
+stdlib, enable the SDK's `stdlib` feature and call
+`builder.install_standard_library(output, cancel)`. The [authored standard
+sources](../../crates/kagari-stdlib/declarations/) enter ordinary analysis; a
+separate registration seals their Rust adapters and storage. A frontend-free host
+uses `kagari_stdlib::portable::installation` to verify and bind the bundled provider
+image independently of the application artifact. A core-only Script program needs
+neither installation. Structured Runtime registration APIs still install only the
+modules supplied by the caller.
 The fallible mutable builder uses `install`/`install_all` as atomic transactions;
 `build` consumes it. `builder.declarations()` supplies the installed authoring
 providers to application ModuleBuilders. Duplicate module identities, conflicting
@@ -452,6 +453,12 @@ visibility and mutability; field operations still require matching paths.
 Source-free loading checks the program's requirements against the installation,
 not the exported text.
 
+A managed `native type` such as `Task<T>` instead requires matching Native storage
+evidence. `bind_storage` associates its checked declaration with a Runtime
+storage descriptor. `TaskScope` remains a host-created capability with managed
+Native storage, not a Host object schema. Source checking neither allocates a
+scope nor grants authority to do so.
+
 Rust storage, Host schemas and paths, receiver loans, call policies, the ordered
 operations invoked by a Native body and its concrete interface result are not
 annotations on an editor document. Registered callable requirements name the
@@ -515,10 +522,9 @@ not render structured records, rewrite aliases, resolve dependencies, type-check
 signatures or validate executable bindings. The editor uses
 [project-configured import scopes](packages.md#editor-declaration-exports); syntax
 success at export does not establish that a project's imports will resolve.
-The [HIR renderer](../../crates/kagari-hir/src/native/render.rs) still exposes
-in-memory views for structured callers. To publish such a view, explicitly wrap
-its rendered text and owner in a source `ModuleDecl` before calling the disk
-exporter.
+Supply the original authored provider text when publishing a declaration tree.
+The remaining [HIR previews](../../crates/kagari-hir/src/native/render.rs) are not
+compilation or export inputs for authored providers.
 
 ### Declaration tree filesystem contract
 

@@ -196,6 +196,12 @@ impl SourceSnapshot {
         Ok(self)
     }
 
+    /// Rebind the whole package projection without changing document identities.
+    pub fn with_packages(mut self, packages: PackageEnvironment) -> Self {
+        self.packages = Arc::new(packages);
+        self
+    }
+
     pub fn packages(&self) -> &PackageEnvironment {
         &self.packages
     }

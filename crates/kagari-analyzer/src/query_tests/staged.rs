@@ -1,4 +1,4 @@
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use crate::AnalyzerQueries;
 use kagari_common::identity::DefinitionPath;
 use kagari_hir::analysis::{AnalysisDatabase, body::FunctionAnalysis};
 use kagari_hir::{declarations::DeclarationId, types::TypeId};
@@ -14,7 +14,7 @@ fn signature_navigation_uses_checked_type_targets_before_body_analysis() {
     let id = sources
         .set("signature-targets.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let signatures = db
         .signatures(sources.snapshot(), &Default::default())
         .unwrap();
@@ -91,7 +91,7 @@ fn selected_queries_route_only_their_body_and_keep_incomplete_receivers() {
     let id = sources
         .set("selected.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut database = test_analysis();
+    let mut database = AnalysisDatabase::default();
     let declarations = database
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();
@@ -155,7 +155,7 @@ fn assignment_member_receivers_survive_errors_and_snapshot_revisions() {
         let file = sources
             .set("place-member.kgr", text.clone(), SourceLayer::Base)
             .unwrap();
-        let mut db = test_analysis();
+        let mut db = AnalysisDatabase::default();
         let edit = owner(&mut db, &sources, file, "edit");
         let original = query(&mut db, &sources, &edit);
         let offset = text.find(target).unwrap() + "p.inner.".len();
@@ -214,7 +214,7 @@ fn associated_definition_changes_refresh_selected_body_types_and_keep_old_snapsh
     let file = sources
         .set("associated-edit.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let main = owner(&mut db, &sources, file, "main");
     let first = query(&mut db, &sources, &main);
     assert!(first.diagnostics().is_empty(), "{:?}", first.diagnostics());
@@ -235,7 +235,7 @@ fn associated_definition_changes_refresh_selected_body_types_and_keep_old_snapsh
         Some(TypeId::Builtin(BuiltinType::Bool))
     );
     assert!(first.diagnostics().is_empty());
-    let fresh = query(&mut test_analysis(), &sources, &main);
+    let fresh = query(&mut AnalysisDatabase::default(), &sources, &main);
     assert_eq!(second.diagnostics(), fresh.diagnostics());
     let call = edit.rfind("read(N").unwrap();
     assert_eq!(
@@ -251,7 +251,7 @@ fn selected_local_function_reconstructs_static_ancestry_without_checking_parent(
     let file = sources
         .set("local.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let inner = owner(&mut db, &sources, file, "inner");
     let result = query(&mut db, &sources, &inner);
     assert!(

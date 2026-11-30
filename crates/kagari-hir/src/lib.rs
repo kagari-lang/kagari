@@ -24,7 +24,7 @@
 //! elaboration; MIR verification and runtime execution have other owners.
 //!
 //! Start with [`lower::lower_module`] for a runnable node/storage example and
-//! [`analyze_source`] for single-source semantic analysis with explicit providers.
+//! [`analyze_source`] for single-source semantic analysis with packaged core.
 //! The [repository reading guide](https://github.com/kagari-lang/kagari/blob/HEAD/docs/architecture/hir.md)
 //! links the local and cross-module example traces to their implementation owners.
 
@@ -73,7 +73,6 @@ use kagari_source::{
     source::SourceFile,
     source_database::SourceSnapshot,
 };
-use kagari_types::declaration::module::ModuleDecl;
 use smallvec::SmallVec;
 use std::{ops::Deref, sync::Arc};
 use typeck::associated_consts;
@@ -503,14 +502,15 @@ fn analyze_prepared(
     })
 }
 
-/// Analyzes one source with packaged core and the explicitly supplied Native providers.
+/// Analyzes one source with packaged core.
 ///
 /// Returns recoverable facts and source diagnostics. This convenience entrypoint
-/// creates a fresh database; use [`AnalysisDatabase`] for multiple sources or staged queries.
+/// creates a fresh database; use [`AnalysisDatabase`] for additional inputs or staged queries.
 ///
 /// # Errors
 ///
-/// Returns [`AnalysisError`] if provider import or identity conversion fails.
+/// Returns [`AnalysisError`] if analysis cannot prepare the source or validate
+/// its definition metadata.
 ///
 /// # Example
 ///
@@ -520,7 +520,7 @@ fn analyze_prepared(
 /// use kagari_types::scalar::BuiltinType;
 ///
 /// let source = SourceFile::new("add.kgr", "fn add(x: i32) -> i32 { val y = x + 1; y }");
-/// let analysis = analyze_source(&source, vec![]).unwrap();
+/// let analysis = analyze_source(&source).unwrap();
 /// let facts = analysis.facts();
 /// let (sum, _) = facts.lowered.module.nodes.expressions()
 ///     .find(|(_, expr)| matches!(expr.kind, ExprKind::Binary { .. })).unwrap();
@@ -529,21 +529,19 @@ fn analyze_prepared(
 /// ```
 pub fn analyze_source(
     source: &SourceFile,
-    providers: Vec<Arc<DefinitionMetadata<ModuleDecl>>>,
 ) -> Result<AnalysisResult<AnalyzedModule>, AnalysisError> {
     if !source.module_identity().within_path_limit() {
         return recover_invalid_identity(source);
     }
-    let mut database = AnalysisDatabase::default();
-    database.set_native_modules(providers);
-    let snapshot = database.snapshot(
+    let cancel = CancellationToken::default();
+    let snapshot = AnalysisDatabase::default().snapshot(
         SourceSnapshot::single_file(Arc::new(source.clone())),
-        &Default::default(),
+        &cancel,
     )?;
     snapshot
         .file(source.id())
         .expect("requested source belongs to its snapshot")
-        .to_unverified(&CancellationToken::default())
+        .to_unverified(&cancel)
         .map(DefinitionMetadata::into_records)
         .map_err(AnalysisError::from)
 }

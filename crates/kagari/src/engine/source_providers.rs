@@ -30,7 +30,10 @@ use kagari_hir::{
 use kagari_package::snapshot::ProgramInputs;
 use kagari_runtime::native::{
     catalog::{DeclarationCatalog, source::CheckedSourceModule},
-    installation::{NativeInstallation, source::HostRegistrations},
+    installation::{
+        NativeInstallation,
+        source::{HostRegistrations, NativeStorageRegistrations, SourceRegistrations},
+    },
 };
 use kagari_source::{
     package::PackageEnvironment,
@@ -51,6 +54,9 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(any(feature = "stdlib", test))]
+mod standard;
+
 impl KagariEngineBuilder {
     /// Check a manifest-free provider closure and prepare its Rust adapters once.
     ///
@@ -63,6 +69,25 @@ impl KagariEngineBuilder {
         packages: PackageEnvironment,
         bindings: Vec<NativeBindings<'_>>,
         host: HostRegistrations,
+        cancel: &CancellationToken,
+    ) -> CompileResult<()> {
+        self.install_provider_documents(
+            declarations,
+            packages,
+            bindings,
+            host,
+            BTreeSet::new(),
+            cancel,
+        )
+    }
+
+    fn install_provider_documents(
+        &mut self,
+        declarations: &[ModuleDecl],
+        packages: PackageEnvironment,
+        bindings: Vec<NativeBindings<'_>>,
+        host: HostRegistrations,
+        bundled: BTreeSet<PackageId>,
         cancel: &CancellationToken,
     ) -> CompileResult<()> {
         self.check_source_provider_mode()?;
@@ -100,6 +125,7 @@ impl KagariEngineBuilder {
                 source,
                 roots,
                 standalone: true,
+                bundled,
             },
             bindings,
             host,
@@ -133,6 +159,7 @@ impl KagariEngineBuilder {
                 source,
                 roots,
                 standalone: false,
+                bundled: BTreeSet::new(),
             },
             bindings,
             host,
@@ -161,10 +188,14 @@ impl KagariEngineBuilder {
         &mut self,
         source_root: &str,
         capture: ProviderCapture,
-        bindings: Vec<NativeBindings<'_>>,
+        mut bindings: Vec<NativeBindings<'_>>,
         host: HostRegistrations,
         cancel: &CancellationToken,
     ) -> CompileResult<()> {
+        let storage = bindings
+            .iter_mut()
+            .flat_map(NativeBindings::take_storage)
+            .collect::<Vec<_>>();
         let mut analysis = AnalysisDatabase::new(source_root)?;
         let (signatures, checked) =
             check_bindings(&mut analysis, capture.source.clone(), bindings, cancel)
@@ -207,9 +238,23 @@ impl KagariEngineBuilder {
                 Ok((binding.declaration, binding.preparation))
             })
             .collect::<CompileResult<Vec<_>>>()?;
-        let installation =
-            NativeInstallation::prepare_checked_source(&[], catalog, configured, host, cancel)
-                .map_err(runtime)?;
+        let storage = NativeStorageRegistrations {
+            types: storage
+                .into_iter()
+                .map(|(target, storage)| {
+                    cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+                    Ok((catalog.type_reference(&target).map_err(runtime)?, storage))
+                })
+                .collect::<CompileResult<Vec<_>>>()?,
+        };
+        let installation = NativeInstallation::prepare_checked_source(
+            &[],
+            catalog,
+            configured,
+            SourceRegistrations { host, storage },
+            cancel,
+        )
+        .map_err(runtime)?;
         let providers = SourceProviders::new(capture, &installation, cancel)?;
         self.installation = installation;
         self.source_providers = Some(Arc::new(providers));
@@ -221,6 +266,7 @@ struct ProviderCapture {
     source: SourceSnapshot,
     roots: BTreeSet<PackageId>,
     standalone: bool,
+    bundled: BTreeSet<PackageId>,
 }
 
 /// Pins the selected provider closure and shares only callback-free contracts with
@@ -231,6 +277,7 @@ pub(super) struct SourceProviders {
     roots: BTreeSet<PackageId>,
     files: BTreeMap<ModuleIdentity, Arc<SourceFile>>,
     standalone: bool,
+    bundled: BTreeSet<PackageId>,
     evidence: Arc<[DefinitionMetadata<ExecutableModule>]>,
     fingerprint: [u8; 32],
 }
@@ -245,6 +292,7 @@ impl SourceProviders {
             source,
             mut roots,
             standalone,
+            bundled,
         } = capture;
         let evidence = installation.executable_modules().clone();
         roots.extend(
@@ -252,8 +300,8 @@ impl SourceProviders {
                 .iter()
                 .map(|module| module.records().identity.package.clone()),
         );
-        Ok(Self {
-            fingerprint: fingerprint(&evidence, cancel)?,
+        let mut providers = Self {
+            fingerprint: [0; 32],
             packages: source.packages().clone(),
             roots,
             files: source
@@ -261,8 +309,11 @@ impl SourceProviders {
                 .map(|file| (file.module_identity().clone(), file.clone()))
                 .collect(),
             standalone,
+            bundled,
             evidence,
-        })
+        };
+        providers.fingerprint = fingerprint(&providers, cancel)?;
+        Ok(providers)
     }
 
     pub(super) fn fingerprint(&self) -> &[u8; 32] {
@@ -275,8 +326,48 @@ impl SourceProviders {
         strict: bool,
         cancel: &CancellationToken,
     ) -> CompileResult<SourceSnapshot> {
-        let additional = self.check(&source, self.standalone && !strict, cancel)?;
+        let source = if self.bundled.is_empty() {
+            source
+        } else {
+            let packages = self.standard_projection(source.packages())?;
+            source.with_packages(packages)
+        };
+        let additional = self.check(
+            &source,
+            |owner| self.bundled.contains(owner) || (self.standalone && !strict),
+            cancel,
+        )?;
         Ok(source.include_files(additional, cancel)?)
+    }
+
+    fn standard_projection(
+        &self,
+        packages: &PackageEnvironment,
+    ) -> CompileResult<PackageEnvironment> {
+        let mut scopes = packages.scopes().clone();
+        for package in &self.bundled {
+            let scope = self
+                .packages
+                .scope(package)
+                .expect("bundled provider scope");
+            if let Some(found) = scopes.get(package) {
+                if found != scope {
+                    return Err(EmbeddingError::Source {
+                        message: format!(
+                            "script selects a different standard library scope for {}",
+                            package.0
+                        ),
+                    });
+                }
+            } else {
+                scopes.insert(package.clone(), scope.clone());
+            }
+        }
+        PackageEnvironment::from_projection(scopes)
+            .map(PackageEnvironment::with_standard_library)
+            .map_err(|error| EmbeddingError::Source {
+                message: error.to_string(),
+            })
     }
 
     pub(super) fn validate(
@@ -284,13 +375,13 @@ impl SourceProviders {
         source: &SourceSnapshot,
         cancel: &CancellationToken,
     ) -> CompileResult<()> {
-        self.check(source, false, cancel).map(|_| ())
+        self.check(source, |_| false, cancel).map(|_| ())
     }
 
     fn check(
         &self,
         source: &SourceSnapshot,
-        allow_additions: bool,
+        allow_additions: impl Fn(&PackageId) -> bool,
         cancel: &CancellationToken,
     ) -> CompileResult<Vec<Arc<SourceFile>>> {
         let present = source
@@ -342,7 +433,7 @@ impl SourceProviders {
         for (owner, file) in &self.files {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
             if selected.contains(&owner.package) && !matched.contains(owner) {
-                if !allow_additions {
+                if !allow_additions(&owner.package) {
                     return Err(binding_error(BindingError::CaptureMismatch(owner.clone())));
                 }
                 additional.push(file.clone());
@@ -374,21 +465,53 @@ impl SourceProviders {
     }
 }
 
-fn fingerprint(
-    records: &[DefinitionMetadata<ExecutableModule>],
-    cancel: &CancellationToken,
-) -> CompileResult<[u8; 32]> {
-    let mut hasher = Hasher::new_derive_key("kagari authored executable contracts v1");
+fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> CompileResult<[u8; 32]> {
+    let mut hasher = Hasher::new_derive_key("kagari authored provider capture v1");
     let error = |error: &dyn Debug| {
         if cancel.check().is_err() {
             EmbeddingError::Cancelled
         } else {
             EmbeddingError::Source {
-                message: format!("cannot fingerprint checked provider contracts: {error:?}"),
+                message: format!("cannot fingerprint the checked provider capture: {error:?}"),
             }
         }
     };
-    for record in records {
+    serialize_into(
+        &mut hasher,
+        &(
+            providers.standalone,
+            &providers.roots,
+            &providers.bundled,
+            providers.packages.standard_library_enabled(),
+            providers.packages.scopes().len(),
+            providers.files.len(),
+            providers.evidence.len(),
+        ),
+    )
+    .map_err(|e| error(&e))?;
+    let check = || cancel.check().map_err(|_| EmbeddingError::Cancelled);
+    for (package, scope) in providers.packages.scopes() {
+        check()?;
+        serialize_into(
+            &mut hasher,
+            &(
+                package,
+                &scope.dependency_aliases,
+                scope.selection_fingerprint.map(|f| f.to_string()),
+            ),
+        )
+        .map_err(|e| error(&e))?;
+    }
+    for (module, file) in &providers.files {
+        check()?;
+        let text = file.text().as_bytes();
+        serialize_into(&mut hasher, &(module, text.len())).map_err(|e| error(&e))?;
+        for chunk in text.chunks(64 * 1024) {
+            check()?;
+            hasher.update(chunk);
+        }
+    }
+    for record in providers.evidence.iter() {
         let module = record.records();
         let mut ids = BTreeSet::new();
         module
@@ -407,6 +530,12 @@ fn fingerprint(
             .map(|item| NativeDeclarationRecord::encode(item, &encoding, cancel))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| error(&e))?;
+        let storage = module
+            .native_storage
+            .iter()
+            .map(|item| TypeDeclarationRecord::encode(item, &encoding, cancel))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| error(&e))?;
         let schemas = module
             .host_schemas
             .iter()
@@ -421,10 +550,18 @@ fn fingerprint(
             .map_err(|e| error(&e))?;
         serialize_into(
             &mut hasher,
-            &(&module.identity, &encoding.table, natives, schemas, paths),
+            &(
+                &module.identity,
+                &encoding.table,
+                natives,
+                storage,
+                schemas,
+                paths,
+            ),
         )
         .map_err(|e| error(&e))?;
     }
+    check()?;
     Ok(*hasher.finalize().as_bytes())
 }
 

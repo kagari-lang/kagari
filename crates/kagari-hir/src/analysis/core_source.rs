@@ -303,10 +303,7 @@ mod tests {
                 )
             ),
         );
-        let checked = analyze_source(&client, vec![])
-            .unwrap()
-            .into_checked()
-            .unwrap();
+        let checked = analyze_source(&client).unwrap().into_checked().unwrap();
         let propagation = checked
             .lowered
             .module
@@ -365,10 +362,7 @@ mod tests {
             "/client/cmp.kgr",
             include_str!("../../tests/fixtures/analysis/external/core_point.kgr"),
         ));
-        analyze_source(&point, vec![])
-            .unwrap()
-            .into_checked()
-            .unwrap();
+        analyze_source(&point).unwrap().into_checked().unwrap();
         let mut replay = core.inputs().database().unwrap();
         let snapshot = replay
             .snapshot(SourceSnapshot::single_file(point.clone()), &cancel)

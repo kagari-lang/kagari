@@ -1,6 +1,6 @@
 use crate::{
     AnalyzerQueries,
-    query_tests::{common::assert_source_spelling, test_analysis},
+    query_tests::{common::assert_source_spelling, with_standard_sources},
 };
 use kagari_hir::{analysis::*, types::*};
 
@@ -20,7 +20,12 @@ fn core_type_annotations_resolve_aliases_and_qualified_source_declarations() {
     let id = sources
         .set("native-types.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut test_analysis(), &sources);
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
+        .unwrap();
     let file = snapshot.file(id).unwrap();
     assert!(
         file.result().diagnostics().is_empty(),
@@ -79,7 +84,7 @@ fn source_bindings_shadow_native_types_and_the_standard_namespace() {
         let id = sources
             .set("shadow.kgr", text.clone(), SourceLayer::Base)
             .unwrap();
-        let snapshot = snapshot(&mut test_analysis(), &sources);
+        let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
         let offset = text.find("value: ").unwrap() + "value: ".len();
         let file = snapshot.file(id).unwrap();
         assert!(file.result().diagnostics().is_empty(), "{text}");
@@ -100,17 +105,30 @@ fn source_bindings_shadow_native_types_and_the_standard_namespace() {
     }
     for binding in [
         "struct language {}",
-        "use alloc::vec::Vec as language;",
+        "use alloc::string::String as language;",
         "use absent::language;",
     ] {
         let text = format!(
-            "use std::ops::{{RangeFull}};\n{binding} fn bad(value: language::RangeFull) {{}}"
+            "use std::ops::{{RangeFull}};\n{binding} fn bad(value: language::RangeFull) {{}} fn good(value: RangeFull) {{}}"
         );
         let mut sources = SourceDatabase::default();
         let id = sources
             .set("namespace-shadow.kgr", text.clone(), SourceLayer::Base)
             .unwrap();
-        let snapshot = snapshot(&mut test_analysis(), &sources);
+        let snapshot = AnalysisDatabase::default()
+            .snapshot(
+                with_standard_sources(sources.snapshot()),
+                &Default::default(),
+            )
+            .unwrap();
+        let valid = text.rfind("RangeFull").unwrap();
+        let declaration = snapshot.queries().definition_at(id, valid).unwrap();
+        assert_source_spelling(
+            &snapshot,
+            declaration,
+            "kagari-core:///ops.kgr",
+            "RangeFull",
+        );
         let offset = text.find("value: ").unwrap() + "value: ".len();
         assert_eq!(
             snapshot.file(id).unwrap().queries().type_at(offset),
@@ -158,7 +176,7 @@ fn nested_namespace_types_keep_distinct_declaration_identities() {
         .unwrap();
     let text = "use pkg::facade as library; fn inspect(a: library::left::Same, b: library::right::Same) {}";
     let id = sources.set("main", text.into(), SourceLayer::Base).unwrap();
-    let snapshot = snapshot(&mut test_analysis(), &sources);
+    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
     let file = snapshot.file(id).unwrap();
     assert!(
         file.result().diagnostics().is_empty(),
@@ -199,7 +217,7 @@ fn annotation_navigation_uses_type_names_not_application_punctuation() {
     let id = sources
         .set("type-punctuation.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut test_analysis(), &sources);
+    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
     let file = snapshot.file(id).unwrap();
     assert!(file.result().diagnostics().is_empty());
 
@@ -266,7 +284,7 @@ fn invalid_imported_application_retains_base_and_all_argument_facts() {
         .unwrap();
     let text = "use pkg::facade::Map; use pkg::facade::Point; fn bad(x: Map<Missing, Point>) {} fn good(p: Point) -> Point { p }";
     let root = sources.set("main", text.into(), SourceLayer::Base).unwrap();
-    let analysis = snapshot(&mut test_analysis(), &sources);
+    let analysis = snapshot(&mut AnalysisDatabase::default(), &sources);
     let file = analysis.file(root).unwrap();
     let start = text.find("Map<").unwrap();
     let base = file.queries().definition_at(start).unwrap();
@@ -303,7 +321,7 @@ fn erroneous_applications_rebase_signature_targets_and_repair_without_stale_erro
     let id = sources
         .set("edit.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = snapshot(&mut db, &sources);
     let edit = text.replace("fn before() {}", "fn before() { val n = 1; }");
     sources
@@ -323,7 +341,7 @@ fn erroneous_applications_rebase_signature_targets_and_repair_without_stale_erro
         file.queries().type_at(edit.find("T<>").unwrap()),
         Some(TypeId::Error)
     );
-    let fresh = snapshot(&mut test_analysis(), &sources);
+    let fresh = snapshot(&mut AnalysisDatabase::default(), &sources);
     let diagnostics = file.result().diagnostics();
     assert!(!diagnostics.is_empty());
     assert_eq!(diagnostics, fresh.file(id).unwrap().result().diagnostics());

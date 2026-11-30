@@ -2,27 +2,80 @@
 pub(super) mod operations;
 use crate::{
     catalog::documentation,
-    foundation::{Entry, arrays::operations as arrays, bound, interface, override_entry, raw},
+    foundation::{
+        Entry, arrays::operations as arrays, bound, comparison::partial_eq_requirements, interface,
+        override_entry, raw,
+    },
+    source::Binding,
 };
-use kagari_runtime::native::{
-    assembly::draft::{ModuleDraft, TraitImplementation},
-    binding::{Codec, NativeBinding, NativeResult},
-    declarations::MethodDecl,
-    types::Type,
+use kagari_runtime::{
+    error::RuntimeError,
+    native::{
+        assembly::{
+            authoring::PendingBinding,
+            draft::{ModuleDraft, TraitImplementation},
+        },
+        binding::{Codec, NativeBinding, NativeResult},
+        declarations::MethodDecl,
+        types::Type,
+    },
 };
+use kagari_types::ty::Ty;
+
+type Accessor = (&'static str, fn() -> Type, Entry);
+
+const ACCESSORS: [Accessor; 2] = [
+    ("len", Type::u64, arrays::length),
+    ("is_empty", Type::bool, arrays::is_empty),
+];
+
+pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
+    for (name, _, callback) in ACCESSORS {
+        bindings.push(Binding::method(
+            "impl<T> [T]",
+            name,
+            PendingBinding::implementation_send(accessor_binding(callback)),
+        ));
+    }
+    bindings.push(Binding::method(
+        "impl<T> Index<u64> for [T]",
+        "index",
+        raw(2, arrays::index),
+    ));
+    bindings.push(
+        Binding::method(
+            "impl<T> PartialEq for [T] where T: PartialEq",
+            "eq",
+            raw(2, arrays::equal),
+        )
+        .with_requirements(|signature, catalog| {
+            let Some(Ty::Array(element)) =
+                signature.records().params.first().map(|param| &param.ty)
+            else {
+                return Err(RuntimeError::metadata_conflict("array equality receiver"));
+            };
+            partial_eq_requirements(
+                signature.definitions(),
+                catalog,
+                vec![element.as_ref().clone()],
+            )
+        }),
+    );
+}
+
+fn accessor_binding(callback: Entry) -> NativeBinding {
+    NativeBinding::new(vec![Codec::Value], Codec::Value, callback)
+}
 
 pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
     module.inherent_with(
         1,
         |arguments| Type::array(arguments[0].clone()),
         |_, methods| {
-            for (name, result, callback) in [
-                ("len", Type::u64(), arrays::length as Entry),
-                ("is_empty", Type::bool(), arrays::is_empty),
-            ] {
+            for (name, result, callback) in ACCESSORS {
                 methods.define(
                     MethodDecl::instance(name)
-                        .returns(result)
+                        .returns(result())
                         .documentation(documentation::example(
                             if name == "len" {
                                 "Return the number of entries."
@@ -33,11 +86,7 @@ pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
                                 "fn example(values: [i32]) {{ val result = values.{name}(); }}"
                             ),
                         ))
-                        .implementation_send(NativeBinding::new(
-                            vec![Codec::Value],
-                            Codec::Value,
-                            callback,
-                        )),
+                        .implementation_send(accessor_binding(callback)),
                 )?;
             }
             Ok(())

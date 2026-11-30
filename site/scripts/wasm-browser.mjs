@@ -108,8 +108,8 @@ async function browserCase(test) {
     return new Uint8Array(await result.arrayBuffer());
   };
   step('construct BrowserSession');
-  // This fixture is a trusted build product, not bytes chosen by a loaded application.
-  const session = test.mode === 'source' ? new module.BrowserSession() : new module.BrowserSession(await artifactBytes());
+  // The installation is built into the adapter, independently of application bytes.
+  const session = new module.BrowserSession();
   const timings = { initializationMs, compilationMs: [], executionMs: [] };
   function compile(source) {
     step('compile');

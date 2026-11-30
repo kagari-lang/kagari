@@ -6,19 +6,17 @@ use kagari_package::{
     filesystem::FilesystemSources,
     project::{ProjectInputs, ProjectOptions},
 };
-use kagari_stdlib::StandardLibrary;
 use std::path::PathBuf;
 
 fn main() {
     let mut builder = KagariEngine::builder().unwrap();
-    let library = StandardLibrary::new(builder.declarations()).unwrap();
     let directory =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/package-workspace");
     let sources = FilesystemSources::new(&directory).expect("approved source directory");
     let cancel = CancellationToken::default();
     let project = ProjectInputs::load(&sources, "", &ProjectOptions::default(), &cancel)
         .expect("package project");
-    builder.install_all(library.modules().unwrap()).unwrap();
+    builder.install_standard_library(None, &cancel).unwrap();
     let engine = builder.build().unwrap();
     let checked = engine
         .compile_package(&project.programs()["gameplay"], &cancel)

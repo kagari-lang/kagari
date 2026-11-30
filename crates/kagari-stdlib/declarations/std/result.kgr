@@ -1,0 +1,9 @@
+//! Success and failure values, with early error propagation.
+//!
+//! # Examples
+//!
+//! ```kgr
+//! fn parse(text: String) -> Result<i32, core::num::ParseError> { i32::from_str(text) }
+//! ```
+
+pub use core::result::Result;

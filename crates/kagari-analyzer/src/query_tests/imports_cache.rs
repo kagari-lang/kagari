@@ -1,6 +1,7 @@
+use crate::AnalyzerQueries;
 use crate::query_tests::imports_tests::insert;
-use crate::{AnalyzerQueries, query_tests::test_analysis};
 use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::analysis::signatures::FileSignatures;
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -26,7 +27,7 @@ fn transitive_alias_rename_invalidates_unchanged_caller() {
     let root = insert(&mut sources, "root", text);
 
     let offset = text.rfind("old()").unwrap();
-    let mut analysis = test_analysis();
+    let mut analysis = AnalysisDatabase::default();
     let first = analysis
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
@@ -49,7 +50,7 @@ fn transitive_alias_rename_invalidates_unchanged_caller() {
     let incremental = analysis
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let fresh = test_analysis()
+    let fresh = AnalysisDatabase::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let result = incremental.file(root).unwrap();
@@ -104,7 +105,7 @@ fn alias_target_swap_updates_calls_after_trivia_edit() {
     insert(&mut sources, "facade", "pub use pkg::exports::*;");
     let text = "use pkg::facade as m; fn main() -> i32 { val item: m::selected = m::selected {}; m::selected() }";
     let root = insert(&mut sources, "root", text);
-    let mut analysis = test_analysis();
+    let mut analysis = AnalysisDatabase::default();
     let first = analysis
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
@@ -126,7 +127,7 @@ fn alias_target_swap_updates_calls_after_trivia_edit() {
     let incremental = analysis
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let fresh = test_analysis()
+    let fresh = AnalysisDatabase::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let result = incremental.file(root).unwrap().result();
@@ -172,7 +173,7 @@ fn transitive_type_alias_swap_changes_the_current_signature_type() {
     let text = "use pkg::facade as m; fn accept(x: m::Selected) {}";
     let root = insert(&mut sources, "root", text);
     let offset = text.find("m::Selected").unwrap();
-    let mut analysis = test_analysis();
+    let mut analysis = AnalysisDatabase::default();
     let first = analysis
         .signatures(sources.snapshot(), &Default::default())
         .unwrap();
@@ -188,7 +189,7 @@ fn transitive_type_alias_swap_changes_the_current_signature_type() {
     let current = analysis
         .signatures(sources.snapshot(), &Default::default())
         .unwrap();
-    let fresh = test_analysis()
+    let fresh = AnalysisDatabase::default()
         .signatures(sources.snapshot(), &Default::default())
         .unwrap();
     let result = current.file(root).unwrap();

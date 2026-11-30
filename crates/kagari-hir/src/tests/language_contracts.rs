@@ -1,17 +1,16 @@
-use crate::tests::standard::standard_modules;
 use crate::{
     aggregates::AggregateCatalog,
     analysis::AnalysisDatabase,
+    compile_input::provider::project_provider_modules,
     language::semantics::{ProtocolSemantics, intrinsic_holds},
+    tests::with_standard_sources,
     types::TypeId,
 };
-use crate::{native::adoption::adopt, tests::standard::verified_core};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, map::DefinitionContext, table::DefinitionId},
 };
-use kagari_contract::types::trait_contract;
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use kagari_source::source_database::{SourceDatabase, SourceLayer, SourceSnapshot};
 use kagari_stdlib::identity as library;
 use kagari_types::{
     language::Protocol,
@@ -169,36 +168,43 @@ fn explicitly_installed_language_records_are_available() {
 
 #[test]
 fn portable_collection_view_preserves_concrete_iterator_proofs() {
-    let context = DefinitionContext::new().unwrap();
-    let core = verified_core(&context);
-    let modules = adopt(&standard_modules(), &context, &Default::default()).unwrap();
-    let definitions = &context.snapshot();
+    let cancel = CancellationToken::default();
+    let list_path = library::trait_id("List");
+    let owners = [
+        list_path.module.clone(),
+        Protocol::Index.module(),
+        Protocol::Iterable.module(),
+        Protocol::Iterator.module(),
+    ];
+    let signatures = AnalysisDatabase::default()
+        .signatures(with_standard_sources(SourceSnapshot::default()), &cancel)
+        .unwrap();
+    let files = signatures
+        .declaration_snapshot()
+        .files()
+        .filter(|file| owners.contains(file.source().module_identity()))
+        .map(|file| file.source().id());
+    let modules = project_provider_modules(&signatures, files, &cancel).unwrap();
+    let definitions = modules.first().expect("projected trait owners").definitions;
     let lookup = |id: &DefinitionId| {
         let view = definitions.resolve(*id).ok()?;
-        if let Some(module) = core
-            .program()
-            .modules
-            .iter()
-            .find(|m| &m.identity == view.module())
-        {
-            return trait_contract(&module.identity, &module.public_items, &[], id, definitions);
+        let member = view.last()?;
+        if member.kind != DefinitionKind::Trait || member.occurrence != 0 {
+            return None;
         }
         modules
             .iter()
-            .find(|module| &module.records().identity == view.module())
-            .and_then(|module| {
-                module.records().traits.iter().find(|contract| {
-                    definitions.lookup(&library::trait_id(&contract.name)) == Some(*id)
-                })
-            })
+            .find(|module| &module.identity == view.module())?
+            .traits
+            .iter()
+            .find(|contract| contract.name == member.name)
     };
     let list = NominalTy {
-        declaration: definitions.lookup(&library::trait_id("List")).unwrap(),
+        declaration: definitions.lookup(&list_path).unwrap(),
         arguments: vec![Ty::Builtin(BuiltinType::I32)],
         associated_types: Default::default(),
     };
     let receiver = Ty::Trait(list.clone());
-    let cancel = CancellationToken::default();
     let original = inheritance::trait_closure(&list, &receiver, &cancel, &lookup).unwrap();
     let views =
         inheritance::interface_views(&list, &receiver, &cancel, definitions, &lookup).unwrap();
@@ -242,10 +248,11 @@ fn diagnostics(text: &str) -> Vec<String> {
     let id = sources
         .set("contracts.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(standard_modules());
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &CancellationToken::default())
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(
+            with_standard_sources(sources.snapshot()),
+            &CancellationToken::default(),
+        )
         .unwrap();
     snapshot
         .file(id)

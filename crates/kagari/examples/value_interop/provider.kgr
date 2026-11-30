@@ -1,0 +1,17 @@
+pub native type Config;
+
+pub struct Request {
+    pub val damage: i32,
+    pub val config: Config,
+}
+
+pub struct Damage {
+    pub val amount: i32,
+}
+
+pub enum Outcome {
+    Empty,
+    Applied(Damage),
+}
+
+pub native fn process(request: Request) -> Outcome;

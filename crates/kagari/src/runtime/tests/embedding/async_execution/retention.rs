@@ -1,6 +1,9 @@
 //! A cold script Future, then its parked continuation, must own its captured values.
-use super::{Fixture, slice};
-use crate::engine::builder::KagariEngineBuilder;
+use super::{Fixture, lifecycle::providers, slice};
+use crate::{
+    declaration_export::ModuleDecl,
+    engine::source_bindings::{NativeBindings, NativeTarget},
+};
 use kagari_abi::representation::ValueType;
 use kagari_bytecode::instruction::BytecodeInstruction;
 use kagari_common::identity::{
@@ -13,13 +16,11 @@ use kagari_runtime::{
     host::{HostObjectId, HostPathAdapter, HostRootHandle, HostSchemaEpoch},
     native::{
         binding::NativeResult,
-        builder::ModuleBuilder,
         completion::{Completion, CompletionStatus},
-        declarations::FunctionDecl,
+        installation::source::HostRegistrations,
         payload::Opaque,
         storage::NativeStorage,
         typed::NativeContext,
-        types::Type,
     },
     session::owned::OwnedExecution,
     value::{carriers::RootedValue, view::ValueView},
@@ -27,7 +28,7 @@ use kagari_runtime::{
 use kagari_types::{
     arithmetic::ArithmeticError,
     declaration::{
-        FieldDef,
+        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
         host::{
             HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
         },
@@ -109,52 +110,44 @@ kagari_runtime::native_data! {
     struct Token { value: i32 }
 }
 
-fn install_token(engine: &mut KagariEngineBuilder) {
-    let mut module = ModuleBuilder::new("sample", engine.declarations()).unwrap();
-    let mut token = module.define_type("Token").unwrap();
-    token
-        .native_storage(NativeStorage::data::<Token>())
+#[test]
+fn managed_native_capture_survives_gc_and_releases_roots_on_trap_and_cancel() {
+    let declaration = providers::declaration(
+        "sample",
+        &[],
+        include_str!("../../../../../tests/fixtures/embedding/async/token-provider.kgr"),
+    );
+    let mut bindings = NativeBindings::new(&declaration);
+    bindings
+        .bind_storage("Token", NativeStorage::data::<Token>())
         .unwrap();
-    let token = token.finish().unwrap().apply([]).unwrap();
-    let make = module
-        .define_function(
-            FunctionDecl::new("make")
-                .parameter("seed", Type::i32())
-                .returns(token.clone()),
-        )
-        .unwrap();
-    module
+    bindings
         .bind(
-            make,
+            NativeTarget::Function { name: "make" },
             |cx: &mut NativeContext<'_>, (seed,): (i32,)| -> NativeResult<Opaque<Token>> {
                 cx.create_opaque(Token { value: seed })
             },
         )
         .unwrap();
-    let read = module
-        .define_function(
-            FunctionDecl::new("read")
-                .parameter("token", token)
-                .returns(Type::i32()),
-        )
-        .unwrap();
-    module
+    bindings
         .bind(
-            read,
+            NativeTarget::Function { name: "read" },
             |cx: &mut NativeContext<'_>, (token,): (Opaque<Token>,)| {
                 token.read(cx, |token| Ok(token.value))
             },
         )
         .unwrap();
-    engine.install(module.finish().unwrap()).unwrap();
-}
-
-#[test]
-fn managed_native_capture_survives_gc_and_releases_roots_on_trap_and_cancel() {
-    let mut f = Fixture::with_source(
-        include_str!("../../../../../tests/fixtures/embedding/async/retained-native.kgr"),
+    let mut f = Fixture::with_authored(
         Default::default(),
-        install_token,
+        vec![bindings],
+        Default::default(),
+        |engine, packages| {
+            providers::decode(
+                engine,
+                include_str!("../../../../../tests/fixtures/embedding/async/retained-native.kgr"),
+                packages,
+            )
+        },
     );
     assert_direct_capture(&f, ValueType::HeapObject, |ty| {
         matches!(ty, Ty::NativeObject(_))
@@ -195,21 +188,32 @@ struct Players {
     reads: Vec<HostObjectId>,
 }
 
-fn install_players(engine: &mut KagariEngineBuilder, players: Arc<Mutex<Players>>) {
-    let mut module = ModuleBuilder::new("game", engine.declarations()).unwrap();
-    let mut player = module.define_type("Player").unwrap();
-    player
-        .external(HostTypePolicy {
-            ownership: HostTypeOwnership::HostRoot,
-            reflection: HostReflectionPolicy::Hidden,
-            path_access: PathAccess::ReadOnly,
-        })
+fn player_registrations(
+    declaration: &ModuleDecl,
+    players: Arc<Mutex<Players>>,
+) -> HostRegistrations {
+    let definitions = DefinitionContext::new().unwrap();
+    let owner = definitions.intern_root(declaration.identity()).unwrap();
+    let player = definitions
+        .intern_child(owner, DefinitionKind::HostType, "Player", 0)
         .unwrap();
-    player
-        .field(
-            DefinitionMetadata::checked(
-                DefinitionContext::new().unwrap().snapshot(),
-                FieldDef {
+    let hp = definitions
+        .intern_child(player, DefinitionKind::Field, "hp", 0)
+        .unwrap();
+    let schema = DefinitionMetadata::checked(
+        definitions.snapshot(),
+        TypeDeclaration {
+            declaration: player,
+            definition: TypeDef {
+                name: "Player".into(),
+                kind: TypeDefKind::Host(HostTypePolicy {
+                    ownership: HostTypeOwnership::HostRoot,
+                    reflection: HostReflectionPolicy::Hidden,
+                    path_access: PathAccess::ReadOnly,
+                }),
+                generic_params: vec![],
+                bounds: vec![],
+                fields: vec![FieldDef {
                     name: "hp".into(),
                     ty: Ty::Builtin(BuiltinType::I32),
                     mutable: false,
@@ -218,44 +222,34 @@ fn install_players(engine: &mut KagariEngineBuilder, players: Arc<Mutex<Players>
                         readable: true,
                         path_access: PathAccess::ReadOnly,
                     }),
-                },
-                &Default::default(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    let player = player.finish().unwrap();
-    let hp = player
-        .definitions()
-        .lookup_child(player.id(), DefinitionKind::Field, "hp", 0)
-        .unwrap();
-    let path = module
-        .define_path(
-            DefinitionMetadata::checked(
-                player.definitions().clone(),
-                HostPathDeclaration {
-                    root: player.id(),
-                    segments: vec![HostPathSegmentDeclaration::Field(hp)],
-                    access: PathAccess::ReadOnly,
-                    schema_epoch: 0,
-                },
-                &Default::default(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    module
-        .bind_path(
-            &path,
-            HostPathAdapter::new().with_read(move |_, path| {
-                let id = path.root.object_id();
-                let mut players = players.lock().unwrap();
-                players.reads.push(id);
-                Ok(ValueView::from(players.scores[&id]))
-            }),
-        )
-        .unwrap();
-    engine.install(module.finish().unwrap()).unwrap();
+                }],
+                variants: vec![],
+            },
+        },
+        &Default::default(),
+    )
+    .unwrap();
+    let path = DefinitionMetadata::checked(
+        definitions.snapshot(),
+        HostPathDeclaration {
+            root: player,
+            segments: vec![HostPathSegmentDeclaration::Field(hp)],
+            access: PathAccess::ReadOnly,
+            schema_epoch: 0,
+        },
+        &Default::default(),
+    )
+    .unwrap();
+    let adapter = HostPathAdapter::new().with_read(move |_, path| {
+        let id = path.root.object_id();
+        let mut players = players.lock().unwrap();
+        players.reads.push(id);
+        Ok(ValueView::from(players.scores[&id]))
+    });
+    HostRegistrations {
+        types: vec![schema],
+        paths: vec![(path, adapter)],
+    }
 }
 
 fn park_player(f: &mut Fixture, root: HostRootHandle) -> (OwnedExecution, Completion<i32>) {
@@ -266,10 +260,23 @@ fn park_player(f: &mut Fixture, root: HostRootHandle) -> (OwnedExecution, Comple
 #[test]
 fn resumed_host_capture_resolves_original_player_or_traps_before_adapter() {
     let players = Arc::new(Mutex::new(Players::default()));
-    let mut f = Fixture::with_source(
-        include_str!("../../../../../tests/fixtures/embedding/async/retained-player.kgr"),
+    let declaration = providers::declaration(
+        "game",
+        &[],
+        include_str!("../../../../../tests/fixtures/embedding/async/player-provider.kgr"),
+    );
+    let host = player_registrations(&declaration, players.clone());
+    let mut f = Fixture::with_authored(
         Default::default(),
-        |engine| install_players(engine, players.clone()),
+        vec![NativeBindings::new(&declaration)],
+        host,
+        |engine, packages| {
+            providers::decode(
+                engine,
+                include_str!("../../../../../tests/fixtures/embedding/async/retained-player.kgr"),
+                packages,
+            )
+        },
     );
     assert_direct_capture(&f, ValueType::HostHandle, |ty| matches!(ty, Ty::Host(_)));
     let ty = f.runtime.types().get_by_name("game::Player").unwrap().id;

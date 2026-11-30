@@ -1,5 +1,5 @@
-use crate::test_support::standard::standard_library;
-use crate::{engine::KagariEngine, error::EmbeddingError};
+use crate::error::EmbeddingError;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_source::source::SourceFile;
 
 #[test]
@@ -31,16 +31,12 @@ fn invalid_protocols_and_residuals_fail_during_analysis() {
             "KG_TYPE_INVALID_TRAIT_IMPL",
         ),
     ] {
-        let error = KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library().modules().unwrap(),
-        )
-        .unwrap()
-        .compile_to_artifact(
-            SourceFile::new("memory://invalid-try.kgr", format!("{prefix}{source}")),
-            Default::default(),
-        )
-        .unwrap_err();
+        let error = standard_engine(Default::default())
+            .compile_to_artifact(
+                SourceFile::new("memory://invalid-try.kgr", format!("{prefix}{source}")),
+                Default::default(),
+            )
+            .unwrap_err();
         let EmbeddingError::Diagnostics { diagnostics } = error else {
             panic!("{error:?}")
         };

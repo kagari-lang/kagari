@@ -1,0 +1,3 @@
+pub native host type A {}
+
+pub native host type B {}

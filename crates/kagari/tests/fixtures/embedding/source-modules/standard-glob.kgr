@@ -1,0 +1,8 @@
+use pkg::facade::cmp::*;
+
+fn main() -> i32 {
+    match 20.cmp(22) {
+        Ordering::Less => 42,
+        _ => 0,
+    }
+}

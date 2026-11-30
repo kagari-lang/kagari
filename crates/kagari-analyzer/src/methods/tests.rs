@@ -1,5 +1,7 @@
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use crate::AnalyzerQueries;
+use crate::query_tests::with_standard_sources;
 use kagari_common::identity::DefinitionKind;
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::declarations::DeclarationId;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
@@ -27,7 +29,7 @@ fn generic<T: Read>(value: T) { value. }
     let id = sources
         .set("methods.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = test_analysis()
+    let snapshot = AnalysisDatabase::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let file = snapshot.file(id).unwrap();
@@ -123,8 +125,11 @@ fn floats(value: Box<f64>) { value. }
     let id = sources
         .set("bounds.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = test_analysis()
-        .snapshot(sources.snapshot(), &Default::default())
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
         .unwrap();
     let file = snapshot.file(id).unwrap();
     for (offset, ordered) in [

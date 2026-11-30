@@ -1,6 +1,6 @@
+use crate::AnalyzerQueries;
 use crate::query_tests::native_fixture::function_module;
-use crate::query_tests::{native_document_path, publish_native_documents, standard_modules};
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use crate::query_tests::{standard_documents, with_standard_sources};
 use kagari_common::identity::{
     DefinitionKind, ModuleIdentity, PackageId, metadata::DefinitionMetadata,
 };
@@ -10,108 +10,97 @@ use kagari_hir::{
     semantic::signatures::FunctionImplementation,
 };
 use kagari_source::source_database::{CapturedSource, SourceDatabase, SourceLayer};
-use kagari_types::{language as standard_traits, language::Protocol, scalar::BuiltinType, ty::Ty};
-use std::{collections::HashSet, sync::Arc};
+use kagari_syntax::ast::borrow::AstNode;
+use kagari_types::{
+    language::{Protocol, identity as protocol_identity},
+    scalar::BuiltinType,
+    ty::Ty,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 #[test]
-fn installed_declaration_inventory_preserves_every_named_source_site() {
-    let mut sources = SourceDatabase::default();
-    let installed_modules = standard_modules();
-    let (mut database, views) = publish_native_documents(&mut sources, &installed_modules);
-    let snapshot = database
-        .declarations(sources.snapshot(), &Default::default())
+fn authored_standard_inventory_preserves_every_named_source_site() {
+    let documents = standard_documents();
+    let source = with_standard_sources(SourceDatabase::default().snapshot());
+    let snapshot = AnalysisDatabase::default()
+        .declarations(source.clone(), &Default::default())
         .unwrap();
-    let mut independent = AnalysisDatabase::default();
-    independent.set_import_environment(snapshot.import_environment().clone());
-    let independent = independent
-        .declarations(sources.snapshot(), &Default::default())
+    let independent = AnalysisDatabase::default()
+        .declarations(source, &Default::default())
         .unwrap();
-    drop(database);
     assert_eq!(
         snapshot.files().count(),
-        installed_modules.len() + packaged_modules().len()
+        documents.len() + packaged_modules().len()
     );
     let mut identities = HashSet::new();
-    let mut count = 0;
-    for (index, (installed, generated)) in installed_modules.iter().zip(&views).enumerate() {
-        let path = sources.source_name(&native_document_path(index)).unwrap();
-        let file = snapshot
-            .files()
-            .find(|file| file.source().name() == path)
-            .unwrap();
+    for document in documents {
+        let file = snapshot.file(document.id()).unwrap();
+        let syntax = file.syntax().unwrap();
+        assert_eq!(file.source().text(), document.text());
+        assert!(
+            file.diagnostics().is_empty(),
+            "{}: {:?}",
+            document.name(),
+            file.diagnostics()
+        );
         let module_doc = snapshot
             .queries()
-            .module_documentation(&installed.records().identity)
+            .module_documentation(document.module_identity())
             .unwrap();
-        assert_eq!(module_doc.location.unwrap().file, file.source().id());
         assert_eq!(
-            module_doc.documentation,
-            installed.records().module_documentation
+            module_doc.location,
+            document.span(syntax.content_range().unwrap())
         );
-        for (id, site) in &generated.sites {
-            let range = site.name_span;
-            // Impl header spans name a receiver type, not a named declaration.
-            if range.start == range.end
-                || generated
-                    .definitions
-                    .resolve(*id)
-                    .unwrap()
-                    .last()
-                    .is_some_and(|part| part.kind == kagari_common::identity::DefinitionKind::Impl)
-            {
+        assert_eq!(module_doc.documentation, syntax.module_documentation());
+
+        let sites: HashMap<_, _> = file
+            .declarations()
+            .iter()
+            .filter_map(|declaration| {
+                let range = declaration.source_location()?.range;
+                Some(((range.start, range.end), declaration))
+            })
+            .collect();
+        let other = independent.file(document.id()).unwrap();
+        for node in syntax.descendants() {
+            let Some(name) = node.declaration_name() else {
                 continue;
-            }
-            // Generated sites belong to the installed provider scope. Resolve the
-            // exact external query separately in each independent snapshot.
-            let query = generated.definitions.resolve(*id).unwrap().to_path();
-            let scoped = file.declarations().definitions().lookup(&query).unwrap();
-            let declaration = snapshot
-                .declaration(&DeclarationId::Definition(scoped))
-                .unwrap_or_else(|| panic!("missing generated declaration: {id:?}"));
-            assert_eq!(
-                file.source()
-                    .local_range(declaration.source_location().unwrap()),
-                Some(range)
-            );
-            assert_eq!(&generated.text[range.start..range.end], declaration.name);
+            };
+            let range = name.body_span();
+            let declaration = sites.get(&(range.start, range.end)).unwrap_or_else(|| {
+                panic!(
+                    "missing named declaration in {}: {}",
+                    document.name(),
+                    node.text()
+                )
+            });
+            assert_eq!(declaration.source_location(), document.span(range));
+            assert_eq!(declaration.name, document.text()[range.start..range.end]);
             assert!(identities.insert(declaration.id.clone()));
             let metadata = snapshot.queries().documentation(&declaration.id).unwrap();
-            assert_eq!(metadata.declaration, *declaration);
-            assert_eq!(
-                declaration.source_location().unwrap().file,
-                file.source().id()
-            );
-            assert_eq!(
-                metadata.documentation,
-                installed
-                    .records()
-                    .documentation
-                    .get(id)
-                    .cloned()
-                    .unwrap_or_default()
-            );
-            assert!(
-                metadata
-                    .written_signature
-                    .as_deref()
-                    .unwrap()
-                    .contains(&declaration.name)
-            );
+            assert_eq!(metadata.declaration, **declaration);
+            assert_eq!(metadata.documentation, node.documentation());
+            assert_eq!(metadata.written_signature.as_deref(), Some(node.text()));
             assert!(
                 independent
                     .queries()
                     .documentation(&declaration.id)
                     .is_none()
             );
-            let other_file = independent
-                .files()
-                .find(|file| file.source().name() == path)
-                .unwrap();
-            let other_id = other_file
+
+            let DeclarationId::Definition(id) = declaration.id else {
+                panic!("expected definition for {}", declaration.name);
+            };
+            let path = file
                 .declarations()
                 .definitions()
-                .lookup(&query)
-                .unwrap();
+                .resolve(id)
+                .unwrap()
+                .to_path();
+            let other_id = other.declarations().definitions().lookup(&path).unwrap();
             let other = independent
                 .queries()
                 .documentation(&DeclarationId::Definition(other_id))
@@ -119,36 +108,31 @@ fn installed_declaration_inventory_preserves_every_named_source_site() {
             assert_ne!(other.declaration.id, declaration.id);
             assert_eq!(other.declaration.name, declaration.name);
             assert_eq!(
-                other.declaration.source_location().unwrap().range,
-                declaration.source_location().unwrap().range
+                other.declaration.source_location(),
+                declaration.source_location()
             );
             assert_eq!(other.documentation, metadata.documentation);
             assert_eq!(other.written_signature, metadata.written_signature);
-            assert_eq!(
-                file.source().span(range),
-                Some(declaration.source_location().unwrap())
-            );
-            count += 1;
         }
     }
-    assert!(count > 0);
+    assert!(!identities.is_empty());
     for kind in Protocol::ALL {
-        let path = standard_traits::identity(kind);
+        let path = protocol_identity(kind);
         let owner = snapshot
             .files()
             .find(|file| file.source().module_identity() == &path.module)
             .unwrap();
         let id =
             DeclarationId::Definition(owner.declarations().definitions().lookup(&path).unwrap());
-        if let Some(authored) = packaged_modules()
+        let doc = snapshot.queries().documentation(&id).unwrap();
+        assert_eq!(
+            doc.declaration.source_location().unwrap().file,
+            owner.source().id()
+        );
+        if packaged_modules()
             .iter()
-            .find(|module| module.module_identity() == &path.module)
+            .any(|file| file.id() == owner.source().id())
         {
-            let doc = snapshot.queries().documentation(&id).unwrap();
-            assert_eq!(
-                doc.declaration.source_location().unwrap().file,
-                authored.id()
-            );
             assert!(!doc.documentation.is_empty());
             assert!(!identities.contains(&id));
         } else {
@@ -174,7 +158,7 @@ impl Items for Values {
     let id = sources
         .set("items.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = test_analysis()
+    let snapshot = AnalysisDatabase::default()
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();
     let file = snapshot.file(id).unwrap();
@@ -230,7 +214,7 @@ fn documentation_uses_declaration_identity_and_survives_edits() {
     let file = sources
         .set("docs.kgr", original.into(), SourceLayer::Base)
         .unwrap();
-    let mut database = test_analysis();
+    let mut database = AnalysisDatabase::default();
     let first = database
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();
@@ -277,7 +261,7 @@ fn same_named_declarations_and_inline_modules_keep_their_own_documentation() {
     let file = sources
         .set("nested.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = test_analysis()
+    let snapshot = AnalysisDatabase::default()
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();
     let mut docs = snapshot
@@ -308,7 +292,7 @@ fn installed_native_docs_are_owned_by_the_snapshot() {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut database = test_analysis();
+    let mut database = AnalysisDatabase::default();
     let snapshot = database
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();
@@ -319,7 +303,7 @@ fn installed_native_docs_are_owned_by_the_snapshot() {
             .find(|file| {
                 file.source().module_identity()
                     == &if name == "Iterator" {
-                        standard_traits::identity(Protocol::Iterator).module
+                        protocol_identity(Protocol::Iterator).module
                     } else {
                         kagari_stdlib::namespaces::type_owner(name)
                     }

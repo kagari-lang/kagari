@@ -9,7 +9,7 @@ use crate::declaration_export::ModuleDecl;
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
     identity::{
-        ModuleIdentity,
+        DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
         map::DefinitionContext,
         mapping::{DefinitionMapper, DefinitionMappingError},
         metadata::DefinitionMetadata,
@@ -29,7 +29,7 @@ use kagari_runtime::{
     error::RuntimeError,
     native::{
         adapter::NativeAdapter, assembly::authoring::PendingBinding, binding::NativeResult,
-        catalog::DeclarationCatalog,
+        catalog::DeclarationCatalog, storage::NativeStorage,
     },
 };
 use kagari_source::{
@@ -47,7 +47,7 @@ use kagari_types::{
     reference::ReferenceAccess,
     ty::Ty,
 };
-use std::{collections::HashSet, fmt};
+use std::{collections::HashSet, fmt, mem};
 use target::OwnedTarget;
 use thiserror::Error;
 
@@ -74,6 +74,7 @@ pub enum NativeTarget<'a> {
 pub struct NativeBindings<'a> {
     declaration: &'a ModuleDecl,
     entries: Vec<PendingTarget>,
+    storage: Vec<(DefinitionPath, NativeStorage)>,
 }
 
 impl fmt::Debug for NativeBindings<'_> {
@@ -111,12 +112,38 @@ impl<'a> NativeBindings<'a> {
         Self {
             declaration,
             entries: Vec::new(),
+            storage: Vec::new(),
         }
     }
 
     /// Borrows the source document that acquisition must select for these bindings.
     pub fn declaration(&self) -> &'a ModuleDecl {
         self.declaration
+    }
+
+    /// Register a real storage descriptor for a locally declared managed `native type`.
+    /// The descriptor supplies no names, signatures, or permission to run code.
+    pub fn bind_storage(&mut self, name: &str, storage: NativeStorage) -> Result<(), BindingError> {
+        let target = DefinitionPath {
+            module: self.declaration.identity().clone(),
+            path: vec![DefinitionPathSegment {
+                kind: DefinitionKind::NativeType,
+                name: name.into(),
+                occurrence: 0,
+            }],
+        };
+        if self.storage.iter().any(|(existing, _)| existing == &target) {
+            return Err(BindingError::DuplicateTarget {
+                module: target.module,
+                target: name.into(),
+            });
+        }
+        self.storage.push((target, storage));
+        Ok(())
+    }
+
+    pub(super) fn take_storage(&mut self) -> Vec<(DefinitionPath, NativeStorage)> {
+        mem::take(&mut self.storage)
     }
 
     /// Record an adapter without supplying a second Kagari signature.

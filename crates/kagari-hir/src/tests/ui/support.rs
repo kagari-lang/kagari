@@ -1,10 +1,12 @@
 use std::{fs, path::Path, sync::Arc};
 
-use crate::tests::standard::standard_modules;
 use crate::{
     AnalysisResult, AnalyzedModule,
     analysis::{AnalysisDatabase, AnalysisSnapshot, FileAnalysis},
-    tests::ui_diagnostics::{project_records, read_expectations},
+    tests::{
+        ui_diagnostics::{project_records, read_expectations},
+        with_standard_sources,
+    },
 };
 use kagari_source::{
     diagnostic::{Diagnostic, Severity},
@@ -31,11 +33,11 @@ impl Fixture {
         let source = Arc::new(SourceFile::new(logical_name, text));
         let root = source.id();
         let captured = SourceSnapshot::single_file(source);
-        let mut database = AnalysisDatabase::default();
-        if matches!(environment, Environment::Standard) {
-            database.set_native_modules(standard_modules());
-        }
-        let snapshot = database
+        let captured = match environment {
+            Environment::Bare => captured,
+            Environment::Standard => with_standard_sources(captured),
+        };
+        let snapshot = AnalysisDatabase::default()
             .snapshot(captured.clone(), &Default::default())
             .expect("UI analysis preparation must succeed, not become a source diagnostic");
         let fixture = Self {

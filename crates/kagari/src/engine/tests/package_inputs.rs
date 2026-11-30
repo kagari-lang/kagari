@@ -1,6 +1,6 @@
 #![cfg(feature = "source")]
 
-use crate::test_support::standard::standard_library;
+use crate::engine::tests::source_snapshots::standard_session;
 use crate::{
     BytecodeArtifact,
     engine::{KagariEngine, packages::PackageBuildSet, source::CheckedModule},
@@ -26,12 +26,7 @@ use kagari_package::{
     workspace::MemberSelection,
 };
 use kagari_runtime::reload::ReloadValidationError;
-use kagari_runtime::{
-    module::entry::ProgramEntry,
-    native::{
-        builder::ModuleBuilder, context::NativeCall, declarations::FunctionDecl, types::Type,
-    },
-};
+use kagari_runtime::{module::entry::ProgramEntry, native::builder::ModuleBuilder};
 use std::{
     fs,
     path::PathBuf,
@@ -155,11 +150,7 @@ fn captured_packages_share_the_sdk_pipeline_and_select_current_calls() {
     let inputs = &project.programs()["app"];
     assert_ne!(disk_inputs.root().family, inputs.root().family);
     assert_ne!(disk_inputs.fingerprint(), inputs.fingerprint());
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     let disk_checked = engine.compile_package(disk_inputs, &cancel).unwrap();
     assert_eq!(
         disk_checked.module_identity().package,
@@ -360,24 +351,8 @@ fn captured_packages_share_the_sdk_pipeline_and_select_current_calls() {
             .unwrap(),
         44
     );
-    let mut builder =
-        ModuleBuilder::new("unused", standard_library().declarations().catalog()).unwrap();
-    let number = builder
-        .define_function(FunctionDecl::new("number").returns(Type::i32()))
-        .unwrap();
-    builder
-        .bind(number, |_: &mut NativeCall<'_>| Ok(1i32))
-        .unwrap();
-    let configured = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library()
-            .modules()
-            .unwrap()
-            .into_iter()
-            .chain(vec![builder.finish().unwrap()])
-            .collect(),
-    )
-    .unwrap();
+    let configured = KagariEngine::default();
+    configured.compile_package(inputs, &cancel).unwrap();
     let configured_fingerprint = configured.package_fingerprint(inputs, &cancel).unwrap();
     assert_ne!(
         fingerprint, configured_fingerprint,
@@ -392,10 +367,13 @@ fn captured_packages_share_the_sdk_pipeline_and_select_current_calls() {
     assert_eq!(
         configured_fingerprint,
         isolated.package_fingerprint(inputs, &cancel).unwrap(),
-        "fresh sessions retain only native providers"
+        "fresh sessions preserve the provider selection"
     );
 }
 
+// An authored provider must capture the source dependency's exact bytes. This test
+// needs an independent ABI pin for that owner, and separate selected/unselected
+// importers, before it can replace the structured installation pin witness.
 #[test]
 fn detached_emission_checks_the_captured_installation_pin_even_without_trait_uses() {
     const ORIGINAL: &str = "pub trait Probe {}";
@@ -517,11 +495,7 @@ fn detached_emission_checks_the_captured_installation_pin_even_without_trait_use
 
 #[test]
 fn selected_root_changes_follow_transitive_inputs_and_provider_contracts() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     let cancel = CancellationToken::default();
     let sources = |files| virtual_inputs(files, "tests/package-build-set", &cancel);
     let capture = |files| {

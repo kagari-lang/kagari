@@ -212,7 +212,13 @@ impl NativeRegistry {
             module,
             admission,
         )?;
-        dependencies::validate_installed_values(&self.catalog, module, program, admission)?;
+        dependencies::validate_installed_values(
+            &self.catalog,
+            self.source_validation.as_ref(),
+            module,
+            program,
+            admission,
+        )?;
         self.validate_forwarding(module, admission)?;
         self.validate_scripts(module, program, admission)?;
         for declaration in &module.native_declarations {

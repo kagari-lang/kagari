@@ -1,25 +1,25 @@
-//! O1 architecture baseline; run with default source/native features.
-//! `cargo run -p kagari --example architecture_baseline`
+//! O1 architecture baseline; run with the native backend and standard library.
+//! `cargo run -p kagari --example architecture_baseline --features stdlib`
 //! Timings include the counting allocator's atomic bookkeeping overhead.
 #[cfg(feature = "native")]
 use kagari::program::native::NativeCompiler;
 use kagari_abi::native::NativeLinkDescription;
 use kagari_runtime::module::entry::ProgramEntry;
-use kagari_stdlib::StandardLibrary;
+
 mod memory;
 
 use kagari::{
     context::{ExecutionContext, JitPolicy},
-    engine::KagariEngine,
+    engine::{KagariEngine, source::ArtifactOptions},
     program::Compilation,
 };
 use kagari_bytecode::artifact::{ArtifactBuildOptions, KbcArtifact};
 use kagari_codegen::{BackendFunctionInput, CodegenBackend};
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_common::identity::map::DefinitionContext;
-use kagari_compiler::source::program::lower_program_to_mir;
+use kagari_compiler::native_input::verify_native_input;
 use kagari_contract::native::NativeCompilationProduct;
-use kagari_hir::compile_input::program::CheckedCompilation;
+
 use kagari_mir::{ids::InstanceId, verify::verify_mir};
 use kagari_runtime::execution::JitExecutionStatus;
 use kagari_source::source::SourceFile;
@@ -60,11 +60,15 @@ fn context() -> ExecutionContext {
     ExecutionContext::default()
 }
 
-fn sharing(library: &StandardLibrary, bytes: &[u8], count: usize, shared: bool) {
+fn standard_engine() -> KagariEngine {
     let mut builder = KagariEngine::builder().unwrap();
+    builder
+        .install_standard_library(None, &Default::default())
+        .unwrap();
+    builder.build().unwrap()
+}
 
-    builder.install_all(library.modules().unwrap()).unwrap();
-    let engine = builder.build().unwrap();
+fn sharing(engine: &KagariEngine, bytes: &[u8], count: usize, shared: bool) {
     let mut runtimes = Vec::with_capacity(count);
     let mut programs = Vec::with_capacity(count);
     let before = live_bytes();
@@ -98,15 +102,11 @@ fn sharing(library: &StandardLibrary, bytes: &[u8], count: usize, shared: bool) 
 }
 
 fn main() {
-    let mut builder = KagariEngine::builder().unwrap();
-    let library = StandardLibrary::new(builder.declarations()).unwrap();
-    builder.install_all(library.modules().unwrap()).unwrap();
-    let engine = builder.build().unwrap();
+    let engine = standard_engine();
     sample(
         || {
             black_box(
-                KagariEngine::with_native_modules(Default::default(), library.modules().unwrap())
-                    .unwrap()
+                standard_engine()
                     .compile_to_artifact(
                         SourceFile::new("baseline.kgr", SOURCE),
                         Default::default(),
@@ -117,15 +117,33 @@ fn main() {
         "cold_engine_source_to_artifact",
         21,
     );
-    let checked = engine
-        .compile_source(SourceFile::new("baseline.kgr", SOURCE))
+    // Obtain the diagnostic (unoptimized) MIR through the same checked provider
+    // handoff used for bytecode emission; keep decoding outside the measurements.
+    let definitions = DefinitionContext::new().unwrap();
+    let diagnostic = engine
+        .compile_to_artifact(
+            SourceFile::new("baseline.kgr", SOURCE),
+            ArtifactOptions {
+                lowering: Default::default(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .import_into(&definitions, &Default::default())
+        .unwrap()
+        .into_records()
+        .into_verified(&Default::default(), &definitions, &Default::default())
         .unwrap();
-    let input = CheckedCompilation::from_program(checked.program(), &Default::default()).unwrap();
-    let program = lower_program_to_mir(&input, &Default::default()).unwrap();
-    let mir = program
+    let mir_program = verify_native_input(
+        &diagnostic.portable_mir().unwrap().bytes,
+        diagnostic.bytecode(),
+        &Default::default(),
+    )
+    .unwrap();
+    let mir = mir_program
         .modules()
         .iter()
-        .find(|module| &module.identity == program.root())
+        .find(|module| &module.identity == mir_program.root())
         .unwrap();
     let mut analysis_times = Vec::new();
     for _ in 0..101 {
@@ -290,7 +308,7 @@ fn main() {
         assert_eq!(checksum, 42 * 10_002);
     }
     for count in [1, 8, 32] {
-        sharing(&library, &bytes, count, true);
-        sharing(&library, &bytes, count, false);
+        sharing(&engine, &bytes, count, true);
+        sharing(&engine, &bytes, count, false);
     }
 }

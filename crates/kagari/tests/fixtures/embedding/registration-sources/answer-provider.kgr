@@ -1,0 +1,6 @@
+//! # Registered API
+//!
+//! Returns the answer supplied by the host.
+
+/// The answer supplied by the host.
+pub native fn answer() -> i32;

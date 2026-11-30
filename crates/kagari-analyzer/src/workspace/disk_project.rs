@@ -4,7 +4,10 @@ mod local;
 
 use self::local::LocalGraph;
 use super::{ContextAnalysis, EditorWorkspace};
-use kagari_common::{cancellation::CancellationToken, identity::PackageId};
+use kagari_common::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, PackageId},
+};
 use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot, core_source::packaged_modules};
 use kagari_package::{
     filesystem::{FilesystemSources, read_declaration_project},
@@ -37,6 +40,12 @@ pub(super) struct DiskProject {
     // edits and export rescans retain them, a new disk graph starts fresh.
     contexts: BTreeMap<Option<PackageSelection>, AnalysisDatabase>,
     declaration_imports: BTreeMap<PackageId, BTreeMap<String, PackageId>>,
+}
+
+#[derive(Default)]
+struct ExportSelection {
+    packages: BTreeSet<PackageId>,
+    standard_library: bool,
 }
 
 impl EditorWorkspace {
@@ -220,7 +229,7 @@ impl DiskProject {
     fn project_inputs(
         &self,
         physical: &SourceSnapshot,
-        exports: &BTreeSet<PackageId>,
+        exports: &ExportSelection,
         selections: BTreeSet<&PackageSelection>,
         cancel: &CancellationToken,
     ) -> Result<SourceSnapshot, String> {
@@ -243,19 +252,19 @@ impl DiskProject {
 
     fn project_packages(
         &self,
-        exports: &BTreeSet<PackageId>,
+        exports: &ExportSelection,
         selections: BTreeSet<&PackageSelection>,
         cancel: &CancellationToken,
     ) -> Result<PackageEnvironment, String> {
         let available_exports = |aliases: &BTreeMap<String, PackageId>| {
             aliases
                 .iter()
-                .filter(|(_, target)| exports.contains(target))
+                .filter(|(_, target)| exports.packages.contains(target))
                 .map(|(alias, target)| (alias.clone(), target.clone()))
                 .collect::<BTreeMap<_, _>>()
         };
         let mut scopes = BTreeMap::new();
-        for importer in exports {
+        for importer in &exports.packages {
             cancel.check().map_err(|_| "project analysis cancelled")?;
             let dependency_aliases = self
                 .declaration_imports
@@ -287,15 +296,26 @@ impl DiskProject {
                 },
             );
         }
-        PackageEnvironment::from_projection(scopes).map_err(display_error)
+        let packages = PackageEnvironment::from_projection(scopes).map_err(display_error)?;
+        // The independently published prelude selects std for this capture, not for the editor process.
+        if exports.standard_library {
+            Ok(packages.with_standard_library())
+        } else {
+            Ok(packages)
+        }
     }
 
     fn load_exports(&self, required: bool) -> Result<Vec<CapturedSource>, String> {
         let generated = load(&self.directory, required).map_err(display_error)?;
-        let core_packages: BTreeSet<_> = packaged_modules()
+        let core_modules: BTreeSet<_> = packaged_modules()
             .iter()
-            .map(|source| &source.module_identity().package)
+            .map(|source| source.module_identity())
             .collect();
+        let bundled_packages: BTreeSet<_> =
+            core_modules.iter().map(|module| &module.package).collect();
+        let selects_standard = generated
+            .iter()
+            .any(|source| is_std_prelude(&source.module));
         let local_packages: BTreeSet<_> = self
             .graph
             .nodes
@@ -304,9 +324,21 @@ impl DiskProject {
             .collect();
         for source in &generated {
             let package = &source.module.package;
-            if local_packages.contains(package) || core_packages.contains(package) {
+            if local_packages.contains(package) {
                 return Err(format!(
-                    "{}: export shares package identity {} with project or core sources",
+                    "{}: export shares package identity {} with project sources",
+                    source.display_name, package.0
+                ));
+            }
+            if core_modules.contains(&source.module) {
+                return Err(format!(
+                    "{}: export shadows bundled core module {}",
+                    source.display_name, source.module
+                ));
+            }
+            if !selects_standard && bundled_packages.contains(package) {
+                return Err(format!(
+                    "{}: export shares bundled package identity {} without std::prelude",
                     source.display_name, package.0
                 ));
             }
@@ -314,15 +346,23 @@ impl DiskProject {
         Ok(generated)
     }
 
-    fn effective_exports(&self, sources: &SourceDatabase) -> BTreeSet<PackageId> {
+    fn effective_exports(&self, sources: &SourceDatabase) -> ExportSelection {
         // An open overlay can outlive a removed export base. Local bindings take
         // precedence if a physical file is already owned by the selected source graph.
-        sources
-            .export_files()
-            .filter(|source| !self.graph.owners.contains_key(&source.id()))
-            .map(|source| source.module_identity().package.clone())
-            .collect()
+        let mut exports = ExportSelection::default();
+        for file in sources.export_files() {
+            if !self.graph.owners.contains_key(&file.id()) {
+                let module = file.module_identity();
+                exports.packages.insert(module.package.clone());
+                exports.standard_library |= is_std_prelude(module);
+            }
+        }
+        exports
     }
+}
+
+fn is_std_prelude(module: &ModuleIdentity) -> bool {
+    module.package.0 == "std" && module.path == ["prelude"]
 }
 
 fn path_text(path: &Path) -> Result<&str, String> {

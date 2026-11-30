@@ -114,6 +114,9 @@ fn execute(engine: &KagariEngine, program: &Program) -> i32 {
         .unwrap()
 }
 
+// An ordinary authored Script body is not a registered Script executable. Keep
+// this test until there is an equivalent installed-body check for the selected
+// generic forwarding target, or the registered Script contract is retired.
 #[test]
 fn registered_blanket_forwarding_authenticates_the_selected_member() {
     let installed = engine("accept");

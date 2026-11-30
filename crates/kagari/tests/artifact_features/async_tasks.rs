@@ -5,8 +5,15 @@
 mod host;
 #[path = "../../examples/async_tasks/provider.rs"]
 mod provider;
+#[cfg(feature = "stdlib")]
+#[path = "../../examples/async_tasks/source.rs"]
+mod task_source;
 
-use kagari::{BytecodeArtifact, engine::KagariEngine, program::Program};
+#[cfg(feature = "source")]
+use kagari::engine::KagariEngine;
+use kagari::{BytecodeArtifact, program::Program};
+use kagari_runtime::native::module::NativeModule;
+use kagari_stdlib::portable;
 
 #[cfg(feature = "source")]
 use kagari::runtime::Runtime;
@@ -17,10 +24,12 @@ use kagari_source::source::SourceFile;
 use provider::FakeIo;
 #[cfg(feature = "source")]
 use std::num::NonZeroUsize;
+#[cfg(all(feature = "source", not(feature = "stdlib")))]
+use std::process::Command;
+use std::{fs, path::Path};
+#[cfg(any(feature = "stdlib", not(feature = "source")))]
 use std::{
-    fs,
     future::Future,
-    path::Path,
     pin::Pin,
     sync::{
         Arc,
@@ -30,8 +39,10 @@ use std::{
     time::Duration,
 };
 
+#[cfg(any(feature = "stdlib", not(feature = "source")))]
 struct Notify(SyncSender<()>);
 
+#[cfg(any(feature = "stdlib", not(feature = "source")))]
 impl Wake for Notify {
     fn wake(self: Arc<Self>) {
         match self.0.try_send(()) {
@@ -92,21 +103,17 @@ fn source_free_authored_future_runs_without_providers() {
     assert_eq!(runtime.gc_stats().root_registrations, baseline);
 }
 
+#[cfg(any(feature = "stdlib", not(feature = "source")))]
 #[test]
 fn source_free_structured_pair_contract() {
-    #[cfg(feature = "source")]
-    let library = crate::standard_library();
-    #[cfg(not(feature = "source"))]
-    let library = crate::standard::from_fixture("async_pairs.kbc");
-    let engine =
-        KagariEngine::with_native_modules(Default::default(), library.modules().unwrap()).unwrap();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .join("target/fixtures/async_pairs.kbc");
-    #[cfg(feature = "source")]
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/async_pairs.kbc");
+    #[cfg(feature = "stdlib")]
     {
+        let mut builder = KagariEngine::builder().unwrap();
+        builder
+            .install_standard_library(None, &Default::default())
+            .unwrap();
+        let engine = builder.build().unwrap();
         let source = include_str!("../fixtures/async_pairs.kgr");
         let artifact = engine
             .compile_to_artifact(
@@ -121,13 +128,15 @@ fn source_free_structured_pair_contract() {
         )
         .unwrap();
     }
-    let artifact = BytecodeArtifact::from_bytes(
-        &fs::read(path).expect("emit async_pairs with the source feature first"),
-    )
-    .unwrap();
+    let bytes = fs::read(path).expect("emit async_pairs with the stdlib feature first");
+    let artifact = BytecodeArtifact::from_bytes(&bytes).unwrap();
     let program =
         Program::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
-    let mut runtime = engine.runtime(Default::default());
+    assert!(program.bytecode().source_package().is_none());
+    let mut runtime = portable::installation(None, &Default::default())
+        .unwrap()
+        .runtime(Default::default());
+    runtime.set_default_context(Default::default());
     let module = runtime.load_program(&program, Default::default()).unwrap();
     let run = runtime
         .bind_async_function::<(), i32>(&module.root(), "run")
@@ -174,22 +183,14 @@ fn source_free_structured_pair_contract() {
     runtime.close().unwrap();
 }
 
-#[test]
-fn source_free_async_execution_contract() {
-    #[cfg(feature = "source")]
-    let library = crate::standard_library();
-    #[cfg(not(feature = "source"))]
-    let library = crate::standard::from_fixture("async_tasks.kbc");
-    let io = FakeIo::default();
-    let mut builder = KagariEngine::builder().unwrap();
-    builder.install_all(library.modules().unwrap()).unwrap();
-    builder
-        .install(io.module("demo::rpc", builder.declarations()).unwrap())
-        .unwrap();
-    builder
-        .install(io.module("demo::database", builder.declarations()).unwrap())
-        .unwrap();
-    let engine = builder.build().unwrap();
+#[cfg(feature = "stdlib")]
+fn async_tasks_bytes() -> Vec<u8> {
+    let (engine, checked) = task_source::compile(&FakeIo::default()).unwrap();
+    task_source::artifact_bytes(&engine, &checked).unwrap()
+}
+
+#[cfg(not(feature = "stdlib"))]
+fn async_tasks_bytes() -> Vec<u8> {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
@@ -197,25 +198,52 @@ fn source_free_async_execution_contract() {
     let path = workspace.join("target/fixtures/async_tasks.kbc");
     #[cfg(feature = "source")]
     {
-        let artifact = engine
-            .compile_to_artifact(
-                SourceFile::new(
-                    "memory://async-tasks.kgr",
-                    include_str!("../../examples/async_tasks/script.kgr"),
-                ),
-                Default::default(),
-            )
-            .unwrap();
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(
-            &path,
-            artifact.records().to_bytes(artifact.definitions()).unwrap(),
-        )
-        .unwrap();
+        // A normal source build need not enable the SDK's optional stdlib feature.
+        // Run the same emitter with that feature rather than expecting a cached artifact.
+        let output = Command::new(env!("CARGO"))
+            .current_dir(workspace)
+            .args([
+                "run",
+                "--locked",
+                "--offline",
+                "-p",
+                "kagari",
+                "--no-default-features",
+                "--features",
+                "stdlib",
+                "--example",
+                "async_tasks",
+                "--",
+            ])
+            .arg(&path)
+            .output()
+            .expect("run the authored async_tasks emitter");
+        assert!(
+            output.status.success(),
+            "async_tasks emitter failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
-    let bytes = fs::read(path).expect("emit the async_tasks example artifact first");
-    let artifact = BytecodeArtifact::from_bytes(&bytes).unwrap();
-    let program =
-        Program::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
-    host::run(engine, program, io).unwrap();
+    fs::read(path).expect("emit the async_tasks example artifact first")
+}
+
+#[test]
+fn source_free_async_execution_contract() {
+    let cancel = Default::default();
+    let mut runtime = portable::installation(None, &cancel)
+        .unwrap()
+        .runtime(Default::default());
+    runtime.set_default_context(Default::default());
+    let core = portable::core_catalog(&cancel).unwrap();
+    let io = FakeIo::default();
+    let services = [
+        io.module("demo::rpc", &core).unwrap(),
+        io.module("demo::database", &core).unwrap(),
+    ];
+    NativeModule::install_all(&services, &mut runtime).unwrap();
+
+    let artifact = BytecodeArtifact::from_bytes(&async_tasks_bytes()).unwrap();
+    let program = Program::from_artifact(artifact, &Default::default(), &cancel).unwrap();
+    assert!(program.bytecode().source_package().is_none());
+    host::run_with_runtime(runtime, program, io).unwrap();
 }

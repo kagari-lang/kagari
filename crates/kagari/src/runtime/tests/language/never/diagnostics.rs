@@ -1,14 +1,9 @@
-use crate::engine::KagariEngine;
-use crate::test_support::standard::standard_library;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_source::source::SourceFile;
 
 #[test]
 fn rejects_normal_returns_and_nested_never_coercions() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_engine(Default::default());
     for source in [
         "fn wrong() -> ! {}",
         "fn wrong() -> ! { return; }",

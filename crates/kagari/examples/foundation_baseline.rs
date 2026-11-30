@@ -1,18 +1,21 @@
 //! Reproducible foundation throughput and code-sharing baseline.
-//! Run with `cargo run --release -p kagari --example foundation_baseline`.
+//! Run with `cargo run --release -p kagari --example foundation_baseline --features stdlib`.
 use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
 use std::{hint::black_box, sync::Arc, time::Instant};
 
 use kagari::engine::{KagariEngine, source::ArtifactOptions};
-use kagari_runtime::{
-    Runtime, module::VerifiedProgram, module::entry::ProgramEntry, native::module::NativeModule,
-};
+use kagari_runtime::module::{VerifiedProgram, entry::ProgramEntry};
 use kagari_source::{source::SourceFile, source_database::SourceLayer};
-use kagari_stdlib::StandardLibrary;
+
+fn standard_engine() -> KagariEngine {
+    let mut builder = KagariEngine::builder().unwrap();
+    builder
+        .install_standard_library(None, &Default::default())
+        .unwrap();
+    builder.build().unwrap()
+}
 
 fn main() {
-    let mut builder = KagariEngine::builder().unwrap();
-    let library = StandardLibrary::new(builder.declarations()).unwrap();
     let mut source = String::new();
     for index in 0..32 {
         source.push_str(&format!("fn f{index}() -> i32 {{ {index} }}\n"));
@@ -21,9 +24,7 @@ fn main() {
 
     let mut compile_samples = Vec::new();
     for _ in 0..5 {
-        let engine =
-            KagariEngine::with_native_modules(Default::default(), library.modules().unwrap())
-                .unwrap();
+        let engine = standard_engine();
         let start = Instant::now();
         let artifact = engine
             .compile_to_artifact(
@@ -40,8 +41,7 @@ fn main() {
         compile_samples[2]
     );
 
-    builder.install_all(library.modules().unwrap()).unwrap();
-    let engine = builder.build().unwrap();
+    let engine = standard_engine();
     engine
         .set_source("baseline.kgr", source.clone(), SourceLayer::Base)
         .unwrap();
@@ -74,8 +74,8 @@ fn main() {
     let (table, records) = artifact.into_parts();
     let program = DefinitionMetadata::checked(table, records.program, &Default::default()).unwrap();
     let verified = VerifiedProgram::new(program, &definitions).unwrap();
-    let mut first_runtime = standard_runtime(&library);
-    let mut second_runtime = standard_runtime(&library);
+    let mut first_runtime = engine.native_installation().runtime(Default::default());
+    let mut second_runtime = engine.native_installation().runtime(Default::default());
     let first_loaded = first_runtime
         .load_verified_program("baseline", verified.clone())
         .unwrap();
@@ -122,11 +122,4 @@ fn main() {
         start.elapsed().as_nanos() / u128::from(CALLS)
     );
     assert_eq!(checksum, i64::from(CALLS) * 31);
-}
-
-// Standard installation is explicit setup, outside the executable import measurement.
-fn standard_runtime(library: &StandardLibrary) -> Runtime {
-    let mut runtime = Runtime::default();
-    NativeModule::install_all(&library.modules().unwrap(), &mut runtime).unwrap();
-    runtime
 }

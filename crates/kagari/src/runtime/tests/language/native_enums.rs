@@ -1,43 +1,45 @@
 #![cfg(feature = "source")]
-use crate::test_support::standard::standard_library;
+
 use crate::{
     BytecodeArtifact,
+    declaration_export::ModuleDecl,
     engine::{EngineConfig, KagariEngine},
     program::Program,
+    runtime::tests::language::library_namespaces::{check_with_provider, install_provider},
 };
-use kagari_common::identity::metadata::DefinitionMetadata;
+use kagari_common::identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata};
 use kagari_runtime::module::entry::ProgramEntry;
-use kagari_source::source::SourceFile;
+
 use rstest::rstest;
 use std::{fs, path::PathBuf};
 
-#[path = "../../../../tests/support/native_enums.rs"]
 mod provider;
 
 mod rejection;
 
 fn engine() -> KagariEngine {
-    let mut builder = KagariEngine::builder().unwrap();
-    builder
-        .install_all(standard_library().modules().unwrap())
-        .unwrap();
+    let declaration = ModuleDecl::from_source(
+        ModuleIdentity {
+            package: PackageId("external".into()),
+            path: vec!["enums".into()],
+        },
+        include_str!("../../../../tests/fixtures/language/native_enums/provider.kgr"),
+    )
+    .unwrap();
     let mut config = EngineConfig::default();
     config.default_runtime.gc.collection_threshold = Some(1);
-    builder.config(config);
-    builder.install(provider::module().unwrap()).unwrap();
-    builder.build().unwrap()
+    install_provider(config, provider::bindings(&declaration))
 }
 
 fn artifact(engine: &KagariEngine, body: &str) -> DefinitionMetadata<BytecodeArtifact> {
-    engine
-        .compile_to_artifact(
-            SourceFile::new(
-                "memory://native-enums.kgr",
-                format!("use external::enums;\n{body}"),
-            ),
-            Default::default(),
-        )
-        .unwrap()
+    let checked = check_with_provider(
+        engine,
+        &PackageId("external".into()),
+        "memory://native-enums.kgr",
+        format!("use external::enums;\n{body}"),
+    )
+    .unwrap();
+    engine.emit_artifact(&checked, Default::default()).unwrap()
 }
 
 #[rstest]

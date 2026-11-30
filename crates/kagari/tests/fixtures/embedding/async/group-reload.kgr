@@ -1,0 +1,14 @@
+use test::async_sdk::request;
+
+pub fn version() -> i32 {
+    1
+}
+
+async fn branch() -> i32 {
+    request(10).await + version()
+}
+
+pub async fn run() -> i32 {
+    val (a, b) = core::task::join(branch(), branch()).await;
+    a + b + version()
+}

@@ -1,8 +1,7 @@
 //! Transparent aliases share runtime types while retaining source declaration identity.
 
-use crate::tests::standard::standard_modules;
+use crate::tests::analyze_with_standard;
 use crate::{
-    analyze_source,
     declarations::DeclarationId,
     declare_analysis,
     hir::ty::TypeKind,
@@ -49,10 +48,10 @@ fn type_alias_review_projection_predicates_survive_erasure() {
             true,
         ),
     ] {
-        let result = analyze_source(
-            &SourceFile::new("alias-predicates.kgr", format!("{declarations} {usage}")),
-            standard_modules(),
-        )
+        let result = analyze_with_standard(&SourceFile::new(
+            "alias-predicates.kgr",
+            format!("{declarations} {usage}"),
+        ))
         .unwrap();
         if valid {
             assert!(
@@ -80,11 +79,8 @@ fn type_alias_review_obligation_expansion_is_bounded_before_substitution() {
     let text = format!(
         "trait Related<T> {{}} type Wide<T> = {wide}; type Big = {big}; type Erased<T: Related<Wide<T>>> = i32; fn bad(x: Erased<Big>) {{}}"
     );
-    let result = analyze_source(
-        &SourceFile::new("alias-obligation-limit.kgr", text),
-        standard_modules(),
-    )
-    .unwrap();
+    let result =
+        analyze_with_standard(&SourceFile::new("alias-obligation-limit.kgr", text)).unwrap();
     assert!(
         result.diagnostics().iter().any(|diagnostic| matches!(
             diagnostic.kind,
@@ -101,11 +97,7 @@ fn type_alias_review_where_clause_owns_projection_context() {
         let text = format!(
             "trait Carrier {{ type Item; }} type Output<T> where T: Carrier = {projection};"
         );
-        let result = analyze_source(
-            &SourceFile::new("alias-where.kgr", text),
-            standard_modules(),
-        )
-        .unwrap();
+        let result = analyze_with_standard(&SourceFile::new("alias-where.kgr", text)).unwrap();
         assert!(
             result.diagnostics().is_empty(),
             "{projection}: {:?}",
@@ -146,13 +138,10 @@ fn type_alias_local_supertrait_forward_arguments_are_order_independent() {
         "type Output<T: Child> = T::Item; type Arg = i32;",
         "type Arg = i32; type Output<T: Child> = T::Item;",
     ] {
-        let result = analyze_source(
-            &SourceFile::new(
-                "alias-local-parents.kgr",
-                format!("trait Parent<X> {{ type Item; }} trait Child: Parent<Arg> {{}} {aliases}"),
-            ),
-            standard_modules(),
-        )
+        let result = analyze_with_standard(&SourceFile::new(
+            "alias-local-parents.kgr",
+            format!("trait Parent<X> {{ type Item; }} trait Child: Parent<Arg> {{}} {aliases}"),
+        ))
         .unwrap();
         assert!(
             result.diagnostics().is_empty(),
@@ -170,13 +159,10 @@ fn type_alias_composite_retention_is_bounded_across_siblings() {
         format!("({siblings}, Missing)"),
         format!("fn({siblings}) -> Missing"),
     ] {
-        let result = analyze_source(
-            &SourceFile::new(
-                "alias-composite-budget.kgr",
-                format!("type Big = {big}; type TooLarge = {target};"),
-            ),
-            standard_modules(),
-        )
+        let result = analyze_with_standard(&SourceFile::new(
+            "alias-composite-budget.kgr",
+            format!("type Big = {big}; type TooLarge = {target};"),
+        ))
         .unwrap();
         assert!(result.diagnostics().iter().any(|diagnostic| matches!(
             &diagnostic.kind, DiagnosticKind::InvalidTypeAlias { name, .. } if name == "TooLarge"
@@ -219,11 +205,7 @@ fn type_alias_review_associated_member_binders_supply_alias_bounds() {
         let text = format!(
             "trait Marker {{}} type Erased<T: Marker> = i32; trait Family {{ type {member}; }} struct S {{}} impl Family for S {{ type {definition}; }}"
         );
-        let result = analyze_source(
-            &SourceFile::new("alias-family.kgr", text),
-            standard_modules(),
-        )
-        .unwrap();
+        let result = analyze_with_standard(&SourceFile::new("alias-family.kgr", text)).unwrap();
         assert!(
             result.diagnostics().is_empty(),
             "{member}: {:?}",
@@ -246,11 +228,7 @@ fn type_alias_review_dependency_depth_is_declaration_order_independent() {
             } else {
                 items.concat()
             };
-            let result = analyze_source(
-                &SourceFile::new("alias-depth.kgr", text),
-                standard_modules(),
-            )
-            .unwrap();
+            let result = analyze_with_standard(&SourceFile::new("alias-depth.kgr", text)).unwrap();
             accepted.push(result.diagnostics().is_empty());
         }
     }
@@ -260,13 +238,10 @@ fn type_alias_review_dependency_depth_is_declaration_order_independent() {
 #[test]
 fn type_alias_review_final_size_does_not_count_replaced_placeholders() {
     let wide = balanced_tuple("T", 11);
-    let result = analyze_source(
-        &SourceFile::new(
-            "alias-final-size.kgr",
-            format!("type Wide<T> = {wide}; fn pass(x: Wide<i32>) {{}}"),
-        ),
-        standard_modules(),
-    )
+    let result = analyze_with_standard(&SourceFile::new(
+        "alias-final-size.kgr",
+        format!("type Wide<T> = {wide}; fn pass(x: Wide<i32>) {{}}"),
+    ))
     .unwrap();
     assert!(
         result.diagnostics().is_empty(),
@@ -278,15 +253,10 @@ fn type_alias_review_final_size_does_not_count_replaced_placeholders() {
 #[test]
 fn type_alias_review_final_size_does_not_sum_intermediate_expansions() {
     let big = balanced_tuple("i32", 11);
-    let result = analyze_source(
-        &SourceFile::new(
-            "alias-intermediate-size.kgr",
-            format!(
-                "type Big = {big}; type Identity<T> = T; fn pass(x: Identity<Big>) -> Big {{ x }}"
-            ),
-        ),
-        standard_modules(),
-    )
+    let result = analyze_with_standard(&SourceFile::new(
+        "alias-intermediate-size.kgr",
+        format!("type Big = {big}; type Identity<T> = T; fn pass(x: Identity<Big>) -> Big {{ x }}"),
+    ))
     .unwrap();
     assert!(
         result.diagnostics().is_empty(),
@@ -337,7 +307,7 @@ fn type_alias_rejects_native_only_attributes() {
 #[test]
 fn type_alias_transparency_substitution_and_nominal_construction() {
     let text = "type Number = Later; type Later = i32; struct Pair<A, B> { val first: A, val second: B } type Swapped<X, Y> = Pair<Y, X>; type Concrete = Swapped<bool, Number>; enum ResultBox<T> { Value(T) } type IntResult = ResultBox<Number>; type Values<T> = [T]; type Callback<T> = fn(T) -> T; fn identity<T>(value: Values<T>) -> [T] { value } fn make() -> Pair<i32, bool> { Concrete { first: 42, second: true } } fn generic() -> Pair<i32, bool> { Swapped<bool, i32> { first: 7, second: false } } fn variant() -> ResultBox<i32> { IntResult::Value(42) } fn apply(f: Callback<Number>, x: Number) -> i32 { f(x) }";
-    let result = analyze_source(&SourceFile::new("aliases.kgr", text), standard_modules()).unwrap();
+    let result = analyze_with_standard(&SourceFile::new("aliases.kgr", text)).unwrap();
     assert!(
         result.diagnostics().is_empty(),
         "{:?}",
@@ -373,22 +343,14 @@ fn type_alias_transparency_substitution_and_nominal_construction() {
 fn type_alias_member_paths_preserve_fixed_owner_arguments() {
     let prefix = "struct Cell<T> { val value: T } impl<T> Cell<T> { fn make(value: T) -> Cell<T> { Cell { value: value } } } type IntCell = Cell<i32>;";
     let valid = format!("{prefix} fn main() -> i32 {{ IntCell::make(42).value }}");
-    let result = analyze_source(
-        &SourceFile::new("alias-members.kgr", valid),
-        standard_modules(),
-    )
-    .unwrap();
+    let result = analyze_with_standard(&SourceFile::new("alias-members.kgr", valid)).unwrap();
     assert!(
         result.diagnostics().is_empty(),
         "{:?}",
         result.diagnostics()
     );
     let invalid = format!("{prefix} fn main() {{ IntCell::make(true); }}");
-    let result = analyze_source(
-        &SourceFile::new("alias-members.kgr", invalid),
-        standard_modules(),
-    )
-    .unwrap();
+    let result = analyze_with_standard(&SourceFile::new("alias-members.kgr", invalid)).unwrap();
     assert!(
         result.diagnostics().iter().any(|diagnostic| matches!(
             diagnostic.kind,
@@ -406,11 +368,7 @@ fn type_alias_patterns_preserve_fixed_owner_arguments() {
     let valid = format!(
         "{prefix} fn get(cell: Cell<i32>, boxed: Boxed<i32>) -> i32 {{ val IntCell {{ value }} = cell; match boxed {{ IntBox::Value(other) => value + other }} }}"
     );
-    let result = analyze_source(
-        &SourceFile::new("alias-patterns.kgr", valid),
-        standard_modules(),
-    )
-    .unwrap();
+    let result = analyze_with_standard(&SourceFile::new("alias-patterns.kgr", valid)).unwrap();
     assert!(
         result.diagnostics().is_empty(),
         "{:?}",
@@ -421,10 +379,10 @@ fn type_alias_patterns_preserve_fixed_owner_arguments() {
         "fn bad(boxed: Boxed<bool>) { match boxed { IntBox::Value(other) => other }; }",
         "fn bad(boxed: Boxed<i32>) { match boxed { Generic::Value(other) => other }; }",
     ] {
-        let result = analyze_source(
-            &SourceFile::new("alias-patterns.kgr", format!("{prefix} {body}")),
-            standard_modules(),
-        )
+        let result = analyze_with_standard(&SourceFile::new(
+            "alias-patterns.kgr",
+            format!("{prefix} {body}"),
+        ))
         .unwrap();
         assert!(
             result.diagnostics().iter().any(|diagnostic| matches!(
@@ -444,11 +402,7 @@ fn type_alias_generic_constructors_preserve_owner_substitution_and_bounds() {
     let valid = format!(
         "{prefix} fn structure() -> Pair<i32, bool> {{ Swapped<bool, i32> {{ first: 42, second: true }} }} fn enumeration() -> Either<i32, bool> {{ Flipped<bool, i32>::Pair(42, true) }}"
     );
-    let result = analyze_source(
-        &SourceFile::new("alias-constructors.kgr", valid),
-        standard_modules(),
-    )
-    .unwrap();
+    let result = analyze_with_standard(&SourceFile::new("alias-constructors.kgr", valid)).unwrap();
     assert!(
         result.diagnostics().is_empty(),
         "{:?}",
@@ -462,20 +416,13 @@ fn type_alias_generic_constructors_preserve_owner_substitution_and_bounds() {
         "Fixed::Pair::<bool, i32>(true, 42)",
     ] {
         let text = format!("{prefix} fn bad() {{ {expression}; }}");
-        let result = analyze_source(
-            &SourceFile::new("alias-constructors.kgr", text),
-            standard_modules(),
-        )
-        .unwrap();
+        let result =
+            analyze_with_standard(&SourceFile::new("alias-constructors.kgr", text)).unwrap();
         assert!(!result.diagnostics().is_empty(), "accepted {expression}");
         assert!(result.into_codegen().is_err(), "accepted {expression}");
     }
     let erased = "trait Marker {} struct Plain {} enum Unit { Value } type StructAlias<T: Marker> = Plain; type EnumAlias<T: Marker> = Unit; fn bad() { StructAlias<i32> {}; EnumAlias<i32>::Value; }";
-    let result = analyze_source(
-        &SourceFile::new("alias-constructors.kgr", erased),
-        standard_modules(),
-    )
-    .unwrap();
+    let result = analyze_with_standard(&SourceFile::new("alias-constructors.kgr", erased)).unwrap();
     assert_eq!(
         result
             .diagnostics()
@@ -498,11 +445,7 @@ fn type_alias_expansion_limits_and_cancellation_do_not_expand_unbounded_targets(
         let prior = index - 1;
         source.push_str(&format!("type A{index} = (A{prior}, A{prior});"));
     }
-    let result = analyze_source(
-        &SourceFile::new("alias-expansion.kgr", source),
-        standard_modules(),
-    )
-    .unwrap();
+    let result = analyze_with_standard(&SourceFile::new("alias-expansion.kgr", source)).unwrap();
     assert!(result.diagnostics().iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidTypeAlias { reason, .. } if reason.contains("expansion"))), "{:?}", result.diagnostics());
     assert!(result.into_codegen().is_err());
     let cancelled = kagari_common::cancellation::CancellationToken::default();
@@ -530,11 +473,7 @@ fn type_alias_cycles_invalid_targets_and_bounds_are_checked_when_unused() {
         "struct Box<T: Eq> { val value: T } type Invalid<T> = Box<T>;",
         "trait Marker {} type Erased<T: Marker> = i32; type Invalid = Erased<f32>;",
     ] {
-        let result = analyze_source(
-            &SourceFile::new("invalid-alias.kgr", text),
-            standard_modules(),
-        )
-        .unwrap();
+        let result = analyze_with_standard(&SourceFile::new("invalid-alias.kgr", text)).unwrap();
         assert!(!result.diagnostics().is_empty(), "accepted {text}");
         assert!(result.into_codegen().is_err(), "accepted {text}");
     }
@@ -570,11 +509,7 @@ fn type_alias_visibility_cannot_publish_private_targets_or_import_private_aliase
         "type Hidden = i32; pub type Leaked = Hidden;",
         "struct Hidden {} pub struct Container<T> { val value: T } pub type Leaked = Container<Hidden>;",
     ] {
-        let result = analyze_source(
-            &SourceFile::new("private-alias.kgr", text),
-            standard_modules(),
-        )
-        .unwrap();
+        let result = analyze_with_standard(&SourceFile::new("private-alias.kgr", text)).unwrap();
         assert!(result.diagnostics().iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidTypeAlias { reason, .. } if reason.contains("less visible"))), "{text}: {:?}", result.diagnostics());
     }
     let mut sources = SourceDatabase::default();
@@ -604,11 +539,7 @@ fn type_alias_input_bounds_survive_erasure_and_declaration_contexts() {
         "trait Marker {} type Erased<T: Marker> = i32; struct Bad { val value: Erased<f32> }",
         "trait Marker {} type Erased<T: Marker> = i32; enum Bad { Value(Erased<f32>) }",
     ] {
-        let result = analyze_source(
-            &SourceFile::new("alias-bounds.kgr", text),
-            standard_modules(),
-        )
-        .unwrap();
+        let result = analyze_with_standard(&SourceFile::new("alias-bounds.kgr", text)).unwrap();
         assert!(
             result.diagnostics().iter().any(|diagnostic| matches!(
                 diagnostic.kind,
@@ -620,11 +551,7 @@ fn type_alias_input_bounds_survive_erasure_and_declaration_contexts() {
         assert!(result.into_codegen().is_err());
     }
     let text = "struct Box<T: Eq> { val value: T } type Checked<T: Eq> = Box<T>; type Erased<T> where T: Eq = i32; type Forward<T: Eq> = Erased<T>; fn good<T: Eq>(value: Checked<T>, erased: Forward<T>) -> Box<T> { val n: Erased<T> = erased; value }";
-    let result = analyze_source(
-        &SourceFile::new("valid-alias-bounds.kgr", text),
-        standard_modules(),
-    )
-    .unwrap();
+    let result = analyze_with_standard(&SourceFile::new("valid-alias-bounds.kgr", text)).unwrap();
     assert!(
         result.diagnostics().is_empty(),
         "{:?}",
@@ -636,11 +563,7 @@ fn type_alias_input_bounds_survive_erasure_and_declaration_contexts() {
 fn type_alias_interface_values_are_not_trait_bound_aliases() {
     let valid =
         "trait Read { fn read(self) -> i32; } type Reader = Read; fn pass(x: Reader) -> Read { x }";
-    let result = analyze_source(
-        &SourceFile::new("alias-interface.kgr", valid),
-        standard_modules(),
-    )
-    .unwrap();
+    let result = analyze_with_standard(&SourceFile::new("alias-interface.kgr", valid)).unwrap();
     assert!(
         result.diagnostics().is_empty(),
         "{:?}",
@@ -650,11 +573,7 @@ fn type_alias_interface_values_are_not_trait_bound_aliases() {
         "trait Read {} type Reader = Read; fn bad<T: Reader>() {}",
         "trait Read {} type Reader = Read; struct S {} impl Reader for S {}",
     ] {
-        let result = analyze_source(
-            &SourceFile::new("alias-interface.kgr", text),
-            standard_modules(),
-        )
-        .unwrap();
+        let result = analyze_with_standard(&SourceFile::new("alias-interface.kgr", text)).unwrap();
         assert!(
             result.diagnostics().iter().any(|diagnostic| matches!(
                 diagnostic.kind,

@@ -1,8 +1,9 @@
 use super::*;
 use crate::{
     AnalyzerQueries,
-    query_tests::{common::import_facts, publish_native_documents, test_analysis},
+    query_tests::{common::import_facts, publish_native_documents},
 };
+use kagari_hir::analysis::AnalysisDatabase;
 // External methods and nominal queries use the same common declaration owner.
 
 use kagari_hir::{
@@ -27,7 +28,7 @@ fn host_methods_keep_checked_receiver_targets_and_offline_documentation() {
         let root = sources
             .set("mem://method", text.clone(), SourceLayer::Base)
             .unwrap();
-        let mut db = test_analysis();
+        let mut db = AnalysisDatabase::default();
         declarations.install(&mut db);
         let snapshot = db
             .snapshot(sources.snapshot(), &Default::default())
@@ -165,7 +166,7 @@ fn host_types_resolve_through_facades_and_keep_revision_owned_query_facts() {
     let root = sources
         .set("mem://root", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     declarations.install(&mut db);
 
     let old = db
@@ -330,7 +331,7 @@ fn erroneous_host_calls_retain_return_types_and_member_facts() {
         let root = sources
             .set("mem://recovery", text.clone(), SourceLayer::Base)
             .unwrap();
-        let mut db = test_analysis();
+        let mut db = AnalysisDatabase::default();
         declarations.install(&mut db);
         let snapshot = db
             .snapshot(sources.snapshot(), &Default::default())
@@ -413,7 +414,7 @@ fn host_type_rules_preserve_value_namespaces_and_neighbor_functions() {
         let root = sources
             .set("mem://root", text.clone(), SourceLayer::Base)
             .unwrap();
-        let mut db = test_analysis();
+        let mut db = AnalysisDatabase::default();
         declarations.install(&mut db);
         let snapshot = db
             .snapshot(sources.snapshot(), &Default::default())

@@ -18,12 +18,6 @@ fn response(text: String) -> Value {
 
 #[test]
 fn artifact_validation_and_idle_state_are_real_without_source() {
-    #[cfg(not(feature = "source"))]
-    let mut session = {
-        assert!(BrowserSession::new(b"not a verified seed").is_err());
-        BrowserSession::new(include_bytes!("../../kagari-hir/tests/support/core.kbc")).unwrap()
-    };
-    #[cfg(feature = "source")]
     let mut session = BrowserSession::new().unwrap();
     assert_eq!(response(session.start())["error"]["code"], "WEB_NO_PROGRAM");
     assert_eq!(
@@ -35,8 +29,8 @@ fn artifact_validation_and_idle_state_are_real_without_source() {
         "WEB_SLICE_LIMIT"
     );
     assert_eq!(
-        response(session.load_artifact(b"not a checked artifact"))["status"],
-        "error"
+        response(session.load_artifact(b"not a checked artifact"))["error"]["code"],
+        "WEB_ARTIFACT_DECODE"
     );
     assert_eq!(response(session.reset())["status"], "idle");
     session.cancel();
@@ -169,9 +163,12 @@ fn generate_browser_artifact() {
         .unwrap();
     let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
     let mut session = BrowserSession::new().unwrap();
-    assert_eq!(response(session.load_artifact(&bytes))["status"], "ready");
+    let loaded = response(session.load_artifact(&bytes));
+    assert_eq!(loaded["status"], "ready", "{loaded}");
     let result = finish(&mut session);
+    assert_eq!(result["status"], "complete", "{result}");
     assert_eq!(result["output"], json!(["artifact hello 😀", "one line\n"]));
+    assert_eq!(result["output_truncated"], false);
     assert_eq!(
         result["result"],
         json!({"tag":"u64", "value":"18446744073709551615"})

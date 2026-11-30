@@ -1,5 +1,5 @@
-use crate::test_support::standard::standard_library;
-use crate::{engine::KagariEngine, error::EmbeddingError};
+use crate::error::EmbeddingError;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_source::source::SourceFile;
 
 #[test]
@@ -14,12 +14,10 @@ fn invalid_ordering_contracts_are_diagnostics() {
     ] {
         assert!(
             matches!(
-                KagariEngine::with_native_modules(
-                    Default::default(),
-                    standard_library().modules().unwrap()
-                )
-                .unwrap()
-                .compile_to_artifact(SourceFile::new("bad-order.kgr", source), Default::default()),
+                standard_engine(Default::default()).compile_to_artifact(
+                    SourceFile::new("bad-order.kgr", source),
+                    Default::default()
+                ),
                 Err(EmbeddingError::Diagnostics { .. })
             ),
             "{source}"
@@ -35,12 +33,10 @@ fn index_does_not_grant_element_replacement_or_immutable_field_writes() {
         );
         assert!(
             matches!(
-                KagariEngine::with_native_modules(
-                    Default::default(),
-                    standard_library().modules().unwrap()
-                )
-                .unwrap()
-                .compile_to_artifact(SourceFile::new("bad-index.kgr", source), Default::default()),
+                standard_engine(Default::default()).compile_to_artifact(
+                    SourceFile::new("bad-index.kgr", source),
+                    Default::default()
+                ),
                 Err(EmbeddingError::Diagnostics { .. })
             ),
             "{tail}"
@@ -60,12 +56,7 @@ fn invalid_operator_signatures_bounds_and_writes_are_diagnostics() {
         "use std::ops::{Add};\nimpl Add<i32> for i32 {type Output=i32;fn add(self,rhs:i32)->i32 {0}} fn main(){}",
         "use std::ops::{Neg};\nstruct X{} impl Neg for X {type Output=i32;fn neg(self)->i32 {42}} fn main(){val x=X{};val b=x && x;}",
     ] {
-        let result = KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library().modules().unwrap(),
-        )
-        .unwrap()
-        .compile_to_artifact(
+        let result = standard_engine(Default::default()).compile_to_artifact(
             SourceFile::new("bad-operator.kgr", source),
             Default::default(),
         );

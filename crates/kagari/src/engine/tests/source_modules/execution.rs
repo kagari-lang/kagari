@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::standard::standard_library;
+use crate::engine::tests::source_snapshots::standard_session;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
     module::BytecodeModule,
@@ -58,11 +58,7 @@ fn independent_bag_library_iterates_and_collects_without_stdlib() {
 
 #[test]
 fn unused_dependency_body_errors_prevent_compilation_with_owned_locations() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     let dependency = insert(
         &engine,
         "dependency",
@@ -91,7 +87,7 @@ fn unused_dependency_body_errors_prevent_compilation_with_owned_locations() {
 #[test]
 fn execution_report_records_code_inputs_and_ordered_host_results() {
     let (engine, root, mut context, _) = host_fixture();
-    let artifact = compile(&engine, root);
+    let artifact = compile_with_trace(&engine, root);
     context.tracing_enabled = true;
     context.inputs.unix_time_millis = 31_415;
     context.inputs.random_seed = 27;
@@ -144,18 +140,13 @@ fn dependency_bindings_are_checked_before_execution() {
         "root",
         "use pkg::left; use pkg::right; fn main() -> i32 { 42 }",
     );
-    let artifact = compile(&engine, root);
+    let artifact = compile_with_trace(&engine, root);
     assert!(
         artifact.records().program.modules[artifact.records().program.root.index()]
             .native_imports
             .is_empty()
     );
-    let mut missing = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap()
-    .runtime(context.clone());
+    let mut missing = KagariEngine::default().runtime(context.clone());
     assert!(
         missing
             .load_program(
@@ -193,11 +184,7 @@ fn dependency_bindings_are_checked_before_execution() {
 
 #[test]
 fn reload_rejects_same_named_dependency_type_changes_before_publication() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     for name in ["left", "right"] {
         insert(&engine, name, "pub struct Item { val value: i32 }");
     }
@@ -257,11 +244,7 @@ fn reload_rejects_same_named_dependency_type_changes_before_publication() {
 
 #[test]
 fn selected_program_bodies_call_current_dependencies_and_reject_stale_reload() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     let prepare = |engine: &KagariEngine, root| {
         let checked = engine
             .compile_snapshot(engine.source_snapshot(), root, &Default::default())
@@ -389,11 +372,7 @@ fn selected_program_bodies_call_current_dependencies_and_reject_stale_reload() {
 
 #[test]
 fn malformed_programs_are_rejected_before_any_member_is_published() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     insert(
         &engine,
         "dependency",

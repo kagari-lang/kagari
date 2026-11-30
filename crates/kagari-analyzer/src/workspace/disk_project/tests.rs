@@ -1,10 +1,13 @@
 use super::EditorWorkspace;
-use crate::{AnalyzerQueries, workspace::ContextAnalysis};
+use crate::{AnalyzerQueries, query_tests::standard_documents, workspace::ContextAnalysis};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
-use kagari_hir::{analysis::AnalysisSnapshot, types::TypeId};
+use kagari_hir::{
+    analysis::{AnalysisSnapshot, core_source::packaged_modules},
+    types::TypeId,
+};
 use kagari_package::{filesystem::FilesystemSources, project::ProjectInputs};
 use kagari_source::{
     declaration_tree::publish, diagnostic::DiagnosticKind, source_database::SourceDatabase,
@@ -39,6 +42,73 @@ impl Drop for TestProject {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn authored_std_on_disk_selects_prelude_and_navigates_to_the_native_declaration() {
+    let project = TestProject::new();
+    let root = &project.0;
+    let caller_path = root.join("main.kgr");
+    let caller = include_str!("../../../tests/fixtures/standard-disk.kgr");
+    fs::write(&caller_path, caller).unwrap();
+    fs::write(
+        root.join("Kagari.toml"),
+        "[package]\nname = 'client'\nversion = '1.0.0'\nroot = 'main.kgr'\n",
+    )
+    .unwrap();
+    let exports = root.join("target/kagari/declarations");
+    let mut documents: Vec<_> = standard_documents()
+        .iter()
+        .map(|file| (file.module_identity().clone(), file.text().to_owned()))
+        .collect();
+    publish(&exports, documents.clone()).unwrap();
+
+    let cancel = CancellationToken::default();
+    let mut workspace = EditorWorkspace::from_disk(root, &cancel).unwrap();
+    let file = workspace
+        .sources()
+        .file_id(caller_path.to_str().unwrap())
+        .unwrap();
+    let snapshot = workspace.analyze(&cancel).unwrap();
+    snapshot.check_program(file, &cancel).unwrap();
+    let call = caller.find("len()").unwrap();
+    let target = snapshot.queries().definition_at(file, call).unwrap();
+    let span = target.source_location().unwrap();
+    let source = snapshot.source(span.file).unwrap();
+    assert_eq!(
+        Path::new(source.name()),
+        exports.join("kagari-core/array.kgr")
+    );
+    let range = source.local_range(span).unwrap();
+    assert_eq!(&source.text()[range.start..range.end], "len");
+    assert_eq!(
+        snapshot
+            .queries()
+            .documentation_at(file, call)
+            .unwrap()
+            .declaration
+            .id,
+        target.id
+    );
+
+    let core = &packaged_modules()[0];
+    documents.push((core.module_identity().clone(), core.text().to_owned()));
+    publish(&exports, documents).unwrap();
+    let revision = workspace.sources().snapshot().revision();
+    let collision = workspace.refresh_declarations(&cancel).unwrap_err();
+    assert!(
+        collision.contains("shadows bundled core module"),
+        "{collision}"
+    );
+    assert_eq!(workspace.sources().snapshot().revision(), revision);
+
+    fs::remove_dir_all(&exports).unwrap();
+    assert!(workspace.refresh_declarations(&cancel).unwrap());
+    let without_std = workspace.analyze(&cancel).unwrap();
+    assert!(without_std.check_program(file, &cancel).is_err());
+    assert!(without_std.queries().definition_at(file, call).is_none());
+    assert!(without_std.source(span.file).is_none());
+    assert_eq!(snapshot.queries().definition_at(file, call), Some(target));
 }
 
 #[test]

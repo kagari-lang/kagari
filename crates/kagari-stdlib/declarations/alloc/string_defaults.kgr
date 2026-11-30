@@ -1,0 +1,12 @@
+//! Supplies an empty immutable String for `Default::default()`.
+
+use core::default::Default;
+
+use crate::string::String;
+
+impl Default for String {
+    /// Return an empty immutable String.
+    ///
+    /// See `core::default::Default` for the construction contract.
+    native fn default() -> String;
+}

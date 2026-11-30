@@ -2,18 +2,15 @@
 use crate::{engine::builder::KagariEngineBuilder, error::EmbeddingError};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata},
+    identity::{ModuleIdentity, metadata::DefinitionMetadata},
 };
 use kagari_hir::{
     analysis::{AnalysisDatabase, core_source::packaged_modules},
     imports::environment::ImportEnvironment,
 };
-use kagari_source::{package::PackageScope, source_database::SourceSnapshot};
+use kagari_source::source_database::SourceSnapshot;
 use kagari_types::declaration::module::ModuleDecl;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeSet, sync::Arc};
 
 pub(super) fn prepare(
     builder: &KagariEngineBuilder,
@@ -25,21 +22,7 @@ pub(super) fn prepare(
         .map(|module| Arc::new(module.to_declaration()))
         .collect::<Vec<_>>();
     let mut analysis = AnalysisDatabase::new(source_root)?;
-    let native_packages: BTreeMap<_, _> = builder
-        .package_bindings
-        .iter()
-        .map(|(id, dependencies)| {
-            (
-                id.clone(),
-                PackageScope {
-                    dependency_aliases: dependencies.clone(),
-                    ..Default::default()
-                },
-            )
-        })
-        .collect();
-    let owners = construction_owners(&providers, &builder.imports, &native_packages);
-    analysis.set_native_package_scopes(native_packages);
+    let owners = construction_owners(&providers, &builder.imports);
     let mut imports = builder.imports.clone();
     imports.modules.retain(|owner, _| owners.contains(owner));
     let deferred_scopes = imports.modules.len() != builder.imports.modules.len();
@@ -87,7 +70,6 @@ pub(super) fn prepare(
 fn construction_owners<'a>(
     providers: &'a [Arc<DefinitionMetadata<ModuleDecl>>],
     imports: &ImportEnvironment,
-    native_packages: &BTreeMap<PackageId, PackageScope>,
 ) -> BTreeSet<&'a ModuleIdentity> {
     let mut closed: Vec<_> = providers.iter().map(|p| p.records()).collect();
     loop {
@@ -100,9 +82,6 @@ fn construction_owners<'a>(
         let previous = closed.len();
         closed.retain(|module| {
             let explicit = imports.modules.get(&module.identity);
-            let selected = explicit
-                .map(|scope| &scope.packages)
-                .or_else(|| native_packages.get(&module.identity.package));
             module
                 .dependencies
                 .iter()
@@ -112,8 +91,9 @@ fn construction_owners<'a>(
                         .flat_map(|scope| scope.dependencies.iter().chain(&scope.preludes)),
                 )
                 .all(|owner| owners.contains(owner))
-                && selected.is_none_or(|scope| {
+                && explicit.is_none_or(|scope| {
                     scope
+                        .packages
                         .dependency_aliases
                         .values()
                         .all(|target| packages.contains(target))

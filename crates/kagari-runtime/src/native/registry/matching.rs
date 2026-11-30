@@ -8,17 +8,18 @@ use kagari_common::identity::{
 use kagari_contract::types::{PublicItem, materialization};
 use kagari_types::{
     callable::CallableImplementation,
-    declaration::{FnDecl, NativeDeclaration, TraitDef},
+    declaration::{FnDecl, NativeDeclaration, TraitDef, module::ImplDecl},
     ty::{
         GenericBound, Ty,
         substitution::{TypeTransformError, normalize_projections},
     },
 };
 
-/// Drop only projection inputs already stated by the same function's bounds.
+/// Drop only projection inputs already stated by the registered function's bounds.
 /// This is structural contract normalization, not trait selection or inference.
 fn signature(
     function: &FnDecl,
+    assumptions: &[GenericBound],
     definitions: &DefinitionTable,
 ) -> Result<FnDecl, TypeTransformError> {
     let cancel = Default::default();
@@ -27,7 +28,7 @@ fn signature(
             ty,
             &|interface, receiver, member, arguments| {
                 let mut reduced = interface.clone();
-                for bound in &function.bounds {
+                for bound in assumptions {
                     if &bound.ty != receiver {
                         continue;
                     }
@@ -107,8 +108,8 @@ fn same_declaration(
 ) -> bool {
     let mut expected = expected.clone();
     let (Ok(function), Ok(actual_function)) = (
-        signature(&expected.function, definitions),
-        signature(&actual.function, definitions),
+        signature(&expected.function, &expected.function.bounds, definitions),
+        signature(&actual.function, &actual.function.bounds, definitions),
     ) else {
         return false;
     };
@@ -118,17 +119,34 @@ fn same_declaration(
     expected == actual
 }
 
-pub(super) fn method(
+fn method(
     owner: DefinitionId,
     expected: &FnDecl,
+    assumptions: &[GenericBound],
     definitions: &DefinitionTable,
 ) -> Option<FnDecl> {
-    let mut expected = signature(expected, definitions).ok()?;
+    let mut expected = signature(expected, assumptions, definitions).ok()?;
     if matches!(expected.implementation, CallableImplementation::Native(_)) {
         let id = definitions.lookup_child(owner, DefinitionKind::Method, &expected.name, 0)?;
         expected.implementation = CallableImplementation::Native(id);
     }
     Some(expected)
+}
+
+/// Compare structural methods only after the caller has matched the impl headers.
+pub(super) fn implementation_methods(
+    owner: DefinitionId,
+    expected: &ImplDecl,
+    actual: &[FnDecl],
+    definitions: &DefinitionTable,
+) -> bool {
+    expected.methods.iter().all(|registered| {
+        let mut local = registered.clone();
+        local.remove_enclosing_scope(&expected.generic_params, &expected.bounds);
+        // Projection normalization still uses the original callable's assumptions.
+        method(owner, &local, &registered.bounds, definitions)
+            .is_some_and(|expected| actual.contains(&expected))
+    })
 }
 
 pub(super) fn trait_contract(
@@ -141,7 +159,7 @@ pub(super) fn trait_contract(
     let Some(methods) = expected
         .methods
         .iter()
-        .map(|item| method(owner, item, definitions))
+        .map(|item| method(owner, item, &item.bounds, definitions))
         .collect()
     else {
         return false;
@@ -151,7 +169,7 @@ pub(super) fn trait_contract(
     let Some(methods) = actual
         .methods
         .iter()
-        .map(|item| signature(item, definitions).ok())
+        .map(|item| signature(item, &item.bounds, definitions).ok())
         .collect()
     else {
         return false;

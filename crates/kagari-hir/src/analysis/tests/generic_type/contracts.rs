@@ -3,7 +3,7 @@
 
 /* stdlib test support paused (NC01-NC06).
 const CONTRACTS: &str = r#"use std::collections::{HashMap, List, Map, Set};
-use crate::tests::standard::standard_modules;
+
 use std::hash::{Hash};
 use std::ops::Neg;
 
@@ -28,9 +28,8 @@ fn put_map<K: Eq + Hash,V>(values: HashMap<K,V>, key: K, value: V) { values.inse
 
 /* stdlib test support paused (NC01-NC06).
 pub(super) fn analyze_contracts(source: &SourceFile) -> AnalysisResult<AnalyzedModule> {
-    analyze_source(
+    crate::tests::analyze_with_standard(
         &SourceFile::new(source.name(), format!("{CONTRACTS}\n{}", source.text())),
-        standard_modules(),
     )
     .expect("installed declaration analysis")
 } */

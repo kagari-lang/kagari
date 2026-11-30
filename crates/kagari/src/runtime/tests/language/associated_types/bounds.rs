@@ -1,3 +1,4 @@
+use crate::runtime::tests::language::library_namespaces::standard_session;
 use crate::test_support::execution::{self, Route};
 use kagari_source::source::SourceFile;
 
@@ -21,7 +22,7 @@ fn associated_and_where_bounds_support_static_method_calls() {
             fn main() -> i32 {{ read(Source {{ value: Number {{ value: 42 }} }}) }}
         "#
         );
-        let engine = execution::engine(Default::default());
+        let engine = standard_session(Default::default());
         let checked = engine
             .compile_source(SourceFile::new("associated.kgr", &source))
             .unwrap();

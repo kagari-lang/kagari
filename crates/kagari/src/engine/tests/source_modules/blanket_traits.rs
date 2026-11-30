@@ -1,6 +1,6 @@
 use super::{compile, insert};
-use crate::test_support::standard::standard_library;
-use crate::{BytecodeArtifact, context::ExecutionContext, engine::KagariEngine, program::Program};
+use crate::engine::tests::source_snapshots::standard_session;
+use crate::{BytecodeArtifact, context::ExecutionContext, program::Program};
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
     module::BytecodeFunction,
@@ -45,11 +45,7 @@ fn direct_callee<'a>(
 
 #[test]
 fn conditional_blanket_methods_execute_for_concrete_and_open_callers() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     insert(
         &engine,
         "provider",

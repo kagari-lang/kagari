@@ -1,23 +1,51 @@
 //! Analyzer-owned editor contracts; semantic preparation remains explicit.
 
-use kagari::engine::KagariEngine;
 use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_hir::{
     analysis::AnalysisDatabase,
     native::render::{DeclarationSource, declaration_source},
 };
-use kagari_source::source_database::{CapturedSource, SourceDatabase};
-use kagari_stdlib::StandardLibrary;
+use kagari_source::{
+    package::PackageEnvironment,
+    source::SourceFile,
+    source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
+};
+use kagari_stdlib::source as standard;
 use kagari_types::declaration::module::ModuleDecl;
 use std::sync::{Arc, LazyLock};
 
-pub(crate) fn standard_modules() -> Vec<Arc<DefinitionMetadata<ModuleDecl>>> {
-    static MODULES: LazyLock<Vec<Arc<DefinitionMetadata<ModuleDecl>>>> = LazyLock::new(|| {
-        let builder = KagariEngine::builder().unwrap();
-        let standard = StandardLibrary::new(builder.declarations()).unwrap();
-        standard.declarations().declarations().to_vec()
+pub(crate) fn standard_documents() -> &'static [Arc<SourceFile>] {
+    static DOCUMENTS: LazyLock<Vec<Arc<SourceFile>>> = LazyLock::new(|| {
+        standard::modules()
+            .into_iter()
+            .map(|module| {
+                let identity = module.identity;
+                let name = format!(
+                    "stdlib-test:///{}/{}.kgr",
+                    identity.package.0,
+                    identity.path.join("/")
+                );
+                Arc::new(SourceFile::new_in_module(name, module.text, identity).unwrap())
+            })
+            .collect()
     });
-    MODULES.clone()
+    &DOCUMENTS
+}
+
+pub(crate) fn with_standard_sources(source: SourceSnapshot) -> SourceSnapshot {
+    let mut scopes = source.packages().scopes().clone();
+    for file in standard_documents() {
+        scopes
+            .entry(file.module_identity().package.clone())
+            .or_default();
+    }
+    let packages = PackageEnvironment::new(scopes)
+        .unwrap()
+        .with_standard_library();
+    source
+        .include_files(standard_documents().iter().cloned(), &Default::default())
+        .unwrap()
+        .with_packages(packages)
 }
 
 pub(crate) fn render_native(
@@ -66,12 +94,6 @@ pub(crate) fn publish_native_documents(
     let mut editor = AnalysisDatabase::default();
     editor.set_import_environment(declarations.import_environment().clone());
     (editor, views)
-}
-
-pub(crate) fn test_analysis() -> AnalysisDatabase {
-    let mut database = AnalysisDatabase::default();
-    database.set_native_modules(standard_modules());
-    database
 }
 
 mod analysis_tests;

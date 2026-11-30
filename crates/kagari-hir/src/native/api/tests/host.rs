@@ -1,13 +1,12 @@
 use crate::{
-    analysis::AnalysisDatabase, analyze_source, hir::expr::ExprKind, typeck::table::CallTarget,
-    types::TypeId,
+    analysis::AnalysisDatabase, hir::expr::ExprKind, typeck::table::CallTarget, types::TypeId,
 };
 use kagari_common::identity::{
     DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
 };
 use kagari_source::{
     source::SourceFile,
-    source_database::{SourceDatabase, SourceLayer},
+    source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
 };
 use kagari_types::{
     callable::CallableImplementation,
@@ -145,13 +144,22 @@ fn host_bounce_checks_the_same_kagari_call_without_a_passing_policy_on_both_rout
         assert_eq!(&signature.return_type, player);
         assert_eq!(types.expr_type(site).as_ref(), Some(player));
     }
-    let analysis = analyze_source(
-        &SourceFile::new(
-            "root-reject.kgr",
-            "use example::roots::Player; fn reject(player: Player) { player.unregistered(); }",
-        ),
-        vec![module],
-    )
-    .unwrap();
-    assert!(!analysis.diagnostics().is_empty());
+    let rejected = Arc::new(SourceFile::new(
+        "root-reject.kgr",
+        "use example::roots::Player; fn reject(player: Player) { player.unregistered(); }",
+    ));
+    let root = rejected.id();
+    let mut database = AnalysisDatabase::default();
+    database.set_native_modules(vec![module]);
+    let snapshot = database
+        .snapshot(SourceSnapshot::single_file(rejected), &cancel)
+        .unwrap();
+    assert!(
+        !snapshot
+            .file(root)
+            .unwrap()
+            .result()
+            .diagnostics()
+            .is_empty()
+    );
 }

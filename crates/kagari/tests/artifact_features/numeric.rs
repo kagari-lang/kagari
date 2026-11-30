@@ -1,14 +1,8 @@
 //! Artifact-only entrypoint selected by scripts/check_features.py --numeric-only.
 //! Kept outside the workspace test targets so a disposable product is never optional.
-#[path = "../support/portable_standard.rs"]
-mod portable_standard;
-use kagari::{
-    BytecodeArtifact,
-    context::ExecutionContext,
-    engine::{EngineConfig, KagariEngine},
-    program::Program,
-};
-use kagari_runtime::{module::entry::ProgramEntry, value::Value};
+use kagari::{BytecodeArtifact, context::ExecutionContext, program::Program};
+use kagari_runtime::{RuntimeConfig, module::entry::ProgramEntry};
+use kagari_stdlib::portable;
 use std::{env, fs};
 
 #[test]
@@ -19,43 +13,38 @@ fn source_free_numeric_sampling_executes_and_releases_roots() {
     let artifact = BytecodeArtifact::from_bytes(&bytes).unwrap();
     let program =
         Program::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
-    let mut config = EngineConfig::default();
-    config.default_runtime.gc.collection_threshold = Some(1);
-    let mut builder = KagariEngine::builder().unwrap();
-    builder
-        .install_all(
-            portable_standard::from_bytes(&bytes)
-                .unwrap()
-                .modules()
-                .unwrap(),
-        )
-        .unwrap();
-    builder.config(config);
-    let engine = builder.build().unwrap();
+    assert!(program.bytecode().source_package().is_none());
+    let mut config = RuntimeConfig::default();
+    config.gc.collection_threshold = Some(1);
     let context = ExecutionContext::default();
-    let mut runtime = engine.runtime(context.clone());
+    let mut runtime = portable::installation(None, &context.cancellation)
+        .unwrap()
+        .runtime(config);
     let loaded = runtime.load_program(&program, Default::default()).unwrap();
+    runtime.collect_garbage().unwrap();
+    let baseline_roots = runtime.gc_stats().root_registrations;
     // main and the exported checksum both include exact PRNG and tolerant geometry checks.
-    for (entry, expected) in [
-        (ProgramEntry::Main, Value::I32(42)),
-        (
-            ProgramEntry::Export("sampling_checksum"),
-            Value::U64(0x396d503bb05c761a),
-        ),
+    for entry in [
+        ProgramEntry::Main,
+        ProgramEntry::Export("sampling_checksum"),
     ] {
         let result = runtime.execute(&loaded, entry, &[], &context).unwrap();
-        assert_eq!(
-            result.return_value.value(runtime.runtime().gc()).unwrap(),
-            expected,
-            "{entry:?}",
-        );
+        match entry {
+            ProgramEntry::Main => assert_eq!(result.return_value.as_i32(), Some(42)),
+            _ => assert_eq!(result.return_value.as_u64(), Some(0x396d503bb05c761a)),
+        }
         drop(result);
-        assert_eq!(runtime.runtime().gc().active_roots(), 0, "{entry:?}");
+        runtime.collect_garbage().unwrap();
         assert_eq!(
-            runtime.runtime().resources().counters().current_call_depth,
-            0,
-            "{entry:?}",
+            runtime.gc_stats().root_registrations,
+            baseline_roots,
+            "{entry:?}"
         );
-        assert!(!runtime.runtime().is_quarantined(), "{entry:?}");
+        assert_eq!(
+            runtime.resources().counters().current_call_depth,
+            0,
+            "{entry:?}"
+        );
+        assert!(!runtime.is_quarantined(), "{entry:?}");
     }
 }

@@ -1,3 +1,4 @@
+use crate::runtime::tests::language::library_namespaces::standard_session;
 use crate::test_support::execution::{self, Route};
 use kagari_source::source::SourceFile;
 
@@ -7,7 +8,7 @@ mod native_aggregation;
 
 #[test]
 fn identity_and_converted_residuals_preserve_the_original_object_or_value() {
-    let engine = execution::engine(Default::default());
+    let engine = standard_session(Default::default());
     let source = include_str!(
         "../../../../tests/fixtures/language/conversion_traits/conversions-can-be-owned-by-the-source-and-preserve-identity.kgr"
     );

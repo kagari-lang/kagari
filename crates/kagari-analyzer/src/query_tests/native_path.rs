@@ -1,8 +1,4 @@
-use crate::query_tests::standard_modules;
-use crate::{
-    AnalyzerQueries,
-    query_tests::{common::import_facts, test_analysis},
-};
+use crate::{AnalyzerQueries, query_tests::common::import_facts};
 use std::sync::*;
 // Manual external paths use common schemas and ordinary field identities.
 use kagari_common::identity::{
@@ -207,9 +203,7 @@ impl Hosts {
     }
 
     fn install(&self, database: &mut AnalysisDatabase) {
-        let mut providers = standard_modules();
-        providers.extend(self.providers());
-        database.set_native_modules(providers);
+        database.set_native_modules(self.providers().to_vec());
     }
 }
 
@@ -268,7 +262,7 @@ fn field_reads_keep_offline_field_identity_after_neighbor_edits() {
     let root = sources
         .set("mem://field", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     declarations.install(&mut db);
 
     let old = db
@@ -340,7 +334,7 @@ fn field_write_navigation_survives_neighbor_edits_and_immutable_field_diagnostic
     let root = sources
         .set("mem://write", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     declarations.install(&mut db);
 
     let old = db
@@ -436,7 +430,7 @@ fn source_and_host_field_chains_navigate_each_declared_member() {
     let root = sources
         .set("mem://mixed", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     declarations.install(&mut db);
     let snapshot = db
         .snapshot(sources.snapshot(), &Default::default())

@@ -1,4 +1,5 @@
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use crate::AnalyzerQueries;
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::types::*;
 use kagari_hir::{
     aggregates::implementations::{ImplementationSearchContext, ImplementationSearchLimits},
@@ -40,7 +41,7 @@ fn duplicate_declarations_have_no_winner_in_any_semantic_consumer() {
             let file = sources
                 .set("collision.kgr", text.clone(), SourceLayer::Base)
                 .unwrap();
-            let mut db = test_analysis();
+            let mut db = AnalysisDatabase::default();
             let headers = db
                 .declarations(sources.snapshot(), &Default::default())
                 .unwrap();
@@ -165,7 +166,7 @@ fn introducing_and_removing_a_type_collision_updates_selected_body_types() {
     let file = sources
         .set("edit.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();

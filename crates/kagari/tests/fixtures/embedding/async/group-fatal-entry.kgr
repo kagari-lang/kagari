@@ -1,0 +1,30 @@
+use core::task::join;
+
+use test::async_sdk::request;
+
+async fn right() -> i32 {
+    request(20).await
+}
+
+async fn pair() -> i32 {
+    val (a, b) = join(request(10), right()).await;
+    a + b
+}
+
+pub async fn direct() -> i32 {
+    pair().await
+}
+
+pub async fn nested() -> i32 {
+    val (a, b) = join(
+        pair(),
+        async {
+            1
+        }
+    ).await;
+    a + b
+}
+
+pub fn factory() -> fn() -> Future<i32> {
+    || nested()
+}

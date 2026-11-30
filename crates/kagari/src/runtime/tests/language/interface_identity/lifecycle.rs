@@ -1,11 +1,9 @@
+use crate::runtime::tests::language::library_namespaces::standard_session;
 use crate::test_support::bytecode::load_bytecode;
-use crate::test_support::standard::standard_library;
-use crate::{BytecodeArtifact, engine::EngineConfig, test_support::execution};
+
+use crate::{BytecodeArtifact, engine::EngineConfig};
 use kagari_common::identity::metadata::DefinitionMetadata;
-use kagari_runtime::{
-    Runtime, RuntimeConfig, error::reason::ErrorReason, native::module::NativeModule,
-    value::carriers::RootedValue,
-};
+use kagari_runtime::{error::reason::ErrorReason, value::carriers::RootedValue};
 use kagari_source::source::SourceFile;
 use kagari_types::{
     arithmetic::ArithmeticError, declaration::module::ModuleDecl, scalar::error::ScalarError,
@@ -15,7 +13,7 @@ use kagari_types::{
 fn identity_operand_traps_preserve_effect_order_and_release_interface_roots() {
     let mut config = EngineConfig::default();
     config.default_runtime.gc.collection_threshold = Some(1);
-    let engine = execution::engine(config);
+    let engine = standard_session(config);
     let source = r#"
 trait Read { fn read(self) -> i32; }
 trait Child: Read {}
@@ -67,10 +65,9 @@ fn alias(state: State, kind: i32) -> bool {
     let (definitions, artifact) = artifact.into_parts();
     let program =
         DefinitionMetadata::checked(definitions, artifact.program, &Default::default()).unwrap();
-    let mut config = RuntimeConfig::default();
-    config.gc.collection_threshold = Some(1);
-    let mut runtime = Runtime::new(config);
-    NativeModule::install_all(&standard_library().modules().unwrap(), &mut runtime).unwrap();
+    let mut runtime = engine
+        .native_installation()
+        .runtime(engine.config().default_runtime.clone());
     let loaded = load_bytecode(&mut runtime, "interface-identity", program).unwrap();
     let _loaded_program = loaded;
     let loaded = runtime.select_program(&_loaded_program).unwrap();

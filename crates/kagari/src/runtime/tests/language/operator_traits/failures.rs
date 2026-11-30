@@ -1,9 +1,6 @@
-use crate::test_support::standard::standard_library;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
 use crate::{
-    BytecodeArtifact,
-    context::ExecutionContext,
-    engine::{EngineConfig, KagariEngine},
-    program::Program,
+    BytecodeArtifact, context::ExecutionContext, engine::EngineConfig, program::Program,
     test_support::cancellation as support,
 };
 use kagari_runtime::{
@@ -17,8 +14,7 @@ use kagari_types::{arithmetic::ArithmeticError, scalar::error::ScalarError};
 fn operator_traps_and_cancellation_release_execution_roots() {
     let mut config = EngineConfig::default();
     config.default_runtime.gc.collection_threshold = Some(1);
-    let engine =
-        KagariEngine::with_native_modules(config, standard_library().modules().unwrap()).unwrap();
+    let engine = standard_engine(config);
     let artifact = engine
         .compile_to_artifact(
             SourceFile::new(

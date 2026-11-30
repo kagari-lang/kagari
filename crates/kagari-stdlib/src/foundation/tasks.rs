@@ -10,7 +10,10 @@ use crate::{
 };
 use kagari_runtime::{
     native::{
-        assembly::draft::ModuleDraft,
+        assembly::{
+            authoring::{PendingBinding, SealedPreparation},
+            draft::ModuleDraft,
+        },
         binding::{Codec, NativeBinding, NativeResult},
         context::NativeCall,
         declarations::MethodDecl,
@@ -22,10 +25,30 @@ use kagari_runtime::{
 };
 use kagari_types::declaration::{TypeDefKind, VariantDef, native::NativeStorageLayout};
 
+/// Ordinary Kagari declarations for `core::task`.
+pub const SOURCE: &str = include_str!("tasks/task.kgr");
+
+/// Return the deferred native binding for `TaskScope::spawn`.
+pub fn spawn_binding() -> PendingBinding {
+    pending_spawn()
+}
+
+/// Return the deferred native binding for `Task::cancel`.
+pub fn cancel_binding() -> PendingBinding {
+    pending_cancel()
+}
+
+/// Return the deferred native binding for `try_join` if fallible, or `join` otherwise.
+pub fn join_binding(fallible: bool) -> PendingBinding {
+    composition::pending(fallible)
+}
+
 pub(super) const MODULE_DOCS: (&str, &str) = (
     "Scope-owned asynchronous jobs with retained terminal results and host-controlled scheduling.",
     "fn retain(value: Task<i32>) -> core::task::Task<i32> { value }",
 );
+
+const SPAWN_ERROR_VARIANTS: &[&str] = &["ScopeClosed", "CapacityExceeded", "DispatchUnavailable"];
 
 pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
     composition::declare(module)?;
@@ -63,9 +86,8 @@ pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
         ),
         &[],
     )?;
-    let variants = ["ScopeClosed", "CapacityExceeded", "DispatchUnavailable"];
     let error = module.define_type("SpawnError", TypeDefKind::Enum, 0, |record, _| {
-        record.variants = variants
+        record.variants = SPAWN_ERROR_VARIANTS
             .iter()
             .map(|name| VariantDef {
                 name: (*name).into(),
@@ -84,7 +106,7 @@ pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
             "A failed Task admission: ScopeClosed, CapacityExceeded or DispatchUnavailable. No task is admitted on Err. Failures after successful admission belong to the Task outcome.",
             "fn closed() -> SpawnError { SpawnError::ScopeClosed }",
         ),
-        &variants,
+        SPAWN_ERROR_VARIANTS,
     )?;
     let future = module.reference_type(&namespaces::type_owner("Future"), "Future")?;
     let result = enumeration(module, "Result")?;
@@ -98,21 +120,38 @@ pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
                 function.returns(result.apply([spawned.apply([output])?, error.apply([])?])?)?;
                 Ok(())
             })
-            .implementation_with_send(|view| {
-                let symbols = EnumSymbols::new(view.catalog(), &[
-                    enums::RESULT,
-                    ("SpawnError", &["ScopeClosed", "CapacityExceeded", "DispatchUnavailable"]),
-                ])?;
-                Ok(NativeBinding::new(vec![Codec::Value; 2], Codec::Value,
-                    move |cx| spawn(&symbols, cx)))
-            }))
+            .implementation_with_send(spawn_callback))
     })?;
     module.inherent_generic(&task, |_, methods| {
         methods.define(MethodDecl::instance("cancel").returns(Type::unit())
             .documentation("Request cooperative cancellation of this Task. Completed Tasks are unchanged. Cancelling a waiting Task detaches its wait without cancelling the dependency.\n\n# Examples\n\n```kgr\nfn stop<T>(task: Task<T>) { task.cancel(); }\n```")
-            .implementation_send(NativeBinding::new(vec![Codec::Value], Codec::Value, cancel)))?;
+            .implementation_send(cancel_callback()))?;
         Ok(())
     })
+}
+
+pub(crate) fn pending_spawn() -> PendingBinding {
+    PendingBinding::implementation_with_send(spawn_callback)
+}
+
+fn spawn_callback(preparation: &SealedPreparation<'_>) -> NativeResult<NativeBinding> {
+    let symbols = EnumSymbols::new(
+        preparation.catalog(),
+        &[enums::RESULT, ("SpawnError", SPAWN_ERROR_VARIANTS)],
+    )?;
+    Ok(NativeBinding::new(
+        vec![Codec::Value; 2],
+        Codec::Value,
+        move |cx| spawn(&symbols, cx),
+    ))
+}
+
+pub(crate) fn pending_cancel() -> PendingBinding {
+    PendingBinding::implementation_send(cancel_callback())
+}
+
+fn cancel_callback() -> NativeBinding {
+    NativeBinding::new(vec![Codec::Value], Codec::Value, cancel)
 }
 
 fn spawn<'call>(

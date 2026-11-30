@@ -1,0 +1,5 @@
+use game::serde::{DamageRequest, DamageResult, process};
+
+pub fn run(request: DamageRequest) -> DamageResult {
+    process(request)
+}

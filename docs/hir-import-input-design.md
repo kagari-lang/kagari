@@ -340,47 +340,110 @@ bindings, it reads the one graph instead of building another representation of t
 
 ## Cutover and verification
 
-The authored SDK and independent editor paths bypass the legacy preparation entirely.
-The export example compiles and executes `number` from the same in-memory `.kgr`
-without exporting. The cross-process editor test covers exact bytes, real-file
-navigation, watched replacement/deletion with an unsaved caller, pre-write rejection,
-and rootless discovery. SDK tests cover strict `HostPackage` byte/selection matching,
-source-free provider rejection, one installation shared by two scripts, trait defaults
-and overrides, an inherent method, a real Host path and generic callback/result evidence.
+**In progress.** The CLI and Web source products now use the authored standard
+library. SDK provider installation checks the ordinary `.kgr` declarations and
+binds Rust implementations only after it has checked their signatures. `Task<T>`
+and `TaskScope` carry no Rust descriptor in HIR: installation validates the
+matching Native layout and publishes callback-free evidence for executable
+admission. The real CLI task test emits a source-free artifact, deletes the
+caller document, admits a task through a host-owned scope and observes both
+completion (`42`) and explicit cancellation. A missing I/O provider is rejected;
+the correctly installed sink is not invoked by the task fixture.
 
-Remaining cutover:
+The optional source prelude participates through one package projection and the
+ordinary solver, not an override. Exported editor documents still come from disk.
+Custom provider aliases remain importer-local. `use extension as _;` participates
+without importing names; merely listing the dependency does not. Strict SDK project
+captures still check the exact `HostPackage` selection, scope and bytes. Package
+build keys include the sealed provider documents and scopes as well as the
+callback-free executable contracts. No package identity or lock locator changed.
 
-- Migrate the structured frontend consumers before removing HIR's `native_modules`, `native_packages`, `native_files`, `LibraryPaths`, the
-  separate structured lowerer, and module-level `ImportEnvironment` overrides. Do not
-  move `import_scopes()` or its alias copies elsewhere. Migrate prelude/participation
-  behavior before removing old inputs. Keep namespace-sensitive exports equivalent;
-  ordinary `pub use` must not silently widen the API.
-- Start with production consumers: optional stdlib (including Native storage and
-  prelude declarations), then CLI/web and offline authoring. Do not replace structured
-  lowering with request-time rendering or require export files for compilation. Mixed
-  structured and authored SDK batches are not supported during this checkpoint.
-- The current provider projection rejects impl associated-constant initializers and
-  generic associated type implementations explicitly. Authored binding targets are local
-  to a physical module; an inline Native owner needs a physical document to bind it in
-  this API. Resolve actual migration uses before expanding the authoring API.
-- Move remaining durable contracts to their architecture/spec owners and remove this
-  plan after the legacy consumers and checks are complete.
+`run-artifact`, `run-aot` and artifact-only Web select the compiled standard
+provider image rather than checking declaration source. The [generator](../crates/kagari/examples/generate_standard_image.rs)
+uses the same authored SDK path and produces ordinary KBC and a private selector
+map tied to its hash. Application bytes cannot authorize the Rust bindings. Run
+`cargo run -p kagari --no-default-features --features stdlib --example generate_standard_image -- --check`
+to verify reproducibility. The Runtime projection selects exact known owners and
+authored templates, not inherited placements; no runtime ABI or artifact format
+identifier changed. The compiler and Runtime share a projection that removes
+inherited impl binders and bounds only from the nested method record. The complete
+Native callable and its ordered requirement slots remain independently checked.
 
-Local checks sample SDK binding/capture, HIR imports and admission, compiler emission,
-Runtime source-free loading, source/declaration trees, and the editor's exact projected
-selections. The cross-process [export test](../scripts/test_declaration_export.py),
-structure check, workspace formatting, all-targets Clippy, and diff check pass. Keep
-full-workspace testing and exhaustive backend/platform runs in CI.
+Removed the unused `NativePackage`/`DeclarationPackage` authoring wrappers,
+`native_packages`, the installed alias cache, the standalone HIR renderer/export
+entrypoint, and the provider argument from `analyze_source`. SDK disk export still
+writes the original source, not a rendered declaration. Removed `offline_compile`
+after transferring its Host field/path and encoded-artifact assertions to the
+existing authored-provider and compiler tests. Standard-only consumers in SDK,
+HIR, analyzer, lint, Cranelift and the benchmark have switched; converted examples
+and mixed SDK fixtures use real Rust callbacks. In particular the async task
+standalone consumer registers its own RPC/database adapters against the verified
+embedded core rather than trusting the application image.
 
-Broader `cargo test -p kagari --lib engine:: --no-fail-fast` and
-`cargo test -p kagari-runtime native --no-fail-fast` also reached existing failures
-reproduced on `32a08c729`. The SDK pin fixture expects a provider module not selected by
-its script; the duplicate inline/physical module fixture expects the wrong diagnostic.
-Runtime has five orphan-rule failures: the Native documentation fixture, both Native
-interface fixtures, and both `protected_native_applications_reuse_environment_and_release_their_old_graphs`
-cases. These are carried fixture/contract issues, not passing acceptance; leave them to
-the owners of installation participation, source diagnostics and implementation ownership.
+### Remaining cutover and acceptance
 
-Ownership reference: [rustc `--extern`](https://doc.rust-lang.org/rustc/command-line-arguments.html#--extern-specify-where-an-external-library-is-located) and
-[rust-analyzer crate edges](https://rust-analyzer.github.io/book/non_cargo_based_projects.html)
-provide names on package edges, not per-module overrides.
+- **SDK structured construction is still a production entry.**
+  [engine/declarations.rs](../crates/kagari/src/engine/declarations.rs) still calls
+  `set_native_modules` for the closed construction subset and the deferred batch.
+  [engine/source.rs](../crates/kagari/src/engine/source.rs) still accepts
+  `set_import_environment`; [builder.rs](../crates/kagari/src/engine/builder.rs)
+  still offers the legacy builder override. Remaining fixtures include
+  [independent source-trait pins](../crates/kagari/src/engine/tests/package_inputs.rs),
+  [a deferred structured importer](../crates/kagari/src/engine/tests/registration_sources.rs)
+  and [canonical Script forwarding authentication](../crates/kagari/src/engine/tests/source_modules/registered_forwarding.rs).
+  Preserve independent executable authentication and package participation while
+  moving declarations to authored fixtures; do not turn them into rendering tests.
+- **Stdlib structured recipes remain for older consumers.** The mixed
+  `Providers::Fixture` branch of [the feature emitter](../crates/kagari/examples/regenerate_feature_artifact.rs)
+  and its independent [reader](../crates/kagari/tests/artifact_features.rs) still
+  share the old runtime registrations. The [enum benchmark](../crates/kagari/examples/enum_layout_baseline/main.rs)
+  and [Lua source-forms workload](../benchmarks/lua-comparison/src/forms.rs) still
+  use the structured bundle. The workloads require `Vec` (and the Lua collection
+  workloads also use `HashMap`), which is not provided by either path; see the
+  separate [concrete collections plan](native-collections-plan.md). The Lua forms
+  fixture also uses the reserved spelling `fn native`. Preserve actual workloads
+  and independent checksums when their owners are available. Migrate remaining
+  Stdlib/Runtime/Compiler/HIR tests to authored source and real bindings before
+  deleting the standard Rust declaration recipes. The runtime-only registration
+  API is not the HIR input and should not be removed just to shorten this queue.
+- **HIR still has the structured lowerer and module overrides.**
+  [analysis/declarations.rs](../crates/kagari-hir/src/analysis/declarations.rs)
+  still selects `build_with_environment` from `prepare_legacy_inputs`.
+  Keep `native_modules`, `native_files`, `LibraryPaths`, `legacy_import_scopes`,
+  structured previews and per-module `ImportEnvironment` only until the remaining
+  consumers migrate; remove them together rather than moving alias copies or
+  adding a second parser. Preserve the solved `ModuleImportFacts.scope`. Associated
+  constants, generic associated implementations and inline Native binding limits
+  still require a concrete migration consumer before expanding the authored API.
+
+Local acceptance evidence includes `cargo test -p kagari-cli --test toolchain`,
+Web source and no-default-feature tests, the Chromium artifact cases, focused
+SDK Native defaults/overrides/inherent methods/Host contracts and async
+reload/cancellation/cleanup, Runtime checked storage and HIR import/admission.
+The standalone [export process regression](../scripts/test_declaration_export.py)
+passes after rebuilding the exporter and analyzer; it checks real navigation,
+rootless discovery, deletion/refresh, unsaved text and compilation without exports.
+Full-workspace tests and exhaustive feature/backend/platform matrices are CI-only.
+
+Selected known failures were reproduced on an isolated clean `4256e3282`:
+
+- `cargo test -p kagari --lib engine::`: the detached installation pin fixture
+  `detached_emission_checks_the_captured_installation_pin_even_without_trait_uses`
+  expects `host::probe` in the artifact although its script does not select it.
+  The test fails before the stale-pin assertion; the installation participation
+  fixture owns the correction.
+- `cargo test -p kagari-stdlib --test native_schema --no-fail-fast`: 4 pass and
+  12 fail both before and after the cutover with `source trait references differ
+  from their installed module contracts` at Runtime admission. The installed
+  source-trait checker owns the mismatch; the authored artifact path does not
+  bypass it. The exact `nested_signature_types_must_be_bound_before_program_publication`
+  test also reproduces in the baseline.
+- The analyzer tests `inferred_foreign_fields_invalidate_through_unchanged_function_facades`
+  and `imported_constant_edits_invalidate_value_facts_without_retargeting_aliases`
+  fail with cross-snapshot lowering IDs and a missing scalar fact respectively.
+  Reproduce with `cargo test -p kagari-analyzer --lib <name>`; analyzer
+  invalidation/selected-body facts own these failures.
+
+The plan remains active until the outstanding callers and old input path are
+removed. Long-term provider, prelude and artifact contracts are in the SDK guide,
+[HIR architecture](architecture/hir.md) and [embedding spec](spec/embedding-api.md).

@@ -3,36 +3,20 @@ use crate::tests::standard::standard_modules;
 use crate::{
     analysis::{AnalysisDatabase, core_source::packaged_modules},
     hir::origin::NodeOrigin,
-    native::{
-        adoption::adopt,
-        api::preparation::NativeFiles,
-        render::{DeclarationExport, DeclarationSource},
-    },
+    native::{adoption::adopt, api::preparation::NativeFiles},
     tests::native_fixture::{function_module, module},
 };
 use kagari_common::identity::{
     PackageId, map::DefinitionContext, mapping::DefinitionMappingError,
     scoped::DefinitionReferences, table::DefinitionTableError,
 };
-use kagari_source::source::SourceFile;
+use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{
-    declaration::{package::DeclarationPackage, requirement::NativeCallableRequirement},
+    declaration::requirement::NativeCallableRequirement,
     scalar::BuiltinType,
     ty::{GenericBound, NominalTy, Ty},
 };
 use std::sync::Arc;
-
-fn standalone(
-    module: &DefinitionMetadata<ModuleDecl>,
-    cancel: &CancellationToken,
-) -> Result<DeclarationSource, DeclarationError> {
-    let owner = &module.records().identity;
-    DeclarationExport::assemble(
-        &[DeclarationPackage::new(owner.package.clone(), [], [module])],
-        cancel,
-    )?
-    .render(owner, cancel)
-}
 
 fn lower_last(providers: Vec<Arc<DefinitionMetadata<ModuleDecl>>>) -> Arc<LoweredModule> {
     let paths = Arc::new(LibraryPaths::new(&providers, packaged_modules()));
@@ -250,9 +234,12 @@ fn registration_keys_keep_opaque_package_and_module_path_distinct() {
 fn one_source_analysis_reports_invalid_registration_as_an_error() {
     let (definitions, mut invalid) = module().as_ref().clone().into_parts();
     invalid.functions.push(invalid.functions[0].clone());
-    let source = SourceFile::new("invalid-registration.kgr", "fn main() {}");
-    let invalid = DefinitionMetadata::checked(definitions, invalid, &Default::default()).unwrap();
-    let result = crate::analyze_source(&source, vec![Arc::new(invalid)]);
+    let source = Arc::new(SourceFile::new("invalid-registration.kgr", "fn main() {}"));
+    let cancel = Default::default();
+    let invalid = DefinitionMetadata::checked(definitions, invalid, &cancel).unwrap();
+    let mut database = AnalysisDatabase::default();
+    database.set_native_modules(vec![Arc::new(invalid)]);
+    let result = database.snapshot(SourceSnapshot::single_file(source), &cancel);
     assert!(matches!(
         result,
         Err(crate::analysis::error::AnalysisError::NativeApi(_))

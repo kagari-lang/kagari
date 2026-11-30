@@ -1,5 +1,4 @@
-use crate::engine::KagariEngine;
-use crate::test_support::standard::standard_library;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_source::source::SourceFile;
 
 #[test]
@@ -27,13 +26,9 @@ fn invalid_family_declarations_projections_and_dynamic_interfaces_are_rejected()
         "trait Family { type Item<T, T>; }",
     ] {
         assert!(
-            KagariEngine::with_native_modules(
-                Default::default(),
-                standard_library().modules().unwrap()
-            )
-            .unwrap()
-            .compile_to_artifact(SourceFile::new("invalid.kgr", source), Default::default())
-            .is_err(),
+            standard_engine(Default::default())
+                .compile_to_artifact(SourceFile::new("invalid.kgr", source), Default::default())
+                .is_err(),
             "accepted {source}"
         );
     }

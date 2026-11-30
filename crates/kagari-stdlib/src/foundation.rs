@@ -1,12 +1,12 @@
 //! Explicit standard owner contributors; composition contains no implementation policy.
-mod arrays;
-mod character;
-mod comparison;
+pub(crate) mod arrays;
+pub(crate) mod character;
+pub(crate) mod comparison;
 pub(crate) mod enumerations;
-mod numeric;
+pub(crate) mod numeric;
 mod protocols;
 pub(crate) mod string;
-mod tasks;
+pub(crate) mod tasks;
 
 use crate::{catalog::documentation, identity, namespaces};
 use kagari_common::identity::{DefinitionKind, ModuleIdentity};

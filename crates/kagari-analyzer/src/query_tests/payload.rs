@@ -1,4 +1,4 @@
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use crate::AnalyzerQueries;
 use kagari_common::span::Span;
 use kagari_hir::{analysis::*, types::*};
 use kagari_hir::{declarations::DeclarationId, hir::ids::HirOwner};
@@ -17,7 +17,7 @@ fn payload_errors_preserve_later_types_and_neighbor_queries() {
     let file = sources
         .set("payload.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let signatures = db
         .signatures(sources.snapshot(), &Default::default())
         .unwrap();

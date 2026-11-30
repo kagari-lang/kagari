@@ -1,0 +1,13 @@
+use core::future::Future;
+
+pub native type Task<T>;
+
+pub native type TaskScope;
+
+trait Marker {}
+
+native type Local<T: Marker>;
+
+pub fn factory() -> fn() -> Future<[i32]> {
+    async || [41, 42]
+}

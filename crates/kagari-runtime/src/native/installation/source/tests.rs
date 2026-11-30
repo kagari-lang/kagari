@@ -1,4 +1,4 @@
-use super::{HostRegistrations, NativeInstallation};
+use super::{HostRegistrations, NativeInstallation, SourceRegistrations};
 use crate::{
     Runtime,
     error::RuntimeErrorKind,
@@ -397,7 +397,10 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
             &[],
             provider.catalog(),
             bindings,
-            host,
+            SourceRegistrations {
+                host,
+                ..Default::default()
+            },
             &cancel,
         )
         .unwrap_err();
@@ -443,7 +446,10 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
         &[],
         provider.catalog(),
         provider.bindings(&prepares),
-        provider.host(),
+        SourceRegistrations {
+            host: provider.host(),
+            ..Default::default()
+        },
         &cancel,
     )
     .unwrap();

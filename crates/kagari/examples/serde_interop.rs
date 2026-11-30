@@ -1,12 +1,22 @@
-//! A consumer opts into Serde DTOs without exposing Rust methods or object IDs.
-use kagari::{context::ExecutionContext, engine::KagariEngine};
-use kagari_derive::KagariSchema;
-use kagari_runtime::native::{
-    binding::NativeResult, builder::ModuleBuilder, declarations::FunctionDecl, serde::Serde,
-    typed::NativeContext,
+//! Use Serde DTOs with an authored Kagari schema, without exposing Rust methods or object IDs.
+#[path = "support/authored.rs"]
+mod authored;
+#[path = "support/nominal.rs"]
+mod nominal;
+
+use kagari::{
+    context::ExecutionContext,
+    declaration_export::ModuleDecl,
+    engine::{
+        KagariEngine,
+        source_bindings::{NativeBindings, NativeTarget},
+    },
 };
-use kagari_source::source::SourceFile;
-use kagari_stdlib::StandardLibrary;
+use kagari_common::identity::DefinitionKind;
+use kagari_derive::KagariSchema;
+use kagari_runtime::native::{serde::Serde, typed::NativeContext};
+use kagari_source::package::PackageEnvironment;
+use nominal::{Authored, AuthoredNominal};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, KagariSchema)]
@@ -16,69 +26,102 @@ struct Request {
     damage: i32,
 }
 
+impl AuthoredNominal for Serde<Request> {
+    const MODULE: &'static str = "serde";
+    const NAME: &'static str = "DamageRequest";
+    const KIND: DefinitionKind = DefinitionKind::Struct;
+}
+
 #[derive(Debug, PartialEq, Serialize, Deserialize, KagariSchema)]
 enum DamageResult {
     Applied(i64, i32),
     Rejected(String),
 }
 
+impl AuthoredNominal for Serde<DamageResult> {
+    const MODULE: &'static str = "serde";
+    const NAME: &'static str = "DamageResult";
+    const KIND: DefinitionKind = DefinitionKind::Enum;
+}
+
 fn main() {
-    let mut builder = KagariEngine::builder().unwrap();
-    let library = StandardLibrary::new(builder.declarations()).unwrap();
-    builder.install_all(library.modules().unwrap()).unwrap();
-    let mut module = ModuleBuilder::new("game::serde", builder.declarations()).unwrap();
-    let request = module.register_type::<Serde<Request>>().unwrap();
-    let result = module.register_type::<Serde<DamageResult>>().unwrap();
-    let process = module
-        .define_function(
-            FunctionDecl::new("process")
-                .parameter("request", request)
-                .returns(result),
-        )
-        .unwrap();
-    module
+    let cancel = Default::default();
+    let owner = authored::module("game", &["serde"]);
+    let declarations =
+        [
+            ModuleDecl::from_source(owner.clone(), include_str!("serde_interop/provider.kgr"))
+                .unwrap(),
+        ];
+    let mut bindings = NativeBindings::new(&declarations[0]);
+    bindings
         .bind(
-            process,
+            NativeTarget::Function { name: "process" },
             |_: &mut NativeContext<'_>,
-             (Serde(request),): (Serde<Request>,)|
-             -> NativeResult<Serde<DamageResult>> {
-                Ok(Serde(if request.damage < 0 {
+             (Authored(Serde(request)),): (Authored<Serde<Request>>,)| {
+                Ok(Authored(Serde(if request.damage < 0 {
                     DamageResult::Rejected("negative damage".into())
                 } else {
                     DamageResult::Applied(request.target_id, request.damage)
-                }))
+                })))
             },
         )
         .unwrap();
-    builder.install(module.finish().unwrap()).unwrap();
-    let engine = builder.build().unwrap();
-    let program = engine
-        .compile_to_program(
-            SourceFile::new(
-                "serde.kgr",
-                r#"
-        use game::serde::{DamageRequest, DamageResult, process};
-        pub fn run(request: DamageRequest) -> DamageResult { process(request) }
-    "#,
-            ),
+    let mut builder = KagariEngine::builder().unwrap();
+    builder
+        .install_standard_and_providers(
+            None,
+            &declarations,
+            PackageEnvironment::new([(owner.package.clone(), Default::default())].into()).unwrap(),
+            vec![bindings],
             Default::default(),
+            &cancel,
         )
         .unwrap();
+    let engine = builder.build().unwrap();
+    let client = authored::module("serde-client", &[]);
+    let packages = PackageEnvironment::new(
+        [
+            (owner.package.clone(), Default::default()),
+            (
+                client.package.clone(),
+                authored::depends_on([("game", &owner.package)]),
+            ),
+        ]
+        .into(),
+    )
+    .unwrap();
+    let (source, file) = authored::capture(
+        &client,
+        include_str!("serde_interop/script.kgr"),
+        &declarations,
+        packages,
+        &cancel,
+    )
+    .unwrap();
+    let checked = engine.compile_snapshot(source, file, &cancel).unwrap();
+    let program = engine.prepare(&checked, Default::default()).unwrap();
 
     let context = ExecutionContext::default();
     let mut runtime = engine.runtime(context.clone());
-    let loaded = runtime.load_program(&program, Default::default()).unwrap();
-    let Serde(result): Serde<DamageResult> = runtime
-        .execute_typed(
-            &loaded,
-            "run",
-            (Serde(Request {
-                target_id: 7,
-                damage: 20,
-            }),),
-            &context,
-        )
+    let loaded = runtime
+        .load_program(program.program(), Default::default())
         .unwrap();
-    assert_eq!(result, DamageResult::Applied(7, 20));
-    println!("{result:?}");
+    for (damage, expected) in [
+        (20, DamageResult::Applied(7, 20)),
+        (-1, DamageResult::Rejected("negative damage".into())),
+    ] {
+        let Authored(Serde(result)): Authored<Serde<DamageResult>> = runtime
+            .execute_typed(
+                &loaded,
+                "run",
+                (Authored(Serde(Request {
+                    target_id: 7,
+                    damage,
+                })),),
+                &context,
+            )
+            .unwrap();
+        assert_eq!(result, expected);
+        println!("{result:?}");
+    }
 }

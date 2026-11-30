@@ -1,6 +1,6 @@
 //! Source-free admission of standard implementation records and their prerequisites.
-use crate::test_support::standard::standard_library;
-use crate::{BytecodeArtifact, engine::KagariEngine};
+use crate::BytecodeArtifact;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_bytecode::program::{identity, verify_program};
 use kagari_common::identity::map::DefinitionContext;
 use kagari_contract::types::PublicItem;
@@ -9,11 +9,7 @@ use kagari_types::{language as standard_traits, language::Protocol, scalar::Buil
 
 #[test]
 fn malformed_standard_implementations_and_reserved_modules_are_rejected() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_engine(Default::default());
     let artifact = engine.compile_to_artifact(SourceFile::new("format-wire.kgr", "use std::fmt::{Debug};\nstruct Item {} impl Debug for Item { fn debug(self)->String { \"ok\" } } fn main()->i32 { val item=Item {}; item.debug(); 42 }"),Default::default()).unwrap();
     let context = DefinitionContext::new().unwrap();
     let artifact = artifact.import_into(&context, &Default::default()).unwrap();
@@ -83,15 +79,11 @@ fn malformed_standard_implementations_and_reserved_modules_are_rejected() {
 
 #[test]
 fn portable_hash_implementations_require_explicit_comparison_contracts() {
-    let artifact = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap()
-    .compile_to_artifact(
-        SourceFile::new(
-            "key-wire.kgr",
-            r#"use std::hash::{Hash};
+    let artifact = standard_engine(Default::default())
+        .compile_to_artifact(
+            SourceFile::new(
+                "key-wire.kgr",
+                r#"use std::hash::{Hash};
 
 struct Key {val id:i32}
 impl PartialEq for Key {fn eq(self,other:Self)->bool {self.id==other.id}}
@@ -99,10 +91,10 @@ impl Eq for Key {}
 impl Hash for Key {fn hash(self)->i64 {self.id.hash()}}
 fn main()->i64 {Key{id:1}.hash()}
 "#,
-        ),
-        Default::default(),
-    )
-    .unwrap();
+            ),
+            Default::default(),
+        )
+        .unwrap();
     for missing in [Protocol::Eq, Protocol::PartialEq] {
         let mut program = artifact.records().program.clone();
         let module = &mut program.modules[program.root.index()];

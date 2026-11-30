@@ -1,0 +1,18 @@
+use core::task::{join, try_join};
+
+use test::fault::wait;
+
+use test::async_sdk::request;
+
+pub async fn run() -> Result<(i32, i32), String> {
+    try_join(
+        async {
+            val (a, b) = join(wait(10), wait(20)).await;
+            Ok(a + b)
+        },
+        async {
+            request(30).await;
+            Err("selected")
+        }
+    ).await
+}

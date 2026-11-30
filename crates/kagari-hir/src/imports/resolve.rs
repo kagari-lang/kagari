@@ -432,38 +432,25 @@ fn add_prelude(
         unit,
         cancel,
     } = context;
-    let Some(scope) = catalog.environment.scope(catalog.identity(unit.module)) else {
-        return Ok(());
-    };
-    let prelude = match scope.preludes.len() {
-        0 => return Ok(()),
-        1 => scope.preludes.first().expect("selected prelude"),
-        _ => {
+    let source = if let Some(source) = catalog.source_prelude(unit.module) {
+        if !catalog.module_accessible(ctx, &source.module, cancel)? {
             result.diagnostics.push(
-                Diagnostic::error(DiagnosticKind::DuplicateDeclaration {
-                    name: "selected prelude".into(),
+                Diagnostic::error(DiagnosticKind::ImportNotPublic {
+                    path: catalog.identity(source.module).to_string(),
                 })
                 .with_span(Span::default()),
             );
             return Ok(());
         }
-    };
-    let Some(source) = catalog
-        .definitions
-        .lookup_module(prelude)
-        .and_then(|handle| catalog.modules.get(&handle))
-        .and_then(|units| units.first())
-    else {
-        result.diagnostics.push(
-            Diagnostic::error(DiagnosticKind::UnknownName {
-                name: prelude.to_string(),
-            })
-            .with_span(Span::default()),
-        );
+        source
+    } else if let Some(source) = legacy_prelude(catalog, unit.module, &mut result.diagnostics) {
+        source
+    } else {
         return Ok(());
     };
     dependencies.insert(source.module);
-    let ns = NamespaceId::Module(*source);
+    let ns = NamespaceId::Module(source);
+    // Even an empty draft can gain exports when a re-export or glob settles.
     ctx.observe(Observation::Namespace(ns));
     for name in catalog.namespace_names(&ns, &catalog.namespaces[&ns].names) {
         for namespace in NameNamespace::ALL {
@@ -488,6 +475,42 @@ fn add_prelude(
         }
     }
     Ok(())
+}
+
+fn legacy_prelude(
+    catalog: &NamespaceCatalog,
+    importer: ModuleHandle,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<SourceUnit> {
+    let scope = catalog.environment.scope(catalog.identity(importer))?;
+    let prelude = match scope.preludes.len() {
+        0 => return None,
+        1 => scope.preludes.first().expect("selected prelude"),
+        _ => {
+            diagnostics.push(
+                Diagnostic::error(DiagnosticKind::DuplicateDeclaration {
+                    name: "selected prelude".into(),
+                })
+                .with_span(Span::default()),
+            );
+            return None;
+        }
+    };
+    let source = catalog
+        .definitions
+        .lookup_module(prelude)
+        .and_then(|handle| catalog.modules.get(&handle))
+        .and_then(|units| units.first())
+        .copied();
+    if source.is_none() {
+        diagnostics.push(
+            Diagnostic::error(DiagnosticKind::UnknownName {
+                name: prelude.to_string(),
+            })
+            .with_span(Span::default()),
+        );
+    }
+    source
 }
 
 fn add_dependencies(hit: &LookupHit, dependencies: &mut BTreeSet<ModuleHandle>) {

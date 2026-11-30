@@ -1,4 +1,5 @@
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use crate::AnalyzerQueries;
+use crate::query_tests::with_standard_sources;
 use kagari_common::{identity::DefinitionKind, span::Span};
 use kagari_hir::{analysis::*, types::*};
 use kagari_hir::{declarations::DeclarationId, resolver::resolved::ResolvedName};
@@ -19,7 +20,7 @@ fn named_declarations_point_to_identifier_tokens() {
     let id = sources
         .set("declaration-names.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let analyzed = snapshot(&mut test_analysis(), &sources);
+    let analyzed = snapshot(&mut AnalysisDatabase::default(), &sources);
     let file = analyzed.file(id).unwrap();
     for (name, source, name_offset) in [
         ("C", "const C", 6),
@@ -65,7 +66,7 @@ fn declaration_site_navigation_excludes_synthetic_module_span() {
     let id = sources
         .set("declaration-sites.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut test_analysis(), &sources);
+    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
     let file = snapshot.file(id).unwrap();
     for (name, source, name_offset) in [
         ("top", "const top", 6),
@@ -94,7 +95,7 @@ fn scope_queries_and_navigation_share_resolver_shadowing_and_match_bindings() {
     let file = sources
         .set("scope.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut test_analysis(), &sources);
+    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
     let analysis = snapshot.file(file).unwrap();
     assert!(
         analysis.result().diagnostics().is_empty(),
@@ -168,7 +169,12 @@ fn structural_scopes_preserve_binder_regions_and_noncapturing_shadow_blockers() 
     let id = sources
         .set("scopes.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut test_analysis(), &sources);
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
+        .unwrap();
     let file = snapshot.file(id).unwrap();
     let diagnostics = file.result().diagnostics();
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
@@ -252,7 +258,7 @@ fn assignment_navigation_resolves_the_retained_target_and_broken_neighbors_survi
     let file = sources
         .set("target.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut test_analysis(), &sources);
+    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
     let analysis = snapshot.file(file).unwrap();
     assert!(!analysis.result().diagnostics().is_empty());
     assert!(
@@ -292,7 +298,7 @@ fn r04_recovery_keeps_semantic_targets_but_rejects_codegen() {
     let id = sources
         .set("r04-acceptance.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut test_analysis(), &sources);
+    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
     let file = snapshot.file(id).unwrap();
     let incomplete = text.find("p.;").unwrap() + 2;
     let good_receiver = text.rfind("p.x").unwrap();
@@ -330,7 +336,7 @@ fn function_scopes_do_not_inherit_module_declarations_as_local_bindings() {
     let file = sources
         .set("init-scope.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut test_analysis(), &sources);
+    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
     let analysis = snapshot.file(file).unwrap();
     assert!(
         analysis
@@ -362,7 +368,7 @@ fn trait_call_navigation_consumes_checked_method_target_even_with_bad_arguments(
     let file = sources
         .set("method.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut test_analysis(), &sources);
+    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
     let analysis = snapshot.file(file).unwrap();
     assert!(!analysis.result().diagnostics().is_empty());
     let method = analysis
@@ -394,7 +400,7 @@ fn field_navigation_distinguishes_owners_and_retains_rejected_write_targets() {
     let file = sources
         .set("fields.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut test_analysis(), &sources);
+    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
     let analysis = snapshot.file(file).unwrap();
     assert!(!analysis.result().diagnostics().is_empty());
     let readonly = analysis
@@ -447,7 +453,7 @@ fn erroneous_field_type_keeps_its_identity_without_unknown_member_cascades() {
     let file = sources
         .set("field-type.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut test_analysis(), &sources);
+    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
     let analysis = snapshot.file(file).unwrap();
     assert_eq!(
         analysis.result().diagnostics().len(),
@@ -478,7 +484,7 @@ fn named_field_identity_survives_slot_reordering_and_remains_module_owned() {
     let b = sources
         .set("field-b.kgr", first_text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let first = snapshot(&mut db, &sources);
     let x = first
         .file(a)
@@ -516,7 +522,7 @@ fn type_navigation_retains_later_tuple_members_and_local_annotations() {
     let file = sources
         .set("types.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut test_analysis(), &sources);
+    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
     let analysis = snapshot.file(file).unwrap();
     assert!(!analysis.result().diagnostics().is_empty());
     let missing = text.find("Missing").unwrap();
@@ -558,7 +564,7 @@ fn generic_parameter_identity_is_owner_and_position_based() {
     let file = sources
         .set("generic.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let first = snapshot(&mut db, &sources);
     let analysis = first.file(file).unwrap();
     assert!(
@@ -621,7 +627,7 @@ fn bound_navigation_retains_valid_references_beside_unknown_constraints() {
     let file = sources
         .set("bounds.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut test_analysis(), &sources);
+    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
     let analysis = snapshot.file(file).unwrap();
     assert_eq!(
         analysis.result().diagnostics().len(),
@@ -684,7 +690,7 @@ fn same_spelled_nominal_types_in_different_modules_are_distinct() {
     let right = sources
         .set("right.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut test_analysis(), &sources);
+    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
     let left = snapshot.file(left).unwrap();
     let right = snapshot.file(right).unwrap();
     assert!(
@@ -730,7 +736,7 @@ fn generic_type_equality_and_hash_use_owner_and_position() {
     let file = sources
         .set("generic-types.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut database = test_analysis();
+    let mut database = AnalysisDatabase::default();
     let original = snapshot(&mut database, &sources);
     let analysis = original.file(file).unwrap();
     let first = analysis
@@ -769,7 +775,7 @@ fn implicit_self_types_belong_to_their_trait() {
     let file = sources
         .set("self-types.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut test_analysis(), &sources);
+    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
     let analysis = snapshot.file(file).unwrap();
     assert!(
         analysis.result().diagnostics().is_empty(),
@@ -826,7 +832,7 @@ fn inherited_generic_parameters_keep_the_trait_or_impl_owner() {
     let file = sources
         .set("owners.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut test_analysis(), &sources);
+    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
     let analysis = snapshot.file(file).unwrap();
     assert!(
         analysis.result().diagnostics().is_empty(),
@@ -893,7 +899,7 @@ fn implicit_receiver_keeps_impl_type_context_when_method_shadows_a_generic() {
     let file = sources
         .set("impl-context.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut test_analysis(), &sources);
+    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
     let analysis = snapshot.file(file).unwrap();
     assert!(
         analysis.result().diagnostics().is_empty(),

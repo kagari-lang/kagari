@@ -3,13 +3,13 @@
 Engine construction starts with no optional Native providers. `builder`, `new`
 and `default` do not install a standard library. Hosts install an
 [authored provider batch](#authored-source-providers) or use the existing structured
-registration APIs. Hosts that need the bundled library depend on `kagari-stdlib`.
-With the source feature, `builder.declarations()`
-already includes verified contracts from [packaged core](../../library/core/),
-not Rust bindings. Compose `StandardLibrary::new(builder.declarations())?` and
-install `library.modules()?`. A frontend-free host needing that bundle can use
-`StandardLibrary::from_verified_program` with verified bytecode carrying its core
-owners. A Script-only core program needs neither step.
+registration APIs. With the `stdlib` feature, `builder.install_standard_library(output, cancel)`
+checks and installs the bundled standard sources. Pass `None` to omit `std::io`,
+or pass `Some(kagari_stdlib::io::bindings(write))` with a real sink. A frontend-free
+host can use `kagari_stdlib::portable::installation` to prepare the same providers
+from the bundled verified image. A Script-only core program needs neither step.
+With the `source` feature, `builder.declarations()` already includes verified
+contracts from [packaged core](../../library/core/), not Rust bindings.
 
 This document defines the Rust-facing embedding contracts and implemented SDK APIs.
 Lower-level driver capabilities belong to the same canonical Runtime; the SDK
@@ -123,21 +123,28 @@ an adapter. `bind_contract` defers configuration of additional Host facts and
 preparation of its `PendingBinding` until the checked signature is available.
 The full batch's contracts are validated before any pending factory runs.
 Every local Native callable needs one binding; an inherited Native default uses
-the trait's binding, not an additional registration.
+the trait's binding, not an additional registration. `bind_storage(name, storage)`
+provides a Runtime descriptor for a local managed `native type`. It cannot bind a
+Host declaration or a built-in constructor. Compilation requires matching sealed
+storage evidence; the descriptor and its tracing remain Runtime-owned.
 
 Callers select providers through their own package graph, not a global name
 created by installation. For a manifest-free `compile_snapshot`, the SDK can add
 missing selected documents only from a batch installed by `install_source_providers`.
-Strict `compile_package` never injects or replaces source. Selected provider packages
+Strict `compile_package` never injects or replaces a project-selected source.
+An explicit standard library installation adds only its own bundled sources and
+prelude. Use `install_standard_and_providers` to seal a manifest-free batch with
+the standard library; other providers still require the caller's package edges.
+Selected provider packages
 must have the same scopes (including selection fingerprints and dependency aliases)
 and the same physical module membership and bytes as the prepared capture. See
 [package capture rules](packages.md#authored-native-provider-captures).
 
 The builder accepts one authored provider batch, with no structured registrations
-or module import overrides. Existing `install`, `install_all`, `install_packages`
-and `with_native_modules` remain available for structured callers on their own
-builder path. `install_packages` retains the importer's structured dependency
-names; those names do not select implementations. See the
+or module import overrides. Existing `install`, `install_all` and `with_native_modules`
+remain available for structured callers on their own builder path. Structured
+source analysis takes package selections from the request, with explicit module
+import scopes taking precedence. See the
 [registration guide](../native-registration.md#authored-source-providers) for an example.
 
 [`KagariEngine::native_installation()`](../../crates/kagari/src/engine.rs) returns
@@ -928,7 +935,7 @@ are rejected. Serde sequences/maps need a library-owned adapter; no automatic
 Vec schema is installed. A manual schema must match its actual serializer and passes the same
 value validation; no schema grants a Rust reference to GC storage or a field projector.
 Run the [Serde consumer](../../crates/kagari/examples/serde_interop.rs) with
-`cargo run -p kagari --example serde_interop --no-default-features --features source,serde`.
+`cargo run -p kagari --example serde_interop --no-default-features --features stdlib,serde`.
 
 An explicitly declared interface result can differ from the callback's concrete
 Rust result. Compilation selects its existing result adapter before execution;

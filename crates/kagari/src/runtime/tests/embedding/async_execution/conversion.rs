@@ -1,6 +1,9 @@
 //! Cancellation during native output conversion must precede continuation publication.
-use super::Fixture;
-use crate::context::ExecutionContext;
+use super::{Fixture, lifecycle::providers};
+use crate::{
+    context::ExecutionContext,
+    engine::source_bindings::{NativeBindings, NativeTarget},
+};
 use kagari_common::cancellation::CancellationToken;
 use kagari_runtime::{
     error::{RuntimeError, RuntimeErrorKind, fault::EngineFault},
@@ -8,11 +11,9 @@ use kagari_runtime::{
     native::{
         adapter::Async,
         binding::NativeResult,
-        builder::ModuleBuilder,
         catalog::DeclarationCatalog,
         completion::{Completion, CompletionStatus},
         conversion::{IntoKagari, KagariType, context::ConversionContext},
-        declarations::FunctionDecl,
         future::NativeStart,
         types::Type,
     },
@@ -32,6 +33,8 @@ use std::{
 
 const SOURCE: &str =
     include_str!("../../../../../tests/fixtures/embedding/async/output-publication.kgr");
+const PROVIDER: &str =
+    include_str!("../../../../../tests/fixtures/embedding/async/reply-provider.kgr");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Boundary {
@@ -109,38 +112,27 @@ fn async_output_publication_contract() {
         let cancelled = Arc::new(AtomicUsize::new(0));
         let encoded = Arc::new(AtomicUsize::new(0));
         let dropped = Arc::new(AtomicUsize::new(0));
-        let mut f = Fixture::with_source(SOURCE, Default::default(), |engine| {
-            let send = sent.clone();
-            let cancelled = cancelled.clone();
-            let mut module =
-                ModuleBuilder::new("test::converted_reply", engine.declarations()).unwrap();
-            {
-                let registered_function = module
-                    .define_function(
-                        FunctionDecl::new("read").returns(
-                            module
-                                .declarations()
-                                .future_type()
-                                .unwrap()
-                                .apply([<Reply>::kagari_type(module.declarations()).unwrap()])
-                                .unwrap(),
-                        ),
-                    )
-                    .unwrap();
-                module.bind::<Async<()>, Reply>(
-                    registered_function,
-                    move |(): (), completion: Completion<Reply>| {
-                        send.lock().unwrap().push(completion);
-                        let cancelled = cancelled.clone();
-                        Ok(NativeStart::cancellable(move || {
-                            cancelled.fetch_add(1, Ordering::SeqCst);
-                        }))
-                    },
-                )
-            }
+        let declaration = providers::declaration("test", &["converted_reply"], PROVIDER);
+        let mut bindings = NativeBindings::new(&declaration);
+        let (send, cancel_count) = (sent.clone(), cancelled.clone());
+        bindings
+            .bind::<Async<()>, Reply>(
+                NativeTarget::Function { name: "read" },
+                move |(), completion: Completion<Reply>| {
+                    send.lock().unwrap().push(completion);
+                    let cancel_count = cancel_count.clone();
+                    Ok(NativeStart::cancellable(move || {
+                        cancel_count.fetch_add(1, Ordering::SeqCst);
+                    }))
+                },
+            )
             .unwrap();
-            engine.install(module.finish().unwrap()).unwrap();
-        });
+        let mut f = Fixture::with_authored(
+            Default::default(),
+            vec![bindings],
+            Default::default(),
+            |engine, packages| providers::decode(engine, SOURCE, packages),
+        );
 
         f.runtime.collect_garbage().unwrap();
         let baseline = f.runtime.gc_stats();

@@ -1,20 +1,20 @@
 //! Source factories, nested awaits and owned iteration across real native waits.
 use super::native_program;
-use crate::test_support::standard::standard_library;
 use crate::{
-    engine::{KagariEngine, builder::KagariEngineBuilder},
+    engine::{EngineConfig, KagariEngine, builder::KagariEngineBuilder},
     program::Compilation,
     runtime::Runtime,
+    test_support::standard::standard_library,
 };
 use kagari_runtime::execution::owned::DriveResult;
 
 // Shared with the source-free standalone consumer; it uses these parent imports.
 #[path = "../../../../tests/support/async_fixture.rs"]
 mod fixture;
-use crate::{BytecodeArtifact, engine::EngineConfig};
+
 use fixture::{Fixture, slice};
 use kagari_runtime::{session::owned::OwnedExecution, value::carriers::RootedValue};
-use kagari_source::source::SourceFile;
+
 use std::num::NonZeroUsize;
 
 mod blocks;
@@ -42,22 +42,6 @@ mod debugger;
 mod conversion;
 
 impl Fixture {
-    fn source(text: &str) -> Self {
-        Self::configured_source(text, Default::default())
-    }
-
-    fn configured_source(text: &str, config: EngineConfig) -> Self {
-        Self::with_source(text, config, |_| {})
-    }
-
-    fn with_source(
-        text: &str,
-        config: EngineConfig,
-        install: impl FnOnce(&mut KagariEngineBuilder),
-    ) -> Self {
-        Self::with_prepared_program(config, install, |engine, _, _| prepare_source(engine, text))
-    }
-
     fn invoke(&mut self, entry: &str, arguments: &[RootedValue]) -> RootedValue {
         self.call(entry, arguments).unwrap()
     }
@@ -117,17 +101,4 @@ impl Fixture {
         }
         panic!("bounded completion");
     }
-}
-
-fn prepare_source(engine: &KagariEngine, text: &str) -> Compilation {
-    let artifact = engine
-        .compile_to_artifact(
-            SourceFile::new("async-script.kgr", text),
-            Default::default(),
-        )
-        .unwrap();
-    let artifact =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
-    Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
 }

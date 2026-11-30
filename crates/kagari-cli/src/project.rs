@@ -87,7 +87,7 @@ fn run_from(
                 .prepare(&checked, source_preparation(jit))
                 .map_err(|error| print_source_error(&engine, error))?;
             run_prepared_program(
-                &engine,
+                engine.native_installation(),
                 &program,
                 LoadOptions {
                     program_name: Some(name.into()),

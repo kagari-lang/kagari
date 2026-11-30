@@ -1,7 +1,5 @@
-use crate::{
-    AnalyzerQueries,
-    query_tests::{common::assert_source_spelling, test_analysis},
-};
+use crate::query_tests::with_standard_sources;
+use crate::{AnalyzerQueries, query_tests::common::assert_source_spelling};
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_hir::{analysis::*, types::*};
 use kagari_hir::{declarations::DeclarationId, hir::expr::ExprKind};
@@ -23,7 +21,12 @@ fn core_and_local_variants_share_checked_constructor_and_pattern_facts() {
     let file = sources
         .set("variants.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut test_analysis(), &sources);
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
+        .unwrap();
     let analysis = snapshot.file(file).unwrap();
     assert!(
         analysis.result().diagnostics().is_empty(),
@@ -127,7 +130,12 @@ fn explicit_variant_imports_shadow_prelude_in_calls_patterns_and_navigation() {
     let file = sources
         .set("shadowed-variants.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut test_analysis(), &sources);
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
+        .unwrap();
     let analysis = snapshot.file(file).unwrap();
     assert!(
         analysis.result().diagnostics().is_empty(),
@@ -199,7 +207,7 @@ fn explicit_enum_navigation_separates_owner_arguments_and_variant_after_errors()
     let file = sources
         .set("explicit-navigation.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
     assert!(old.check_program(file, &Default::default()).is_err());
     let changed = text.replace("Data(false)", "Data(1)");
@@ -285,7 +293,7 @@ fn constructors_retain_nominal_targets_through_argument_errors() {
     let file = sources
         .set("constructors.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut test_analysis(), &sources);
+    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let analysis = snapshot.file(file).unwrap();
     let authoring_facts = analysis.to_unverified(&Default::default()).unwrap();
     let facts = authoring_facts.records().facts();
@@ -412,7 +420,7 @@ fn source_facades_and_value_parameters_preserve_constructor_owners() {
     insert("facade", "pub use pkg::left::Event;");
     let text = "use pkg::facade; use pkg::right; use pkg::left::Event; fn a() -> Event { facade::Event::Data(1) } fn b() -> right::Event { right::Event::Data(\"ok\") } fn same_name(Event: i32) -> Event { Event::Data(1) }";
     let root = insert("root", text);
-    let snapshot = analyze(&mut test_analysis(), &sources);
+    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let analysis = snapshot.file(root).unwrap();
     let a = analysis
         .queries()
@@ -460,7 +468,7 @@ fn struct_update_base_reads_are_resolved_and_captured() {
     let file = sources
         .set("update-capture.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut test_analysis(), &sources);
+    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let analysis = snapshot.file(file).unwrap();
     assert!(
         analysis.result().diagnostics().is_empty(),
@@ -501,7 +509,7 @@ fn selected_body_queries_keep_constructor_targets_and_detect_payload_changes() {
     let file = sources
         .set("cache.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
     let authoring_old_facts = old
         .file(file)
@@ -559,7 +567,7 @@ fn selected_body_queries_keep_constructor_targets_and_detect_payload_changes() {
     sources
         .set(
             "cache.kgr",
-            changed.replace("Data(i32)", "Data(String)"),
+            changed.replace("Data(i32)", "Data(alloc::string::String)"),
             SourceLayer::Overlay,
         )
         .unwrap();

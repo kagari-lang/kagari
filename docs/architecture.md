@@ -342,8 +342,8 @@ Source lowering, linked proofs and Native builders consume that same result.
 HIR takes the [packaged core sources](../library/core/src/lib.rs) as ordinary library inputs.
 `AnalysisDatabase::default()` starts with those inputs and no Native registrations. Callers supply the complete
 structured registration closure with `set_native_modules`; authored providers
-instead enter through the source snapshot. HIR's `native::render::declaration_source`
-can preview structured inputs independently of SDK disk export. Legacy package
+instead enter through the source snapshot. HIR's preview and snapshot renderers are
+used by legacy test tooling, not by compilation or SDK disk export. Legacy package
 aliases and prelude selections are explicit structured inputs. Language-role
 validation compares checked signatures with the compiler's role requirements. Producers that want the
 standard prelude and native library operations must select those providers explicitly. Older snapshots retain
@@ -1031,7 +1031,6 @@ and configuration operations mutate the builder; `build` consumes it.
 | `ModuleAssembly::declarations()` / `into_modules()` | Retain a declaration-only snapshot / consume one-shot native preparation |
 | `builder.install(module) -> NativeResult<()>` | Validate and atomically add one completed module to the builder's registrations |
 | `builder.install_all(modules) -> NativeResult<()>` | Stage a module set and validate its complete dependency closure before publishing, including mutually dependent standard modules |
-| `builder.install_packages(&[NativePackage])` | Install structured callback-backed modules with each importing package's dependency names |
 | `builder.install_source_providers(&[ModuleDecl], packages, bindings, host, cancel)` (source feature) | Acquire authored documents under explicit package scopes and prepare their Rust adapters |
 | `builder.install_package_providers(&ProgramInputs, bindings, host, cancel)` (source feature) | Prepare adapters for the exact strictly captured package closure |
 | `builder.build() -> Result<KagariEngine, EmbeddingError>` | Consume the builder and retain the prepared installation; no filesystem export |

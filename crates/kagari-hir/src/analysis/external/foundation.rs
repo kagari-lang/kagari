@@ -19,7 +19,9 @@ use kagari_source::{
     source_database::{CapturedSource, SourceDatabase, SourceLayer},
 };
 use kagari_types::{
-    declaration::{TypeDefKind, executable::ExecutableModule},
+    declaration::{
+        TypeDeclaration, TypeDefKind, executable::ExecutableModule, native::NativeStorageLayout,
+    },
     language::{Protocol, role::LangRole},
     ty::identity::PortableTypes,
 };
@@ -380,12 +382,23 @@ fn actual_foundation_exports_admit_roles_arithmetic_iteration_and_conversion_wit
                     .iter()
                     .all(|ty| !matches!(ty.kind, TypeDefKind::Host(_)))
             );
-            let native_declarations = module.native_declarations(provider.definitions()).unwrap();
+            let scope = provider.definitions();
+            let native_declarations = module.native_declarations(scope).unwrap();
+            let native_storage = module
+                .types
+                .iter()
+                .filter(|ty| matches!(ty.kind, TypeDefKind::NativeStorage(layout) if layout != NativeStorageLayout::Future))
+                .map(|ty| TypeDeclaration {
+                    declaration: module.definition(ty.kind.definition_kind(), &ty.name, scope).unwrap(),
+                    definition: ty.clone(),
+                })
+                .collect();
             let evidence = DefinitionMetadata::checked(
                 provider.definitions().clone(),
                 ExecutableModule {
                     identity: module.identity.clone(),
                     native_declarations,
+                    native_storage,
                     host_schemas: vec![],
                     host_paths: vec![],
                 },

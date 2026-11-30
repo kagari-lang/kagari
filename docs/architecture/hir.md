@@ -182,8 +182,15 @@ tracks the naming and ownership questions separately from the current pipeline.
 | `types`, `callable` | Semantic types, substitutions and call signatures shared by checking and compiler-facing facts. |
 | `language`, `builtin` | Recognize and check language protocol declarations, and supply intrinsic capabilities such as scalar arithmetic. |
 | `identity_mapping`, `identity_records` | Validate or explicitly remap scoped definition references; a lowering's local node IDs are a separate scope. |
-| `native::render` | Projects structured declarations to `.kgr` for tools; compilation from registrations does not read that text. |
+| `native::render` | Preview and snapshot rendering for remaining structured-provider tests. Neither compilation nor SDK disk export uses these text projections. |
 | `analysis`, `program` | Request-local analysis, immutable snapshots, diagnostics, cancellation and complete checked dependency closures. |
+
+CLI and Web select optional stdlib through one `PackageEnvironment`. The graph
+observes the authored `std::prelude` namespace in the same import solver and adds
+its public type/value names as weak private bindings. Explicit imports and local
+names keep precedence. The prelude and written `use … as _;` edges contribute
+participation; listing a custom dependency does not. Independent editor analysis
+uses the disk capture and does not prepare Runtime bindings.
 | Analyzer library | Demand-built position/navigation indexes, calls, documentation and completion over matching semantic results. |
 | Lint | Usage summaries and attribute-policy scopes over semantic identities and positive eligibility. |
 | `compile_input` | Admits matching declaration environments, body roots/facts and provenance for the compiler. |

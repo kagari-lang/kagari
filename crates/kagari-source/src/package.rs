@@ -44,6 +44,7 @@ pub struct PackageScope {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PackageEnvironment {
     scopes: BTreeMap<PackageId, PackageScope>,
+    standard_library: bool,
 }
 
 /// A package graph that cannot be retained as a source analysis environment.
@@ -104,7 +105,10 @@ impl PackageEnvironment {
                 }
             }
         }
-        Ok(Self { scopes })
+        Ok(Self {
+            scopes,
+            standard_library: false,
+        })
     }
 
     fn validate_acyclic(&self) -> Result<(), PackageEnvironmentError> {
@@ -136,6 +140,24 @@ impl PackageEnvironment {
             }
         }
         Ok(())
+    }
+
+    /// Opts this source selection into the optional bundled standard library.
+    ///
+    /// The capture must supply the authored module with package ID `std` and path
+    /// `["prelude"]`. HIR reserves the `std` alias and imports that module's public
+    /// bindings implicitly, except within `kagari-core`, `kagari-alloc` and `std`.
+    /// An explicit `std` alias for an eligible package must target `std`. This cannot
+    /// be combined with HIR's legacy per-module import scopes.
+    /// This does not load documents, change explicit package scopes or install native bindings.
+    pub fn with_standard_library(mut self) -> Self {
+        self.standard_library = true;
+        self
+    }
+
+    /// Whether this capture explicitly selects the bundled standard library.
+    pub fn standard_library_enabled(&self) -> bool {
+        self.standard_library
     }
 
     pub fn scopes(&self) -> &BTreeMap<PackageId, PackageScope> {

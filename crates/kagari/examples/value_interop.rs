@@ -1,13 +1,22 @@
-//! An embedding consumer defines DTOs and an Opaque payload without core edits.
-use kagari::{context::ExecutionContext, engine::KagariEngine};
-use kagari_derive::KagariValue;
-use kagari_runtime::native::{
-    binding::NativeResult, builder::ModuleBuilder, conversion::KagariType,
-    declarations::FunctionDecl, payload::Opaque, typed::NativeContext,
+//! Convert authored DTOs and retain an Opaque payload across the Rust boundary.
+#[path = "support/authored.rs"]
+mod authored;
+#[path = "support/nominal.rs"]
+mod nominal;
+
+use kagari::{
+    context::ExecutionContext,
+    declaration_export::ModuleDecl,
+    engine::{
+        KagariEngine,
+        source_bindings::{NativeBindings, NativeTarget},
+    },
 };
-use kagari_source::source::SourceFile;
-use kagari_stdlib::StandardLibrary;
-use kagari_types::ty::Ty;
+use kagari_common::identity::DefinitionKind;
+use kagari_derive::KagariValue;
+use kagari_runtime::native::{payload::Opaque, storage::NativeStorage, typed::NativeContext};
+use kagari_source::package::PackageEnvironment;
+use nominal::{Authored, AuthoredNominal};
 
 kagari_runtime::native_data! { struct Config { multiplier: i32 } }
 
@@ -17,71 +26,117 @@ struct Request {
     config: Opaque<Config>,
 }
 
+impl AuthoredNominal for Request {
+    const MODULE: &'static str = "damage";
+    const NAME: &'static str = "Request";
+    const KIND: DefinitionKind = DefinitionKind::Struct;
+}
+
 #[derive(Debug, PartialEq, KagariValue)]
 #[kagari(name = "Damage")]
 struct Response {
     amount: i32,
 }
 
+impl AuthoredNominal for Response {
+    const MODULE: &'static str = "damage";
+    const NAME: &'static str = "Damage";
+    const KIND: DefinitionKind = DefinitionKind::Struct;
+}
+
 #[derive(Debug, PartialEq, KagariValue)]
 enum Outcome {
     Empty,
-    Applied(Response),
+    Applied(Authored<Response>),
+}
+
+impl AuthoredNominal for Outcome {
+    const MODULE: &'static str = "damage";
+    const NAME: &'static str = "Outcome";
+    const KIND: DefinitionKind = DefinitionKind::Enum;
 }
 
 fn main() {
-    let mut builder = KagariEngine::builder().unwrap();
-    let library = StandardLibrary::new(builder.declarations()).unwrap();
-    builder.install_all(library.modules().unwrap()).unwrap();
-    let mut module = ModuleBuilder::new("game::damage", builder.declarations()).unwrap();
-    let request = module.register_type::<Request>().unwrap();
-    let outcome = module.register_type::<Outcome>().unwrap();
-    let config_type = Opaque::<Config>::kagari_type(module.declarations()).unwrap();
-    let process = module
-        .define_function(
-            FunctionDecl::new("process")
-                .parameter("request", request)
-                .returns(outcome),
-        )
+    let cancel = Default::default();
+    let owner = authored::module("game", &["damage"]);
+    let declarations =
+        [
+            ModuleDecl::from_source(owner.clone(), include_str!("value_interop/provider.kgr"))
+                .unwrap(),
+        ];
+    let mut bindings = NativeBindings::new(&declarations[0]);
+    bindings
+        .bind_storage("Config", NativeStorage::data::<Config>())
         .unwrap();
-    module
+    bindings
         .bind(
-            process,
-            |cx: &mut NativeContext<'_>, (request,): (Request,)| -> NativeResult<Outcome> {
+            NativeTarget::Function { name: "process" },
+            |cx: &mut NativeContext<'_>, (Authored(request),): (Authored<Request>,)| {
                 let multiplier = request.config.read(cx, |config| Ok(config.multiplier))?;
-                Ok(Outcome::Applied(Response {
+                Ok(Authored(Outcome::Applied(Authored(Response {
                     amount: request.damage * multiplier,
-                }))
+                }))))
             },
         )
         .unwrap();
-    builder.install(module.finish().unwrap()).unwrap();
-    let engine = builder.build().unwrap();
-    let program = engine
-        .compile_to_program(
-            SourceFile::new(
-                "value.kgr",
-                r#"
-        use game::damage::{Request, Outcome, process};
-        pub fn run(request: Request) -> Outcome { process(request) }
-    "#,
-            ),
+    let mut builder = KagariEngine::builder().unwrap();
+    builder
+        .install_standard_and_providers(
+            None,
+            &declarations,
+            PackageEnvironment::new([(owner.package.clone(), Default::default())].into()).unwrap(),
+            vec![bindings],
             Default::default(),
+            &cancel,
         )
         .unwrap();
+    let engine = builder.build().unwrap();
+    let client = authored::module("value-client", &[]);
+    let packages = PackageEnvironment::new(
+        [
+            (owner.package.clone(), Default::default()),
+            (
+                client.package.clone(),
+                authored::depends_on([("game", &owner.package)]),
+            ),
+        ]
+        .into(),
+    )
+    .unwrap();
+    let (source, file) = authored::capture(
+        &client,
+        include_str!("value_interop/script.kgr"),
+        &declarations,
+        packages,
+        &cancel,
+    )
+    .unwrap();
+    let checked = engine.compile_snapshot(source, file, &cancel).unwrap();
+    let program = engine.prepare(&checked, Default::default()).unwrap();
 
     let context = ExecutionContext::default();
     let mut runtime = engine.runtime(context.clone());
-    let loaded = runtime.load_program(&program, Default::default()).unwrap();
+    let loaded = runtime
+        .load_program(program.program(), Default::default())
+        .unwrap();
     let selected = runtime.select_program(&loaded).unwrap();
-    let Ty::NativeObject(nominal) = config_type.abi() else {
-        unreachable!()
-    };
+    let provider = engine
+        .native_installation()
+        .executable_modules()
+        .iter()
+        .find(|module| module.records().identity == owner)
+        .unwrap();
+    let config = provider
+        .records()
+        .native_storage
+        .iter()
+        .find(|entry| entry.definition.name == "Config")
+        .unwrap();
     let descriptor = runtime
         .bind_native_type_declaration::<Config>(
             &loaded.root(),
-            nominal.declaration,
-            config_type.definitions().unwrap(),
+            config.declaration,
+            provider.definitions(),
             &[],
         )
         .unwrap();
@@ -91,9 +146,14 @@ fn main() {
             Config { multiplier: 2 },
         )
         .unwrap();
-    let result: Outcome = runtime
-        .execute_typed(&loaded, "run", (Request { damage: 20, config },), &context)
+    let Authored(result): Authored<Outcome> = runtime
+        .execute_typed(
+            &loaded,
+            "run",
+            (Authored(Request { damage: 20, config }),),
+            &context,
+        )
         .unwrap();
-    assert_eq!(result, Outcome::Applied(Response { amount: 40 }));
+    assert_eq!(result, Outcome::Applied(Authored(Response { amount: 40 })));
     println!("{result:?}");
 }

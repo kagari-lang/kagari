@@ -2,7 +2,7 @@
 
 use crate::{
     analysis::core_source,
-    imports::{catalog::NamespaceCatalog, solver::ImportSolveError},
+    imports::{SourceUnit, catalog::NamespaceCatalog, solver::ImportSolveError},
     lower::LoweredModule,
 };
 use kagari_common::{
@@ -15,11 +15,14 @@ use std::{
     sync::Arc,
 };
 
+const STD_PACKAGE: &str = "std";
+
 #[derive(Debug, Default)]
 pub(super) struct BundledImports {
     pub(super) aliases: BTreeMap<&'static str, PackageId>,
     all: BTreeSet<ModuleHandle>,
     special: BTreeMap<ModuleHandle, BTreeSet<ModuleHandle>>,
+    std_prelude: Option<SourceUnit>,
 }
 
 impl BundledImports {
@@ -33,6 +36,9 @@ impl BundledImports {
         importer: ModuleHandle,
         package: &PackageId,
     ) -> bool {
+        if package.0 == STD_PACKAGE {
+            return receives_std_prelude(catalog, importer);
+        }
         self.special.get(&importer).is_none_or(|dependencies| {
             &catalog.identity(importer).package == package
                 || dependencies
@@ -50,10 +56,16 @@ impl NamespaceCatalog {
         members: &BTreeMap<PackageId, Vec<ModuleHandle>>,
         cancel: &CancellationToken,
     ) -> Result<(), ImportSolveError> {
-        if bundled.is_empty() {
+        let mut imports = BundledImports::default();
+        if self.packages.standard_library_enabled() {
+            let package = PackageId(STD_PACKAGE.into());
+            let prelude = self.selected_std_prelude(&package, sources, cancel)?;
+            // The solver adds the prelude edge only for eligible importers.
+            imports.std_prelude = Some(prelude);
+            imports.aliases.insert(STD_PACKAGE, package);
+        } else if bundled.is_empty() {
             return Ok(());
         }
-        let mut imports = BundledImports::default();
         let mut names = BTreeMap::new();
         let mut origins = BTreeMap::new();
         for source in bundled {
@@ -125,4 +137,41 @@ impl NamespaceCatalog {
         self.bundled = Arc::new(imports);
         Ok(())
     }
+
+    pub(in crate::imports) fn source_prelude(&self, importer: ModuleHandle) -> Option<SourceUnit> {
+        self.bundled
+            .std_prelude
+            .filter(|_| receives_std_prelude(self, importer))
+    }
+
+    fn selected_std_prelude(
+        &self,
+        package: &PackageId,
+        sources: &[&LoweredModule],
+        cancel: &CancellationToken,
+    ) -> Result<SourceUnit, ImportSolveError> {
+        for module in sources {
+            cancel.check()?;
+            let identity = module.source.module_identity();
+            if &identity.package != package || identity.path != ["prelude"] {
+                continue;
+            }
+            let unit = SourceUnit::of(module, &self.definitions);
+            if module.source_surface().is_some() && self.modules[&unit.module].len() == 1 {
+                return Ok(unit);
+            }
+            break;
+        }
+        Err(ImportSolveError::Packages(
+            "selected standard library requires one authored std::prelude module".into(),
+        ))
+    }
+}
+
+fn receives_std_prelude(catalog: &NamespaceCatalog, importer: ModuleHandle) -> bool {
+    // The prelude's own package and the foundation it re-exports never import it back.
+    !matches!(
+        catalog.identity(importer).package.0.as_str(),
+        "kagari-core" | "kagari-alloc" | STD_PACKAGE
+    )
 }

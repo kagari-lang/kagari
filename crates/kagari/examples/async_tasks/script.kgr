@@ -13,6 +13,7 @@ fn requests() -> Requests {
 
 impl Iterator for Requests {
     type Item = i32;
+
     fn next(self) -> Option<i32> {
         if self.position >= self.ids.len() {
             None

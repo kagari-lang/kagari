@@ -1,5 +1,4 @@
-use crate::engine::KagariEngine;
-use crate::test_support::standard::standard_library;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_source::source::SourceFile;
 
 #[test]
@@ -14,11 +13,7 @@ fn invalid_numeric_literals_are_rejected_before_execution() {
         "1wat",
         "1e999f64",
     ] {
-        let engine = KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library().modules().unwrap(),
-        )
-        .unwrap();
+        let engine = standard_engine(Default::default());
         assert!(
             engine
                 .compile_source(SourceFile::new(
@@ -47,13 +42,9 @@ fn invalid_explicit_arguments_and_unresolved_holes_are_rejected() {
         "fn main() { val x: Result<bool, String> = Ok::<i32, String>(1); }",
     ] {
         assert!(
-            KagariEngine::with_native_modules(
-                Default::default(),
-                standard_library().modules().unwrap()
-            )
-            .unwrap()
-            .compile_source(SourceFile::new("invalid-inference.kgr", source))
-            .is_err(),
+            standard_engine(Default::default())
+                .compile_source(SourceFile::new("invalid-inference.kgr", source))
+                .is_err(),
             "unexpectedly accepted: {source}"
         );
     }

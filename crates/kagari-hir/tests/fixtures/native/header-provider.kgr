@@ -1,0 +1,5 @@
+pub trait Marker {}
+
+pub struct Box<T> {}
+
+pub struct Wrap<T> where Box<T>: Marker {}

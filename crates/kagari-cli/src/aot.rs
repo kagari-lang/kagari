@@ -1,7 +1,7 @@
 //! Explicit trusted native bundle commands; linking stays at the IO boundary.
 use crate::CliError;
 #[cfg(feature = "aot")]
-use crate::{cli_engine, print_embedding_error, print_source_error, read_source};
+use crate::{cli_engine, output_bindings, print_embedding_error, print_source_error, read_source};
 #[cfg(feature = "aot")]
 use kagari::{
     aot::{AotBundle, AotError},
@@ -12,6 +12,8 @@ use kagari::{
 use kagari_codegen_cranelift::CraneliftBackend;
 #[cfg(feature = "aot")]
 use kagari_runtime::{module::entry::ProgramEntry, value_semantics::format_value};
+#[cfg(feature = "aot")]
+use kagari_stdlib::portable;
 use std::path::Path;
 #[cfg(feature = "aot")]
 use std::{env, process::Command};
@@ -83,7 +85,10 @@ pub(super) fn run(directory: &Path) -> Result<(), CliError> {
         )
     }
     .map_err(|e| CliError::message(1, e.to_string()))?;
-    let mut runtime = cli_engine()?.runtime(context.clone());
+    let installation = portable::installation(Some(output_bindings()), &context.cancellation)
+        .map_err(print_embedding_error)?;
+    let mut runtime = installation.runtime(Default::default());
+    runtime.set_default_context(context.clone());
     let loaded = runtime
         .load_program(bundle.program(), Default::default())
         .map_err(print_embedding_error)?;

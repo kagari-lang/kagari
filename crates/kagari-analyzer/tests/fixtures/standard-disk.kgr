@@ -1,0 +1,3 @@
+fn size(values: [i32]) -> Option<u64> {
+    Some(values.len())
+}

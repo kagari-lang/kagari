@@ -1,4 +1,5 @@
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use crate::AnalyzerQueries;
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::types::*;
 use kagari_source::source_database::*;
 use kagari_types::scalar::*;
@@ -26,7 +27,7 @@ fn branch_and_array_merges_recover_complementary_member_facts() {
         let root = sources
             .set("merge.kgr", text.clone(), SourceLayer::Base)
             .unwrap();
-        let mut db = test_analysis();
+        let mut db = AnalysisDatabase::default();
         let snapshot = db
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();
@@ -66,7 +67,7 @@ fn generic_type_parameters_navigate_and_rebase_without_losing_their_owner() {
     let id = sources
         .set("generic.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();

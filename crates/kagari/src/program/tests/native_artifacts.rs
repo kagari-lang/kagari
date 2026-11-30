@@ -1,10 +1,7 @@
-use crate::test_support::standard::standard_library;
+use crate::program::tests::source_preparation::standard_engine;
 use crate::{
     context::ExecutionContext,
-    engine::{
-        KagariEngine,
-        source::{ArtifactOptions, NativeInputExport},
-    },
+    engine::source::{ArtifactOptions, NativeInputExport},
     program::Compilation,
 };
 use kagari_bytecode::{
@@ -26,11 +23,7 @@ use kagari_source::{
 
 #[test]
 fn source_exports_matching_native_input_or_explicit_bytecode_only_artifacts() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_engine();
     let checked = engine
         .compile_source(SourceFile::new("native-export", "fn main() -> i32 { 42 }"))
         .unwrap();
@@ -98,11 +91,7 @@ fn source_exports_matching_native_input_or_explicit_bytecode_only_artifacts() {
 
 #[test]
 fn prepared_reload_preserves_abi_validation_and_the_previous_version_on_failure() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_engine();
     // Author a provider-free ABI fixture and admit only its verified artifact.
     let prepare = |source: &str| {
         let mut sources = SourceDatabase::default();

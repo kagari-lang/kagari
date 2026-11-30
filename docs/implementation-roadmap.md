@@ -1325,9 +1325,9 @@ The [Native boundary contracts](native-model-design.md#9-frontend-and-linking-bo
 [embedding](spec/embedding-api.md) describe the resulting owners. Completed implementation steps
 are not a second pending queue.
 
-**HIR declaration inputs: implemented and checked locally.** Compilation lowers scoped Rust registrations; the editor analyzes generated `.kgr` with project dependency bindings and bundled core, without registrations. Both use the [same HIR graph and type checker](architecture/hir.md#native-declaration-inputs-and-origins). The [declaration contract](spec/standard-declarations.md#source-visible-declarations-and-executable-evidence) distinguishes a visible Host handle from a managed object without granting a binding. Local checks sampled declaration selection, retained editor snapshots, package coherence, decoded execution and independent rejection of incompatible installations; full workspace tests and exhaustive matrices remain CI-only.
+**HIR declaration inputs: ordinary source is implemented and checked locally.** The authored compiler path and independent editor analyze `.kgr` with project dependency bindings and bundled core, without passing registrations to lowering. Both use the [same HIR graph and type checker](architecture/hir.md#native-declaration-inputs-and-origins). The structured frontend path remains for the callers listed below. The [declaration contract](spec/standard-declarations.md#source-visible-declarations-and-executable-evidence) distinguishes a visible Host handle from a managed object without granting a binding. Local checks sampled declaration selection, retained editor snapshots, package coherence, decoded execution and independent rejection of incompatible installations; full workspace tests and exhaustive matrices remain CI-only.
 
-**Host declaration disk export: review fixes implemented and checked locally.** The [export and editor design](native-model-design.md#host-build-exports-independent-editor-reads) specifies shared manifest-based directory resolution for SDK and LSP, alongside explicit-directory export. Compilation still consumes structured declarations. The SDK validates the declarations, dependency names and output layout before rebuilding the dedicated directory directly; a write failure can leave partial output. The editor observes ordinary filesystem changes. Exported files use the ordinary editable overlay, including diagnostics. Opening and scanning the same path share a file identity; scans replace only disk bases, leaving open buffers and retained snapshots intact. Logical module segments and reserved names are checked at the common input boundaries.
+**Host declaration disk export: review fixes implemented and checked locally.** The [export and editor design](native-model-design.md#host-build-exports-independent-editor-reads) specifies shared manifest-based directory resolution for SDK and LSP, alongside explicit-directory export. Compilation does not read the export directory. The SDK validates authored syntax, owner identities and output layout before rebuilding the dedicated directory directly; a write failure can leave partial output. The editor observes ordinary filesystem changes. Exported files use the ordinary editable overlay, including diagnostics. Opening and scanning the same path share a file identity; scans replace only disk bases, leaving open buffers and retained snapshots intact. Logical module segments and reserved names are checked at the common input boundaries.
 
 The [package rules](spec/packages.md#checking-and-host-entries) distinguish dependencies available by name from the referenced package closure that contributes implementations. In a three-crate Rust 2024 comparison (rustc 1.100.0), listing the extension only in the manifest gave E0599; `use extension as _;` made the same call succeed without importing its public names. Both Kagari analysis routes follow that rule. Structured references take their type from the defining module or its catalog and their spelling from the importing package's named dependency. Following [Cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html) and [rust-analyzer's crate graph](https://rust-analyzer.github.io/book/non_cargo_based_projects.html), workspace dependency names target exact selections. Independent members can navigate to different versions; Kagari still requires [one selection per family within a program](spec/packages.md#graph-resolution-and-locking).
 
@@ -1394,13 +1394,15 @@ with `cargo test -p kagari-analyzer --lib <test>`, `cargo test -p kagari-runtime
 or `cargo test -p kagari --lib <test>` respectively. Their owners are analyzer
 invalidation, Runtime source inspection and executable Host validation, not disk export.
 
-**Authored input and executable handoff implemented:** [HIR import input design](hir-import-input-design.md)
-tracks the remaining cutover. SDK `ModuleDecl` and editor exports now enter ordinary HIR
-with one package projection; SDK compilation borrows contracts from a reusable installation.
-The export example uses the authored API. Stdlib, CLI/web, offline authoring and their
-structured frontend consumers still need to migrate before `LibraryPaths`, the structured
-lowerer and `ImportEnvironment` overrides can be removed. The declaration builder and
-signature/body redesign remain out of scope.
+**Authored input and executable handoff implemented; the legacy cutover remains open.**
+SDK `ModuleDecl`, editor exports, and the CLI/Web standard library now enter ordinary HIR.
+SDK compilation borrows contracts from a reusable installation; the CLI artifact runner
+and source-disabled Web use the bundled verified provider image. The offline compiler
+example and the unused installed-package alias input are removed. The
+[active plan](hir-import-input-design.md#remaining-cutover-and-acceptance) lists the
+remaining structured clients, `LibraryPaths`, the structured lowerer and `ImportEnvironment`
+overrides. The declaration builder, declaration error ownership and signature/body
+redesign remain separate.
 
 **Package acquisition follows source identity.** Local package owners are derived from
 canonical manifests rather than a required `namespace` setting. Locks retain portable

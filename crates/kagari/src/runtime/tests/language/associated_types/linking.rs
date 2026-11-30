@@ -1,15 +1,11 @@
-use crate::test_support::standard::standard_library;
-use crate::{engine::KagariEngine, test_support::execution};
+use crate::runtime::tests::language::library_namespaces::standard_engine;
+use crate::test_support::execution;
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_source::source_database::SourceLayer;
 
 #[test]
 fn imported_associated_types_keep_trait_identity_and_interface_bindings() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_engine(Default::default());
     let mut root = None;
     for (name, source) in [
         (
@@ -48,11 +44,7 @@ fn imported_associated_types_keep_trait_identity_and_interface_bindings() {
 
 #[test]
 fn imported_generic_interfaces_materialize_all_methods_in_the_owning_module() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_engine(Default::default());
     let mut root = None;
     for (name, source) in [
         (

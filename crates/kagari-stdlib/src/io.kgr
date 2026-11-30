@@ -1,0 +1,9 @@
+//! Optional text output backed by an explicitly supplied host sink.
+
+use alloc::string::String;
+
+/// Write text to the installed output sink without a newline.
+pub native fn print(message: String);
+
+/// Write text followed by a newline to the installed output sink.
+pub native fn println(message: String);

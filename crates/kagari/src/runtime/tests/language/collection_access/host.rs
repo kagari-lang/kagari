@@ -1,13 +1,20 @@
-use crate::test_support::standard::standard_library;
-use crate::{BytecodeArtifact, context::ExecutionContext, engine::KagariEngine, program::Program};
-
+use crate::{
+    BytecodeArtifact,
+    context::ExecutionContext,
+    declaration_export::ModuleDecl,
+    engine::source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
+    error::EmbeddingError,
+    program::Program,
+    runtime::tests::language::library_namespaces::{check_with_provider, install_provider},
+};
+use kagari_common::identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata};
 use kagari_runtime::{
     host::HostError,
     module::entry::ProgramEntry,
-    native::{builder::ModuleBuilder, declarations::FunctionDecl, host, types::Type},
+    native::{assembly::authoring::PendingBinding, host},
     value::carriers::RootedValue,
 };
-use kagari_source::source::SourceFile;
+
 use kagari_types::{
     declaration::host::{HostCallPolicy, HostFunctionEffects},
     scalar::BuiltinType,
@@ -16,9 +23,17 @@ use kagari_types::{
 
 #[test]
 fn host_results_preserve_builtin_array_shape_through_artifacts_and_binding_checks() {
-    let declarations = standard_library().declarations();
-    let module = |result: Type| {
-        let mut builder = ModuleBuilder::new("demo", declarations.catalog()).unwrap();
+    let package = PackageId("demo".into());
+    let module = |source| {
+        let declaration = ModuleDecl::from_source(
+            ModuleIdentity {
+                package: package.clone(),
+                path: vec![],
+            },
+            source,
+        )
+        .unwrap();
+        let mut bindings = NativeBindings::new(&declaration);
         let values_policy = HostCallPolicy {
             passing: vec![],
             effects: HostFunctionEffects {
@@ -26,17 +41,22 @@ fn host_results_preserve_builtin_array_shape_through_artifacts_and_binding_check
                 ..Default::default()
             },
         };
-        let values = builder
-            .define_function(
-                FunctionDecl::new("values")
-                    .returns(result)
-                    .host_policy(values_policy.clone()),
-            )
-            .unwrap();
-        builder
-            .bind(
-                values,
-                host::callback(values_policy, |context, _| {
+        let policy = values_policy.clone();
+        bindings
+            .bind_contract(
+                NativeTarget::Function { name: "values" },
+                move |signature, _| {
+                    Ok(DefinitionMetadata::checked(
+                        signature.definitions().clone(),
+                        NativeCallableContract {
+                            host_policy: Some(policy),
+                            ..Default::default()
+                        },
+                        &Default::default(),
+                    )
+                    .unwrap())
+                },
+                PendingBinding::implementation(host::callback(values_policy, |context, _| {
                     let owner = context.runtime().execution_root().unwrap();
                     let root = context
                         .runtime_mut()
@@ -49,35 +69,34 @@ fn host_results_preserve_builtin_array_shape_through_artifacts_and_binding_check
                     context
                         .import(&root)
                         .map_err(|error| HostError::new(error.to_string()))
-                }),
+                })),
             )
             .unwrap();
-        builder.finish().unwrap()
+        install_provider(Default::default(), bindings)
     };
-    let array = Type::array(Type::i32()).unwrap();
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library()
-            .modules()
-            .unwrap()
-            .into_iter()
-            .chain(vec![module(array)])
-            .collect(),
+    let engine = module(include_str!(
+        "../../../../../tests/fixtures/language/collection_access/host_array_provider.kgr"
+    ));
+
+    assert!(matches!(
+        check_with_provider(
+            &engine,
+            &package,
+            "host-negative.kgr",
+            "use demo; fn main() { demo::values().push(1); }"
+        ),
+        Err(EmbeddingError::Diagnostics { .. })
+    ));
+    let checked = check_with_provider(
+        &engine,
+        &package,
+        "host-readonly.kgr",
+        include_str!(
+            "../../../../../tests/fixtures/language/collection_access/host_array_caller.kgr"
+        ),
     )
     .unwrap();
-
-    assert!(
-        engine
-            .compile_to_artifact(
-                SourceFile::new(
-                    "host-negative.kgr",
-                    "use demo; fn main() { demo::values().push(1); }"
-                ),
-                Default::default()
-            )
-            .is_err()
-    );
-    let artifact = engine.compile_to_artifact(SourceFile::new("host-readonly.kgr", "use demo; fn main() -> i32 { val source = demo::values(); val copy = [source[0], 2]; copy[0] + copy[1] }"),  Default::default()).unwrap();
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     let artifact =
         BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
             .unwrap();
@@ -100,17 +119,9 @@ fn host_results_preserve_builtin_array_shape_through_artifacts_and_binding_check
             .unwrap(),
         42
     );
-    let changed = module(Type::tuple([Type::i32()]).unwrap());
-    let changed = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library()
-            .modules()
-            .unwrap()
-            .into_iter()
-            .chain(vec![changed])
-            .collect(),
-    )
-    .unwrap();
+    let changed = module(include_str!(
+        "../../../../../tests/fixtures/language/collection_access/host_tuple_provider.kgr"
+    ));
     let mut mismatched = changed.runtime(context);
     assert!(
         mismatched

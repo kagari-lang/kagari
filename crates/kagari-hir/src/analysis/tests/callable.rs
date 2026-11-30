@@ -1,4 +1,4 @@
-use crate::tests::standard::standard_modules;
+use crate::tests::analyze_with_standard;
 use crate::{
     hir::expr::ExprKind,
     resolver::resolved::ResolvedName,
@@ -22,8 +22,7 @@ fn call_type_arguments_reject_top_level_associated_bindings() {
         "struct Relay {} impl Relay { fn identity<T>(self, value: T) -> T { value } } fn main() -> i32 { Relay {}.identity::<i32, Item = i32>(42) }",
     ] {
         let source = SourceFile::new("named-call-arguments.kgr", text);
-        let analysis = crate::analyze_source(&source, standard_modules())
-            .expect("installed declaration analysis");
+        let analysis = analyze_with_standard(&source).expect("installed declaration analysis");
         let diagnostic = analysis
             .diagnostics()
             .iter()
@@ -56,7 +55,7 @@ fn sum<I: Iterator<Item = i32>>(iter: I) -> i32 { iter.sum() }
 fn main() -> i32 { sum([20, 22].iter()) }
 "#,
     );
-    let analysis = crate::analyze_source(&source, standard_modules())
+    let analysis = analyze_with_standard(&source)
         .expect("installed declaration analysis");
     assert!(
         analysis.diagnostics().is_empty(),
@@ -558,9 +557,8 @@ fn lexical_values_preserve_associated_native_and_script_type_owners() {
         let text = format!(
             "struct Item {{}} impl Item {{ pub fn make() -> Item {{ Item {{}} }} }} fn make({owner}: i32) -> {output} {{ {call} }}"
         );
-        let analysis = crate::analyze_source(
+        let analysis = analyze_with_standard(
             &SourceFile::new("shadow-owners.kgr", text),
-            standard_modules(),
         )
         .expect("installed declaration analysis");
         assert!(

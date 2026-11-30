@@ -159,7 +159,7 @@ fn registration() -> DefinitionMetadata<ModuleDecl> {
 }
 
 #[test]
-fn qualified_script_callee_matches_rendered_offline_semantics() {
+fn qualified_script_callee_keeps_its_binders_in_authored_and_structured_hir() {
     let registration = Arc::new(registration());
     let mut direct = AnalysisDatabase::new("/project").unwrap();
     direct.set_native_modules(vec![registration.clone()]);
@@ -175,24 +175,20 @@ fn qualified_script_callee_matches_rendered_offline_semantics() {
         "{}",
         rendered.text
     );
-    let mut offline = AnalysisDatabase::new("/project").unwrap();
     let mut documents = SourceDatabase::default();
-    let path = "exports/forwarding.kgr";
+    let path = "forwarding.kgr";
     documents
         .bind_module(path, registration.records().identity.clone())
         .unwrap();
     documents
-        .set(path, rendered.text, SourceLayer::Base)
-        .unwrap();
-    offline.set_import_environment(published.import_environment().clone());
-    let old_publication = offline.snapshot(documents.snapshot(), &cancel).unwrap();
-    let standalone = super::standalone(&registration, &cancel).unwrap();
-    documents
-        .set(path, standalone.text, SourceLayer::Base)
+        .set(
+            path,
+            include_str!("../../../../tests/fixtures/native/qualified-forwarding.kgr").into(),
+            SourceLayer::Base,
+        )
         .unwrap();
     for snapshot in [
         direct.snapshot(Default::default(), &cancel).unwrap(),
-        old_publication,
         AnalysisDatabase::default()
             .snapshot(documents.snapshot(), &cancel)
             .unwrap(),
@@ -499,14 +495,9 @@ fn script_registration_without_its_body_cannot_be_lowered() {
     let cancel = Default::default();
     let mut db = AnalysisDatabase::default();
     let metadata = Arc::new(DefinitionMetadata::checked(definitions, module, &cancel).unwrap());
-    db.set_native_modules(vec![metadata.clone()]);
+    db.set_native_modules(vec![metadata]);
     assert!(
         matches!(db.declarations(Default::default(), &cancel), Err(AnalysisError::NativeApi(error)) if error.0 == "Script registration requires a complete body")
-    );
-    let error = super::standalone(&metadata, &cancel).unwrap_err();
-    assert!(
-        error.0.contains("requires a complete body for export"),
-        "{error}"
     );
 }
 

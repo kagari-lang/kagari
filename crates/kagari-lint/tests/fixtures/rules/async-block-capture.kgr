@@ -1,3 +1,5 @@
+use core::future::Future;
+
 fn cold(value: i32) -> Future<i32> {
     var captured = value;
     var read_only = value;

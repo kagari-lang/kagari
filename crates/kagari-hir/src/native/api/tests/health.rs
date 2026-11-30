@@ -1,14 +1,12 @@
 use crate::{
     analysis::AnalysisDatabase,
     compile_input::program::{AdmissionError, CheckedCompilation},
-    native::render::DeclarationExport,
     types::TypeId,
 };
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageDependency, PackageId, map::DefinitionContext,
-    metadata::DefinitionMetadata,
+    DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
 };
-use kagari_runtime::native::catalog::DeclarationCatalog;
+
 use kagari_source::{
     diagnostic::DiagnosticKind,
     package::{PackageEnvironment, PackageScope},
@@ -17,13 +15,12 @@ use kagari_source::{
 use kagari_types::{
     callable::CallableImplementation,
     declaration::{
-        FnDecl, Param, TraitDef, TypeDef, TypeDefKind,
+        FnDecl, Param, TypeDef, TypeDefKind,
         host::{
             HostCallPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership,
             HostTypePolicy, PathAccess,
         },
         module::{ImplDecl, ModuleDecl},
-        package::DeclarationPackage,
     },
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
@@ -255,7 +252,7 @@ fn host_impl_checks_the_visible_source_trait_on_both_routes() {
 }
 
 #[test]
-fn standalone_host_impl_uses_the_importing_packages_selected_name() {
+fn authored_host_impl_uses_the_importing_packages_selected_name() {
     let owner = ModuleIdentity {
         package: PackageId("health_api".into()),
         path: vec![],
@@ -265,74 +262,7 @@ fn standalone_host_impl_uses_the_importing_packages_selected_name() {
         path: vec![],
     };
     let cancel = Default::default();
-    let registration = player(&owner, &host);
-    let context = DefinitionContext::new().unwrap();
-    let (_, mut module) = registration
-        .import_into(&context, &cancel)
-        .unwrap()
-        .into_parts();
-    // Neither a local type named like the package nor a local type named like
-    // the first generated import may steal the qualified trait reference.
-    for name in ["rules", "__kagari_export_0"] {
-        module.types.push(TypeDef {
-            name: name.into(),
-            kind: TypeDefKind::Struct,
-            generic_params: vec![],
-            bounds: vec![],
-            fields: vec![],
-            variants: vec![],
-        });
-    }
-    let definitions = module.collect_definitions(&context).unwrap();
-    let registration = DefinitionMetadata::checked(definitions, module, &cancel).unwrap();
-    let api_scope = DefinitionContext::new().unwrap();
-    let root = api_scope.intern_root(&owner).unwrap();
-    let health = api_scope
-        .intern_child(root, DefinitionKind::Trait, "Health", 0)
-        .unwrap();
-    let mut api = ModuleDecl::new(owner.clone());
-    api.traits.push(TraitDef {
-        name: "Health".into(),
-        methods: vec![FnDecl {
-            name: "hp".into(),
-            implementation: CallableImplementation::Required,
-            params: vec![Param {
-                name: "self".into(),
-                mutable: false,
-                ty: Ty::SelfType(health),
-            }],
-            return_type: Ty::Builtin(BuiltinType::I32),
-            generic_params: vec![],
-            bounds: vec![],
-            method_policy: Default::default(),
-            host_policy: None,
-        }],
-        associated_types: vec![],
-        associated_consts: vec![],
-        supertraits: vec![],
-        generic_params: vec![],
-        bounds: vec![],
-        conversion_adapter: None,
-    });
-    let defs = api.collect_definitions(&api_scope).unwrap();
-    let api = DefinitionMetadata::checked(defs, api, &cancel).unwrap();
-    let catalog = DeclarationCatalog::from_declarations([&api]).unwrap();
-    let mut contracts = DeclarationPackage::new(owner.package.clone(), [], []);
-    contracts
-        .type_providers
-        .push(catalog.module_types(&owner).unwrap());
-    let host_package = DeclarationPackage::new(
-        host.package.clone(),
-        [PackageDependency {
-            name: "rules".into(),
-            target: owner.package.clone(),
-        }],
-        [&registration],
-    );
-    let export = DeclarationExport::assemble(&[contracts, host_package], &cancel).unwrap();
-    assert_eq!(export.modules().collect::<Vec<_>>(), [&host]);
-    let document = export.render(&host, &cancel).unwrap();
-    assert!(document.text.contains("use rules as __kagari_export_1;"));
+    let client = include_str!("../../../../tests/fixtures/native/health-package-client.kgr");
     let capture = |owner: &ModuleIdentity, text: &str| CapturedSource {
         key: owner.to_string(),
         display_name: owner.to_string(),
@@ -358,7 +288,7 @@ fn standalone_host_impl_uses_the_importing_packages_selected_name() {
         .unwrap();
         let source = documents
             .replace_captured(
-                vec![capture(&owner, HEALTH), capture(&host, &document.text)],
+                vec![capture(&owner, HEALTH), capture(&host, client)],
                 packages,
                 &cancel,
             )

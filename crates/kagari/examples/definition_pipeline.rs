@@ -2,10 +2,11 @@
 use kagari::engine::{KagariEngine, source::ArtifactOptions};
 use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
 use kagari_runtime::{
-    Runtime, module::VerifiedProgram, module::entry::ProgramEntry, native::module::NativeModule,
+    Runtime,
+    module::{VerifiedProgram, entry::ProgramEntry},
 };
 use kagari_source::{source::SourceFile, source_database::SourceLayer};
-use kagari_stdlib::StandardLibrary;
+
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     hint::black_box,
@@ -100,9 +101,15 @@ fn measure_setup<S, T>(
     result
 }
 
+fn standard_engine() -> KagariEngine {
+    let mut builder = KagariEngine::builder().unwrap();
+    builder
+        .install_standard_library(None, &Default::default())
+        .unwrap();
+    builder.build().unwrap()
+}
+
 fn main() {
-    let builder = KagariEngine::builder().unwrap();
-    let library = StandardLibrary::new(builder.declarations()).unwrap();
     let mut source = "struct Player { var hp: i32 }\n".to_owned();
     for index in 0..32 {
         source.push_str(&format!("fn f{index}(p: Player) -> Player {{ p }}\n"));
@@ -111,9 +118,7 @@ fn main() {
         "fn identity<T>(value: T) -> T { value }\nfn main() -> i32 { f31(Player { hp: 31 }).hp }\n",
     );
     let analyzed = measure("fresh_analysis", || {
-        let engine =
-            KagariEngine::with_native_modules(Default::default(), library.modules().unwrap())
-                .unwrap();
+        let engine = standard_engine();
         let file = engine
             .set_source("identity-benchmark.kgr", source.clone(), SourceLayer::Base)
             .unwrap();
@@ -132,8 +137,7 @@ fn main() {
     });
     drop(analyzed);
     let artifact = measure("compile_artifact", || {
-        KagariEngine::with_native_modules(Default::default(), library.modules().unwrap())
-            .unwrap()
+        standard_engine()
             .compile_to_artifact(
                 SourceFile::new("identity-benchmark.kgr", source.clone()),
                 ArtifactOptions::default(),
@@ -155,9 +159,11 @@ fn main() {
         VerifiedProgram::new(program.clone(), &definitions).unwrap()
     });
     drop(measure("runtime_creation", Runtime::default));
+    let engine = standard_engine();
+    let installation = engine.native_installation();
     let (first_runtime, first) = measure_setup(
         "runtime_import",
-        || standard_runtime(&library),
+        || installation.runtime(Default::default()),
         |mut runtime| {
             let loaded = runtime
                 .load_verified_program("identity-benchmark", verified.clone())
@@ -167,7 +173,7 @@ fn main() {
             (runtime, loaded)
         },
     );
-    let mut second_runtime = standard_runtime(&library);
+    let mut second_runtime = installation.runtime(Default::default());
     let second = second_runtime
         .load_verified_program("identity-benchmark", verified)
         .unwrap();
@@ -186,11 +192,4 @@ fn main() {
         Some(31)
     );
     black_box((vm, second_runtime, first, second));
-}
-
-// Standard installation is explicit setup, outside the executable import measurement.
-fn standard_runtime(library: &StandardLibrary) -> Runtime {
-    let mut runtime = Runtime::default();
-    NativeModule::install_all(&library.modules().unwrap(), &mut runtime).unwrap();
-    runtime
 }

@@ -3,47 +3,35 @@
 mod bytecode_fixture;
 use super::*;
 use bytecode_fixture::load_bytecode;
-use kagari::engine::KagariEngine;
-use kagari_abi::native::NativeLinkDescription;
+use kagari_abi::{
+    native::{ExecutableEntryPoint, NativeLinkDescription},
+    native_call::JIT_POLL_EXECUTION_SYMBOL,
+};
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
-use kagari_hir::compile_input::program::CheckedCompilation;
+use kagari_contract::native::ExecutableSafepointKind;
+use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
 use kagari_mir::{program::VerifiedMirProgram, verify::VerifiedMirModule};
 use kagari_runtime::{
     Runtime, RuntimeConfig,
     backend::{BackendInvocationError, native::InstalledNativeFunction},
     error::RuntimeErrorKind,
     module::retention::RetentionOrigin,
-    native::module::NativeModule,
-    resource::RuntimeLimits,
     value::carriers::RootedValue,
 };
-use kagari_source::source::SourceFile;
-use kagari_stdlib::StandardLibrary;
+use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use rstest::rstest;
 use std::{sync::Arc, thread};
-use {
-    kagari_abi::{native::ExecutableEntryPoint, native_call::JIT_POLL_EXECUTION_SYMBOL},
-    kagari_contract::native::ExecutableSafepointKind,
-};
-
-fn standard_modules() -> Vec<NativeModule> {
-    let builder = KagariEngine::builder().unwrap();
-    StandardLibrary::new(builder.declarations())
-        .unwrap()
-        .modules()
-        .unwrap()
-}
 
 fn mir(source: &str) -> VerifiedMirProgram {
-    let checked = KagariEngine::with_native_modules(Default::default(), standard_modules())
-        .unwrap()
-        .compile_source(SourceFile::new("native.kgr", source))
+    let cancel = Default::default();
+    let source = Arc::new(SourceFile::new("native.kgr", source));
+    let root = source.id();
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(SourceSnapshot::single_file(source), &cancel)
         .unwrap();
-    lower_program_to_mir(
-        &CheckedCompilation::from_program(checked.program(), &Default::default()).unwrap(),
-        &Default::default(),
-    )
-    .unwrap()
+    let checked = snapshot.check_program(root, &cancel).unwrap();
+    let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
+    lower_program_to_mir(&input, &Default::default()).unwrap()
 }
 
 fn root(program: &VerifiedMirProgram) -> &VerifiedMirModule {
@@ -55,14 +43,7 @@ fn root(program: &VerifiedMirProgram) -> &VerifiedMirModule {
 }
 
 fn runtime() -> Runtime {
-    let mut runtime = Runtime::new(RuntimeConfig {
-        limits: RuntimeLimits {
-            ..Default::default()
-        },
-        ..Default::default()
-    });
-    NativeModule::install_all(&standard_modules(), &mut runtime).unwrap();
-    runtime
+    Runtime::new(RuntimeConfig::default())
 }
 
 fn compile(
@@ -98,7 +79,7 @@ fn finalized_code_and_installed_runtimes_move_execute_and_release_on_other_threa
     fn shareable<T: Send + Sync>() {}
     shareable::<NativeCompilationProduct>();
     shareable::<InstalledNativeFunction>();
-    let mir = mir("fn main() -> i32 { 40 + 2 }");
+    let mir = mir(include_str!("../tests/fixtures/scalar-add.kgr"));
     let bytecode = lower_program_to_bytecode(&mir, &Default::default())
         .map(|program| program.into_unverified())
         .unwrap();

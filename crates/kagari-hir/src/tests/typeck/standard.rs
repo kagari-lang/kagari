@@ -1,5 +1,5 @@
 use super::*;
-use crate::{analyze_source, tests::standard::standard_modules, typeck::table::CallTarget};
+use crate::{analyze_source, typeck::table::CallTarget};
 use kagari_source::source::SourceFile;
 
 /* stdlib test support paused (NC01-NC06).
@@ -35,7 +35,7 @@ fn main() -> u64 {
 }
 "#,
     );
-    let analyzed = crate::analyze_source(&source, standard_modules())
+    let analyzed = crate::tests::analyze_with_standard(&source)
         .expect("installed declaration analysis")
         .into_checked()
         .expect("checked installed declarations");
@@ -76,7 +76,7 @@ fn main(value: HashMap<String, i32>) -> u64 {
 }
 "#,
     );
-    let analyzed = crate::analyze_source(&source, standard_modules())
+    let analyzed = crate::tests::analyze_with_standard(&source)
         .expect("installed declaration analysis")
         .into_checked()
         .expect("checked installed declarations");
@@ -96,6 +96,8 @@ fn main(value: HashMap<String, i32>) -> u64 {
 /* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn exposes_installed_standard_declarations_and_checked_signatures() {
+    use crate::tests::standard::standard_modules;
+
     assert!(standard_surface::builtin_type("String").is_some());
     assert!(standard_surface::builtin_type("u64").is_some());
     assert!(standard_surface::builtin_type("str").is_none());
@@ -228,6 +230,9 @@ fn exposes_installed_standard_declarations_and_checked_signatures() {
 /* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn resolves_language_builtin_type_annotations() {
+    use crate::{analysis::AnalysisDatabase, tests::standard::standard_modules};
+    use kagari_source::source_database::SourceSnapshot;
+
     let source = SourceFile::new(
         "native-annotations.kgr",
         r#"use std::collections::{HashMap, HashSet};
@@ -264,8 +269,17 @@ fn constructed() -> Pick<i32> { Pick(7) }
     modules.push(Arc::new(
         DefinitionMetadata::checked(context.snapshot(), aliases, &Default::default()).unwrap(),
     ));
-    let analyzed = crate::analyze_source(&source, modules)
-        .expect("installed declaration analysis")
+    let root = source.id();
+    let mut database = AnalysisDatabase::default();
+    database.set_native_modules(modules);
+    let snapshot = database
+        .snapshot(SourceSnapshot::single_file(Arc::new(source)), &Default::default())
+        .expect("installed declaration analysis");
+    let analyzed = snapshot
+        .file(root)
+        .unwrap()
+        .result()
+        .clone()
         .into_checked()
         .expect("checked installed declarations");
     let typed = &analyzed.typed;
@@ -343,7 +357,7 @@ fn resolves_native_constructor_imports_facade_exports_and_function_calls() {
         fn qualified() -> Vec<i32> { foundation::Vec::new() }
     "#,
     );
-    let analyzed = crate::analyze_source(&source, standard_modules())
+    let analyzed = crate::tests::analyze_with_standard(&source)
         .expect("installed declaration analysis")
         .into_checked()
         .expect("checked constructor imports");
@@ -431,7 +445,7 @@ fn popped(values: Vec<i32>) -> Option<i32> {
 }
 "#,
     );
-    let analyzed = crate::analyze_source(&source, standard_modules())
+    let analyzed = crate::tests::analyze_with_standard(&source)
         .expect("installed declaration analysis")
         .into_checked()
         .expect("checked installed method declarations");
@@ -539,7 +553,7 @@ fn unique<T: Eq + Hash>(values: HashSet<T>) -> u64 {
 }
 "#,
     );
-    crate::analyze_source(&source, standard_modules())
+    crate::tests::analyze_with_standard(&source)
         .expect("installed declaration analysis")
         .into_checked()
         .expect("hash-key constrained generics should type check");
@@ -548,7 +562,7 @@ fn unique<T: Eq + Hash>(values: HashSet<T>) -> u64 {
         "test.kg",
         "use std::collections::{HashMap};\nfn bad(values: HashMap<f64, i32>) -> u64 { values.len() }",
     );
-    let diagnostics = crate::analyze_source(&source, standard_modules())
+    let diagnostics = crate::tests::analyze_with_standard(&source)
         .expect("installed declaration analysis")
         .into_checked()
         .expect_err("f64 map keys should reject");
@@ -564,7 +578,7 @@ fn unique<T: Eq + Hash>(values: HashSet<T>) -> u64 {
         "test.kg",
         "use std::collections::{HashMap};\nfn bad<K, V>(values: HashMap<K, V>) -> u64 { values.len() }",
     );
-    let diagnostics = crate::analyze_source(&source, standard_modules())
+    let diagnostics = crate::tests::analyze_with_standard(&source)
         .expect("installed declaration analysis")
         .into_checked()
         .expect_err("unconstrained generic map key should reject");
@@ -586,7 +600,7 @@ fn unique<T: Eq + Hash>(values: HashSet<T>) -> u64 {
             "test.kg",
             format!("use std::collections::HashSet; struct Key {{}} {declaration}"),
         );
-        let diagnostics = crate::analyze_source(&source, standard_modules())
+        let diagnostics = crate::tests::analyze_with_standard(&source)
             .expect("installed declaration analysis")
             .into_checked()
             .expect_err("nominal keys still require explicit protocols");
@@ -609,13 +623,13 @@ fn unsigned(lhs: u64, rhs: u64) -> u64 { lhs + rhs }
 fn float(lhs: f64, rhs: f64) -> bool { lhs < rhs }
 "#,
     );
-    analyze_source(&source, standard_modules())
+    analyze_source(&source)
         .expect("installed declaration analysis")
         .into_checked()
         .expect("standard numeric types should check");
 
     let source = SourceFile::new("test.kg", "fn bad(value: u32) -> u32 { -value }");
-    let diagnostics = analyze_source(&source, standard_modules())
+    let diagnostics = analyze_source(&source)
         .expect("installed declaration analysis")
         .into_checked()
         .expect_err("unsigned negation should reject");
@@ -635,7 +649,7 @@ fn print_requires_a_declaration_and_resolves_to_a_script_function() {
         "implicit-print.kgr",
         include_str!("../../../tests/fixtures/typeck/implicit-print.kgr"),
     );
-    let diagnostics = analyze_source(&missing, vec![])
+    let diagnostics = analyze_source(&missing)
         .unwrap()
         .into_checked()
         .expect_err("print is not supplied by the prelude");
@@ -647,7 +661,7 @@ fn print_requires_a_declaration_and_resolves_to_a_script_function() {
         "user-print.kgr",
         include_str!("../../../tests/fixtures/typeck/user-print.kgr"),
     );
-    let analyzed = analyze_source(&defined, vec![])
+    let analyzed = analyze_source(&defined)
         .unwrap()
         .into_checked()
         .expect("user-defined print should use its own signature");
@@ -671,6 +685,8 @@ fn print_requires_a_declaration_and_resolves_to_a_script_function() {
 
 /* stdlib test support paused (NC01-NC06).
 fn binding_id(definitions: &DefinitionTable, owner: &str, name: &str) -> DefinitionId {
+    use crate::tests::standard::standard_modules;
+
     for module in standard_modules()
         .into_iter()
         .filter(|module| module.records().identity.path == [owner])

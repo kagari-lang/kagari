@@ -1,5 +1,6 @@
+use crate::AnalyzerQueries;
 use crate::query_tests::imports_tests::{analyze, insert};
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use kagari_hir::analysis::AnalysisDatabase;
 // Transparent aliases share runtime types while retaining source declaration identity.
 
 use kagari_hir::types::TypeId;
@@ -62,7 +63,7 @@ fn type_alias_navigation_and_binder_follow_a_neighboring_body_edit() {
     let id = sources
         .set("alias-reuse.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut database = test_analysis();
+    let mut database = AnalysisDatabase::default();
     let old = database
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();

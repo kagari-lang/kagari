@@ -1,5 +1,6 @@
 //! Generic constraint member dispatch and source-free witness validation.
 use super::*;
+use crate::runtime::tests::language::library_namespaces::standard_session;
 
 #[test]
 fn forged_shared_constraint_method_selections_are_rejected_without_source() {
@@ -13,7 +14,7 @@ fn main() -> i32 { val relay: Relay = 0; relay.relay(0) }
 "#,
         SHARED_RECEIVER_COMPARISON,
     ] {
-        let artifact = execution::engine(Default::default())
+        let artifact = standard_session(Default::default())
             .compile_to_artifact(
                 SourceFile::new("generic-witness.kgr", source),
                 Default::default(),

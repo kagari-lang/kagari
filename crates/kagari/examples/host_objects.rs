@@ -1,7 +1,7 @@
 //! Navigate a public namespace, bind once, retain objects and call current code.
 //! This uses an explicitly finite source environment, not the default foundation's
 //! unknown protected callback closure, which can reject otherwise valid body updates.
-//! Run with `cargo run -p kagari --example host_objects`.
+//! Run with `cargo run -p kagari --example host_objects --features stdlib`.
 use kagari::{engine::KagariEngine, program::Program};
 use kagari_bytecode::artifact::KbcArtifact;
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
@@ -9,7 +9,6 @@ use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedComp
 use kagari_runtime::native::{interfaces::Interface, objects::Object};
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_stdlib::StandardLibrary;
 use std::{
     future::{Future, poll_fn},
     pin::Pin,
@@ -93,8 +92,9 @@ fn prepare(hp: i32) -> Program {
 
 pub fn main() {
     let mut builder = KagariEngine::builder().unwrap();
-    let library = StandardLibrary::new(builder.declarations()).unwrap();
-    builder.install_all(library.modules().unwrap()).unwrap();
+    builder
+        .install_standard_library(None, &Default::default())
+        .unwrap();
     let engine = builder.build().unwrap();
     let prepared = prepare(100);
     let mut runtime = engine.runtime(Default::default());

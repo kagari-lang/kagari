@@ -1,10 +1,7 @@
 //! Source-enabled runs emit then decode. The independent consumer only reads producer bytes.
-#[cfg(feature = "source")]
-use crate::standard_library;
-use kagari::{
-    engine::{EngineConfig, KagariEngine},
-    program::Program,
-};
+#[cfg(feature = "stdlib")]
+use kagari::engine::KagariEngine;
+use kagari::program::Program;
 use kagari_bytecode::{
     artifact::KbcArtifact,
     instruction::{BytecodeInstruction, CallTarget},
@@ -19,25 +16,27 @@ use kagari_common::identity::{
     table::{DefinitionId, DefinitionTable},
 };
 use kagari_contract::types::{InterfaceTable, PublicItem, named::NamedContract};
-use kagari_runtime::module::entry::ProgramEntry;
-#[cfg(feature = "source")]
+use kagari_runtime::{
+    Runtime, RuntimeConfig, error::RuntimeErrorKind, module::entry::ProgramEntry,
+};
+#[cfg(feature = "stdlib")]
 use kagari_source::source::SourceFile;
-
+use kagari_stdlib::portable;
 use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
 use std::sync::OnceLock;
-#[cfg(not(feature = "source"))]
+#[cfg(not(feature = "stdlib"))]
 use std::{fs, path::Path};
 
-#[cfg(feature = "source")]
+#[cfg(feature = "stdlib")]
 fn fixture_bytes() -> Vec<u8> {
     let source = include_str!(
         "../fixtures/language/conversion_traits/reverse-conversions-call-the-destination-implementation.kgr"
     );
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let mut builder = KagariEngine::builder().unwrap();
+    builder
+        .install_standard_library(None, &Default::default())
+        .unwrap();
+    let engine = builder.build().unwrap();
     let artifact = engine
         .compile_to_artifact(
             SourceFile::new("reverse-conversions.kgr", source),
@@ -47,7 +46,7 @@ fn fixture_bytes() -> Vec<u8> {
     artifact.records().to_bytes(artifact.definitions()).unwrap()
 }
 
-#[cfg(not(feature = "source"))]
+#[cfg(not(feature = "stdlib"))]
 fn fixture_bytes() -> Vec<u8> {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/reverse_conversions.kbc");
@@ -63,21 +62,24 @@ fn artifact() -> DefinitionMetadata<KbcArtifact> {
 fn decoded_reverse_conversions_execute_once_with_exact_payloads() {
     let program =
         Program::from_artifact(artifact(), &Default::default(), &Default::default()).unwrap();
-    let mut config = EngineConfig::default();
-    config.default_runtime.gc.collection_threshold = Some(1);
-    #[cfg(feature = "source")]
-    let library = standard_library();
-    #[cfg(not(feature = "source"))]
-    let library = {
-        let library = crate::standard::from_fixture("reverse_conversions.kbc");
-        let bytecode = program.bytecode();
-        let application = &bytecode.modules()[bytecode.root().index()].identity;
-        let catalog = library.declarations().catalog();
-        assert!(catalog.authored_origin(application).is_none());
-        library
-    };
-    let engine = KagariEngine::with_native_modules(config, library.modules().unwrap()).unwrap();
-    let mut runtime = engine.runtime(Default::default());
+    assert!(program.bytecode().source_package().is_none());
+    // Application bytes do not supply an installation for their Native imports.
+    let error = Runtime::new(Default::default())
+        .load_program(&program, Default::default())
+        .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
+    assert!(
+        error
+            .to_string()
+            .contains("native declaration is not installed"),
+        "{error}"
+    );
+
+    let mut config = RuntimeConfig::default();
+    config.gc.collection_threshold = Some(1);
+    let mut runtime = portable::installation(None, &Default::default())
+        .unwrap()
+        .runtime(config);
     let loaded = runtime.load_program(&program, Default::default()).unwrap();
     for entry in [ProgramEntry::Main, ProgramEntry::Export("checked_scalars")] {
         assert_eq!(

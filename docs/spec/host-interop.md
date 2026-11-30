@@ -280,7 +280,10 @@ containers and opaque handles are rejected, including nested occurrences. The ho
 must supply an immutable snapshot, not live mutable service state. Declaring this
 bit does not override any other forbidden effect.
 
-Text output is opt-in. Construct [`kagari_stdlib::io::module`](../../crates/kagari-stdlib/src/io.rs)
+Text output is opt-in. Source-enabled SDK hosts can pass `Some(kagari_stdlib::io::bindings(write))`
+to `install_standard_library`; source-disabled hosts pass the same bindings to
+`kagari_stdlib::portable::installation`. A low-level structured host can still
+construct [`kagari_stdlib::io::module`](../../crates/kagari-stdlib/src/io.rs)
 with the engine's declaration catalog and the host's sink, then install the
 returned `NativeModule`. It can be installed without the rest of stdlib. Its
 `std::io::{print, println}` functions each take a `String` and call the sink
@@ -388,11 +391,10 @@ to import `call` or `service` from the facade, or call `facade::call(...)` and
 `facade::service::echo(...)` through a source module alias. These calls retain
 ordinary lexical shadowing and require the original host symbol's identity and
 matching runtime binding; re-exporting grants no additional authority.
-The [offline compilation example](../../crates/kagari/examples/offline_compile.rs)
-authors ordinary shared `ModuleDecl` records, queries imported type/field/method
-identities, then compiles and decodes a KBC with exact shared schema and path
-requirements. It creates no runtime, binding or callback. Run it with
-`cargo run -p kagari --example offline_compile`.
+[Authored Native provider tests](../../crates/kagari/src/engine/tests/authored_providers.rs)
+exercise checked Host fields and mixed paths. They decode the same schema and path
+requirements from the artifact and execute through the separately supplied Rust
+bindings. Analysis of a declaration does not install a provider.
 
 Required bytecode declarations now link mandatorily before module
 publication, including artifact reloads. Compiled host calls use registry-owned
@@ -828,7 +830,7 @@ reentry and hot reload. Hosts must explicitly root retained interface objects;
 this keeps the interface alive, without transferring host object ownership to GC.
 Runtime downcast syntax remains future work.
 
-Run `cargo run -p kagari --example host_interfaces` for
+Run `cargo run -p kagari --features stdlib --example host_interfaces` for
 [the complete binding example](../../crates/kagari/examples/host_interfaces.rs).
 It pins the public `Reader` contract, binds `Item` and declares and binds `read`,
 then uses the same installation for static calls and boxed

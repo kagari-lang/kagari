@@ -23,8 +23,10 @@ use kagari_runtime::native::{
 
 use kagari_bytecode::program::verify_program;
 
-use kagari_hir::analyze_source;
-use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
+use kagari_hir::analysis::AnalysisDatabase;
+use kagari_source::{
+    diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceSnapshot,
+};
 
 use kagari_types::{reference::ReferenceAccess, scalar::BuiltinType};
 use std::sync::Arc;
@@ -168,14 +170,17 @@ fn rust_trait_implementations_do_not_supply_implicit_script_traits() {
     let (module, _, _) = registration();
     let mut providers = test_library::standard().declarations().to_vec();
     providers.push(Arc::new(module.to_declaration()));
-    let analysis = analyze_source(
-        &SourceFile::new(
-            "reject.kgr",
-            "use example::methods::{Other, Describe};\n             fn need<T: Describe>(value: T) -> String { value.describe() }\n             fn reject(value: Other) -> String { need(value) }",
-        ),
-        providers,
-    )
-    .unwrap();
+    let source = Arc::new(SourceFile::new(
+        "reject.kgr",
+        "use example::methods::{Other, Describe};\n             fn need<T: Describe>(value: T) -> String { value.describe() }\n             fn reject(value: Other) -> String { need(value) }",
+    ));
+    let root = source.id();
+    let mut database = AnalysisDatabase::default();
+    database.set_native_modules(providers);
+    let snapshot = database
+        .snapshot(SourceSnapshot::single_file(source), &Default::default())
+        .unwrap();
+    let analysis = snapshot.file(root).unwrap().result();
     assert!(
         analysis.diagnostics().iter().any(|diagnostic| matches!(
             &diagnostic.kind,

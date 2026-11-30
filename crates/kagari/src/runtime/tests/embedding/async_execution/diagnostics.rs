@@ -1,5 +1,5 @@
 //! Detached failure origins survive shared waits, report retirement and stripped debug records.
-use super::Fixture;
+use super::{Fixture, lifecycle::providers};
 use crate::{BytecodeArtifact, program::Compilation};
 use kagari_bytecode::{instruction::BytecodeInstruction, module::CallableTarget};
 use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
@@ -10,7 +10,7 @@ use kagari_runtime::{
     task::{CancellationCause, TaskId, control::TaskScopeOwner, drive::TaskDriveResult},
     value::carriers::RootedValue,
 };
-use kagari_source::source::SourceFile;
+
 use std::{
     num::NonZeroUsize,
     slice,
@@ -22,16 +22,13 @@ const SOURCE: &str =
     include_str!("../../../../../tests/fixtures/embedding/async/failure-provenance.kgr");
 
 fn fixture(stripped: bool) -> Fixture {
-    Fixture::with_prepared_program(
+    Fixture::with_authored(
         Default::default(),
-        |_| {},
-        |engine, _, _| {
-            let artifact = engine
-                .compile_to_artifact(
-                    SourceFile::new("async-diagnostic.kgr", SOURCE),
-                    Default::default(),
-                )
-                .unwrap();
+        Vec::new(),
+        Default::default(),
+        |engine, packages| {
+            let checked = providers::check(engine, "async-diagnostic.kgr", SOURCE, packages);
+            let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
             let artifact = if stripped {
                 let definitions = DefinitionContext::new().unwrap();
                 let mut artifact = artifact

@@ -1,6 +1,5 @@
 //! Retained identity prefixes, fixed-ID remapping and analysis-local binding ownership.
 use crate::analysis::*;
-use crate::tests::standard::standard_modules;
 use crate::{declarations::DeclarationId, tests::test_analysis};
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -20,11 +19,11 @@ fn checked_analysis_retains_compact_named_and_generic_metadata() {
         "compact.kgr",
         "struct Player { var hp: i32 } fn identity<T>(value: T) -> T { value }",
     );
-    let first = crate::analyze_source(&source, standard_modules())
+    let first = crate::analyze_source(&source)
         .expect("installed declaration analysis")
         .into_codegen()
         .unwrap();
-    let second = crate::analyze_source(&source, standard_modules())
+    let second = crate::analyze_source(&source)
         .expect("installed declaration analysis")
         .into_codegen()
         .unwrap();

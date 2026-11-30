@@ -1,0 +1,9 @@
+//! Hash codes for key-based lookup.
+//!
+//! # Examples
+//!
+//! ```kgr
+//! fn code<T: std::hash::Hash>(v: T) -> i64 { v.hash() }
+//! ```
+
+pub use core::hash::Hash;

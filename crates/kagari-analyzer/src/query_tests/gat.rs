@@ -1,4 +1,5 @@
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use crate::AnalyzerQueries;
+use kagari_hir::analysis::AnalysisDatabase;
 
 #[test]
 fn constructor_binders_and_diagnostics_follow_associated_type_edits() {
@@ -8,7 +9,7 @@ fn constructor_binders_and_diagnostics_follow_associated_type_edits() {
     let file = sources
         .set("gat-cache.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();

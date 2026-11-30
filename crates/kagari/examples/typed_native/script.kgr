@@ -1,0 +1,9 @@
+use alloc::string::String;
+
+use application::text::split_once;
+
+use core::option::Option;
+
+pub fn split_text(text: String) -> Option<(String, String)> {
+    split_once(text, ",")
+}

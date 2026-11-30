@@ -1,8 +1,8 @@
+use crate::AnalyzerQueries;
 use crate::query_tests::native as fixture;
 use crate::query_tests::native_fixture;
-use crate::query_tests::standard_modules;
-use crate::{AnalyzerQueries, query_tests::test_analysis};
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId};
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::{
     declarations::DeclarationId,
     hir::{expr::ExprKind, stmt::StmtKind},
@@ -238,10 +238,8 @@ fn call_signature_queries_keep_declared_types_for_invalid_source_trait_and_host_
         .definition(DefinitionKind::Function, "echo", host.definitions())
         .unwrap();
     let expected = host.definitions().resolve(expected).unwrap().to_path();
-    let mut database = test_analysis();
-    let mut modules = standard_modules();
-    modules.push(host);
-    database.set_native_modules(modules);
+    let mut database = AnalysisDatabase::default();
+    database.set_native_modules(vec![host]);
     let snapshot = database
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();

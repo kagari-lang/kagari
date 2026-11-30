@@ -14,7 +14,7 @@ use kagari::{
     program::Program,
 };
 use kagari_source::source::SourceFile;
-use kagari_stdlib::StandardLibrary;
+
 use std::{env, time::Instant};
 
 #[cfg(feature = "diagnostics")]
@@ -109,8 +109,9 @@ fn lifecycle(engine: &KagariEngine, program: &Program, context: &ExecutionContex
 fn standard_engine(config: EngineConfig) -> KagariEngine {
     let mut builder = KagariEngine::builder().unwrap();
     builder.config(config);
-    let standard = StandardLibrary::new(builder.declarations()).unwrap();
-    builder.install_all(standard.modules().unwrap()).unwrap();
+    builder
+        .install_standard_library(None, &Default::default())
+        .expect("checked standard library installation");
     builder.build().unwrap()
 }
 

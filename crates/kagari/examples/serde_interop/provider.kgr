@@ -1,0 +1,13 @@
+use alloc::string::String;
+
+pub struct DamageRequest {
+    pub val targetId: i64,
+    pub val damage: i32,
+}
+
+pub enum DamageResult {
+    Applied(i64, i32),
+    Rejected(String),
+}
+
+pub native fn process(request: DamageRequest) -> DamageResult;

@@ -1,28 +1,26 @@
-use crate::engine::KagariEngine;
-use crate::test_support::standard::standard_library;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
+
 use kagari_bytecode::instruction::{BinaryOp, BytecodeInstruction, CallTarget};
 use kagari_common::identity::DefinitionKind;
+use kagari_hir::compile_input::provider::project_provider_modules;
 use kagari_source::source::SourceFile;
 use kagari_stdlib::{identity as library, namespaces};
 use kagari_types::{callable::CallableImplementation, scalar::BuiltinType, ty::Ty};
 
 #[test]
 fn arithmetic_stays_direct_and_indexing_uses_its_checked_native_binding() {
-    let artifact = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap()
-    .compile_to_artifact(
+    let engine = standard_engine(Default::default());
+    let analysis = engine.analyze_source(
         SourceFile::new(
             "direct-and-native-index.kgr",
             include_str!(
                 "../../../../../tests/fixtures/language/operator_traits/direct-and-native-index.kgr"
             ),
         ),
-        Default::default(),
-    )
-    .unwrap();
+        &Default::default(),
+    ).unwrap();
+    let checked = analysis.check(&Default::default()).unwrap();
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     let module = &artifact.records().program.modules[artifact.records().program.root.index()];
     let main = module
         .functions
@@ -70,16 +68,21 @@ fn arithmetic_stays_direct_and_indexing_uses_its_checked_native_binding() {
     let CallTarget::Native(index) = calls[0] else {
         panic!("native Index binding")
     };
-    let providers = standard_library().declarations().declarations();
-    let provider = providers
-        .iter()
-        .find(|provider| provider.records().identity == namespaces::module("core", "array"))
-        .unwrap();
-    let definitions = provider.definitions();
+    let snapshot = analysis.snapshot().signature_snapshot();
+    let file = snapshot
+        .declaration_snapshot()
+        .files()
+        .find(|file| *file.source().module_identity() == namespaces::module("core", "array"))
+        .unwrap()
+        .source()
+        .id();
+    let providers = project_provider_modules(snapshot, [file], &Default::default()).unwrap();
+    let provider = &providers[0];
+    let definitions = provider.definitions;
     let implementations = provider
-        .records()
         .implementations
         .iter()
+        .map(|(_, implementation)| implementation)
         .filter(|implementation| {
             let [parameter] = implementation.generic_params.as_slice() else {
                 return false;

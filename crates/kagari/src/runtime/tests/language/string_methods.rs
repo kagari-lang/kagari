@@ -1,10 +1,6 @@
 #![cfg(feature = "source")]
-use crate::test_support::standard::standard_library;
-use crate::{
-    context::ExecutionContext,
-    engine::{EngineConfig, KagariEngine},
-    program::Program,
-};
+use crate::runtime::tests::language::library_namespaces::standard_engine;
+use crate::{context::ExecutionContext, engine::EngineConfig, program::Program};
 use kagari_bytecode::artifact::KbcArtifact;
 use kagari_runtime::{
     error::reason::{ErrorReason, IndexError},
@@ -31,8 +27,7 @@ mod rejection;
 fn run(source: &str, expected_error: Option<&str>) {
     let mut config = EngineConfig::default();
     config.default_runtime.gc.collection_threshold = Some(1);
-    let engine =
-        KagariEngine::with_native_modules(config, standard_library().modules().unwrap()).unwrap();
+    let engine = standard_engine(config);
     let artifact = engine
         .compile_to_artifact(SourceFile::new("strings.kgr", source), Default::default())
         .unwrap();

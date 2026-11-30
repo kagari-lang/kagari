@@ -1,24 +1,31 @@
 //! Query source dependencies, then encode, load and execute their shared program.
 
 use kagari_analyzer::AnalyzerQueries;
-use kagari_hir::compile_input::program::CheckedCompilation;
+
 use kagari_runtime::module::entry::ProgramEntry;
-use kagari_stdlib::StandardLibrary;
 use {kagari_contract::types::PublicItem, kagari_types::ty::Ty};
 
-use kagari::{context::ExecutionContext, engine::KagariEngine, program::Program};
+use kagari::{
+    context::ExecutionContext,
+    engine::{
+        KagariEngine,
+        source::{ArtifactOptions, NativeInputExport},
+    },
+    program::Program,
+};
 use kagari_bytecode::artifact::KbcArtifact;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
-use kagari_compiler::{bytecode, source::program};
+
 use kagari_source::source_database::SourceLayer;
 
 fn main() {
     let mut builder = KagariEngine::builder().unwrap();
-    let library = StandardLibrary::new(builder.declarations()).unwrap();
-    builder.install_all(library.modules().unwrap()).unwrap();
+    builder
+        .install_standard_library(None, &Default::default())
+        .unwrap();
     let engine = builder.build().unwrap();
     for (name, text) in [
         (
@@ -83,32 +90,32 @@ fn main() {
         "imported type {} has a dependency-owned definition",
         declaration.name
     );
-    let checked = snapshot
-        .check_program(root.file, &CancellationToken::default())
+    let checked = engine
+        .compile_snapshot(engine.source_snapshot(), root.file, &Default::default())
         .unwrap();
-    let ir = program::lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
-    for module in ir.modules() {
+    let artifact = engine
+        .emit_artifact(
+            &checked,
+            ArtifactOptions {
+                native_input: NativeInputExport::BytecodeOnly,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let encoded = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    let decoded = KbcArtifact::from_bytes(&encoded).unwrap();
+    let decoded_program = &decoded.records().program;
+    for (slot, module) in decoded_program.modules.iter().enumerate() {
         for function in &module.functions {
-            let binding = ir.function(&function.instance).unwrap();
             println!(
                 "{}::{} -> module {}, function {}",
                 module.identity,
                 function.name,
-                binding.module,
-                binding.function.index()
+                slot,
+                function.id.index()
             );
         }
     }
-    let program = bytecode::lower_program_to_bytecode(&ir, &Default::default()).unwrap();
-    let artifact =
-        KbcArtifact::from_verified(program, Default::default(), &Default::default()).unwrap();
-    let encoded = artifact.records().to_bytes(artifact.definitions()).unwrap();
-    let decoded = KbcArtifact::from_bytes(&encoded).unwrap();
-    let decoded_program = &decoded.records().program;
     let root_bytecode = &decoded_program.modules[decoded_program.root.index()];
     let PublicItem::Function(make) = root_bytecode
         .public_items

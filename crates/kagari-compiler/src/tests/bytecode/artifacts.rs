@@ -2,6 +2,7 @@ use crate::tests::bytecode::{path_fixtures::actor_path_module, *};
 use kagari_abi::version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION};
 use kagari_bytecode::instruction::ConstructionTarget as BytecodeConstruction;
 use kagari_bytecode::{
+    artifact::KBC_ARTIFACT_FORMAT_VERSION,
     disassembly::PreparedDisassembly,
     module::CallableTarget,
     program::{BytecodeProgram, ModuleRef},
@@ -111,17 +112,22 @@ fn main() -> i32 { add(1, 2) }
         dependencies
     );
 
+    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap())
+        .unwrap()
+        .import_into(&context, &Default::default())
+        .unwrap();
+    let decoded = decoded.records();
+    assert_eq!(decoded.header.format_version, KBC_ARTIFACT_FORMAT_VERSION);
+    assert_eq!(decoded.header.module_identity, identity);
+    assert_eq!(decoded.tables.sections, artifact.tables.sections);
     let requirements = ArtifactCompatibility {
         module_identity: Some(identity),
-        dependency_fingerprints: Some(artifact.verification.loader.dependency_fingerprints.clone()),
-
+        dependency_fingerprints: Some(dependencies),
         ..Default::default()
     };
-    assert!(
-        artifact
-            .validate_for_loader(&requirements, &context, &Default::default())
-            .is_ok()
-    );
+    decoded
+        .validate_for_loader(&requirements, &context, &Default::default())
+        .unwrap();
 }
 
 #[test]

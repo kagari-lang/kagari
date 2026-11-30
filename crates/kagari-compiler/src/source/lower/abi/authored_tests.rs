@@ -146,6 +146,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
     let records = ExecutableModule {
         identity: identity.clone(),
         native_declarations,
+        native_storage: vec![],
         host_schemas: vec![TypeDeclaration {
             declaration: player,
             definition: TypeDef {

@@ -1,51 +1,39 @@
 //! Shared preparation, semantic assertions and explicit snapshot lifetime boundaries.
 
 use kagari_analyzer::AnalyzerQueries;
-use std::sync::Arc;
-
-use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_hir::{
     analysis::{AnalysisDatabase, AnalysisSnapshot},
     hir::expr::{ExprKind, literal::LiteralKind},
     typeck::scalar::ScalarValue,
     types::TypeId,
 };
-use kagari_source::{identity::FileId, source_database::SourceDatabase};
+use kagari_source::{
+    identity::FileId,
+    source_database::{SourceDatabase, SourceSnapshot},
+};
 #[path = "../../tests/support/standard.rs"]
 mod standard;
-use kagari_types::{
-    declaration::module::ModuleDecl,
-    scalar::{BuiltinType, IntegerType},
-};
+use kagari_types::scalar::{BuiltinType, IntegerType};
 use serde::Serialize;
 use serde_json::{Value, json};
-use standard::standard_modules;
+use standard::StandardSources;
 
 use crate::{
     report::measure,
     workloads::{ROOT, Workload},
 };
 
-type Providers = Vec<Arc<DefinitionMetadata<ModuleDecl>>>;
-
-pub struct Setup {
-    providers: Providers,
-}
+pub struct Setup(StandardSources);
 
 impl Setup {
     pub fn initialize() -> Self {
-        Self {
-            providers: standard_modules(),
-        }
-    }
-
-    pub fn install(&self, db: &mut AnalysisDatabase) {
-        db.set_native_modules(self.providers.clone());
+        Self(StandardSources::new())
     }
 }
 
 pub struct State {
-    pub sources: SourceDatabase,
+    sources: SourceDatabase,
+    pub captured: SourceSnapshot,
     pub ids: Vec<FileId>,
     pub db: AnalysisDatabase,
 }
@@ -54,15 +42,25 @@ impl State {
     pub fn new(workload: &Workload) -> Self {
         let (sources, ids) = workload.sources();
         Self {
+            captured: sources.snapshot(),
             sources,
             ids,
             db: AnalysisDatabase::new(ROOT).unwrap(),
         }
     }
 
+    pub fn select_standard(&mut self, setup: &Setup) {
+        self.captured = setup.0.capture(self.sources.snapshot());
+    }
+
+    pub fn edit(&mut self, workload: &Workload, setup: &Setup, signature: bool) {
+        workload.edit(&mut self.sources, signature);
+        self.select_standard(setup);
+    }
+
     pub fn snapshot(&mut self) -> AnalysisSnapshot {
         self.db
-            .snapshot(self.sources.snapshot(), &Default::default())
+            .snapshot(self.captured.clone(), &Default::default())
             .unwrap()
     }
 }
@@ -228,9 +226,9 @@ impl Lifecycle {
             "checked_modules": self.checked_modules,
             "edit": edit_evidence(workload, false),
             "lifetime": "old/new snapshots and checked programs retained together, then all old aliases, all new aliases, analysis database released",
-            "source_setup": "source database and shared catalog prepared outside lifecycle measurement; retained through database_released",
+            "source_setup": "user source database and shared std documents prepared before baseline; install assembles the authored capture and source_edit refreshes it; retained through database_released",
             "measurement": "measured_sum_ns sums actual operation blocks, excluding validation and reporting; not contiguous wall time",
-            "residual": "extra final live bytes may include retained sources, shared catalog and process facilities; not inherently a leak",
+            "residual": "extra final live bytes may include retained source capture and process facilities; not inherently a leak",
         })
     }
 }
@@ -242,13 +240,13 @@ pub fn lifecycle(
 ) -> Lifecycle {
     let mut state = State::new(workload);
     checkpoint("baseline");
-    let (_, install) = measure(|| setup.install(&mut state.db));
+    let (_, install) = measure(|| state.select_standard(setup));
     let (old, old_ns) = measure(|| state.snapshot());
     let (old_checked, old_gate) = measure(|| old.check_program(state.ids[0], &Default::default()));
     let old_checked = old_checked.unwrap();
     let old_summary = verify_snapshot(&old, workload, &state.ids, false);
     checkpoint("old_snapshot");
-    let (_, edit) = measure(|| workload.edit(&mut state.sources, false));
+    let (_, edit) = measure(|| state.edit(workload, setup, false));
     let (new, new_ns) = measure(|| state.snapshot());
     let (new_checked, new_gate) = measure(|| new.check_program(state.ids[0], &Default::default()));
     let new_checked = new_checked.unwrap();

@@ -1,18 +1,11 @@
-use crate::test_support::standard::standard_library;
-use crate::{
-    engine::{KagariEngine, source::ArtifactOptions},
-    error::EmbeddingError,
-};
+use crate::runtime::tests::language::library_namespaces::standard_engine;
+use crate::{engine::source::ArtifactOptions, error::EmbeddingError};
 use kagari_compiler::source::lower::instances::MirLoweringOptions;
 use kagari_source::source::SourceFile;
 
 #[test]
 fn instance_limits_report_revision_owned_diagnostics_without_poisoning_compilation() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_engine(Default::default());
     let checked = engine
         .compile_source(SourceFile::new(
             "instances.kgr",
@@ -54,11 +47,7 @@ fn instance_limits_report_revision_owned_diagnostics_without_poisoning_compilati
 
 #[test]
 fn cancelled_instantiation_keeps_the_checked_module_reusable() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_engine(Default::default());
     let checked = engine
         .compile_source(SourceFile::new(
             "cancel-instances.kgr",

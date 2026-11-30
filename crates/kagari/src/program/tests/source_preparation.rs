@@ -1,4 +1,3 @@
-use crate::test_support::standard::standard_library;
 use crate::{
     context::ExecutionContext,
     engine::{
@@ -9,8 +8,21 @@ use crate::{
     program::{Compilation, Program, ProgramPreparationError},
 };
 use kagari_bytecode::source_package::SourcePackageError;
-use kagari_runtime::{Runtime as CoreRuntime, module::entry::ProgramEntry};
+use kagari_runtime::{
+    module::entry::ProgramEntry,
+    native::{
+        builder::ModuleBuilder, declarations::FunctionDecl, typed::NativeContext, types::Type,
+    },
+};
 use kagari_source::source::SourceFile;
+
+pub(super) fn standard_engine() -> KagariEngine {
+    let mut builder = KagariEngine::builder().unwrap();
+    builder
+        .install_standard_library(None, &Default::default())
+        .unwrap();
+    builder.build().unwrap()
+}
 
 #[test]
 fn prepared_source_survives_session_disposal_and_independent_runtime_binding() {
@@ -18,11 +30,7 @@ fn prepared_source_survives_session_disposal_and_independent_runtime_binding() {
 
     send_sync::<Program>();
     let program = {
-        let engine = KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library().modules().unwrap(),
-        )
-        .unwrap();
+        let engine = standard_engine();
         engine
             .compile_to_program(
                 SourceFile::new("detached.kgr", "fn main() -> i32 { 42 }"),
@@ -31,12 +39,9 @@ fn prepared_source_survives_session_disposal_and_independent_runtime_binding() {
             .unwrap()
     };
     // The same canonical product is directly installable without an SDK Runtime.
-    let mut direct = CoreRuntime::default();
-    kagari_runtime::native::module::NativeModule::install_all(
-        &standard_library().modules().unwrap(),
-        &mut direct,
-    )
-    .unwrap();
+    let mut direct = standard_engine()
+        .native_installation()
+        .runtime(Default::default());
     let installed = direct
         .load_verified_program("direct", program.clone().into_verified())
         .unwrap();
@@ -53,11 +58,7 @@ fn prepared_source_survives_session_disposal_and_independent_runtime_binding() {
     assert_eq!(vm.gc_stats().root_registrations, roots);
     for _ in 0..2 {
         // Independent engine installations have independent definition contexts.
-        let engine = KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library().modules().unwrap(),
-        )
-        .unwrap();
+        let engine = standard_engine();
         let context = ExecutionContext::default();
         let mut runtime = engine.runtime(context.clone());
         let loaded = runtime.load_program(&program, Default::default()).unwrap();
@@ -75,15 +76,22 @@ fn prepared_source_survives_session_disposal_and_independent_runtime_binding() {
 
 #[test]
 fn direct_compilation_exports_without_claiming_complete_authored_source() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    // A source-less module, not the choice of compilation entrypoint, prevents
+    // claiming a complete authored source package.
+    let mut builder = KagariEngine::builder().unwrap();
+    let mut opaque = ModuleBuilder::new("opaque", builder.declarations()).unwrap();
+    let answer = opaque
+        .define_function(FunctionDecl::new("answer").returns(Type::i32()))
+        .unwrap();
+    opaque
+        .bind(answer, |_: &mut NativeContext<'_>, (): ()| Ok(42_i32))
+        .unwrap();
+    builder.install(opaque.finish().unwrap()).unwrap();
+    let engine = builder.build().unwrap();
     let checked = engine
         .compile_source(SourceFile::new(
             "direct.kgr",
-            "pub fn answer() -> i32 { 42 }",
+            "use opaque; pub fn answer() -> i32 { opaque::answer() }",
         ))
         .unwrap();
     let prepared = engine.prepare(&checked, Default::default()).unwrap();
@@ -137,11 +145,7 @@ fn direct_compilation_exports_without_claiming_complete_authored_source() {
 
 #[test]
 fn cancelled_preparation_rejects_source_checked_and_artifact_input() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_engine();
     let checked = engine
         .compile_source(SourceFile::new("cancelled.kgr", "fn main() -> i32 { 42 }"))
         .unwrap();

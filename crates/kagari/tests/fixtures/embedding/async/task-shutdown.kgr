@@ -1,0 +1,5 @@
+use test::async_sdk::request;
+
+pub fn work() -> fn() -> Future<i32> {
+    async || request(10).await
+}

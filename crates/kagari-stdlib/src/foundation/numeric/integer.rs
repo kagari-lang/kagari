@@ -1,13 +1,22 @@
 //! Installed fixed-width integer policies reuse the shared runtime arithmetic.
-use crate::foundation::{
-    enumeration,
-    enumerations::value::{self as enums, EnumSymbols},
+use crate::{
+    foundation::{
+        enumeration,
+        enumerations::value::{self as enums, EnumSymbols},
+        numeric::scalar_name,
+    },
+    identity,
+    source::Binding,
 };
+use kagari_common::identity::DefinitionKind;
 use kagari_contract::numeric::method::IntegerMethodContract;
 use kagari_runtime::{
     error::RuntimeError,
     native::{
-        assembly::draft::ModuleDraft,
+        assembly::{
+            authoring::{PendingBinding, SealedPreparation},
+            draft::ModuleDraft,
+        },
         binding::{Codec, NativeBinding, NativeResult},
         context::NativeCall,
         declarations::MethodDecl,
@@ -16,7 +25,7 @@ use kagari_runtime::{
     numeric,
     value::view::ValueView,
 };
-use kagari_types::{integer::IntegerMethod, scalar::BuiltinType, surface::builtin_type_spec};
+use kagari_types::{integer::IntegerMethod, scalar::BuiltinType};
 
 const INTEGERS: [BuiltinType; 8] = [
     BuiltinType::I8,
@@ -117,20 +126,48 @@ const METHODS: [(IntegerMethod, &str, &str); 17] = [
     ),
 ];
 
+fn operations(
+    receiver: BuiltinType,
+) -> impl Iterator<
+    Item = (
+        IntegerMethod,
+        IntegerMethodContract,
+        &'static str,
+        &'static str,
+    ),
+> {
+    METHODS
+        .into_iter()
+        .filter_map(move |(operation, name, description)| {
+            IntegerMethodContract::new(operation, receiver)
+                .map(|contract| (operation, contract, name, description))
+        })
+}
+
+pub(super) fn source_bindings(bindings: &mut Vec<Binding>) {
+    for receiver in INTEGERS {
+        let header = format!("impl {}", scalar_name(receiver));
+        for (operation, contract, name, _) in operations(receiver) {
+            bindings.push(Binding::method(
+                header.clone(),
+                name,
+                PendingBinding::implementation_with_send(move |view| {
+                    binding(view, operation, contract)
+                }),
+            ));
+        }
+    }
+}
+
 pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
     let option = enumeration(module, "Option")?;
     for receiver in INTEGERS {
-        let receiver_name = builtin_type_spec(receiver)
-            .ok_or_else(|| RuntimeError::module_validation("integer receiver spelling"))?
-            .name;
+        let receiver_name = scalar_name(receiver);
         let scalar = Type::scalar(receiver);
         let checked_result = option.apply([scalar.clone()])?;
         let overflowing_result = Type::tuple([scalar.clone(), Type::bool()])?;
         module.inherent(scalar.clone(), |methods| {
-            for (operation, name, description) in METHODS {
-                let Some(contract) = IntegerMethodContract::new(operation, receiver) else {
-                    continue;
-                };
+            for (operation, contract, name, description) in operations(receiver) {
                 let rhs = Type::scalar(contract.rhs());
                 let result = if operation.checked() {
                     checked_result.clone()
@@ -145,52 +182,72 @@ pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
                 );
                 let parameter = if rotating { "count" } else { "rhs" };
                 let example = if rotating { "1u32" } else { "rhs" };
-                let rhs_name = builtin_type_spec(contract.rhs())
-                    .ok_or_else(|| RuntimeError::module_validation("integer operand spelling"))?
-                    .name;
+                let rhs_name = scalar_name(contract.rhs());
                 let example_parameters = if rotating {
                     format!("value: {receiver_name}")
                 } else {
                     format!("value: {receiver_name}, rhs: {rhs_name}")
                 };
                 let declaration = MethodDecl::instance(name)
-                    .parameter(parameter, rhs.clone())
-                    .returns(result.clone())
+                    .parameter(parameter, rhs)
+                    .returns(result)
                     .documentation(format!(
                         "{description}\n\nOperands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.\n\n# Examples\n\n```kgr\nfn example({example_parameters}) {{ val result = value.{name}({example}); }}\n```"
                     ));
-                let parameters = vec![Codec::Exact(scalar.clone()), Codec::Exact(rhs)];
-                let result = Codec::Exact(result);
-                if operation.checked() {
-                    methods.define(declaration.implementation_with_send(move |view| {
-                        let symbols = EnumSymbols::new(view.catalog(), &[enums::OPTION])?;
-                        Ok(NativeBinding::new(parameters, result, move |cx| {
-                            let value = invoke(cx, operation, receiver)?;
-                            let applied = cx.result_type_argument()?;
-                            let (some, none) = symbols.option_members()?;
-                            match value {
-                                Some(value) => cx.allocate_enum(&applied, some, &[value]),
-                                None => cx.allocate_enum(&applied, none, &[]),
-                            }
-                        }))
-                    }))?;
-                } else {
-                    methods.define(declaration.implementation_send(NativeBinding::new(
-                        parameters,
-                        result,
-                        move |cx| {
-                            // The scalar kernel is heap-independent; tuple publication belongs to this call.
-                            invoke(cx, operation, receiver)?.ok_or_else(|| {
-                                RuntimeError::module_validation("integer policy result missing")
-                            })
-                        },
-                    )))?;
-                }
+                methods.define(declaration.implementation_with_send(move |view| {
+                    binding(view, operation, contract)
+                }))?;
             }
             Ok(())
         })?;
     }
     Ok(())
+}
+
+fn binding(
+    view: &SealedPreparation<'_>,
+    operation: IntegerMethod,
+    contract: IntegerMethodContract,
+) -> NativeResult<NativeBinding> {
+    let [receiver, rhs] = contract.parameters();
+    let scalar = Type::scalar(receiver);
+    let parameters = [
+        Codec::Exact(scalar.clone()),
+        Codec::Exact(Type::scalar(rhs)),
+    ];
+    if operation.checked() {
+        let option = view
+            .catalog()
+            .type_reference(&identity::type_id("Option", DefinitionKind::Enum))?;
+        let result = option.apply([scalar])?;
+        let symbols = EnumSymbols::new(view.catalog(), &[enums::OPTION])?;
+        return Ok(NativeBinding::new(
+            parameters,
+            Codec::Exact(result),
+            move |cx| {
+                let value = invoke(cx, operation, receiver)?;
+                let applied = cx.result_type_argument()?;
+                let (some, none) = symbols.option_members()?;
+                match value {
+                    Some(value) => cx.allocate_enum(&applied, some, &[value]),
+                    None => cx.allocate_enum(&applied, none, &[]),
+                }
+            },
+        ));
+    }
+    let result = if operation.overflowing() {
+        Type::tuple([scalar, Type::bool()])?
+    } else {
+        scalar
+    };
+    Ok(NativeBinding::new(
+        parameters,
+        Codec::Exact(result),
+        move |cx| {
+            invoke(cx, operation, receiver)?
+                .ok_or_else(|| RuntimeError::module_validation("integer policy result missing"))
+        },
+    ))
 }
 
 fn invoke<'call>(

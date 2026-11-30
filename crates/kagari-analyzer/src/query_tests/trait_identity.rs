@@ -1,4 +1,4 @@
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use crate::AnalyzerQueries;
 use kagari_common::{cancellation::*, identity::table::*};
 use kagari_hir::*;
 use kagari_hir::{
@@ -60,7 +60,7 @@ fn matching_local_slots_from_other_modules_never_match_trait_contracts() {
     let right = sources
         .set("right.kgr", SOURCE.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut test_analysis(), &sources);
+    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let a = snapshot.file(left).unwrap();
     let b = snapshot.file(right).unwrap();
     for file in [a, b] {
@@ -225,7 +225,7 @@ fn declaration_reordering_preserves_trait_and_method_identities() {
     let file = sources
         .set("reorder.kgr", SOURCE.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
     let authoring_before = old
         .file(file)

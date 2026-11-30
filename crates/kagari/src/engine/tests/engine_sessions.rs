@@ -1,21 +1,34 @@
 #![cfg(feature = "source")]
 use crate::{
-    context::ExecutionContext, engine::KagariEngine, error::EmbeddingError, program::Program,
+    context::ExecutionContext,
+    declaration_export::ModuleDecl,
+    engine::{
+        KagariEngine,
+        source::CheckedModule,
+        source_bindings::{NativeBindings, NativeTarget},
+    },
+    error::EmbeddingError,
+    program::Program,
 };
+use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_runtime::{
     error::RuntimeErrorKind,
     module::entry::ProgramEntry,
     native::{
         binding::NativeResult, builder::ModuleBuilder, conversion::context::ConversionContext,
-        declarations::FunctionDecl, typed::NativeContext, types::Type,
+        declarations::FunctionDecl, installation::source::HostRegistrations, typed::NativeContext,
+        types::Type,
     },
 };
 use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
     source::SourceFile,
-    source_database::{SourceDatabase, SourceDatabaseError, SourceLayer, SourceNameError},
+    source_database::{
+        SourceDatabase, SourceDatabaseError, SourceLayer, SourceNameError, SourceSnapshot,
+    },
 };
 use kagari_syntax::parser::ParseLimits;
-use std::{env, error::Error, fs, io, path::Path, process::Command};
+use std::{env, error::Error, fs, io, path::Path, process::Command, slice};
 
 #[test]
 fn constructors_do_not_install_implicit_library_providers() {
@@ -23,10 +36,16 @@ fn constructors_do_not_install_implicit_library_providers() {
         KagariEngine::default(),
         KagariEngine::new(Default::default()),
         KagariEngine::builder().unwrap().build().unwrap(),
-        KagariEngine::with_native_modules(Default::default(), vec![]).unwrap(),
     ];
     for engine in engines {
-        assert!(engine.native_analysis.inputs().native_modules().is_empty());
+        let error = engine
+            .compile_source(SourceFile::new(
+                "memory://no-implicit-std.kgr",
+                "fn main() { use std::task; }",
+            ))
+            .unwrap_err();
+        assert!(matches!(error, EmbeddingError::Diagnostics { diagnostics }
+            if diagnostics.iter().any(|diagnostic| diagnostic.message.contains("std"))));
         let artifact = engine
             .compile_to_artifact(
                 SourceFile::new(
@@ -50,32 +69,92 @@ fn constructors_do_not_install_implicit_library_providers() {
     }
 }
 
-fn provider(answer: i32) -> KagariEngine {
-    let mut builder = KagariEngine::builder().unwrap();
-    let mut module = ModuleBuilder::new("application::answer", builder.declarations()).unwrap();
-    {
-        let registered_function = module
-            .define_function(FunctionDecl::new("read").returns(Type::i32()))
-            .unwrap();
-        module
-            .bind(
-                registered_function.clone(),
-                move |_: &mut NativeContext<'_>, (): ()| -> NativeResult<i32> { Ok(answer) },
-            )
-            .map(|()| registered_function)
-    }
+pub(super) fn single_provider(bindings: NativeBindings<'_>) -> KagariEngine {
+    let declaration = bindings.declaration();
+    let packages = PackageEnvironment::new(
+        [(
+            declaration.identity().package.clone(),
+            PackageScope::default(),
+        )]
+        .into(),
+    )
     .unwrap();
-    builder.install(module.finish().unwrap()).unwrap();
+    let mut builder = KagariEngine::builder().unwrap();
+    builder
+        .install_source_providers(
+            slice::from_ref(declaration),
+            packages,
+            vec![bindings],
+            HostRegistrations::default(),
+            &Default::default(),
+        )
+        .unwrap();
     builder.build().unwrap()
+}
+
+pub(super) fn select_provider(
+    snapshot: SourceSnapshot,
+    caller: &PackageId,
+    alias: &str,
+    provider: &PackageId,
+) -> SourceSnapshot {
+    let mut scopes = snapshot.packages().scopes().clone();
+    scopes.entry(provider.clone()).or_default();
+    scopes
+        .entry(caller.clone())
+        .or_default()
+        .dependency_aliases
+        .insert(alias.into(), provider.clone());
+    snapshot.with_packages(PackageEnvironment::new(scopes).unwrap())
+}
+
+pub(super) fn check_with_provider(
+    engine: &KagariEngine,
+    name: &str,
+    text: &str,
+    alias: &str,
+    provider: &PackageId,
+) -> CheckedModule {
+    let file = engine
+        .set_source(name, text.into(), SourceLayer::Base)
+        .unwrap();
+    let snapshot = engine.source_snapshot();
+    let caller = snapshot
+        .file(file)
+        .unwrap()
+        .module_identity()
+        .package
+        .clone();
+    let source = select_provider(snapshot, &caller, alias, provider);
+    engine
+        .compile_snapshot(source, file, &Default::default())
+        .unwrap()
+}
+
+fn provider(declaration: &ModuleDecl, answer: i32) -> KagariEngine {
+    let mut bindings = NativeBindings::new(declaration);
+    bindings
+        .bind(
+            NativeTarget::Function { name: "read" },
+            move |_: &mut NativeContext<'_>, (): ()| Ok(answer),
+        )
+        .unwrap();
+    single_provider(bindings)
 }
 
 #[test]
 fn sessions_retain_exact_providers_without_inheriting_source_or_query_settings() {
     // Equal module identities do not authorize sharing bindings across engines.
-    let first = provider(42);
-    let second = provider(99);
-    assert_eq!(first.native_analysis.inputs().native_modules().len(), 1);
-    assert_eq!(second.native_analysis.inputs().native_modules().len(), 1);
+    let declaration = ModuleDecl::from_source(
+        ModuleIdentity {
+            package: PackageId("application".into()),
+            path: vec!["answer".into()],
+        },
+        include_str!("../../../tests/fixtures/embedding/installation/session-provider.kgr"),
+    )
+    .unwrap();
+    let first = provider(&declaration, 42);
+    let second = provider(&declaration, 99);
     let stale = first
         .set_source(
             "memory://stale.kgr",
@@ -87,38 +166,37 @@ fn sessions_retain_exact_providers_without_inheriting_source_or_query_settings()
         max_nesting: 0,
         ..Default::default()
     });
-    // Rebuilding the installed declaration graph must not parse a rendered API.
-    // The zero nesting budget applies to Script text, not structured signatures.
-    let declarations = first
-        .declarations(Default::default(), &Default::default())
-        .unwrap();
-    let (registered, authored): (Vec<_>, Vec<_>) = declarations
-        .files()
-        .partition(|file| file.syntax().is_none());
-    assert_eq!(registered.len(), 1);
-    assert!(registered[0].lowered().source_surface().is_none());
-    let inputs = first.analysis.borrow().inputs();
-    assert_eq!(authored.len(), inputs.core_modules().len());
-    for core in inputs.core_modules() {
-        assert!(authored.iter().any(|file| file.source().id() == core.id()));
-    }
 
     for (engine, answer) in [(&first, 42), (&second, 99)] {
         let session = engine.new_session(Default::default());
         assert_eq!(session.source_snapshot().files().count(), 0);
-        let artifact = session
-            .compile_to_artifact(
-                SourceFile::new(
-                    "memory://same.kgr",
-                    "use application::answer::read; fn main() -> i32 { read() }",
-                ),
-                Default::default(),
+        let file = session
+            .set_source(
+                "memory://same.kgr",
+                "use application::answer::read; fn main() -> i32 { read() }".into(),
+                SourceLayer::Base,
             )
             .unwrap();
+        let source = session.source_snapshot();
+        let caller = &source.file(file).unwrap().module_identity().package;
+        let source = select_provider(
+            source.clone(),
+            caller,
+            "application",
+            &declaration.identity().package,
+        );
         let snapshot = session
-            .analyze(session.source_snapshot(), &Default::default())
+            .analyze(source.clone(), &Default::default())
             .unwrap();
         assert!(snapshot.file(stale).is_none());
+        assert!(snapshot.files().any(|file| {
+            file.source().module_identity() == declaration.identity()
+                && file.source().text() == declaration.text()
+        }));
+        let checked = session
+            .compile_snapshot(source, file, &Default::default())
+            .unwrap();
+        let artifact = session.emit_artifact(&checked, Default::default()).unwrap();
         let program =
             Program::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
         let context = ExecutionContext::default();
@@ -268,6 +346,8 @@ fn native_source_root_is_captured_before_working_directory_changes() {
     }
 }
 
+// This installs an extra provider into only one already-created Runtime. The
+// authored route seals providers before Runtime creation and cannot model that step.
 #[test]
 fn runtimes_from_one_installation_have_independent_native_state_and_heap_owners() {
     let engine = KagariEngine::default();

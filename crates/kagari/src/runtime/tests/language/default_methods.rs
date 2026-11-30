@@ -1,3 +1,4 @@
+use crate::runtime::tests::language::library_namespaces::standard_session;
 use crate::{BytecodeArtifact, context::ExecutionContext, program::Program};
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
@@ -15,8 +16,6 @@ use kagari_runtime::module::entry::ProgramEntry;
 use kagari_source::{source::SourceFile, source_database::SourceLayer};
 use kagari_stdlib::identity as library;
 use kagari_types::{callable::CallableImplementation, scalar::BuiltinType, ty::Ty};
-
-use crate::test_support::execution;
 
 mod bound_construction;
 mod constraint_members;
@@ -57,7 +56,7 @@ mod shared_arithmetic;
 
 #[test]
 fn imported_defaults_preserve_private_helpers_and_definition_context() {
-    let engine = execution::engine(Default::default());
+    let engine = standard_session(Default::default());
     let mut root = None;
     for (name, source) in [
         (
@@ -143,7 +142,7 @@ fn imported_defaults_preserve_private_helpers_and_definition_context() {
 
 #[test]
 fn invalid_default_bodies_are_checked_even_without_an_implementation() {
-    let engine = execution::engine(Default::default());
+    let engine = standard_session(Default::default());
     for source in [
         "trait Bad { fn bad(self) -> i32 { missing } } fn main() {}",
         "trait Bad { fn bad(self) -> i32 { true } } fn main() {}",
@@ -164,7 +163,7 @@ fn invalid_default_bodies_are_checked_even_without_an_implementation() {
 
 #[test]
 fn malformed_default_contracts_and_source_origins_are_rejected() {
-    let artifact = execution::engine(Default::default()).compile_to_artifact(SourceFile::new("defaults.kgr", "pub trait Read { fn read(self) -> i32 { 42 } } struct Number {} impl Read for Number {} fn main() -> i32 { Number {}.read() }"),  Default::default()).unwrap();
+    let artifact = standard_session(Default::default()).compile_to_artifact(SourceFile::new("defaults.kgr", "pub trait Read { fn read(self) -> i32 { 42 } } struct Number {} impl Read for Number {} fn main() -> i32 { Number {}.read() }"),  Default::default()).unwrap();
     let (context, artifact) = editable_artifact(artifact);
     for mutation in 0..5 {
         let mut program = artifact.program.clone();
@@ -219,7 +218,7 @@ fn malformed_default_contracts_and_source_origins_are_rejected() {
 
 #[test]
 fn forged_shared_generic_environments_and_applications_are_rejected_without_source() {
-    let artifact = execution::engine(Default::default())
+    let artifact = standard_session(Default::default())
         .compile_to_artifact(
             SourceFile::new(
                 "generics.kgr",
@@ -378,7 +377,7 @@ const SHARED_RECEIVER_COMPARISON: &str = include_str!(
 
 #[test]
 fn shared_function_call_arguments_and_operations_are_verified_without_source() {
-    let artifact = execution::engine(Default::default())
+    let artifact = standard_session(Default::default())
         .compile_to_artifact(
             SourceFile::new(
                 "shared-helper.kgr",
@@ -442,7 +441,7 @@ fn main() -> i32 { val source: Run = Source {}; source.run(|| 42) }
 
 #[test]
 fn shared_helpers_are_materialized_in_their_declaring_module() {
-    let engine = execution::engine(Default::default());
+    let engine = standard_session(Default::default());
     let mut root = None;
     for (name, source) in [
         (
@@ -585,7 +584,7 @@ fn main() -> i32 { val source: Wrap = Source {}; source.wrap(42)[0] }
 
 #[test]
 fn ordinary_interface_methods_require_receiver_bound_witnesses() {
-    let artifact = execution::engine(Default::default())
+    let artifact = standard_session(Default::default())
         .compile_to_artifact(
             SourceFile::new(
                 "receiver-bound.kgr",
@@ -632,7 +631,7 @@ fn main() -> i32 { val chooser: Choose = Source {}; chooser.choose(42, 43) }
 
 #[test]
 fn shared_nominal_layout_applications_are_verified_without_source() {
-    let artifact = execution::engine(Default::default())
+    let artifact = standard_session(Default::default())
         .compile_to_artifact(
             SourceFile::new(
                 "generic-layout.kgr",

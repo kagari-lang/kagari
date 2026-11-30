@@ -2,36 +2,16 @@
 //! invalidation tests should build their own engine instead of using this helper.
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
-use crate::test_support::standard::standard_library;
+
 use crate::{
     BytecodeArtifact,
     context::{ExecutionContext, JitPolicy},
-    engine::{EngineConfig, KagariEngine, source::CheckedModule},
+    engine::{KagariEngine, source::CheckedModule},
     program::Compilation,
 };
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_runtime::module::entry::ProgramEntry;
-use std::sync::{Mutex, OnceLock};
-
-pub fn engine(config: EngineConfig) -> KagariEngine {
-    static BASELINE: OnceLock<Mutex<KagariEngine>> = OnceLock::new();
-    // AnalysisDatabase is Send, not Sync. The lock only protects cloning the
-    // native-only baseline; no source analysis or execution runs under it.
-    BASELINE
-        .get_or_init(|| {
-            Mutex::new(
-                KagariEngine::with_native_modules(
-                    Default::default(),
-                    standard_library().modules().unwrap(),
-                )
-                .unwrap(),
-            )
-        })
-        .lock()
-        .unwrap()
-        .new_session(config)
-}
 
 #[derive(Clone, Copy, Debug)]
 pub enum Route {

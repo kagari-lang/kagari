@@ -1,4 +1,5 @@
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use crate::AnalyzerQueries;
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::types::*;
 use kagari_hir::{declarations::DeclarationId, typeck::scalar::ScalarValue};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -11,7 +12,7 @@ fn associated_constant_targets_and_values_follow_source_revisions() {
     let file = sources
         .set("cache.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let snapshot = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();

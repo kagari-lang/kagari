@@ -74,6 +74,13 @@ impl ModuleGraph {
         cancel: &CancellationToken,
         limits: Option<SolverLimits>,
     ) -> Result<Self, ImportSolveError> {
+        cancel.check()?;
+        if packages.standard_library_enabled() {
+            return Err(ImportSolveError::Packages(
+                "source standard-library selection cannot be combined with legacy import scopes"
+                    .into(),
+            ));
+        }
         let (units, mut base) = index_modules(sources, definitions, packages, cancel)?;
         environment.install(&units.order, definitions, &mut base, cancel)?;
         build_graph(units, base, cancel, limits)

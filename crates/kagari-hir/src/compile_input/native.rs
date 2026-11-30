@@ -33,8 +33,10 @@ use kagari_types::{
 ///
 /// `declaration` must name the actual function, trait default, or explicit impl
 /// method in `file`, not an inherited placement. The returned `FnDecl` includes
-/// enclosing binders and bounds, and leaves Host and receiver-loan policies empty
-/// for the provider to supply. This is not executable evidence by itself.
+/// enclosing binders and bounds for standalone callable verification. A method
+/// nested in a portable member table instead takes that scope from the owner.
+/// Host and receiver-loan policies are left empty for the provider to supply.
+/// This is not executable evidence by itself.
 ///
 /// Returns an error for a foreign, non-Native or incomplete declaration, or on cancellation.
 pub fn checked_native_signature(

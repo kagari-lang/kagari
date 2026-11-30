@@ -16,7 +16,7 @@ use kagari_source::{
     source_database::{CapturedSource, SourceDatabase, SourceLayer},
 };
 use kagari_types::declaration::{
-    TypeDef, TypeDefKind, executable::ExecutableModule, module::ModuleDecl,
+    TypeDeclaration, TypeDef, TypeDefKind, executable::ExecutableModule, module::ModuleDecl,
     native::NativeStorageLayout,
 };
 use std::sync::Arc;
@@ -72,7 +72,7 @@ fn capture_documents(
     analysis
 }
 
-fn admit_rendered_standard<'a>(
+fn admit_rendered_providers<'a>(
     checked: &'a CheckedProgram,
     providers: &[Arc<DefinitionMetadata<ModuleDecl>>],
     cancel: &CancellationToken,
@@ -91,12 +91,23 @@ fn admit_rendered_standard<'a>(
                     .iter()
                     .all(|ty| !matches!(ty.kind, TypeDefKind::Host(_)))
             );
-            let native_declarations = module.native_declarations(provider.definitions()).unwrap();
+            let scope = provider.definitions();
+            let native_declarations = module.native_declarations(scope).unwrap();
+            let native_storage = module
+                .types
+                .iter()
+                .filter(|ty| matches!(ty.kind, TypeDefKind::NativeStorage(layout) if layout != NativeStorageLayout::Future))
+                .map(|ty| TypeDeclaration {
+                    declaration: module.definition(ty.kind.definition_kind(), &ty.name, scope).unwrap(),
+                    definition: ty.clone(),
+                })
+                .collect();
             let evidence = DefinitionMetadata::checked(
                 provider.definitions().clone(),
                 ExecutableModule {
                     identity: module.identity.clone(),
                     native_declarations,
+                    native_storage,
                     host_schemas: vec![],
                     host_paths: vec![],
                 },
@@ -192,20 +203,22 @@ fn structured_registrations_compile_without_claiming_complete_authored_source() 
     ));
     // Supplying a rendered view later cannot authorize source attachment to an
     // executable whose original compilation had no complete source manifest.
-    let mut analysis = capture_documents(&mut sources, &[native]);
+    let providers = [native];
+    let mut analysis = capture_documents(&mut sources, &providers);
     let with_source = analysis
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap();
+    let cancel = CancellationToken::default();
+    let admitted = admit_rendered_providers(&with_source, &providers, &cancel);
     assert!(matches!(
-        build_source_package(&compilation(&with_source), &bytecode, &Default::default()),
+        build_source_package(&admitted, &bytecode, &cancel),
         Err(SourcePackageError::MissingManifest)
     ));
-    let complete = compile(&with_source);
+    let complete = compile_admitted(&admitted);
     assert!(complete.program().update_evidence.source_manifest.is_some());
-    let package =
-        build_source_package(&compilation(&with_source), &complete, &Default::default()).unwrap();
+    let package = build_source_package(&admitted, &complete, &cancel).unwrap();
     let artifact =
         KbcArtifact::from_verified(bytecode, Default::default(), &Default::default()).unwrap();
     let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
@@ -485,7 +498,7 @@ fn tuple() -> i64 { hashed((42, 3)) }
         &providers,
     );
     let cancel = CancellationToken::default();
-    let admitted = admit_rendered_standard(&checked, &providers, &cancel);
+    let admitted = admit_rendered_providers(&checked, &providers, &cancel);
     let bytecode = compile_admitted(&admitted);
     let package = build_source_package(&admitted, &bytecode, &cancel).unwrap();
     let intrinsic = package
@@ -608,7 +621,7 @@ fn convert() -> fn(i32) -> i32 { Number { value: 2 } }
         &providers,
     );
     let cancel = CancellationToken::default();
-    let admitted = admit_rendered_standard(&checked, &providers, &cancel);
+    let admitted = admit_rendered_providers(&checked, &providers, &cancel);
     let bytecode = compile_admitted(&admitted);
     let source = build_source_package(&admitted, &bytecode, &cancel).unwrap();
     let adapter = source

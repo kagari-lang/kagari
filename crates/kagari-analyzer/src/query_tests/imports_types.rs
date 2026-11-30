@@ -1,5 +1,6 @@
+use crate::AnalyzerQueries;
 use crate::query_tests::imports_tests::{analyze, insert};
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::{
     imports::{
         NamespaceId, ResolvedTarget,
@@ -112,7 +113,7 @@ fn shared_facade_resolution_rejects_stale_targets_and_terminates_cycles() {
     let text = "use pkg::types::Data;";
     let root = insert(&mut db, "root", text);
     let offset = text.find("types::").unwrap();
-    let mut analysis = test_analysis();
+    let mut analysis = AnalysisDatabase::default();
     let cancel = Default::default();
     let first = analysis.snapshot(db.snapshot(), &cancel).unwrap();
     let target = first
@@ -243,7 +244,7 @@ fn transitive_type_visibility_changes_remove_current_targets_but_keep_old_ones()
     let facade = insert(&mut db, "facade", "pub use pkg::types::Data;");
     let text = "use pkg::facade::Data; fn pass(x: Data) -> Data { x } fn good() -> i32 { 42 }";
     let root = insert(&mut db, "root", text);
-    let mut analysis = test_analysis();
+    let mut analysis = AnalysisDatabase::default();
     let first = analysis
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();

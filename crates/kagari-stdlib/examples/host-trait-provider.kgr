@@ -1,0 +1,9 @@
+pub native type Counter;
+
+pub trait Readable {
+    fn get(self) -> i32;
+}
+
+impl Readable for Counter {
+    native fn get(self) -> i32;
+}

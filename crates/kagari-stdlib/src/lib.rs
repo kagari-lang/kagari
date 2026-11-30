@@ -7,6 +7,8 @@ pub mod declarations;
 pub mod identity;
 pub mod io;
 pub mod namespaces;
+pub mod portable;
+pub mod source;
 
 use crate::{assembly::StandardBundle, declarations::StandardDeclarations};
 use kagari_runtime::native::{

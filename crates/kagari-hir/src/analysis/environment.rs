@@ -58,7 +58,6 @@ impl AnalysisDatabase {
                 &self.native_modules,
                 &self.import_environment,
                 packages,
-                &self.native_packages,
             ),
         );
         if !self.native_modules.is_empty() {

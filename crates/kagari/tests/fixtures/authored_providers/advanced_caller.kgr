@@ -1,6 +1,7 @@
-use provider::{Read, player, produce, read_hp};
+use provider::{Read, player, produce};
 
 fn main() -> i32 {
-    val adapted: Read = produce(read_hp(player()));
-    adapted.baseline()
+    val value = player();
+    val adapted: Read = produce(value.hp);
+    adapted.baseline() + value.read_nested_score(2, 5)
 }

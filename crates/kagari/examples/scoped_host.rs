@@ -1,75 +1,142 @@
 //! Runtime-owned Opaque payloads use checked Rust loans and retain shared identity.
-use kagari::{context::ExecutionContext, engine::KagariEngine};
-use kagari_runtime::native::{
-    builder::ModuleBuilder,
-    declarations::MethodDecl,
-    payload::Opaque,
-    storage::NativeStorage,
-    typed::{NativeContext, loans::LoanContext},
-    types::Type,
+#[path = "support/authored.rs"]
+mod authored;
+
+use kagari::{
+    context::ExecutionContext,
+    declaration_export::ModuleDecl,
+    engine::{
+        KagariEngine,
+        source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
+    },
 };
-use kagari_source::source::SourceFile;
-use kagari_stdlib::StandardLibrary;
+use kagari_common::identity::metadata::DefinitionMetadata;
+use kagari_runtime::{
+    error::RuntimeError,
+    native::{
+        assembly::authoring::PendingBinding,
+        payload::Opaque,
+        storage::NativeStorage,
+        typed::{NativeContext, loans::LoanContext},
+    },
+};
+use kagari_source::package::PackageEnvironment;
 use kagari_types::reference::ReferenceAccess;
 
 kagari_runtime::native_data! { struct Player { hp: i32 } }
 
+fn bind_actors(declaration: &ModuleDecl) -> NativeBindings<'_> {
+    let mut bindings = NativeBindings::new(declaration);
+    bindings
+        .bind_storage("Player", NativeStorage::data::<Player>())
+        .unwrap();
+    let heal = PendingBinding::implementation(
+        |cx: &mut LoanContext<'_>, (player, amount): (&mut Player, i32)| {
+            cx.poll()?;
+            player.hp += amount;
+            Ok(player.hp)
+        },
+    );
+    let inspect =
+        PendingBinding::implementation(|_: &mut LoanContext<'_>, (player,): (&Player,)| {
+            Ok(player.hp)
+        });
+    for (method, receiver_access, adapter) in [
+        ("heal", ReferenceAccess::Mutable, heal),
+        ("inspect", ReferenceAccess::Shared, inspect),
+    ] {
+        bindings
+            .bind_contract(
+                NativeTarget::ImplMethod {
+                    header: "impl Player",
+                    method,
+                },
+                move |signature, _| {
+                    DefinitionMetadata::checked(
+                        signature.definitions().clone(),
+                        NativeCallableContract {
+                            receiver_access: Some(receiver_access),
+                            ..Default::default()
+                        },
+                        &Default::default(),
+                    )
+                    .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))
+                },
+                adapter,
+            )
+            .unwrap();
+    }
+    bindings
+}
+
 fn main() {
+    let cancel = Default::default();
+    let actors = authored::module("game", &["actors"]);
+    let declarations =
+        [
+            ModuleDecl::from_source(actors.clone(), include_str!("scoped_host/actors.kgr"))
+                .unwrap(),
+        ];
     let mut builder = KagariEngine::builder().unwrap();
-    let library = StandardLibrary::new(builder.declarations()).unwrap();
-    builder.install_all(library.modules().unwrap()).unwrap();
-    let mut module = ModuleBuilder::new("game::actors", builder.declarations()).unwrap();
-    let mut declaration = module.define_type("Player").unwrap();
-    declaration
-        .native_storage(NativeStorage::data::<Player>())
-        .unwrap();
-    let player = declaration.finish().unwrap();
-    module
-        .implement(player.clone(), |implementation| {
-            implementation.inherent_impl(|methods| {
-                let heal = methods.define_method(
-                    MethodDecl::instance("heal")
-                        .receiver_access(ReferenceAccess::Mutable)
-                        .parameter("amount", Type::i32())
-                        .returns(Type::i32()),
-                )?;
-                methods.bind(
-                    heal,
-                    |cx: &mut LoanContext<'_>, (player, amount): (&mut Player, i32)| {
-                        cx.poll()?;
-                        player.hp += amount;
-                        Ok(player.hp)
-                    },
-                )?;
-                let inspect = methods.define_method(
-                    MethodDecl::instance("inspect")
-                        .receiver_access(ReferenceAccess::Shared)
-                        .returns(Type::i32()),
-                )?;
-                methods.bind(inspect, |_: &mut LoanContext<'_>, (player,): (&Player,)| {
-                    Ok(player.hp)
-                })
-            })
-        })
-        .unwrap();
-    builder.install(module.finish().unwrap()).unwrap();
-    let engine = builder.build().unwrap();
-    let program = engine
-        .compile_to_program(
-            SourceFile::new(
-                "scoped-host.kgr",
-                include_str!("../../../examples/scoped-host.kgr"),
-            ),
+    builder
+        .install_standard_and_providers(
+            None,
+            &declarations,
+            PackageEnvironment::new([(actors.package.clone(), Default::default())].into()).unwrap(),
+            vec![bind_actors(&declarations[0])],
             Default::default(),
+            &cancel,
         )
         .unwrap();
+    let engine = builder.build().unwrap();
+    let client = authored::module("scoped-host-client", &[]);
+    let packages = PackageEnvironment::new(
+        [
+            (actors.package.clone(), Default::default()),
+            (
+                client.package.clone(),
+                authored::depends_on([("game", &actors.package)]),
+            ),
+        ]
+        .into(),
+    )
+    .unwrap();
+    let (source, file) = authored::capture(
+        &client,
+        include_str!("../../../examples/scoped-host.kgr"),
+        &declarations,
+        packages,
+        &cancel,
+    )
+    .unwrap();
+    let checked = engine.compile_snapshot(source, file, &cancel).unwrap();
+    let program = engine.prepare(&checked, Default::default()).unwrap();
 
     let context = ExecutionContext::default();
     let mut runtime = engine.runtime(context.clone());
-    let loaded = runtime.load_program(&program, Default::default()).unwrap();
+    let loaded = runtime
+        .load_program(program.program(), Default::default())
+        .unwrap();
     let selected = runtime.select_program(&loaded).unwrap();
+    let provider = engine
+        .native_installation()
+        .executable_modules()
+        .iter()
+        .find(|module| module.records().identity == actors)
+        .unwrap();
+    let player = provider
+        .records()
+        .native_storage
+        .iter()
+        .find(|entry| entry.definition.name == "Player")
+        .unwrap();
     let descriptor = runtime
-        .bind_native_type::<Player>(&loaded.root(), &player, &[])
+        .bind_native_type_declaration::<Player>(
+            &loaded.root(),
+            player.declaration,
+            provider.definitions(),
+            &[],
+        )
         .unwrap();
     let owned: Opaque<Player> = descriptor
         .create(

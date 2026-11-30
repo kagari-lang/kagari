@@ -1,20 +1,15 @@
 //! Debug observation follows an owned root across slices and observer replacement.
 use super::Fixture;
-use kagari_runtime::debug::{DebugPauseReason, DebugSession, SourceBreakpoint};
-use kagari_runtime::error::RuntimeErrorKind;
-use kagari_runtime::execution::owned::DriveResult;
-use kagari_runtime::{native::completion::CompletionStatus, session::owned::OwnedExecution};
+use kagari_runtime::{
+    debug::{DebugPauseReason, DebugSession, SourceBreakpoint},
+    error::RuntimeErrorKind,
+    execution::owned::DriveResult,
+    native::completion::CompletionStatus,
+    session::owned::OwnedExecution,
+};
 use std::{num::NonZeroUsize, sync::atomic::Ordering};
 
-const SOURCE: &str = r#"
-use test::async_sdk::request;
-pub async fn work(tag: i32) -> i32 {
-    val reply = request(tag).await;
-    reply + 1
-}
-pub async fn left() -> i32 { work(10).await }
-pub async fn right() -> i32 { work(20).await }
-"#;
+const SOURCE: &str = include_str!("../../../../../tests/fixtures/embedding/async/debugger.kgr");
 
 fn drive(f: &mut Fixture, execution: &OwnedExecution) -> DriveResult {
     for _ in 0..1000 {
@@ -32,7 +27,7 @@ fn drive(f: &mut Fixture, execution: &OwnedExecution) -> DriveResult {
 
 #[test]
 fn async_debugger_drive_contract() {
-    let mut f = Fixture::source(SOURCE);
+    let mut f = Fixture::authored(SOURCE, Default::default());
     f.runtime.collect_garbage().unwrap();
     let baseline = f.runtime.gc_stats();
     let left_future = f.invoke("left", &[]);
@@ -104,6 +99,7 @@ fn async_debugger_drive_contract() {
             );
         }
     }
+    assert_eq!(*f.inputs.lock().unwrap(), [10, 20]);
     let left_reply = f.sent.lock().unwrap().remove(0);
     left_reply.complete(Ok(4));
     assert_eq!(

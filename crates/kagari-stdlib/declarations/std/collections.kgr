@@ -1,0 +1,349 @@
+//! Collection interface declarations and checked comparisons. Concrete storage providers are installed separately.
+//!
+//! # Examples
+//!
+//! ```kgr
+//! fn length(values: std::collections::List<i32>) -> u64 { values.len() }
+//! ```
+
+use alloc::string::String;
+
+use core::cmp::{Eq, PartialEq};
+
+use core::fmt::Debug;
+
+use core::iter::Iterable;
+
+use core::ops::Index;
+
+use core::option::Option;
+
+/// A readonly sequence interface. Element types are invariant. A readonly view retains shared identity, so another alias can mutate the underlying sequence.
+///
+/// # Examples
+///
+/// ```kgr
+/// fn first(values: std::collections::List<i32>) -> Option<i32> { values.get(0) }
+/// ```
+pub trait List<T>: Index<u64, Output = T> + Iterable<Item = T> {
+    /// Return the number of entries.
+    ///
+    /// See `List` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn first(values: std::collections::List<i32>) -> Option<i32> { values.get(0) }
+    /// ```
+    fn len(self) -> u64;
+
+    /// Return whether the collection has no entries.
+    ///
+    /// See `List` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn first(values: std::collections::List<i32>) -> Option<i32> { values.get(0) }
+    /// ```
+    fn is_empty(self) -> bool;
+
+    /// Return the requested value, or None if the index or key is absent.
+    ///
+    /// See `List` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn first(values: std::collections::List<i32>) -> Option<i32> { values.get(0) }
+    /// ```
+    fn get(self, index: u64) -> Option<T>;
+}
+
+/// A mutable sequence interface. Structural edits validate active borrows and invalidate existing cursors. Completed writes and callback effects survive later failures.
+///
+/// # Examples
+///
+/// ```kgr
+/// fn append(values: std::collections::MutableList<i32>) { values.push(3); }
+/// ```
+pub trait MutableList<T>: List<T> {
+    /// Append one item. A guarded structural edit traps before committing the edit.
+    ///
+    /// See `MutableList` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn append(values: std::collections::MutableList<i32>) { values.push(3); }
+    /// ```
+    fn push(self, value: T);
+
+    /// Remove and return the last item, or None for an empty sequence.
+    ///
+    /// See `MutableList` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn append(values: std::collections::MutableList<i32>) { values.push(3); }
+    /// ```
+    fn pop(self) -> Option<T>;
+
+    /// Insert at the given position and shift later elements. An index beyond the length traps.
+    ///
+    /// See `MutableList` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn append(values: std::collections::MutableList<i32>) { values.push(3); }
+    /// ```
+    fn insert(self, index: u64, value: T);
+
+    /// Remove and return the entry, or None if it is absent.
+    ///
+    /// See `MutableList` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn append(values: std::collections::MutableList<i32>) { values.push(3); }
+    /// ```
+    fn remove(self, index: u64) -> Option<T>;
+
+    /// Remove all entries after validating structural mutation guards.
+    ///
+    /// See `MutableList` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn append(values: std::collections::MutableList<i32>) { values.push(3); }
+    /// ```
+    fn clear(self);
+
+    /// Replace the item at an existing index. An out-of-bounds index traps.
+    ///
+    /// See `MutableList` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn append(values: std::collections::MutableList<i32>) { values.push(3); }
+    /// ```
+    fn set(self, index: u64, value: T);
+}
+
+/// A readonly key/value interface. Lookup returns `None` for a missing key. Readonly views share storage with other aliases.
+///
+/// # Examples
+///
+/// ```kgr
+/// fn find(values: std::collections::Map<i32, String>) -> Option<String> { values.get(1) }
+/// ```
+pub trait Map<K, V>: Iterable<Item = (K, V)> {
+    /// Return the number of entries.
+    ///
+    /// See `Map` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn find(values: std::collections::Map<i32, String>) -> Option<String> { values.get(1) }
+    /// ```
+    fn len(self) -> u64;
+
+    /// Return whether the collection has no entries.
+    ///
+    /// See `Map` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn find(values: std::collections::Map<i32, String>) -> Option<String> { values.get(1) }
+    /// ```
+    fn is_empty(self) -> bool;
+
+    /// Test membership without changing collection storage.
+    ///
+    /// See `Map` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn find(values: std::collections::Map<i32, String>) -> Option<String> { values.get(1) }
+    /// ```
+    fn contains_key(self, key: K) -> bool;
+
+    /// Return the requested value, or None if the index or key is absent.
+    ///
+    /// See `Map` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn find(values: std::collections::Map<i32, String>) -> Option<String> { values.get(1) }
+    /// ```
+    fn get(self, key: K) -> Option<V>;
+}
+
+/// A mutable key/value interface. Insert replaces the value of an equal key. Hash and equality callbacks must not structurally mutate a collection under lookup.
+///
+/// # Examples
+///
+/// ```kgr
+/// fn put(values: std::collections::MutableMap<i32, String>) { values.insert(1, "one"); }
+/// ```
+pub trait MutableMap<K, V>: Map<K, V> {
+    /// Insert a key/value entry, replacing the value of an equal key.
+    ///
+    /// See `MutableMap` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn put(values: std::collections::MutableMap<i32, String>) { values.insert(1, "one"); }
+    /// ```
+    fn insert(self, key: K, value: V);
+
+    /// Remove and return the entry, or None if it is absent.
+    ///
+    /// See `MutableMap` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn put(values: std::collections::MutableMap<i32, String>) { values.insert(1, "one"); }
+    /// ```
+    fn remove(self, key: K) -> Option<V>;
+
+    /// Remove all entries after validating structural mutation guards.
+    ///
+    /// See `MutableMap` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn put(values: std::collections::MutableMap<i32, String>) { values.insert(1, "one"); }
+    /// ```
+    fn clear(self);
+}
+
+/// A readonly membership interface. Equal values represent the same member. Readonly views share storage with other aliases.
+///
+/// # Examples
+///
+/// ```kgr
+/// fn has(values: std::collections::Set<i32>) -> bool { values.contains(1) }
+/// ```
+pub trait Set<T>: Iterable<Item = T> {
+    /// Return the number of entries.
+    ///
+    /// See `Set` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn has(values: std::collections::Set<i32>) -> bool { values.contains(1) }
+    /// ```
+    fn len(self) -> u64;
+
+    /// Return whether the collection has no entries.
+    ///
+    /// See `Set` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn has(values: std::collections::Set<i32>) -> bool { values.contains(1) }
+    /// ```
+    fn is_empty(self) -> bool;
+
+    /// Test membership without changing collection storage.
+    ///
+    /// See `Set` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn has(values: std::collections::Set<i32>) -> bool { values.contains(1) }
+    /// ```
+    fn contains(self, value: T) -> bool;
+}
+
+/// A mutable membership interface. Insertion retains one representative of each equal value. Structural edits honor active borrow and lookup guards.
+///
+/// # Examples
+///
+/// ```kgr
+/// fn add(values: std::collections::MutableSet<i32>) { values.insert(1); }
+/// ```
+pub trait MutableSet<T>: Set<T> {
+    /// Insert a member, preserving the uniqueness of equal members.
+    ///
+    /// See `MutableSet` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn add(values: std::collections::MutableSet<i32>) { values.insert(1); }
+    /// ```
+    fn insert(self, value: T);
+
+    /// Remove a member and report whether it was present.
+    ///
+    /// See `MutableSet` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn add(values: std::collections::MutableSet<i32>) { values.insert(1); }
+    /// ```
+    fn remove(self, value: T) -> bool;
+
+    /// Remove all entries after validating structural mutation guards.
+    ///
+    /// See `MutableSet` for the behavioral contract and examples.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn add(values: std::collections::MutableSet<i32>) { values.insert(1); }
+    /// ```
+    fn clear(self);
+}
+
+impl<T> Debug for List<T> {
+    native fn debug(self) -> String;
+}
+
+impl<T> Debug for MutableList<T> {
+    native fn debug(self) -> String;
+}
+
+impl<T> Debug for Set<T> {
+    native fn debug(self) -> String;
+}
+
+impl<T> Debug for MutableSet<T> {
+    native fn debug(self) -> String;
+}
+
+impl<K, V> Debug for Map<K, V> {
+    native fn debug(self) -> String;
+}
+
+impl<K, V> Debug for MutableMap<K, V> {
+    native fn debug(self) -> String;
+}
+
+/// Compare list contents across compatible implementations using element protocols. Receiver object equality and lookup policies do not change this comparison. Traversal preserves completed callback effects and iterator invalidation.
+pub native fn list_content_equal<T>(left: List<T>, right: List<T>) -> bool where T: PartialEq;
+
+/// Compare set contents across compatible implementations using element protocols. Receiver object equality and lookup policies do not change this comparison. Traversal preserves completed callback effects and iterator invalidation.
+pub native fn set_content_equal<T>(left: Set<T>, right: Set<T>) -> bool where T: Eq;
+
+/// Compare map contents across compatible implementations using element protocols. Receiver object equality and lookup policies do not change this comparison. Traversal preserves completed callback effects and iterator invalidation.
+pub native fn map_content_equal<K, V>(left: Map<K, V>, right: Map<K, V>) -> bool where K: Eq,
+V: PartialEq;

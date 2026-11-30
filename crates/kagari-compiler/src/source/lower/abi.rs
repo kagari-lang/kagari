@@ -552,20 +552,9 @@ fn method_abi(
     bounds: &GenericBounds,
 ) -> Option<FnDecl> {
     let mut method = function_abi(module, function)?;
-    let inherited = abi_parameters(outer);
-    method
-        .generic_params
-        .retain(|parameter| !inherited.contains(parameter));
     let environment = module.environment();
     let guaranteed = checked_bounds(environment.aggregates(), environment.definitions(), bounds);
-    for bound in &mut method.bounds {
-        bound.constraints.retain(|constraint| {
-            !guaranteed
-                .iter()
-                .any(|outer| outer.ty == bound.ty && outer.constraints.contains(constraint))
-        });
-    }
-    method.bounds.retain(|bound| !bound.constraints.is_empty());
+    method.remove_enclosing_scope(&abi_parameters(outer), &guaranteed);
     Some(method)
 }
 

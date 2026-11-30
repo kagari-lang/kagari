@@ -1,12 +1,15 @@
-use crate::tests::standard::standard_modules;
-use crate::{analysis::FileAnalysis, tests::test_analysis, types::TypeId};
+use crate::{
+    analysis::{AnalysisDatabase, FileAnalysis},
+    tests::test_analysis,
+    types::TypeId,
+};
 use kagari_common::identity::{
     ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
 };
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
     source::SourceFile,
-    source_database::{SourceDatabase, SourceLayer},
+    source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
 };
 use kagari_types::{
     declaration::{
@@ -434,27 +437,29 @@ fn declaration_pattern_host_values_bind_without_decomposing() {
         variants: vec![],
     });
     module.collect_definitions(&context).unwrap();
-    let mut modules = standard_modules();
-    modules.push(Arc::new(
-        DefinitionMetadata::checked(context.snapshot(), module, &Default::default()).unwrap(),
-    ));
+    let cancel = Default::default();
+    let module =
+        Arc::new(DefinitionMetadata::checked(context.snapshot(), module, &cancel).unwrap());
     for (body, valid) in [
         ("val saved = input; val _ = saved;", true),
         ("val host::Item { .. } = input;", false),
     ] {
         let source = format!("fn read(input: host::Item) {{ {body} }}");
-        let analysis = crate::analyze_source(
-            &SourceFile::new("host-pattern.kgr", source.clone()),
-            modules.clone(),
-        )
-        .unwrap();
+        let input = Arc::new(SourceFile::new("host-pattern.kgr", source.clone()));
+        let root = input.id();
+        let mut database = AnalysisDatabase::default();
+        database.set_native_modules(vec![module.clone()]);
+        let snapshot = database
+            .snapshot(SourceSnapshot::single_file(input), &cancel)
+            .unwrap();
+        let analysis = snapshot.file(root).unwrap().result();
         assert_eq!(
             analysis.diagnostics().is_empty(),
             valid,
             "{source}: {:?}",
             analysis.diagnostics()
         );
-        assert_eq!(analysis.into_codegen().is_ok(), valid);
+        assert_eq!(analysis.clone().into_codegen().is_ok(), valid);
     }
 }
 

@@ -1,0 +1,5 @@
+use game::damage::{Outcome, Request, process};
+
+pub fn run(request: Request) -> Outcome {
+    process(request)
+}

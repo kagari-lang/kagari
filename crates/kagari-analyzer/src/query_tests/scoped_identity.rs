@@ -1,4 +1,4 @@
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use crate::AnalyzerQueries;
 use kagari_common::identity::map::*;
 use kagari_common::identity::metadata::*;
 use kagari_hir::analysis::*;
@@ -28,7 +28,7 @@ fn definitions_are_module_owned_but_bindings_are_analysis_and_body_owned() {
     sources
         .set("b.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let first = snapshot(&mut db, &sources);
     let function_a = first
         .file(a)
@@ -66,7 +66,7 @@ fn definitions_are_module_owned_but_bindings_are_analysis_and_body_owned() {
         .definitions();
     assert_eq!(binding.body, *owner);
     assert!(definitions.resolve(binding.body).is_ok());
-    let independent = snapshot(&mut test_analysis(), &sources);
+    let independent = snapshot(&mut AnalysisDatabase::default(), &sources);
     assert!(independent.definitions().resolve(binding.body).is_err());
     let binding_metadata = DefinitionMetadata::checked(
         definitions.clone(),

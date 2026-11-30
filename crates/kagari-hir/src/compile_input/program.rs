@@ -55,6 +55,8 @@ pub enum AdmissionError {
     InvalidModule(&'static str),
     /// A source-declared Host type has no independent executable schema.
     MissingHostSchema(DefinitionPath),
+    /// A source-declared Native type has no independent executable storage evidence.
+    MissingNativeStorage(DefinitionPath),
     /// An authored Native implementation has no independent executable declaration.
     MissingNativeEvidence(DefinitionPath),
     /// Static provenance exceeded its shared budget or contained an invalid scoped fact.

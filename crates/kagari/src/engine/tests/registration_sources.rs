@@ -1,57 +1,45 @@
 #![cfg(feature = "source")]
-use crate::test_support::standard::standard_library;
+use super::{
+    engine_sessions::{check_with_provider, select_provider, single_provider},
+    source_snapshots::standard_session,
+};
 use crate::{
     context::ExecutionContext,
     declaration_export::{ModuleDecl as SourceModuleDecl, export_declarations},
-    engine::{KagariEngine, builder::KagariEngineBuilder},
+    engine::{
+        KagariEngine,
+        builder::KagariEngineBuilder,
+        source_bindings::{NativeBindings, NativeTarget},
+    },
     error::EmbeddingError,
     program::Program,
 };
 use kagari_analyzer::{AnalyzerQueries, workspace::EditorWorkspace};
-use kagari_common::identity::{ModuleIdentity, PackageDependency, PackageId};
+use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_hir::{
     analysis::AnalysisSnapshot,
     declarations::DeclarationId,
     imports::environment::{ImportEnvironment, ModuleScope},
-    native::render::DeclarationExport,
 };
 
 use kagari_runtime::{
-    error::RuntimeErrorKind,
     module::entry::ProgramEntry,
     native::{
-        assembly::{ModuleDefinition, ModuleSetBuilder},
-        binding::{Codec, NativeBinding, NativeResult},
-        builder::ModuleBuilder,
-        context::NativeCall,
-        conversion::KagariType,
-        declarations::FunctionDecl,
-        module::{NativeModule, NativePackage},
-        typed::NativeContext,
-        types::Type,
+        builder::ModuleBuilder, context::NativeCall, declarations::FunctionDecl,
+        module::NativeModule, typed::NativeContext, types::Type,
     },
 };
 use kagari_source::{
     declaration_tree::DEFAULT_DIRECTORY,
     identity::FileId,
-    source::SourceFile,
-    source_database::{SourceLayer, normalize_source_name},
+    package::{PackageEnvironment, PackageScope},
+    source_database::{SourceDatabaseError, SourceLayer, normalize_source_name},
 };
 use kagari_stdlib::namespaces;
-use kagari_types::{
-    declaration::{
-        TypeDefKind, VariantDef,
-        module::ModuleDecl,
-        names::{ExportName, NameNamespace},
-        package::DeclarationPackage,
-    },
-    language::{self, Protocol},
-    ty::Ty,
-};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process,
+    process, slice,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -114,61 +102,15 @@ impl Drop for ExportProject {
 }
 
 #[test]
-fn typed_registration_checks_structurally_and_exports_docs_to_distinct_files() {
-    let mut declarations = Vec::new();
-    let mut builder = KagariEngine::builder().unwrap();
-    for owner in ["application::typed", "application::twin"] {
-        let mut module = ModuleBuilder::new(owner, builder.declarations()).unwrap();
-        module.documentation("# Text tools\n\nOwned Unicode text conversions.");
-        let registered_function = module
-            .define_function(
-                FunctionDecl::new("duplicate")
-                    .documentation(
-                        DOC.to_owned()
-                            + "\n\n# Parameters\n"
-                            + "\n## `text`\n\n"
-                            + "Input text.\n\nUnicode is preserved."
-                            + "\n"
-                            + "\n\n# Returns\n\n"
-                            + "Two independent strings.\n\n```kgr\nduplicate(\"雪\")\n```",
-                    )
-                    .parameter(
-                        "text",
-                        <String>::kagari_type(module.declarations()).unwrap(),
-                    )
-                    .returns(<(String, String)>::kagari_type(module.declarations()).unwrap()),
-            )
-            .unwrap();
-        module
-            .bind(
-                registered_function,
-                |_: &mut NativeContext<'_>, (text,): (String,)| -> NativeResult<(String, String)> {
-                    Ok((text.clone(), text))
-                },
-            )
-            .unwrap();
-        let module = module.finish().unwrap();
-        declarations.push(module.to_declaration());
-        builder.install(module).unwrap();
-    }
-    let engine = builder.build().unwrap();
+fn typed_authored_provider_exports_docs_to_distinct_files() {
+    let provider =
+        include_str!("../../../tests/fixtures/embedding/registration-sources/typed-provider.kgr");
+    let sources = ["typed", "twin"].map(|name| {
+        SourceModuleDecl::from_source(namespaces::module("application", name), provider).unwrap()
+    });
     let text = include_str!("../../../tests/fixtures/embedding/registration-sources/typed.kgr");
     let project = ExportProject::new(text, "application", "application");
     let output = project.declarations_dir();
-    let package = DeclarationPackage::new(
-        declarations[0].records().identity.package.clone(),
-        [],
-        declarations.iter(),
-    );
-    let cancel = Default::default();
-    let batch = DeclarationExport::assemble(&[package], &cancel).unwrap();
-    let sources: Vec<_> = batch
-        .modules()
-        .map(|owner| {
-            let rendered = batch.render(owner, &cancel).unwrap();
-            SourceModuleDecl::from_source(owner.clone(), rendered.text).unwrap()
-        })
-        .collect();
     export_declarations(&sources, &output).unwrap();
     let (snapshot, file) = project.analyze();
     snapshot.check_program(file, &Default::default()).unwrap();
@@ -227,25 +169,46 @@ fn typed_registration_checks_structurally_and_exports_docs_to_distinct_files() {
         "# Text tools\n\nOwned Unicode text conversions."
     );
     assert_eq!(module_doc.location.unwrap().file, target.id());
-    let compiler = engine
-        .declarations(engine.source_snapshot(), &Default::default())
-        .unwrap();
-    let owner = compiler
-        .files()
-        .find(|file| file.source().module_identity() == target.module_identity())
-        .unwrap();
-    assert!(owner.lowered().source_surface().is_none());
     let range = target
         .local_range(doc.declaration.source_location().unwrap())
         .unwrap();
     assert_eq!(&target.text()[range.start..range.end], "duplicate");
 
-    let artifact = engine
-        .compile_to_artifact(
-            SourceFile::new("memory://typed-run.kgr", text),
+    let bindings = sources
+        .iter()
+        .map(|source| {
+            let mut bindings = NativeBindings::new(source);
+            bindings
+                .bind(
+                    NativeTarget::Function { name: "duplicate" },
+                    |_: &mut NativeContext<'_>, (text,): (String,)| Ok((text.clone(), text)),
+                )
+                .unwrap();
+            bindings
+        })
+        .collect();
+    let package = sources[0].identity().package.clone();
+    let packages =
+        PackageEnvironment::new([(package.clone(), PackageScope::default())].into()).unwrap();
+    let mut builder = KagariEngine::builder().unwrap();
+    builder
+        .install_source_providers(
+            &sources,
+            packages,
+            bindings,
             Default::default(),
+            &Default::default(),
         )
         .unwrap();
+    let engine = builder.build().unwrap();
+    let checked = check_with_provider(
+        &engine,
+        "memory://typed-run.kgr",
+        text,
+        "application",
+        &package,
+    );
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     let program =
         Program::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
     let context = ExecutionContext::default();
@@ -259,86 +222,29 @@ fn typed_registration_checks_structurally_and_exports_docs_to_distinct_files() {
 
 #[test]
 fn exported_native_reexport_navigates_to_authored_core() {
-    let mut builder = KagariEngine::builder().unwrap();
-    let target = language::identity(Protocol::PartialEq);
-    let origin = builder
-        .declarations()
-        .authored_origin(&target.module)
-        .unwrap();
-    let mut set = ModuleSetBuilder::new(builder.declarations()).unwrap();
     let facade = ModuleIdentity {
         package: PackageId("host/application".into()),
         path: vec!["cmp".into()],
     };
-    set.add(ModuleDefinition::new(facade.clone(), |module| {
-        module.package_alias("application");
-        module.export_path(
-            ExportName::new(NameNamespace::Type, "Comparable"),
-            language::identity(Protocol::PartialEq),
-        )
-    }))
-    .unwrap();
-    let modules = set.finish().unwrap().into_modules().unwrap();
-    let declarations: Vec<_> = modules.iter().map(NativeModule::to_declaration).collect();
-    builder.install_all(modules).unwrap();
-    assert_eq!(
-        builder.declarations().authored_origin(&target.module),
-        Some(origin)
-    );
-
-    let mut scope = ModuleScope::default();
-    scope
-        .packages
-        .dependency_aliases
-        .insert("foundation".into(), target.module.package.clone());
-    scope.dependencies.insert(target.module.clone());
-    let client = ModuleIdentity::single_file("client");
-    let rules = ModuleIdentity::single_file("rules");
-    let mut client_scope = ModuleScope::default();
-    client_scope
-        .packages
-        .dependency_aliases
-        .insert("sdk".into(), facade.package.clone());
-    client_scope
-        .dependencies
-        .extend([rules.clone(), facade.clone()]);
-    builder.import_environment(ImportEnvironment {
-        modules: [(facade.clone(), scope), (client.clone(), client_scope)].into(),
-    });
-    let engine = builder.build().unwrap();
-    let name = "memory://facade-client.kgr";
     let text = include_str!("../../../tests/fixtures/embedding/registration-sources/facade.kgr");
-    engine.bind_module(name, client.clone()).unwrap();
-    let file = engine
-        .set_source(name, text.into(), SourceLayer::Base)
-        .unwrap();
-    assert!(
-        matches!(engine.declarations(engine.source_snapshot(), &Default::default()),
-        Err(EmbeddingError::Source { message }) if message.contains(&format!("missing dependency {rules} of {client}")))
+    let provider =
+        include_str!("../../../tests/fixtures/embedding/registration-sources/facade-provider.kgr");
+    let declaration = SourceModuleDecl::from_source(facade, provider).unwrap();
+    let engine = single_provider(NativeBindings::new(&declaration));
+    check_with_provider(
+        &engine,
+        "memory://facade-client.kgr",
+        text,
+        "sdk",
+        &declaration.identity().package,
     );
-    engine.bind_module("rules.kgr", rules).unwrap();
-    engine
-        .set_source("rules.kgr", String::new(), SourceLayer::Base)
-        .unwrap();
-    engine
-        .compile_snapshot(engine.source_snapshot(), file, &Default::default())
-        .unwrap();
 
     let project = ExportProject::new(text, "sdk", "host/application");
     let output = project.declarations_dir();
-    let package = DeclarationPackage::new(facade.package.clone(), [], declarations.iter());
-    let cancel = Default::default();
-    let batch = DeclarationExport::assemble(&[package], &cancel).unwrap();
-    let rendered = batch.render(&facade, &cancel).unwrap().text;
-    assert!(
-        rendered.contains("pub use core::cmp::PartialEq as Comparable;"),
-        "{rendered}"
-    );
-    let source = SourceModuleDecl::from_source(facade, &rendered).unwrap();
-    export_declarations(&[source], &output).unwrap();
+    export_declarations(&[declaration], &output).unwrap();
     assert_eq!(
         fs::read_to_string(output.join("host%2fapplication/cmp.kgr")).unwrap(),
-        rendered
+        provider
     );
     let (snapshot, file) = project.analyze();
     snapshot.check_program(file, &Default::default()).unwrap();
@@ -357,130 +263,100 @@ fn exported_native_reexport_navigates_to_authored_core() {
 
 #[test]
 fn callback_package_reexports_through_its_own_dependency_name() {
-    let mut builder = KagariEngine::builder().unwrap();
     let inventory = ModuleIdentity {
         package: PackageId("opaque/inventory@1".into()),
         path: vec!["api".into()],
     };
-    let shop = ModuleIdentity {
-        package: PackageId("shop".into()),
-        path: vec!["api".into()],
-    };
-    let mut set = ModuleSetBuilder::new(builder.declarations()).unwrap();
-    set.add(
-        ModuleDefinition::new(inventory.clone(), |module| {
-            module.package_alias("warehouse");
-            module.define_type("Token", TypeDefKind::Enum, 0, |ty, _| {
-                ty.variants.push(VariantDef {
-                    name: "Ready".into(),
-                    payload: vec![],
-                    reports_failure: false,
-                    shape: Default::default(),
-                });
-                Ok(())
-            })?;
-            Ok(())
-        })
-        .with_type_header("Token", TypeDefKind::Enum, 0),
-    )
-    .unwrap();
-    let owner = inventory.clone();
-    set.add(ModuleDefinition::new(shop.clone(), move |module| {
-        let token = module.reference_type(&owner, "Token")?;
-        module.export(ExportName::new(NameNamespace::Type, "Item"), token.id())?;
-        module.define_function(
-            FunctionDecl::new("answer")
-                .returns(Type::i32())
-                .implementation_send(NativeBinding::new(
-                    vec![],
-                    Codec::Exact(Type::i32()),
-                    |_| Ok(42_i32.into()),
-                )),
-        )?;
-        Ok(())
-    }))
-    .unwrap();
-    let modules = set.finish().unwrap().into_modules().unwrap();
-    let packages = [
-        (&inventory, vec![]),
-        (
-            &shop,
-            vec![PackageDependency {
-                name: "items".into(),
-                target: inventory.package.clone(),
-            }],
-        ),
-    ]
-    .map(|(owner, dependencies)| NativePackage {
-        id: owner.package.clone(),
-        dependencies,
-        modules: modules
-            .iter()
-            .filter(|m| m.declaration().identity == *owner)
-            .cloned()
-            .collect(),
-    });
-    let cancel = Default::default();
-    let batch = DeclarationExport::assemble(
-        &packages.each_ref().map(NativePackage::declarations),
-        &cancel,
-    )
-    .unwrap();
-    let rendered = batch.render(&shop, &cancel).unwrap().text;
-    assert!(
-        rendered.contains("pub use items::api::Token as Item;"),
-        "{rendered}"
+    let shop = namespaces::module("shop", "api");
+    let inventory_source = include_str!(
+        "../../../tests/fixtures/embedding/registration-sources/inventory-provider.kgr"
     );
-    // Source publication does not need the `items` edge or the inventory provider.
+    let shop_source =
+        include_str!("../../../tests/fixtures/embedding/registration-sources/shop-provider.kgr");
+    let declarations = [
+        SourceModuleDecl::from_source(inventory.clone(), inventory_source).unwrap(),
+        SourceModuleDecl::from_source(shop.clone(), shop_source).unwrap(),
+    ];
+    let bindings = || answer_binding(&declarations[1]);
+    let scopes = |shop_scope| {
+        PackageEnvironment::new(
+            [
+                (inventory.package.clone(), PackageScope::default()),
+                (shop.package.clone(), shop_scope),
+            ]
+            .into(),
+        )
+        .unwrap()
+    };
+    let mut builder = KagariEngine::builder().unwrap();
+    // Source publication copies authored bytes without editorial or runtime dependencies.
     let project = ExportProject::new("", "shop", "shop");
     let output = project.declarations_dir();
-    let source = SourceModuleDecl::from_source(shop.clone(), &rendered).unwrap();
-    export_declarations(&[source], &output).unwrap();
+    export_declarations(&declarations[1..], &output).unwrap();
     assert_eq!(
         fs::read_to_string(output.join("shop/api.kgr")).unwrap(),
-        rendered
+        shop_source
     );
-    let mut unbound = packages.clone();
-    unbound[1].dependencies.clear();
-    let mut invalid = KagariEngine::builder().unwrap();
-    invalid.install_packages(&unbound).unwrap();
+
+    let error = builder
+        .install_source_providers(
+            &declarations,
+            scopes(PackageScope {
+                dependency_aliases: [("warehouse".into(), inventory.package.clone())].into(),
+                ..Default::default()
+            }),
+            vec![bindings()],
+            Default::default(),
+            &Default::default(),
+        )
+        .unwrap_err();
     assert!(
-        matches!(invalid.build(), Err(EmbeddingError::Source { message }) if message.contains("no package spelling") && message.contains("opaque/inventory@1"))
+        matches!(error, EmbeddingError::ProviderBinding(_)) && error.to_string().contains("items"),
+        "{error:?}"
     );
-    builder.install_packages(&packages).unwrap();
+    let packages = scopes(PackageScope {
+        dependency_aliases: [("items".into(), inventory.package.clone())].into(),
+        ..Default::default()
+    });
+    builder
+        .install_source_providers(
+            &declarations,
+            packages.clone(),
+            vec![bindings()],
+            Default::default(),
+            &Default::default(),
+        )
+        .unwrap();
     let engine = builder.build().unwrap().new_session(Default::default());
+    let file = engine
+        .set_source(
+            "memory://shop-client.kgr",
+            include_str!("../../../tests/fixtures/embedding/registration-sources/shop.kgr").into(),
+            SourceLayer::Base,
+        )
+        .unwrap();
+    let snapshot = engine.source_snapshot();
+    let caller = snapshot
+        .file(file)
+        .unwrap()
+        .module_identity()
+        .package
+        .clone();
+    let source = select_provider(
+        snapshot.with_packages(packages),
+        &caller,
+        "shop",
+        &shop.package,
+    );
     let checked = engine
-        .declarations(engine.source_snapshot(), &Default::default())
+        .compile_snapshot(source, file, &Default::default())
         .unwrap();
-    let scope = &checked.import_environment().modules[&shop];
-    assert_eq!(
-        scope.packages.dependency_aliases.get("items"),
-        Some(&inventory.package)
-    );
-    assert!(!scope.packages.dependency_aliases.contains_key("warehouse"));
-    let metadata = checked
-        .native_modules()
-        .iter()
-        .find(|m| m.records().identity == shop)
-        .unwrap();
-    let view = checked
-        .render_native_document(metadata, &Default::default())
-        .unwrap();
-    assert!(
-        view.text.contains("pub use items::api::Token as Item;"),
-        "{}",
-        view.text
-    );
-    let source = SourceFile::new(
-        "memory://shop-client.kgr",
-        include_str!("../../../tests/fixtures/embedding/registration-sources/shop.kgr"),
-    );
-    let program = engine
-        .compile_to_program(source, Default::default())
-        .unwrap();
+    let program = engine.prepare(&checked, Default::default()).unwrap();
     let context = ExecutionContext::default();
     let mut runtime = engine.runtime(context.clone());
-    let loaded = runtime.load_program(&program, Default::default()).unwrap();
+    let loaded = runtime
+        .load_program(program.program(), Default::default())
+        .unwrap();
     assert_eq!(
         runtime
             .execute_typed::<_, i32>(&loaded, ProgramEntry::Main, (), &context)
@@ -489,35 +365,8 @@ fn callback_package_reexports_through_its_own_dependency_name() {
     );
 }
 
-#[test]
-fn construction_rejects_invalid_bindings_of_present_importers() {
-    let mut builder = KagariEngine::builder().unwrap();
-    let owner = language::identity(Protocol::PartialEq).module;
-    let mut invalid = ModuleScope::default();
-    invalid
-        .packages
-        .dependency_aliases
-        .insert("Self".into(), owner.package.clone());
-    let pending = ModuleScope {
-        dependencies: [ModuleIdentity::single_file("rules")].into(),
-        ..Default::default()
-    };
-    builder.import_environment(ImportEnvironment {
-        modules: [
-            (ModuleIdentity::single_file("client"), pending),
-            (owner, invalid),
-        ]
-        .into(),
-    });
-    let Err(EmbeddingError::Source { message }) = builder.build() else {
-        panic!("expected a source error for the present importer's reserved alias");
-    };
-    assert_eq!(
-        message,
-        r#"NativeApi(DeclarationError("invalid package binding Self"))"#
-    );
-}
-
+// Authored selection has package aliases, but no per-module project prelude or
+// deferred module edge. Keep this witness until that participation model is retired.
 #[test]
 fn registered_importers_wait_for_project_preludes_and_deferred_packages() {
     let mut builder = KagariEngine::builder().unwrap();
@@ -583,12 +432,8 @@ fn application(builder: &KagariEngineBuilder, doc: &str) -> NativeModule {
 
 #[test]
 fn task_navigation_uses_canonical_authored_members_and_docs() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
-    let text = "fn stop(task: std::task::Task<i32>) { task.cancel(); } fn submit(scope: TaskScope) -> Result<Task<i32>, SpawnError> { scope.spawn(async || 42) } fn retain(future: Future<i32>) -> Future<i32> { future }";
+    let engine = standard_session();
+    let text = include_str!("../../../tests/fixtures/embedding/registration-sources/tasks.kgr");
     let file = engine
         .set_source("memory://tasks.kgr", text.into(), SourceLayer::Base)
         .unwrap();
@@ -596,101 +441,57 @@ fn task_navigation_uses_canonical_authored_members_and_docs() {
         .analyze(engine.source_snapshot(), &Default::default())
         .unwrap();
     snapshot.check_program(file, &Default::default()).unwrap();
-    let declarations = standard_library().declarations().declarations();
-    for (receiver_name, member) in [("Task", "cancel"), ("TaskScope", "spawn")] {
-        let owner = declarations
-            .iter()
-            .find(|module| module.records().identity == namespaces::module("core", "task"))
-            .unwrap();
-        let (index, implementation) = owner
-            .records()
-            .implementations
-            .iter()
-            .enumerate()
-            .find(|(_, implementation)| {
-                let Ty::NativeObject(receiver) = &implementation.for_type else {
-                    return false;
-                };
-                implementation.trait_type.is_none()
-                    && owner
-                        .definitions()
-                        .resolve(receiver.declaration)
-                        .unwrap()
-                        .last()
-                        .unwrap()
-                        .name
-                        == receiver_name
-            })
-            .unwrap();
-        assert!(
-            implementation
-                .methods
-                .iter()
-                .any(|method| method.name == member)
-        );
-        let expected = ModuleDecl::method_id(
-            owner
-                .records()
-                .implementation_id(index, owner.definitions())
-                .unwrap(),
-            member,
-            owner.definitions(),
-        )
-        .unwrap();
+    let owner = namespaces::module("core", "task");
+    for (name, occurrence, expected_docs, signature) in [
+        (
+            "cancel",
+            "cancel(",
+            "Request cooperative cancellation",
+            "native fn cancel(self)",
+        ),
+        (
+            "spawn",
+            "spawn(",
+            "Admit a zero-argument factory",
+            "native fn spawn<T>",
+        ),
+        (
+            "Task",
+            "Task<i32>",
+            "A scope-owned execution handle",
+            "native type Task<T>",
+        ),
+        (
+            "TaskScope",
+            "TaskScope",
+            "A host-created capability",
+            "native type TaskScope",
+        ),
+        (
+            "SpawnError",
+            "SpawnError",
+            "A failed Task admission",
+            "enum SpawnError",
+        ),
+    ] {
         let documentation = snapshot
             .queries()
-            .documentation_at(file, text.find(&format!("{member}(")).unwrap())
+            .documentation_at(file, text.find(occurrence).unwrap())
             .unwrap();
         let DeclarationId::Definition(actual) = documentation.declaration.id else {
-            panic!("canonical method declaration")
+            panic!("canonical declaration for {name}");
         };
         let actual = snapshot.definitions().resolve(actual).unwrap();
-        let identity = owner.definitions().resolve(expected).unwrap();
-        assert_eq!(actual.module(), identity.module());
-        assert_eq!(
-            actual.segments().collect::<Vec<_>>(),
-            identity.segments().collect::<Vec<_>>()
-        );
-        assert_eq!(
-            documentation.documentation,
-            owner.records().documentation[&expected]
-        );
-        assert!(documentation.declaration.source_location().is_none());
-        assert!(documentation.written_signature.is_none());
-    }
-    let owner = declarations
-        .iter()
-        .find(|module| module.records().identity == namespaces::module("core", "task"))
-        .unwrap();
-    for name in ["Task", "TaskScope", "SpawnError"] {
-        let ty = owner
-            .records()
-            .types
-            .iter()
-            .find(|ty| ty.name == name)
-            .unwrap();
-        let expected = owner
-            .records()
-            .definition(ty.kind.definition_kind(), name, owner.definitions())
-            .unwrap();
-        let offset = text
-            .find(if name == "Task" { "Task<i32>" } else { name })
-            .unwrap();
-        let documentation = snapshot.queries().documentation_at(file, offset).unwrap();
-        let DeclarationId::Definition(actual) = documentation.declaration.id else {
-            panic!("canonical type declaration")
-        };
-        let actual = snapshot.definitions().resolve(actual).unwrap();
-        let identity = owner.definitions().resolve(expected).unwrap();
-        assert_eq!(actual.module(), identity.module());
-        assert_eq!(
-            actual.segments().collect::<Vec<_>>(),
-            identity.segments().collect::<Vec<_>>()
-        );
-        assert_eq!(
-            documentation.documentation,
-            owner.records().documentation[&expected]
-        );
+        assert_eq!(actual.module(), &owner);
+        assert_eq!(actual.last().unwrap().name, name);
+        let location = documentation.declaration.source_location().unwrap();
+        let source = snapshot.source(location.file).unwrap();
+        assert_eq!(source.module_identity(), &owner);
+        let range = source.local_range(location).unwrap();
+        assert_eq!(&source.text()[range.start..range.end], name);
+        assert!(documentation.documentation.starts_with(expected_docs));
+        let written = documentation.written_signature.unwrap();
+        assert!(written.contains(signature), "{name}: {written}");
     }
     let future = snapshot
         .queries()
@@ -709,18 +510,41 @@ fn task_navigation_uses_canonical_authored_members_and_docs() {
     assert!(!future.documentation.is_empty());
 }
 
-#[test]
-fn registered_documentation_edits_preserve_artifact_binding() {
-    let original = KagariEngine::builder().unwrap();
-    let before = application(&original, DOC);
-    let after = application(&original, "# Changed\n\nNew documentation.");
-    let original = KagariEngine::with_native_modules(Default::default(), vec![before]).unwrap();
-    let changed = KagariEngine::with_native_modules(Default::default(), vec![after]).unwrap();
-    let artifact = original
-        .compile_to_artifact(
-            SourceFile::new("memory://doc-compat.kgr", ANSWER),
-            Default::default(),
+const ANSWER_PROVIDER: &str =
+    include_str!("../../../tests/fixtures/embedding/registration-sources/answer-provider.kgr");
+
+fn answer_binding(declaration: &SourceModuleDecl) -> NativeBindings<'_> {
+    let mut bindings = NativeBindings::new(declaration);
+    bindings
+        .bind(
+            NativeTarget::Function { name: "answer" },
+            |_: &mut NativeContext<'_>, (): ()| Ok(42i32),
         )
+        .unwrap();
+    bindings
+}
+
+#[test]
+fn authored_documentation_edits_preserve_artifact_binding() {
+    let owner = namespaces::module("application", "api");
+    let before = SourceModuleDecl::from_source(owner.clone(), ANSWER_PROVIDER).unwrap();
+    let edited = ANSWER_PROVIDER.replace(
+        "The answer supplied by the host.",
+        "The answer configured for this installation.",
+    );
+    assert_ne!(edited, ANSWER_PROVIDER);
+    let after = SourceModuleDecl::from_source(owner.clone(), &edited).unwrap();
+    let original = single_provider(answer_binding(&before));
+    let changed = single_provider(answer_binding(&after));
+    let checked = check_with_provider(
+        &original,
+        "memory://doc-compat.kgr",
+        ANSWER,
+        "application",
+        &owner.package,
+    );
+    let artifact = original
+        .emit_artifact(&checked, Default::default())
         .unwrap();
     let program =
         Program::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
@@ -734,21 +558,44 @@ fn registered_documentation_edits_preserve_artifact_binding() {
 }
 
 #[test]
-fn failed_registration_batch_is_atomic() {
+fn failed_authored_provider_batch_is_atomic() {
+    let owner = namespaces::module("application", "api");
+    let declaration = SourceModuleDecl::from_source(owner.clone(), ANSWER_PROVIDER).unwrap();
+    let packages =
+        PackageEnvironment::new([(owner.package.clone(), PackageScope::default())].into()).unwrap();
     let mut builder = KagariEngine::builder().unwrap();
-    let module = application(&builder, DOC);
+    let duplicate = [declaration.clone(), declaration.clone()];
     let error = builder
-        .install_all([module.clone(), module.clone()])
+        .install_source_providers(
+            &duplicate,
+            packages.clone(),
+            vec![answer_binding(&duplicate[0])],
+            Default::default(),
+            &Default::default(),
+        )
         .unwrap_err();
-    assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
-    assert!(
-        error
-            .to_string()
-            .contains("duplicate native module identity")
-    );
-    builder.install(module).unwrap();
-    let engine = builder.build().unwrap();
-    engine
-        .compile_source(SourceFile::new("memory://atomic.kgr", ANSWER))
+    assert!(matches!(
+        error,
+        EmbeddingError::SourceDatabase {
+            error: SourceDatabaseError::DuplicateCapturedSource
+        }
+    ));
+    builder
+        .install_source_providers(
+            slice::from_ref(&declaration),
+            packages,
+            vec![answer_binding(&declaration)],
+            Default::default(),
+            &Default::default(),
+        )
         .unwrap();
+    let engine = builder.build().unwrap();
+    let checked = check_with_provider(
+        &engine,
+        "memory://atomic.kgr",
+        ANSWER,
+        "application",
+        &owner.package,
+    );
+    engine.prepare(&checked, Default::default()).unwrap();
 }

@@ -58,18 +58,18 @@ fn verify_declarations(snapshot: &DeclarationSnapshot) {
 
 fn staged(workload: &Workload, setup: &Setup) -> Value {
     let mut state = State::new(workload);
-    let (_, install) = measure(|| setup.install(&mut state.db));
+    let (_, install) = measure(|| state.select_standard(setup));
     let (declarations, decl_ns) = measure(|| {
         state
             .db
-            .declarations(state.sources.snapshot(), &Default::default())
+            .declarations(state.captured.clone(), &Default::default())
     });
     let declarations = declarations.unwrap();
     verify_declarations(&declarations);
     let (signatures, sig_ns) = measure(|| {
         state
             .db
-            .signatures(state.sources.snapshot(), &Default::default())
+            .signatures(state.captured.clone(), &Default::default())
     });
     let signatures = signatures.unwrap();
     for declaration in declarations.files() {
@@ -101,7 +101,7 @@ fn staged(workload: &Workload, setup: &Setup) -> Value {
 
 fn direct(name: &str, workload: &Workload, setup: &Setup) -> Value {
     let mut state = State::new(workload);
-    let (_, install) = measure(|| setup.install(&mut state.db));
+    let (_, install) = measure(|| state.select_standard(setup));
     let (first, first_ns) = measure(|| state.snapshot());
     let summary = verify_snapshot(&first, workload, &state.ids, false);
     let mut metrics = vec![("install", install)];
@@ -137,10 +137,10 @@ fn direct(name: &str, workload: &Workload, setup: &Setup) -> Value {
 fn edited(name: &str, workload: &Workload, setup: &Setup) -> Value {
     let signature = name == "signature_edit";
     let mut state = State::new(workload);
-    let (_, install) = measure(|| setup.install(&mut state.db));
+    let (_, install) = measure(|| state.select_standard(setup));
     let (old, preparation) = measure(|| state.snapshot());
     let old_summary = verify_snapshot(&old, workload, &state.ids, false);
-    let (_, edit) = measure(|| workload.edit(&mut state.sources, signature));
+    let (_, edit) = measure(|| state.edit(workload, setup, signature));
     let (new, query) = measure(|| state.snapshot());
     let new_summary = verify_snapshot(&new, workload, &state.ids, signature);
     verify_edit(&old, &new, workload, &state.ids, signature);
@@ -184,11 +184,11 @@ fn verify_selected(result: &FunctionAnalysis, workload: &Workload, signature: bo
 
 fn selected(name: &str, workload: &Workload, setup: &Setup) -> Value {
     let mut state = State::new(workload);
-    let (_, install) = measure(|| setup.install(&mut state.db));
+    let (_, install) = measure(|| state.select_standard(setup));
     let (declarations, preparation) = measure(|| {
         state
             .db
-            .declarations(state.sources.snapshot(), &Default::default())
+            .declarations(state.captured.clone(), &Default::default())
     });
     let declarations = declarations.unwrap();
     verify_declarations(&declarations);
@@ -210,7 +210,7 @@ fn selected(name: &str, workload: &Workload, setup: &Setup) -> Value {
     let (first, first_ns) = measure(|| {
         state
             .db
-            .body(state.sources.snapshot(), &owner, &Default::default())
+            .body(state.captured.clone(), &owner, &Default::default())
     });
     let first = first.unwrap().unwrap();
     verify_selected(&first, workload, false);
@@ -229,13 +229,13 @@ fn selected(name: &str, workload: &Workload, setup: &Setup) -> Value {
         metrics.push(("preparation_body", first_ns));
         let signature = name == "selected_signature_edit";
         if signature {
-            let (_, edit) = measure(|| workload.edit(&mut state.sources, true));
+            let (_, edit) = measure(|| state.edit(workload, setup, true));
             metrics.push(("source_edit", edit));
         }
         let (second, ns) = measure(|| {
             state
                 .db
-                .body(state.sources.snapshot(), &owner, &Default::default())
+                .body(state.captured.clone(), &owner, &Default::default())
         });
         let second = second.unwrap().unwrap();
         metrics.push((

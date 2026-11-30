@@ -4,7 +4,7 @@ use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
 #[test]
 fn enum_match_coverage_respects_guard_mutation_through_an_alias() {
     let source = include_str!("../../../../tests/fixtures/typeck/enum-match-guard-alias.kgr");
-    let result = analyze_source(&SourceFile::new("alias.kgr", source), vec![]).unwrap();
+    let result = analyze_source(&SourceFile::new("alias.kgr", source)).unwrap();
     let [diagnostic] = result.diagnostics() else {
         panic!("{:?}", result.diagnostics())
     };
@@ -22,7 +22,7 @@ fn enum_match_coverage_respects_guard_mutation_through_an_alias() {
 #[test]
 fn enum_match_coverage_uses_checked_patterns_and_entire_payload_rows() {
     let source = include_str!("../../../../tests/fixtures/typeck/enum-match-coverage.kgr");
-    let result = analyze_source(&SourceFile::new("coverage.kgr", source), vec![]).unwrap();
+    let result = analyze_source(&SourceFile::new("coverage.kgr", source)).unwrap();
     let mut uncovered = Vec::new();
     for diagnostic in result.diagnostics() {
         let DiagnosticKind::NonExhaustiveEnumMatch {

@@ -1,5 +1,4 @@
 use super::*;
-use crate::tests::standard::standard_modules;
 use crate::{
     analysis::{
         AnalysisDatabase, AnalysisSnapshot, FileAnalysis, declarations::DeclarationSnapshot,
@@ -97,7 +96,7 @@ fn inline_views_share_each_requests_parse_and_retain_original_offsets() {
             physical.source().text().as_ptr()
         );
     }
-    let isolated = crate::analyze_source(child.source(), standard_modules()).unwrap();
+    let isolated = crate::analyze_source(child.source()).unwrap();
     assert_eq!(isolated.facts().lowered.module.functions.len(), 2);
     assert!(isolated.into_codegen().is_ok());
     assert_eq!(

@@ -1,0 +1,9 @@
+//! Equality and ordering contracts.
+//!
+//! # Examples
+//!
+//! ```kgr
+//! fn same(left: i32, right: i32) -> bool { left == right }
+//! ```
+
+pub use core::cmp::{Eq, Ord, Ordering, PartialEq, PartialOrd};

@@ -1,10 +1,6 @@
 #![cfg(feature = "source")]
-use crate::test_support::standard::standard_library;
-use crate::{
-    BytecodeArtifact,
-    engine::{EngineConfig, KagariEngine},
-    program::Program,
-};
+use crate::runtime::tests::language::library_namespaces::standard_engine;
+use crate::{BytecodeArtifact, engine::EngineConfig, program::Program};
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_source::source::SourceFile;
@@ -26,8 +22,7 @@ fn ordinary_execution(
         .unwrap_or_else(|error| panic!("failed to read fixture {}: {error}", path.display()));
     let mut config = EngineConfig::default();
     config.default_runtime.gc.collection_threshold = Some(1);
-    let engine =
-        KagariEngine::with_native_modules(config, standard_library().modules().unwrap()).unwrap();
+    let engine = standard_engine(config);
     let artifact = engine
         .compile_to_artifact(
             SourceFile::new("memory://try-protocols.kgr", &source),

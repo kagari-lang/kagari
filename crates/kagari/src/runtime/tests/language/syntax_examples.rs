@@ -1,3 +1,4 @@
+use crate::runtime::tests::language::library_namespaces::standard_session;
 use crate::{BytecodeArtifact, context::ExecutionContext, error::EmbeddingError, program::Program};
 use kagari_runtime::{error::reason::ErrorReason, module::entry::ProgramEntry};
 use kagari_source::source::SourceFile;
@@ -81,7 +82,7 @@ fn additional_source_examples(
 }
 
 fn execute_source_example(path: &str, source: &str, routes: &[execution::Route]) {
-    let engine = execution::engine(Default::default());
+    let engine = standard_session(Default::default());
     let artifact = engine
         .compile_source(SourceFile::new(path, source))
         .unwrap();
@@ -90,7 +91,7 @@ fn execute_source_example(path: &str, source: &str, routes: &[execution::Route])
 
 #[test]
 fn pattern_alternatives_require_the_same_bindings() {
-    let engine = execution::engine(Default::default());
+    let engine = standard_session(Default::default());
     let error = engine
         .compile_to_artifact(
             SourceFile::new(
@@ -105,7 +106,7 @@ fn pattern_alternatives_require_the_same_bindings() {
 
 #[test]
 fn attributes_without_compiler_behavior_are_rejected_before_execution() {
-    let engine = execution::engine(Default::default());
+    let engine = standard_session(Default::default());
     for (attribute, expected) in [
         ("#[requires(role = \"admin\")]", "KG_ATTRIBUTE_UNSUPPORTED"),
         ("#[unregistered]", "KG_ATTRIBUTE_UNKNOWN"),
@@ -126,7 +127,7 @@ fn attributes_without_compiler_behavior_are_rejected_before_execution() {
 
 #[test]
 fn nested_inline_modules_resolve_qualified_members() {
-    let engine = execution::engine(Default::default());
+    let engine = standard_session(Default::default());
     let source = "pub mod outer { pub mod other { pub fn value() -> i32 { 14 } } pub mod inner { use super::other::value; pub fn call() -> i32 { value() } } } mod facade { pub use super::outer as api; pub use super::outer::other::value as answer; } use self::facade::{api as m, answer as direct}; fn main() -> i32 { m::other::value() + direct() + m::inner::call() }";
     let artifact = engine
         .compile_to_artifact(
@@ -159,7 +160,7 @@ fn nested_inline_modules_resolve_qualified_members() {
 
 #[test]
 fn inline_module_errors_point_into_the_original_source() {
-    let engine = execution::engine(Default::default());
+    let engine = standard_session(Default::default());
     let id = engine
         .set_source(
             "mem://inline-error",
@@ -225,7 +226,7 @@ pub fn after_trap() -> i32 { 42 }
 
 #[test]
 fn closure_trap_releases_execution_resources() {
-    let engine = execution::engine(Default::default());
+    let engine = standard_session(Default::default());
     let artifact = engine
         .compile_to_artifact(
             SourceFile::new(
@@ -261,7 +262,7 @@ fn closure_trap_releases_execution_resources() {
 
 #[test]
 fn remainder_matches_checked_arithmetic_contract() {
-    let engine = execution::engine(Default::default());
+    let engine = standard_session(Default::default());
     let artifact = engine
         .compile_to_artifact(
             SourceFile::new(

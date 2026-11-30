@@ -1,9 +1,10 @@
-use crate::{engine::EngineConfig, error::EmbeddingError, test_support::execution};
+use crate::runtime::tests::language::library_namespaces::standard_session;
+use crate::{engine::EngineConfig, error::EmbeddingError};
 use kagari_source::source::SourceFile;
 
 #[test]
 fn values_interfaces_and_unknown_generic_categories_reject_identity_operators() {
-    let engine = execution::engine(EngineConfig::default());
+    let engine = standard_session(EngineConfig::default());
     for source in [
         "fn main() -> bool { 1 === 1 }",
         "fn main() -> bool { \"x\" !== \"x\" }",

@@ -2,9 +2,8 @@
 #[cfg(feature = "diagnostics")]
 use crate::diagnostics;
 
-use crate::standard_builder;
 use crate::{Options, profile};
-use kagari::{context::ExecutionContext, program::Program};
+use kagari::{context::ExecutionContext, engine::KagariEngine, program::Program};
 use kagari_bytecode::instruction::BinaryOp;
 use kagari_runtime::{
     native::{
@@ -15,6 +14,7 @@ use kagari_runtime::{
     value::view::ValueView,
 };
 use kagari_source::source::SourceFile;
+use kagari_stdlib::StandardLibrary;
 use mlua::{Error as LuaError, Function, Lua};
 use std::{hint::black_box, time::Instant};
 
@@ -161,7 +161,12 @@ fn lua_source(name: &str) -> String {
 }
 
 pub(super) fn run(options: &Options) {
-    let mut builder = standard_builder();
+    // This workload needs both std and a benchmark-owned Native provider. The
+    // checked std installer seals its own batch, so keep this route on the legacy
+    // batch until it can register both together without changing the workload.
+    let mut builder = KagariEngine::builder().unwrap();
+    let standard = StandardLibrary::new(builder.declarations()).unwrap();
+    builder.install_all(standard.modules().unwrap()).unwrap();
     let mut native = ModuleBuilder::new("bench::numeric", builder.declarations())
         .expect("benchmark native module");
     let step = native

@@ -1,5 +1,5 @@
-use crate::test_support::standard::standard_library;
-use crate::{engine::KagariEngine, error::EmbeddingError};
+use crate::error::EmbeddingError;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_source::source::SourceFile;
 
 #[test]
@@ -8,16 +8,12 @@ fn generic_trait_method_bounds_reject_invalid_arguments() {
         .replace("fn echo<U>(", "fn echo<U: Eq + Hash>(")
         .replace("fn echo<V>(", "fn echo<V: Eq + Hash>(")
         .replace("value.echo(42)", "value.echo(1.5); 42");
-    let error = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap()
-    .compile_to_artifact(
-        SourceFile::new("generic-method-bound.kgr", source),
-        Default::default(),
-    )
-    .unwrap_err();
+    let error = standard_engine(Default::default())
+        .compile_to_artifact(
+            SourceFile::new("generic-method-bound.kgr", source),
+            Default::default(),
+        )
+        .unwrap_err();
     let EmbeddingError::Diagnostics { diagnostics } = error else {
         panic!("expected source diagnostics")
     };

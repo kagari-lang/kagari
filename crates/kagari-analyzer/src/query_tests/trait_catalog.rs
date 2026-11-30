@@ -1,6 +1,6 @@
+use crate::AnalyzerQueries;
 use crate::query_tests::native_fixture as fixture;
-use crate::query_tests::{native_document_path, publish_native_documents, standard_modules};
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use crate::query_tests::{native_document_path, publish_native_documents};
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_hir::{
     aggregates::{
@@ -42,14 +42,8 @@ fn native_and_script_defaults_keep_source_identity() {
         "root",
         "use demo::bindings::NativeRead; trait Local { fn required(self) -> i32; fn map(self) -> i32 { 1 } fn join(self) -> i32 { 2 } } struct Point {} impl Local for Point { fn required(self) -> i32 { 3 } fn join(self) -> i32 { 4 } }",
     );
-    let providers = standard_modules()
-        .into_iter()
-        .chain([fixture::module()])
-        .collect::<Vec<_>>();
-    let (mut editor, _) = publish_native_documents(&mut sources, &providers);
-    let fixture_path = sources
-        .source_name(&native_document_path(providers.len() - 1))
-        .unwrap();
+    let (mut editor, _) = publish_native_documents(&mut sources, &[fixture::module()]);
+    let fixture_path = sources.source_name(&native_document_path(0)).unwrap();
     let snapshot = analyze(&mut editor, &sources);
     let file = snapshot.file(root).unwrap();
     assert!(
@@ -197,7 +191,7 @@ fn imported_methods_keep_checked_parameters_self_types_and_source_targets() {
     let right = insert(
         &mut sources,
         "right",
-        "pub trait View { fn read(self, value: String) -> String; }",
+        "use alloc::string::String; pub trait View { fn read(self, value: String) -> String; }",
     );
     insert(
         &mut sources,
@@ -214,9 +208,9 @@ fn imported_methods_keep_checked_parameters_self_types_and_source_targets() {
         )
         .unwrap();
     insert(&mut sources, "facade", "pub use pkg::left::View;");
-    let text = "use pkg::facade::View as L; use pkg::right::View as R; fn left(x: L) -> i32 { x.read(7) } fn right(x: R) -> String { x.read(\"ok\") } fn copy(x: L) -> L { x.copy() } fn bad(x: L) -> i32 { x.read(true) }";
+    let text = "use alloc::string::String; use pkg::facade::View as L; use pkg::right::View as R; fn left(x: L) -> i32 { x.read(7) } fn right(x: R) -> String { x.read(\"ok\") } fn copy(x: L) -> L { x.copy() } fn bad(x: L) -> i32 { x.read(true) }";
     let root = insert(&mut sources, "root", text);
-    let snapshot = analyze(&mut test_analysis(), &sources);
+    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let analysis = snapshot.file(root).unwrap();
     let authoring_facts = analysis.to_unverified(&Default::default()).unwrap();
     let facts = authoring_facts.records().facts();
@@ -327,7 +321,7 @@ fn invalid_method_parameter_does_not_discard_later_parameters_or_cascade_errors(
     );
     let text = "use pkg::lib::View; fn bad(x: View) -> i32 { x.read(true, \"wrong\") } fn good(x: i32) -> i32 { x }";
     let root = insert(&mut sources, "root", text);
-    let snapshot = analyze(&mut test_analysis(), &sources);
+    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let file = snapshot.file(root).unwrap();
     let authoring_method = file.to_unverified(&Default::default()).unwrap();
     let method = &authoring_method
@@ -368,7 +362,7 @@ fn ambiguous_methods_have_no_call_target_and_duplicate_bounds_do_not_create_ambi
         );
         let mut sources = SourceDatabase::default();
         let file = insert(&mut sources, "root", &text);
-        let snapshot = analyze(&mut test_analysis(), &sources);
+        let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
         let file = snapshot.file(file).unwrap();
         assert!(
             file.result()
@@ -408,7 +402,7 @@ fn ambiguous_methods_have_no_call_target_and_duplicate_bounds_do_not_create_ambi
         "root",
         "trait Left { fn get(self) -> i32; } fn read<T: Left + Left>(x: T) -> i32 { x.get() }",
     );
-    let snapshot = analyze(&mut test_analysis(), &sources);
+    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     assert!(
         snapshot
             .file(file)
@@ -427,7 +421,7 @@ fn imported_method_contract_edits_refresh_consumers_and_preserve_old_snapshots()
     let text = "use pkg::lib::View; fn read(x: View) -> i32 { x.read() }";
     let root = insert(&mut sources, "root", text);
     let method = text.find("x.read").unwrap() + 2;
-    let mut db = test_analysis();
+    let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
     let authoring_before = old
         .file(root)
@@ -470,7 +464,10 @@ fn imported_method_contract_edits_refresh_consumers_and_preserve_old_snapshots()
     sources
         .set(
             "lib",
-            library.replace("fn read(self) -> i32", "fn read(self) -> String"),
+            library.replace(
+                "fn read(self) -> i32",
+                "fn read(self) -> alloc::string::String",
+            ),
             SourceLayer::Overlay,
         )
         .unwrap();

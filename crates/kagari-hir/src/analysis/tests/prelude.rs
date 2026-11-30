@@ -205,12 +205,11 @@ fn partial_index_errors_do_not_hide_known_noninteger_index_types() {
         ("values[missing];", false),
 
     ] {
-        let analysis = crate::analyze_source(
+        let analysis = crate::tests::analyze_with_standard(
             &SourceFile::new(
                 "partial-index.kgr",
                 format!("fn bad(values: Vec<i32>) {{ {body} }} fn good() -> i32 {{ 42 }}"),
             ),
-            standard_modules(),
         )
         .expect("installed declaration analysis");
         assert_eq!(

@@ -1,5 +1,5 @@
 //! Verify source spellings and types against this request's solved declarations.
-use super::{DeclarationSource, export::ExportPaths, render_module};
+use super::{DeclarationSource, render_module};
 use crate::{
     analysis::{
         declarations::{DeclarationSnapshot, FileDeclarations},
@@ -26,7 +26,6 @@ use kagari_types::declaration::{
 use std::{collections::BTreeMap, ptr};
 
 pub(super) enum ReferencePaths<'a> {
-    Export(ExportPaths<'a>),
     Preview(ImporterPaths<'a>),
     Publication {
         snapshot: &'a DeclarationSnapshot,
@@ -51,9 +50,6 @@ impl ReferencePaths<'_> {
         };
         let cancelled = |_| DeclarationError("native path spelling cancelled".into());
         let (paths, exposure, selected) = match self {
-            Self::Export(paths) => {
-                return paths.reference(target, namespace, short_available, cancel);
-            }
             Self::Preview(paths) => (
                 paths,
                 DefinitionExposure {

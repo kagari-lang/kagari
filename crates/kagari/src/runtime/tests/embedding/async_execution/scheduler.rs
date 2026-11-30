@@ -142,7 +142,7 @@ pub(super) fn result<R>(ticket: &mut ScheduledResult<R>) -> NativeResult<R> {
 fn scheduler_scope_io_cached_results_and_retirement() {
     let mut config = EngineConfig::default();
     config.default_runtime.async_limits.max_tasks = NonZeroUsize::new(1).unwrap();
-    let mut f = Fixture::configured_source(SOURCE, config);
+    let mut f = Fixture::authored(SOURCE, config);
     let host = HostLoop::new();
     assert!(f.runtime.poll(&mut host.context()).is_pending());
     assert!(
@@ -196,7 +196,7 @@ fn scheduler_scope_io_cached_results_and_retirement() {
 
 #[test]
 fn scheduler_shared_budget_and_driver_handoff() {
-    let mut f = Fixture::source(SOURCE);
+    let mut f = Fixture::authored(SOURCE, Default::default());
     let external = HostLoop::new();
     let borrowed = HostLoop::new();
     assert!(f.runtime.poll(&mut external.context()).is_pending());
@@ -242,7 +242,7 @@ fn scheduler_conversion_context_results_and_local_cancellation() {
     fn send<T: Send>() {}
     send::<Runtime>();
     send::<ScheduledResult<Cell<i32>>>();
-    let mut f = Fixture::source(SOURCE);
+    let mut f = Fixture::authored(SOURCE, Default::default());
     let host = HostLoop::new();
     let waiter = HostLoop::new();
     assert!(f.runtime.poll(&mut host.context()).is_pending());
@@ -316,7 +316,7 @@ fn scheduler_failure_overflow_shutdown_and_ticket_teardown() {
     let mut config = EngineConfig::default();
     config.default_runtime.async_limits.max_tasks = NonZeroUsize::new(1).unwrap();
     config.default_runtime.async_limits.max_task_failure_events = NonZeroUsize::new(1).unwrap();
-    let mut f = Fixture::configured_source(SOURCE, config);
+    let mut f = Fixture::authored(SOURCE, config);
     let host = HostLoop::new();
     assert!(f.runtime.poll(&mut host.context()).is_pending());
     let scope = f
@@ -361,7 +361,7 @@ fn scheduler_failure_overflow_shutdown_and_ticket_teardown() {
             .start(&selected, "value", &[], Default::default())
             .is_err()
     );
-    let mut other = Fixture::source(SOURCE);
+    let mut other = Fixture::authored(SOURCE, Default::default());
     let mut ticket = scheduled("io", &[RootedValue::from(10_i32)], &mut other);
     assert!(other.runtime.poll(&mut host.context()).is_pending());
     drop(other);
@@ -381,7 +381,7 @@ fn scheduler_receiver_drop_during_conversion_retires_output() {
         }
     }
 
-    let mut f = Fixture::source(SOURCE);
+    let mut f = Fixture::authored(SOURCE, Default::default());
     let drops = Arc::new(AtomicUsize::new(0));
     let converted_drops = drops.clone();
     let (converting, started) = mpsc::sync_channel(1);
@@ -443,7 +443,7 @@ impl ExecutionObserver for RejectEntry {
 #[test]
 fn scheduler_entry_failure_is_an_outcome_and_preserves_other_work() {
     for (task_entry, resume_task) in [(false, false), (true, false), (true, true)] {
-        let mut f = Fixture::source(SOURCE);
+        let mut f = Fixture::authored(SOURCE, Default::default());
         let host = HostLoop::new();
         let mut pending = scheduled("io", &[RootedValue::from(10_i32)], &mut f);
         assert!(f.runtime.poll(&mut host.context()).is_pending());
@@ -522,7 +522,7 @@ fn scheduler_entry_failure_is_an_outcome_and_preserves_other_work() {
 #[test]
 fn scheduler_fatal_entry_failure_drains_other_work() {
     for (task_entry, resume_task) in [(false, false), (true, false), (true, true)] {
-        let mut f = Fixture::source(SOURCE);
+        let mut f = Fixture::authored(SOURCE, Default::default());
         let mut pending = scheduled("io", &[RootedValue::from(10_i32)], &mut f);
         assert!(
             f.runtime
@@ -606,7 +606,7 @@ impl Drop for CleanupFault {
 
 #[test]
 fn scheduler_off_driver_result_drop_fault_wakes_io_driver() {
-    let mut f = Fixture::source(SOURCE);
+    let mut f = Fixture::authored(SOURCE, Default::default());
     let host = HostLoop::new();
     let execution = f
         .runtime
@@ -649,7 +649,7 @@ fn scheduler_off_driver_result_drop_fault_wakes_io_driver() {
 #[test]
 fn scheduler_cleanup_fault_drains_without_later_poll() {
     for entry_failure in [false, true] {
-        let mut f = Fixture::source(SOURCE);
+        let mut f = Fixture::authored(SOURCE, Default::default());
         let mut pending = scheduled("io", &[RootedValue::from(10_i32)], &mut f);
         assert!(
             f.runtime
@@ -704,7 +704,7 @@ fn scheduler_cleanup_fault_drains_without_later_poll() {
 
 #[test]
 fn scheduler_conversion_fault_drains_other_invocations() {
-    let mut f = Fixture::source(SOURCE);
+    let mut f = Fixture::authored(SOURCE, Default::default());
     let execution = f
         .runtime
         .start(

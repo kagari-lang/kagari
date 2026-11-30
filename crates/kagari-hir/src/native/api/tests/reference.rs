@@ -1,4 +1,3 @@
-use crate::tests::standard::standard_modules;
 use crate::{analyze_source, types::TypeId};
 use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
 use kagari_types::scalar::BuiltinType;
@@ -7,11 +6,7 @@ const ORDINARY_TYPES: &str = include_str!("../../../../tests/fixtures/native/ref
 
 #[test]
 fn user_reference_names_allow_ordinary_generic_storage_and_captures() {
-    let result = analyze_source(
-        &SourceFile::new("reference-names.kgr", ORDINARY_TYPES),
-        standard_modules(),
-    )
-    .unwrap();
+    let result = analyze_source(&SourceFile::new("reference-names.kgr", ORDINARY_TYPES)).unwrap();
     assert!(
         result.diagnostics().is_empty(),
         "{:?}",
@@ -47,13 +42,10 @@ fn user_reference_names_do_not_project_or_narrow() {
             matches!(kind, DiagnosticKind::ReturnTypeMismatch { .. })
         }),
     ] {
-        let result = analyze_source(
-            &SourceFile::new(
-                "reference-names-rejected.kgr",
-                format!("{ORDINARY_TYPES}\n{body}"),
-            ),
-            standard_modules(),
-        )
+        let result = analyze_source(&SourceFile::new(
+            "reference-names-rejected.kgr",
+            format!("{ORDINARY_TYPES}\n{body}"),
+        ))
         .unwrap();
         assert!(
             result

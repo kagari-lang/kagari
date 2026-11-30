@@ -1,5 +1,5 @@
-use crate::test_support::standard::standard_library;
-use crate::{BytecodeArtifact, engine::KagariEngine};
+use crate::BytecodeArtifact;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_bytecode::program::{identity, verify_program};
 use kagari_common::identity::map::DefinitionContext;
 use kagari_source::source::SourceFile;
@@ -7,21 +7,17 @@ use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
 
 #[test]
 fn executable_from_adapters_reject_forged_source_types_and_targets() {
-    let artifact = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap()
-    .compile_to_artifact(
-        SourceFile::new(
-            "memory://try-witness.kgr",
-            include_str!(
-                "../../../../../tests/fixtures/language/try_protocols/numeric-from-adapter.kgr"
+    let artifact = standard_engine(Default::default())
+        .compile_to_artifact(
+            SourceFile::new(
+                "memory://try-witness.kgr",
+                include_str!(
+                    "../../../../../tests/fixtures/language/try_protocols/numeric-from-adapter.kgr"
+                ),
             ),
-        ),
-        Default::default(),
-    )
-    .unwrap();
+            Default::default(),
+        )
+        .unwrap();
     let context = DefinitionContext::new().unwrap();
     let artifact = artifact
         .import_into(&context, &Default::default())

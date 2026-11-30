@@ -1,8 +1,7 @@
-use crate::tests::standard::standard_modules;
 use crate::{
     CheckedAnalysis,
     analysis::AnalysisDatabase,
-    analyze_source,
+    tests::{analyze_with_standard, standard::standard_modules},
     update_source::{FactKind, SourceBodyKind, SourceBudget, SourceEvidence, collect},
 };
 use kagari_common::{
@@ -15,7 +14,7 @@ use kagari_source::{
 };
 
 fn checked(text: &str) -> CheckedAnalysis {
-    analyze_source(&SourceFile::new("update.kgr", text), standard_modules())
+    analyze_with_standard(&SourceFile::new("update.kgr", text))
         .unwrap()
         .into_codegen()
         .unwrap()

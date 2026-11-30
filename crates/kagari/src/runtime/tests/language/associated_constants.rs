@@ -1,10 +1,9 @@
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
-use crate::test_support::standard::standard_library;
+use crate::runtime::tests::language::library_namespaces::standard_engine;
 use crate::{
     BytecodeArtifact,
     context::{ExecutionContext, JitPolicy},
-    engine::KagariEngine,
     program::Compilation,
 };
 use kagari_codegen_cranelift::CraneliftBackend;
@@ -29,11 +28,7 @@ fn ordinary_execution(
             path.display()
         )
     });
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_engine(Default::default());
     let artifact = engine
         .compile_to_artifact(
             SourceFile::new("constants.kgr", &source),

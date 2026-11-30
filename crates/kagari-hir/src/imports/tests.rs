@@ -986,6 +986,7 @@ fn graph_traversal_is_cancellable_and_uses_an_explicit_stack() {
 mod aggregate;
 mod alias;
 mod cache;
+mod prelude;
 mod provenance;
 mod signature;
 mod solver;

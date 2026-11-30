@@ -6,10 +6,13 @@ use crate::{
     analysis::core_source,
     collections::{HashMap, HashSet},
     compile_input::native::{authored_native, project_declared_signature, project_signature},
-    hir::item::function::FunctionImplementation,
+    hir::item::{adt::NativeTypeDeclaration, function::FunctionImplementation},
     resolver::resolved::ResolvedName,
-    typeck::native_contracts::{NativeContractCheck, trait_self_owner},
-    types::semantic::lower_type,
+    typeck::{
+        GenericBounds,
+        native_contracts::{NativeContractCheck, trait_self_owner},
+    },
+    types::semantic::{lower_nominal_type, lower_type},
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -20,11 +23,16 @@ use kagari_common::{
         table::{DefinitionId, DefinitionTable},
     },
 };
-use kagari_types::declaration::{
-    FnDecl, NativeDeclaration, TypeDeclaration, TypeDefKind,
-    executable::ExecutableModule,
-    path::{HostPathDeclaration, HostPathSegmentDeclaration},
-    verify::{DeclarationValidationError, type_definition_valid, validate_native_declarations},
+use kagari_types::{
+    declaration::{
+        FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+        executable::ExecutableModule,
+        native::{NativeStorageLayout, NativeTypeConstructor, language_type},
+        path::{HostPathDeclaration, HostPathSegmentDeclaration},
+        verify::{DeclarationValidationError, type_definition_valid, validate_native_declarations},
+    },
+    language::binding::future_declaration,
+    ty::{GenericBound, substitution::TypeTransformError},
 };
 
 use std::slice;
@@ -54,6 +62,7 @@ impl ExecutionRegistration {
         let Some(provider) = provider else {
             match_schemas(module, Vec::new(), cancel)?;
             match_callables(module, Vec::new(), cancel)?;
+            match_storage(module, Vec::new(), cancel)?;
             return Ok(Self::default());
         };
         let records = project_records(module, provider, cancel)?;
@@ -65,6 +74,7 @@ impl ExecutionRegistration {
             cancel,
         )?;
         let source_natives = match_callables(module, records.native_declarations, cancel)?;
+        match_storage(module, records.native_storage, cancel)?;
         Ok(Self {
             host_schemas,
             host_paths: records.host_paths,
@@ -90,6 +100,7 @@ fn project_records(
         .len()
         .saturating_add(records.host_paths.len())
         .saturating_add(records.native_declarations.len())
+        .saturating_add(records.native_storage.len())
         > 4096
     {
         return Err(AdmissionError::InvalidModule(
@@ -127,6 +138,136 @@ fn validate_native_records(
         } else {
             AdmissionError::InvalidModule("invalid executable Native declaration")
         }
+    })
+}
+
+fn match_storage(
+    module: &CheckedAnalysis,
+    storage: Vec<TypeDeclaration>,
+    cancel: &CancellationToken,
+) -> Result<(), AdmissionError> {
+    let definitions = module.definitions();
+    let future = definitions.lookup(&future_declaration());
+    let mut by_id = HashMap::default();
+    for record in storage {
+        cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+        if by_id
+            .insert(record.declaration, record.definition)
+            .is_some()
+        {
+            return Err(AdmissionError::InvalidModule(
+                "duplicate provider Native storage record",
+            ));
+        }
+    }
+    for declaration in &module.lowered.module.native_types {
+        cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+        if declaration.is_host {
+            continue;
+        }
+        let id = *module
+            .declarations
+            .definition(ResolvedName::NativeType(declaration.id))
+            .ok_or(AdmissionError::InvalidModule(
+                "missing Native type identity",
+            ))?;
+        if future == Some(id) || NativeTypeConstructor::from_definition(id, definitions).is_some() {
+            continue;
+        }
+        let identity = definitions
+            .resolve(id)
+            .map_err(|_| AdmissionError::InvalidModule("invalid Native type identity"))?;
+        let ty = by_id
+            .remove(&id)
+            .ok_or_else(|| AdmissionError::MissingNativeStorage(identity.to_path()))?;
+        validate_storage(module, declaration, id, &ty, cancel)?;
+    }
+    if !by_id.is_empty() {
+        return Err(AdmissionError::InvalidModule(
+            "provider storage has no checked Native storage declaration",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_storage(
+    module: &CheckedAnalysis,
+    declaration: &NativeTypeDeclaration,
+    id: DefinitionId,
+    ty: &TypeDef,
+    cancel: &CancellationToken,
+) -> Result<(), AdmissionError> {
+    let definitions = module.definitions();
+    let source = &module.lowered.source;
+    let checked = module
+        .aggregates
+        .native_type(&id)
+        .filter(|signature| !signature.is_host)
+        .ok_or(AdmissionError::InvalidModule(
+            "missing checked Native storage signature",
+        ))?;
+    let location = declaration
+        .origin
+        .source_span()
+        .and(declaration.name_span)
+        .and_then(|span| source.span(span));
+    if location.is_none() || checked.declaration.source_location() != location {
+        return Err(AdmissionError::InvalidModule(
+            "Native storage declaration has no matching source origin",
+        ));
+    }
+    let layout = if language_type(id, definitions, "kagari-core", "task", "Task") {
+        NativeStorageLayout::Task
+    } else if language_type(id, definitions, "kagari-core", "task", "TaskScope") {
+        NativeStorageLayout::TaskScope
+    } else {
+        NativeStorageLayout::Opaque
+    };
+    if ty.kind != TypeDefKind::NativeStorage(layout)
+        || !ty.fields.is_empty()
+        || !checked.fields.is_empty()
+        || !declaration.trait_bounds.is_empty()
+        || ty.generic_params.len() != checked.generic_params.len()
+        || ty
+            .generic_params
+            .iter()
+            .zip(&checked.generic_params)
+            .any(|(expected, actual)| {
+                expected.owner != actual.owner || expected.position != actual.position
+            })
+        || !type_definition_valid(ty, id, cancel, definitions)
+        || ty.bounds != storage_bounds(module, &checked.bounds, cancel)?
+    {
+        cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+        return Err(AdmissionError::InvalidModule(
+            "Native storage declaration and provider contract disagree",
+        ));
+    }
+    Ok(())
+}
+
+fn storage_bounds(
+    module: &CheckedAnalysis,
+    bounds: &GenericBounds,
+    cancel: &CancellationToken,
+) -> Result<Vec<GenericBound>, AdmissionError> {
+    let catalog = &module.aggregates;
+    let definitions = module.definitions();
+    let bounds = bounds
+        .iter()
+        .filter(|(_, constraints)| !constraints.is_empty())
+        .map(|(ty, constraints)| GenericBound {
+            ty: lower_type(&catalog.canonical_value_type(definitions, ty)),
+            constraints: constraints
+                .iter()
+                .map(|ty| {
+                    lower_nominal_type(&catalog.canonical_interface_application(definitions, ty))
+                })
+                .collect(),
+        });
+    GenericBound::normalize(bounds, definitions, cancel).map_err(|error| match error {
+        TypeTransformError::Cancelled => AdmissionError::Cancelled,
+        _ => AdmissionError::InvalidModule("invalid checked Native storage bounds"),
     })
 }
 

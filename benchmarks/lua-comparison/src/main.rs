@@ -22,7 +22,7 @@ use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_runtime::execution::{JitExecutionStatus, native::PreparedNativeEntry};
 use kagari_runtime::module::{InstalledProgram, entry::ProgramEntry};
 use kagari_source::source::SourceFile;
-use kagari_stdlib::StandardLibrary;
+
 use mlua::{Function, Lua};
 use workloads::{WORKLOADS, Workload};
 
@@ -343,8 +343,9 @@ fn run(workload: &Workload, options: &Options) {
 
 fn standard_builder() -> KagariEngineBuilder {
     let mut builder = KagariEngine::builder().unwrap();
-    let standard = StandardLibrary::new(builder.declarations()).unwrap();
-    builder.install_all(standard.modules().unwrap()).unwrap();
+    builder
+        .install_standard_library(None, &Default::default())
+        .expect("checked standard library installation");
     builder
 }
 

@@ -1,4 +1,4 @@
-//! Run with `cargo run -p kagari --example source_queries`.
+//! Run with `cargo run -p kagari --example source_queries --features stdlib`.
 
 use kagari_analyzer::AnalyzerQueries;
 use kagari_hir::{
@@ -6,7 +6,6 @@ use kagari_hir::{
     hir::ids::{BodyOwner, HirOwner},
     types::TypeId,
 };
-use kagari_stdlib::StandardLibrary;
 use {
     kagari_common::identity::{ModuleIdentity, PackageId},
     kagari_source::{
@@ -21,8 +20,9 @@ use std::sync::Arc;
 
 fn main() -> kagari::CompileResult<()> {
     let mut builder = KagariEngine::builder().unwrap();
-    let library = StandardLibrary::new(builder.declarations()).unwrap();
-    builder.install_all(library.modules().unwrap()).unwrap();
+    builder
+        .install_standard_library(None, &Default::default())
+        .unwrap();
     let engine = builder.build().unwrap();
     // Bound parser recovery for incomplete editor input. A limit error prevents
     // compilation while retaining the parsed prefix for navigation.

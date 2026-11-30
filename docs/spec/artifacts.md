@@ -342,7 +342,9 @@ standard clock, without web-time dependencies. WASM targets reject `aot-load` an
 execution acceptance are tracked separately in the roadmap. The
 [browser adapter](../../crates/kagari-web/README.md) defaults to source support;
 its no-default-features product omits the frontend and source compilation export.
-Both use the same prepared-program validation and interpreter. Source inputs and
+That product verifies its bundled standard provider image and seals independently
+supplied Runtime bindings. Application bytes are never used to construct that
+installation. Both use the same prepared-program validation and interpreter. Source inputs and
 artifact bytes are bounded before admission; browser-owned results are converted
 while rooted, without exposing heap addresses.
 

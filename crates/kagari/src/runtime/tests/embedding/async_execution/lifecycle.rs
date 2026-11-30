@@ -1,6 +1,6 @@
 //! Parked, queued and cold executions retain their checked generation at reload.
 use super::Fixture;
-use crate::{BytecodeArtifact, engine::EngineConfig, program::Compilation};
+use crate::engine::EngineConfig;
 use kagari_runtime::execution::owned::DriveResult;
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_runtime::{
@@ -9,7 +9,7 @@ use kagari_runtime::{
     task::{TaskId, control::TaskScopeOwner, drive::TaskDriveResult},
     value::carriers::RootedValue,
 };
-use kagari_source::source::SourceFile;
+
 use std::{
     num::NonZeroUsize,
     sync::{Arc, atomic::Ordering},
@@ -18,19 +18,7 @@ use std::{
 const SOURCE: &str =
     include_str!("../../../../../tests/fixtures/embedding/async/pinned-reload.kgr");
 
-fn prepare(f: &Fixture, source: &str) -> Compilation {
-    let artifact = f
-        .engine
-        .compile_to_artifact(
-            SourceFile::new("async-script.kgr", source),
-            Default::default(),
-        )
-        .unwrap();
-    let artifact =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
-    Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
-}
+pub(super) mod providers;
 
 fn task_boundary(f: &mut Fixture, scope: &TaskScopeOwner, id: TaskId) -> TaskDriveResult {
     for _ in 0..1000 {
@@ -181,7 +169,7 @@ fn string_cursor_retains_dynamic_source_across_native_waits() {
 fn lifecycle_reload_contract() {
     let mut config = EngineConfig::default();
     config.default_runtime.gc.collection_threshold = Some(1);
-    let mut f = Fixture::configured_source(SOURCE, config);
+    let mut f = Fixture::authored(SOURCE, config);
     f.runtime.collect_garbage().unwrap();
     let baseline = f.runtime.gc_stats();
     let scope = f
@@ -209,8 +197,8 @@ fn lifecycle_reload_contract() {
     // Both publications happen while the nested `first` Future is waiting.
     // Its parent must refresh too: after child return it calls `version` again.
     for version in [100, 200] {
-        let replacement = prepare(
-            &f,
+        let replacement = providers::replacement(
+            &f.engine,
             &SOURCE.replace(
                 original_version,
                 &format!("pub fn version() -> i32 {{\n    {version}\n}}"),

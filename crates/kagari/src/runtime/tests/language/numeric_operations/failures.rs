@@ -1,12 +1,17 @@
-use crate::test_support::standard::standard_library;
-use crate::{context::ExecutionContext, engine::KagariEngine, program::Program};
+use crate::{
+    context::ExecutionContext,
+    declaration_export::ModuleDecl,
+    engine::source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
+    program::Program,
+    runtime::tests::language::library_namespaces::{
+        check_with_provider, install_provider, standard_engine,
+    },
+};
+use kagari_common::identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata};
 use kagari_runtime::{
     host::HostError,
     module::entry::ProgramEntry,
-    native::{
-        builder::ModuleBuilder, conversion::context::ConversionContext, declarations::FunctionDecl,
-        host, types::Type,
-    },
+    native::{assembly::authoring::PendingBinding, conversion::context::ConversionContext, host},
     value::carriers::RootedValue,
 };
 use kagari_source::source::SourceFile;
@@ -15,11 +20,7 @@ use std::sync::{Arc, Mutex};
 
 #[test]
 fn shifts_reject_negative_and_width_counts() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_engine(Default::default());
     for expression in ["1u8 << 8", "1u8 >> -1", "1u64 << 64u16"] {
         let source = format!("fn main() {{ val value = {expression}; }}");
         let artifact = engine
@@ -46,25 +47,37 @@ fn shifts_reject_negative_and_width_counts() {
 
 #[test]
 fn failed_shift_keeps_target_and_completed_rhs_effects() {
-    let standard = standard_library().declarations();
-    let mut builder = ModuleBuilder::new("demo", standard.catalog()).unwrap();
+    let declaration = ModuleDecl::from_source(
+        ModuleIdentity {
+            package: PackageId("demo".into()),
+            path: vec![],
+        },
+        include_str!("../../../../../tests/fixtures/language/numeric_operations/shift_memory.kgr"),
+    )
+    .unwrap();
+    let mut bindings = NativeBindings::new(&declaration);
     let memory_policy = HostCallPolicy {
         passing: vec![],
         effects: Default::default(),
     };
-    let memory = builder
-        .define_function(
-            FunctionDecl::new("memory")
-                .returns(Type::array(Type::i32()).unwrap())
-                .host_policy(memory_policy.clone()),
-        )
-        .unwrap();
+    let policy = memory_policy.clone();
     let memory_slot = Arc::new(Mutex::new(None::<RootedValue>));
     let captured_memory = memory_slot.clone();
-    builder
-        .bind(
-            memory,
-            host::callback(memory_policy, move |cx, _| {
+    bindings
+        .bind_contract(
+            NativeTarget::Function { name: "memory" },
+            move |signature, _| {
+                Ok(DefinitionMetadata::checked(
+                    signature.definitions().clone(),
+                    NativeCallableContract {
+                        host_policy: Some(policy),
+                        ..Default::default()
+                    },
+                    &Default::default(),
+                )
+                .unwrap())
+            },
+            PendingBinding::implementation(host::callback(memory_policy, move |cx, _| {
                 let root = captured_memory
                     .lock()
                     .unwrap()
@@ -73,34 +86,18 @@ fn failed_shift_keeps_target_and_completed_rhs_effects() {
                     .clone();
                 cx.import(&root)
                     .map_err(|error| HostError::new(error.to_string()))
-            }),
+            })),
         )
         .unwrap();
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library()
-            .modules()
-            .unwrap()
-            .into_iter()
-            .chain(vec![builder.finish().unwrap()])
-            .collect(),
+    let engine = install_provider(Default::default(), bindings);
+    let checked = check_with_provider(
+        &engine,
+        &declaration.identity().package,
+        "commit.kgr",
+        include_str!("../../../../../tests/fixtures/language/numeric_operations/shift_commit.kgr"),
     )
     .unwrap();
-
-    let artifact = engine
-        .compile_to_artifact(
-            SourceFile::new(
-                "commit.kgr",
-                r#"
-        use demo;
-        fn index(log: [i32]) -> u64 { log[1] = 1; 0u64 }
-        fn count(log: [i32]) -> u16 { log[2] = 2; 32u16 }
-        fn main() { val memory = demo::memory(); memory[index(memory)] <<= count(memory); }
-    "#,
-            ),
-            Default::default(),
-        )
-        .unwrap();
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     let context = ExecutionContext {
         ..Default::default()
     };
@@ -157,11 +154,7 @@ fn failed_shift_keeps_target_and_completed_rhs_effects() {
 
 #[test]
 fn ordinary_narrow_remainder_and_compound_arithmetic_still_trap() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_engine(Default::default());
     for body in [
         "val n = -128i8; val r = n % -1i8;",
         "var n = 255u8; n += 1u8;",

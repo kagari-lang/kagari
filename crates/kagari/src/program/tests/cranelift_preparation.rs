@@ -1,11 +1,14 @@
 use crate::program::native::NativeCompiler;
-use crate::test_support::standard::standard_library;
+use crate::program::tests::source_preparation::standard_engine;
+
 use crate::{
     BytecodeArtifact,
     context::{ExecutionContext, JitPolicy},
+    declaration_export::ModuleDecl,
     engine::{
         KagariEngine,
         source::{ArtifactOptions, PreparationOptions},
+        source_bindings::{NativeBindings, NativeTarget},
     },
     program::{Compilation, native::NativePreparationError},
     runtime::Runtime as SdkRuntime,
@@ -15,21 +18,23 @@ use kagari_codegen::{
     BackendConfiguration, BackendFunctionInput, CodegenBackend, diagnostic::BackendCompileError,
 };
 use kagari_codegen_cranelift::CraneliftBackend;
+use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_contract::native::NativeCompilationProduct;
 #[cfg(feature = "native")]
 use kagari_runtime::error::RuntimeErrorKind;
 use kagari_runtime::execution::{JitExecutionStatus, native::PreparedNativeEntry};
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_runtime::{
+    RuntimeConfig,
     module::{InstalledProgram, entry::ProgramEntry},
-    native::{
-        binding::NativeResult, builder::ModuleBuilder, catalog::DeclarationCatalog,
-        conversion::context::ConversionContext, declarations::FunctionDecl,
-        installation::NativeInstallation, module::NativeModule, typed::NativeContext, types::Type,
-    },
+    native::{binding::NativeResult, conversion::context::ConversionContext, typed::NativeContext},
     value::view::ValueView,
 };
-use kagari_source::source::SourceFile;
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source::SourceFile,
+    source_database::SourceLayer,
+};
 use rstest::rstest;
 use std::{
     sync::{
@@ -42,20 +47,35 @@ use std::{
 const PLAYER_SOURCE: &str =
     include_str!("../../../tests/fixtures/embedding/native-shared-players.kgr");
 
-fn player_module(catalog: &DeclarationCatalog, value: Arc<AtomicI32>) -> NativeModule {
-    let mut builder = ModuleBuilder::new("test::native_player", catalog).unwrap();
-    let read = builder
-        .define_function(FunctionDecl::new("read").returns(Type::i32()))
-        .unwrap();
-    builder
+fn player_engine(declaration: &ModuleDecl, value: Arc<AtomicI32>) -> KagariEngine {
+    let mut bindings = NativeBindings::new(declaration);
+    bindings
         .bind(
-            read,
+            NativeTarget::Function { name: "read" },
             move |_: &mut NativeContext<'_>, (): ()| -> NativeResult<i32> {
                 Ok(value.load(Ordering::SeqCst))
             },
         )
         .unwrap();
-    builder.finish().unwrap()
+    let packages = PackageEnvironment::new(
+        [(
+            declaration.identity().package.clone(),
+            PackageScope::default(),
+        )]
+        .into(),
+    )
+    .unwrap();
+    let mut builder = KagariEngine::builder().unwrap();
+    builder
+        .install_source_providers(
+            std::slice::from_ref(declaration),
+            packages,
+            vec![bindings],
+            Default::default(),
+            &Default::default(),
+        )
+        .unwrap();
+    builder.build().unwrap()
 }
 
 /// Observes actual finalized products without changing the backend's output.
@@ -90,23 +110,50 @@ fn scalar(runtime: &mut SdkRuntime, loaded: &InstalledProgram, entry: &str) -> i
 
 #[test]
 fn source_and_encoded_mir_use_real_native_code_after_backend_and_program_drop() {
+    let package = PackageId("test".into());
+    let declaration = ModuleDecl::from_source(
+        ModuleIdentity {
+            package: package.clone(),
+            path: vec!["native_player".into()],
+        },
+        include_str!("../../../tests/fixtures/native_player.kgr"),
+    )
+    .unwrap();
     for encoded in [false, true] {
         let first_value = Arc::new(AtomicI32::new(101));
         let second_value = Arc::new(AtomicI32::new(201));
         let first_host = Arc::downgrade(&first_value);
-        let mut builder = KagariEngine::builder().unwrap();
-        builder
-            .install_all(standard_library().modules().unwrap())
-            .unwrap();
-        let first_provider = player_module(builder.declarations(), first_value.clone());
-        let second_provider = player_module(builder.declarations(), second_value.clone());
-        builder.install(first_provider).unwrap();
-        let engine = builder.build().unwrap();
+        let engine = player_engine(&declaration, first_value.clone());
         let prepare = |source: &str| {
+            let file = engine
+                .set_source("native.kgr", source.into(), SourceLayer::Base)
+                .unwrap();
+            let snapshot = engine.source_snapshot();
+            let caller = snapshot
+                .file(file)
+                .unwrap()
+                .module_identity()
+                .package
+                .clone();
+            let packages = PackageEnvironment::new(
+                [
+                    (package.clone(), PackageScope::default()),
+                    (
+                        caller,
+                        PackageScope {
+                            dependency_aliases: [("test".into(), package.clone())].into(),
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into(),
+            )
+            .unwrap();
+            let checked = engine
+                .compile_snapshot(snapshot.with_packages(packages), file, &Default::default())
+                .unwrap();
             if encoded {
-                let artifact = engine
-                    .compile_to_artifact(SourceFile::new("native.kgr", source), Default::default())
-                    .unwrap();
+                let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
                 let artifact = BytecodeArtifact::from_bytes(
                     &artifact.records().to_bytes(artifact.definitions()).unwrap(),
                 )
@@ -115,8 +162,8 @@ fn source_and_encoded_mir_use_real_native_code_after_backend_and_program_drop() 
                     .unwrap()
             } else {
                 engine
-                    .compile(
-                        SourceFile::new("native.kgr", source),
+                    .prepare(
+                        &checked,
                         PreparationOptions {
                             retain_native_input: true,
                             ..Default::default()
@@ -138,16 +185,7 @@ fn source_and_encoded_mir_use_real_native_code_after_backend_and_program_drop() 
             ..Default::default()
         };
         let mut first = engine.runtime(context.clone());
-        let mut modules = standard_library().modules().unwrap();
-        modules.push(second_provider);
-        let mut second = {
-            let mut runtime = NativeInstallation::prepare(&modules)
-                .unwrap()
-                .runtime(Default::default());
-            runtime.set_default_context(context.clone());
-            runtime
-        };
-        drop(modules);
+        let mut second = player_engine(&declaration, second_value.clone()).runtime(context.clone());
         let first_program = first
             .load_program(program.program(), Default::default())
             .unwrap();
@@ -341,11 +379,7 @@ fn unsupported_mir_selects_interpreter_before_any_script_instruction(
     #[case] source: &str,
     #[case] expected: i32,
 ) {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_engine();
     // Preserve unsupported MIR operations for this backend-boundary fixture.
     // The native test above separately covers default constant folding.
     let mut options = ArtifactOptions::default();
@@ -394,12 +428,7 @@ fn unsupported_mir_selects_interpreter_before_any_script_instruction(
 
 #[test]
 fn real_native_entries_keep_their_values_after_reload_and_collect_at_safepoints() {
-    use kagari_runtime::{Runtime as CoreRuntime, RuntimeConfig, execution::memory::GcHeapConfig};
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_engine();
     let prepare = |value| {
         let artifact = engine
             .compile_to_artifact(
@@ -423,25 +452,10 @@ fn real_native_entries_keep_their_values_after_reload_and_collect_at_safepoints(
         jit_policy: JitPolicy::Enabled,
         ..Default::default()
     };
-    let mut runtime = {
-        let mut runtime = {
-            let mut registered = CoreRuntime::new(RuntimeConfig {
-                gc: GcHeapConfig {
-                    collection_threshold: Some(1),
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
-            kagari_runtime::native::module::NativeModule::install_all(
-                &standard_library().modules().unwrap(),
-                &mut registered,
-            )
-            .unwrap();
-            registered
-        };
-        runtime.set_default_context(context.clone());
-        runtime
-    };
+    let mut config = RuntimeConfig::default();
+    config.gc.collection_threshold = Some(1);
+    let mut runtime = engine.native_installation().runtime(config);
+    runtime.set_default_context(context.clone());
     let old = runtime
         .load_program(old_program.program(), Default::default())
         .unwrap();

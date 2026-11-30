@@ -1,0 +1,9 @@
+//! Parsing text into a value.
+//!
+//! # Examples
+//!
+//! ```kgr
+//! fn parse(text: String) -> Result<i32, core::num::ParseError> { i32::from_str(text) }
+//! ```
+
+pub use core::str::FromStr;

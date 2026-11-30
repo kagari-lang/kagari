@@ -1,0 +1,38 @@
+fn joined(counter: [i32]) -> Future<(i32, i32)> {
+    core::task::join(
+        async {
+            counter[0] += 1;
+            counter[0] + 3
+        },
+        async {
+            2
+        }
+    )
+}
+
+fn main() -> Result<(), String> {
+    val counter = [0];
+    val _future = joined(counter);
+    if counter[0] == 0 {
+        Ok(())
+    } else {
+        Err("join started before await")
+    }
+}
+
+pub fn submit(scope: TaskScope, cancel: bool) -> bool {
+    match scope.spawn(
+        async || {
+            val (left, right) = joined([0]).await;
+            left * 10 + right
+        }
+    ) {
+        Ok(task) => {
+            if cancel {
+                task.cancel();
+            }
+            true
+        },
+        Err(_) => false
+    }
+}

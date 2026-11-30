@@ -1,21 +1,11 @@
-use crate::query_tests::{native_fixture, publish_native_documents, standard_modules};
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use crate::AnalyzerQueries;
+use crate::query_tests::{native_fixture, publish_native_documents, with_standard_sources};
 // Source query regressions, including native implementations and protocol views.
 use kagari_hir::{
-    declarations::DeclarationId, language::semantics::ProtocolSemantics, types::TypeId,
+    analysis::AnalysisDatabase, declarations::DeclarationId,
+    language::semantics::ProtocolSemantics, types::TypeId,
 };
 use kagari_types::language::Protocol;
-
-/* stdlib test support paused (NC01-NC06).
-fn foundation_vec(definitions: &DefinitionTable, item: TypeId) -> TypeId {
-    TypeId::NativeObject(NominalType {
-        declaration: definitions
-            .lookup(&library::type_id("Vec", DefinitionKind::NativeType))
-            .unwrap(),
-        arguments: vec![item],
-        associated_types: Default::default(),
-    })
-} */
 
 #[cfg(test)]
 mod tests {
@@ -30,9 +20,12 @@ mod tests {
         let file = sources
             .set("main.kgr", text.into(), SourceLayer::Base)
             .unwrap();
-        let mut db = test_analysis();
+        let mut db = AnalysisDatabase::default();
         let old = db
-            .snapshot(sources.snapshot(), &Default::default())
+            .snapshot(
+                with_standard_sources(sources.snapshot()),
+                &Default::default(),
+            )
             .unwrap();
         let offset = text.find("text. ").unwrap() + 5;
         let candidates = old.file(file).unwrap().queries().method_completions(offset);
@@ -45,7 +38,10 @@ mod tests {
             )
             .unwrap();
         let _new = db
-            .snapshot(sources.snapshot(), &Default::default())
+            .snapshot(
+                with_standard_sources(sources.snapshot()),
+                &Default::default(),
+            )
             .unwrap();
         assert_eq!(
             old.file(file).unwrap().queries().method_completions(offset),
@@ -68,9 +64,8 @@ mod trait_tests {
             .set("defaults.kgr", text.into(), SourceLayer::Base)
             .unwrap();
         let fixture = native_fixture::module();
-        let mut providers = standard_modules();
-        providers.push(fixture.clone());
-        let (mut editor, _) = publish_native_documents(&mut sources, &providers);
+        let (mut editor, _) =
+            publish_native_documents(&mut sources, std::slice::from_ref(&fixture));
         let expected_file = sources
             .snapshot()
             .module(&fixture.records().identity)
@@ -107,13 +102,15 @@ mod trait_tests {
     #[test]
     fn standard_trait_members_keep_source_identity_without_user_shadowing() {
         let mut sources = SourceDatabase::default();
-        let text = "use std::cmp::Eq as Equal; fn identity<T: Equal>(a:T,b:T)->bool { a.eq(b) } fn get(value: i32)->i32 { value } fn main() { get(7); }";
+        let text = include_str!("../../tests/fixtures/standard-trait-query.kgr");
         let file = sources
             .set("untitled:traits.kgr", text.into(), SourceLayer::Overlay)
             .unwrap();
-        let (mut db, _) = publish_native_documents(&mut sources, &standard_modules());
-        let snapshot = db
-            .snapshot(sources.snapshot(), &Default::default())
+        let snapshot = AnalysisDatabase::default()
+            .snapshot(
+                with_standard_sources(sources.snapshot()),
+                &Default::default(),
+            )
             .unwrap();
         let analysis = snapshot.file(file).unwrap();
         assert!(
@@ -185,7 +182,7 @@ mod interpolation_queries {
         let file = sources
             .set("queries.kgr", text.into(), SourceLayer::Base)
             .unwrap();
-        let mut db = test_analysis();
+        let mut db = AnalysisDatabase::default();
         let old = db
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();

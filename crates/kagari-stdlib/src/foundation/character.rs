@@ -1,8 +1,11 @@
 //! Unicode scalar construction and conversions, independent of numeric policies.
-use crate::foundation::{
-    Entry, default_impl, enumeration,
-    enumerations::value::{self as enums, EnumSymbols},
-    interface, override_entry,
+use crate::{
+    foundation::{
+        Entry, default_impl, enumeration,
+        enumerations::value::{self as enums, EnumSymbols},
+        interface, override_entry,
+    },
+    source::Binding,
 };
 use kagari_runtime::{
     native::{
@@ -19,39 +22,82 @@ use kagari_runtime::{
 };
 use kagari_types::scalar::BuiltinType;
 
+const CONVERSIONS: [(&str, BuiltinType, Entry, &str); 2] = [
+    (
+        "u32",
+        BuiltinType::U32,
+        to_u32,
+        "Return the Unicode scalar value as u32.",
+    ),
+    (
+        "String",
+        BuiltinType::String,
+        to_string,
+        "Encode the character as an immutable UTF-8 String.",
+    ),
+];
+
+pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
+    bindings.push(Binding::method(
+        "impl Default for char",
+        "default",
+        PendingBinding::implementation_send(default_binding()),
+    ));
+    for (receiver, target, callback, _) in CONVERSIONS {
+        bindings.push(Binding::method(
+            format!("impl From<char> for {receiver}"),
+            "from",
+            from_char_binding(Type::scalar(target), callback),
+        ));
+    }
+    bindings.push(Binding::method(
+        "impl TryFrom<u32> for char",
+        "try_from",
+        try_from_binding(),
+    ));
+}
+
+fn default_binding() -> NativeBinding {
+    NativeBinding::new(
+        vec![],
+        Codec::Exact(Type::scalar(BuiltinType::Char)),
+        |_| Ok('\0'.encode()),
+    )
+}
+
+fn from_char_binding(target: Type, callback: Entry) -> PendingBinding {
+    PendingBinding::implementation_send(NativeBinding::new(
+        vec![Codec::Exact(Type::scalar(BuiltinType::Char))],
+        Codec::Exact(target),
+        callback,
+    ))
+}
+
+fn try_from_binding() -> PendingBinding {
+    enums::pending(
+        1,
+        &[enums::RESULT, ("CharTryFromError", &["InvalidScalar"])],
+        try_from_u32,
+    )
+}
+
 pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
     let character = Type::scalar(BuiltinType::Char);
     default_impl(
         module,
         character.clone(),
-        NativeBinding::new(vec![], Codec::Exact(character.clone()), |_| {
-            Ok('\0'.encode())
-        }),
+        default_binding(),
         "Return the NUL Unicode scalar U+0000.",
     )?;
     let from = interface(module, "From", 1)?;
-    for (target, callback, documentation) in [
-        (
-            Type::scalar(BuiltinType::U32),
-            to_u32 as Entry,
-            "Return the Unicode scalar value as u32.",
-        ),
-        (
-            Type::scalar(BuiltinType::String),
-            to_string as Entry,
-            "Encode the character as an immutable UTF-8 String.",
-        ),
-    ] {
+    for (_, target, callback, documentation) in CONVERSIONS {
+        let target = Type::scalar(target);
         let entry = override_entry(
             module,
             &from,
             "from",
             0,
-            PendingBinding::implementation_send(NativeBinding::new(
-                vec![Codec::Exact(character.clone())],
-                Codec::Exact(target.clone()),
-                callback,
-            )),
+            from_char_binding(target.clone(), callback),
         )?
         .documentation(documentation);
         module.trait_implementation_with(0, |_| {
@@ -76,11 +122,7 @@ pub(super) fn declare(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
         &conversion,
         "try_from",
         0,
-        enums::pending(
-            1,
-            &[enums::RESULT, ("CharTryFromError", &["InvalidScalar"])],
-            try_from_u32,
-        ),
+        try_from_binding(),
     )?
     .documentation("Convert a Unicode scalar value to char. Surrogates U+D800 through U+DFFF and values above U+10FFFF return CharTryFromError::InvalidScalar.");
     module.trait_implementation_with(0, |_| {

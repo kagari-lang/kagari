@@ -41,6 +41,9 @@ use std::{slice, sync::Arc};
 /// An impl's ID is its source identity, not its index in `implementations`.
 /// For a checked Host type, pass `TypeDefKind::Host` with the source fields and
 /// no field policies. Its policy value is ignored until a schema is installed.
+/// For a storage-backed Native type, use `TypeDefKind::NativeStorage` with its
+/// exact portable layout and generic binder. That tag does not supply a Rust
+/// payload or grant storage authority.
 /// Checking source provenance and obtaining these facts belong to the analysis caller.
 pub struct CheckedSourceModule<'a> {
     pub identity: ModuleIdentity,

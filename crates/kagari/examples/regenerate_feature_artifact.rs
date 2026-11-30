@@ -1,4 +1,5 @@
-//! Emit the SDK feature fixtures, or compile `[--no-providers] <source.kgr> <output.kbc>`.
+//! Emit SDK feature fixtures, or compile `<source.kgr> <output.kbc>` with `stdlib`.
+//! With `--no-providers`, the `source` feature alone is sufficient.
 use kagari::engine::KagariEngine;
 use kagari_source::source::SourceFile;
 use kagari_stdlib::StandardLibrary;
@@ -17,7 +18,7 @@ mod try_carrier;
 
 enum Providers {
     None,
-    Stdlib,
+    Authored,
     Fixture,
 }
 
@@ -36,9 +37,14 @@ fn main() {
                 outputs.join("feature_artifact.kbc"),
                 Providers::Fixture,
             );
-            emit(inputs.join("language/conversion_traits/reverse-conversions-call-the-destination-implementation.kgr"), outputs.join("reverse_conversions.kbc"), Providers::Stdlib);
+            #[cfg(feature = "stdlib")]
+            emit(
+                inputs.join("language/conversion_traits/reverse-conversions-call-the-destination-implementation.kgr"),
+                outputs.join("reverse_conversions.kbc"),
+                Providers::Authored,
+            );
         }
-        [source, output] => emit(source.into(), output.into(), Providers::Stdlib),
+        [source, output] => emit(source.into(), output.into(), Providers::Authored),
         [flag, source, output] if flag == "--no-providers" => {
             emit(source.into(), output.into(), Providers::None)
         }
@@ -59,10 +65,20 @@ fn emit(source_path: PathBuf, output: PathBuf, providers: Providers) {
         fs::read_to_string(&source_path).expect("read artifact source"),
     );
     let mut builder = KagariEngine::builder().unwrap();
-    if !matches!(providers, Providers::None) {
-        let library = StandardLibrary::new(builder.declarations()).unwrap();
-        builder.install_all(library.modules().unwrap()).unwrap();
-        if matches!(providers, Providers::Fixture) {
+    match providers {
+        Providers::None => {}
+        Providers::Authored => {
+            #[cfg(feature = "stdlib")]
+            builder
+                .install_standard_library(None, &Default::default())
+                .expect("install the authored standard library");
+            #[cfg(not(feature = "stdlib"))]
+            panic!("enable the stdlib feature to compile with standard providers");
+        }
+        Providers::Fixture => {
+            // The independent reader still installs this fixture's custom Native modules.
+            let library = StandardLibrary::new(builder.declarations()).unwrap();
+            builder.install_all(library.modules().unwrap()).unwrap();
             builder
                 .install(provider::module(builder.declarations(), Default::default()))
                 .unwrap();

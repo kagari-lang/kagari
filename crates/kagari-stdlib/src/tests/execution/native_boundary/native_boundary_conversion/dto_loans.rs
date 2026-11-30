@@ -1,10 +1,12 @@
 use crate::test_library;
 use kagari_derive::KagariValue;
-use kagari_hir::analyze_source;
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::native::{
     builder::ModuleBuilder, declarations::MethodDecl, typed::loans::LoanContext, types::Type,
 };
-use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
+use kagari_source::{
+    diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceSnapshot,
+};
 use kagari_types::reference::ReferenceAccess;
 use std::sync::Arc;
 
@@ -50,8 +52,14 @@ fn ordinary_gc_structs_cannot_call_rust_receiver_loans() {
         let source = format!(
             "use example::dto_loans::Player; fn reject(player: Player) -> i32 {{ player.{member}() }}"
         );
-        let analysis =
-            analyze_source(&SourceFile::new("reject.kgr", source), providers.clone()).unwrap();
+        let source = Arc::new(SourceFile::new("reject.kgr", source));
+        let root = source.id();
+        let mut database = AnalysisDatabase::default();
+        database.set_native_modules(providers.clone());
+        let snapshot = database
+            .snapshot(SourceSnapshot::single_file(source), &Default::default())
+            .unwrap();
+        let analysis = snapshot.file(root).unwrap().result();
         assert!(
             analysis.diagnostics().iter().any(|diagnostic| matches!(
                 &diagnostic.kind, DiagnosticKind::UnknownName { name } if name == member

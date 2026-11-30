@@ -110,7 +110,7 @@ jobs:
         run: 'cargo test --locked -p kagari-format --lib tests::complete_grammar_fixture_inventory:: -- --ignored'
 
       - name: Run host-driven async example
-        run: cargo run --locked -p kagari --no-default-features --features source --example async_tasks
+        run: cargo run --locked -p kagari --no-default-features --features stdlib --example async_tasks
 
       - name: Check standalone SDK feature consumers
         run: uv run python scripts/check_features.py

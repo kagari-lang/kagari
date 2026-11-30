@@ -1,6 +1,7 @@
-use crate::test_support::standard::standard_library;
+use super::engine_sessions::check_with_provider;
 use crate::{
     BytecodeArtifact,
+    declaration_export::ModuleDecl as SourceModuleDecl,
     engine::{
         KagariEngine,
         source::{ArtifactOptions, analysis::SourceAnalysis},
@@ -17,7 +18,8 @@ use kagari_common::{
     },
 };
 use kagari_hir::{analysis::AnalysisDatabase, typeck::const_budget::ConstLimits};
-use kagari_runtime::native::builder::ModuleBuilder;
+use kagari_runtime::native::installation::source::HostRegistrations;
+use kagari_source::package::{PackageEnvironment, PackageScope};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source::SourceFile,
@@ -27,22 +29,36 @@ use kagari_syntax::parser::ParseLimits;
 use kagari_types::{
     callable::CallableImplementation,
     declaration::{
-        FnDecl, Param,
+        FnDecl, Param, TypeDeclaration, TypeDef, TypeDefKind,
         host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
         module::ModuleDecl,
     },
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
-use std::sync::Arc;
+use std::{
+    slice,
+    sync::{Arc, Mutex, OnceLock},
+};
+
+pub(super) fn standard_session() -> KagariEngine {
+    static STANDARD: OnceLock<Mutex<KagariEngine>> = OnceLock::new();
+    STANDARD
+        .get_or_init(|| {
+            let mut builder = KagariEngine::builder().unwrap();
+            builder
+                .install_standard_library(None, &Default::default())
+                .unwrap();
+            Mutex::new(builder.build().unwrap())
+        })
+        .lock()
+        .unwrap()
+        .new_session(Default::default())
+}
 
 #[test]
 fn static_source_prepares_and_roundtrips_unused_initializer_descriptors() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     let text = "mod nested { static val UNUSED: i32 = seed(); fn seed() -> i32 { 42 } } static var COUNT: i32 = 0; fn main() -> i32 { COUNT += 1; COUNT }";
     let checked = engine
         .compile_source(SourceFile::new("memory://statics.kgr", text))
@@ -79,11 +95,7 @@ fn static_source_prepares_and_roundtrips_unused_initializer_descriptors() {
 
 #[test]
 fn module_rebinding_changes_analysis_and_artifacts_without_changing_text() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     let first = ModuleIdentity {
         package: PackageId("a".into()),
         path: vec!["main".into()],
@@ -134,13 +146,11 @@ fn module_rebinding_changes_analysis_and_artifacts_without_changing_text() {
     );
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn edited_snapshot_emits_the_same_artifact_as_fresh_analysis() {
-    let engine =
-        KagariEngine::with_native_modules(Default::default(), standard_library().modules().unwrap()).unwrap();
+    let engine = standard_session();
     let token = CancellationToken::default();
-    let unchanged = "fn echo<T>(value: T) -> T { value } struct P { var n: i32 } fn b() -> i32 { val p: P = P { n: echo(a()) }; p.n += 1; val xs: Vec<i32> = Vec::from([p.n]); xs.push(2); match 2147483647 { 2147483647 => -2147483648, _ => xs[0] } }";
+    let unchanged = include_str!("../../../tests/fixtures/embedding/source-modules/reuse.kgr");
     let id = engine
         .set_source(
             "memory://reuse.kgr",
@@ -150,15 +160,14 @@ fn edited_snapshot_emits_the_same_artifact_as_fresh_analysis() {
         .unwrap();
     engine.analyze(engine.source_snapshot(), &token).unwrap();
     let edited = format!(
-        "fn a() -> i32 {{ val shifted: (i32, Vec<i32>) = (10, Vec::from([20])); shifted[0] + shifted[1][0] + 30 }} {unchanged}"
+        "fn a() -> i32 {{ val shifted: (i32, [i32]) = (10, [20]); shifted[0] + shifted[1][0] + 30 }} {unchanged}"
     );
     engine
         .set_source("memory://reuse.kgr", edited.clone(), SourceLayer::Overlay)
         .unwrap();
     let snapshot = engine.source_snapshot();
     let updated = engine.compile_snapshot(snapshot, id, &token).unwrap();
-    let fresh_engine =
-        KagariEngine::with_native_modules(Default::default(), standard_library().modules().unwrap()).unwrap();
+    let fresh_engine = standard_session();
     let fresh = fresh_engine
         .compile_source(SourceFile::new("memory://reuse.kgr", edited))
         .unwrap();
@@ -171,56 +180,90 @@ fn edited_snapshot_emits_the_same_artifact_as_fresh_analysis() {
         fresh.records().to_bytes(fresh.definitions()).unwrap()
     );
 }
-*/
 
 #[test]
-fn host_artifacts_are_canonical_across_declaration_adoption_histories() {
+fn host_artifacts_are_canonical_across_schema_identity_allocation_orders() {
+    let cancel = CancellationToken::default();
+    let package = PackageId("demo".into());
+    let provider = SourceModuleDecl::from_source(
+        ModuleIdentity {
+            package: package.clone(),
+            path: vec![],
+        },
+        include_str!("../../../tests/fixtures/embedding/source-modules/host-order-provider.kgr"),
+    )
+    .unwrap();
     let policy = HostTypePolicy {
         ownership: HostTypeOwnership::HostRoot,
         reflection: HostReflectionPolicy::Metadata,
         path_access: PathAccess::ReadOnly,
     };
-    let artifacts = ["A", "B"].map(|first| {
-        let mut preliminary = ModuleBuilder::new(
-            "demo", standard_library().declarations().catalog(),
-        ).unwrap();
-        let mut ty = preliminary.define_type(first).unwrap();
-        ty.external(policy).unwrap();
-        ty.finish().unwrap();
-        let preliminary = preliminary.finish().unwrap();
-        // Allocate the first identity before adopting the complete provider.
-        // Both final declarations have the same semantic order.
-        let mut builder = ModuleBuilder::new("demo", &preliminary.catalog()).unwrap();
-        for name in ["A", "B"] {
-            let mut ty = builder.define_type(name).unwrap();
-            ty.external(policy).unwrap();
-            ty.finish().unwrap();
+    let artifacts = [["A", "B"], ["B", "A"]].map(|order| {
+        let context = DefinitionContext::new().unwrap();
+        let root = context.intern_root(provider.identity()).unwrap();
+        for name in order {
+            context
+                .intern_child(root, DefinitionKind::HostType, name, 0)
+                .unwrap();
         }
-        let engine = KagariEngine::with_native_modules(Default::default(), standard_library().modules().unwrap().into_iter().chain(vec![builder.finish().unwrap()]).collect()).unwrap();
-        let artifact = engine
-            .compile_to_artifact(
-                SourceFile::new(
-                    "host-order.kgr",
-                    "use demo; fn a(value: demo::A) -> demo::A { value } fn b(value: demo::B) -> demo::B { value } fn main() -> i32 { 42 }",
-                ),
-                Default::default(),
+        // Keep the source and submitted schema order fixed; only the Rust-side
+        // identity allocation history differs.
+        let types = ["A", "B"].map(|name| {
+            let declaration = context
+                .intern_child(root, DefinitionKind::HostType, name, 0)
+                .unwrap();
+            DefinitionMetadata::checked(
+                context.snapshot(),
+                TypeDeclaration {
+                    declaration,
+                    definition: TypeDef {
+                        name: name.into(),
+                        kind: TypeDefKind::Host(policy),
+                        generic_params: vec![],
+                        bounds: vec![],
+                        fields: vec![],
+                        variants: vec![],
+                    },
+                },
+                &cancel,
+            )
+            .unwrap()
+        });
+        let packages =
+            PackageEnvironment::new([(package.clone(), PackageScope::default())].into()).unwrap();
+        let mut builder = KagariEngine::builder().unwrap();
+        builder
+            .install_source_providers(
+                slice::from_ref(&provider),
+                packages,
+                vec![],
+                HostRegistrations {
+                    types: types.into(),
+                    paths: vec![],
+                },
+                &cancel,
             )
             .unwrap();
+        let engine = builder.build().unwrap();
+        let checked = check_with_provider(
+            &engine,
+            "host-order.kgr",
+            include_str!("../../../tests/fixtures/embedding/source-modules/host-order-caller.kgr"),
+            "demo",
+            &package,
+        );
+        let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
         artifact.records().to_bytes(artifact.definitions()).unwrap()
     });
     assert!(
         artifacts[0] == artifacts[1],
-        "Declaration adoption history must not change artifact bytes"
+        "Host schema allocation order must not change artifact bytes"
     );
 }
 
 #[test]
 fn compilation_and_tools_share_overlay_revision_and_profile() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     let token = CancellationToken::default();
     let id = engine
         .set_source(
@@ -300,12 +343,8 @@ fn compilation_and_tools_share_overlay_revision_and_profile() {
 }
 
 #[test]
-fn diagnostics_preserve_source_revisions_without_fabricating_structured_locations() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+fn diagnostics_preserve_source_revisions() {
+    let engine = standard_session();
     let id = engine
         .set_source(
             "memory://bad.kgr",
@@ -336,7 +375,12 @@ fn diagnostics_preserve_source_revisions_without_fabricating_structured_location
         )
         .unwrap();
     assert!(!engine.source_snapshot().contains(span));
+}
 
+// Authored declarations have source locations. This checks the remaining source-less
+// registration path until it is removed or a current spanless diagnostic replaces it.
+#[test]
+fn structured_signature_diagnostics_do_not_fabricate_source_locations() {
     let identity = |package: &str, path: &str| ModuleIdentity {
         package: PackageId(package.into()),
         path: vec![path.into()],
@@ -429,11 +473,7 @@ fn diagnostics_preserve_source_revisions_without_fabricating_structured_location
 
 #[test]
 fn parser_budget_reports_revision_owned_limits_before_codegen() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     engine.set_parse_limits(ParseLimits {
         max_diagnostics: 0,
         ..Default::default()
@@ -477,11 +517,7 @@ fn parser_budget_reports_revision_owned_limits_before_codegen() {
 
 #[test]
 fn nesting_budget_changes_invalidate_same_revision_analysis() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     let id = engine
         .set_source(
             "memory://nested.kgr",
@@ -520,11 +556,7 @@ fn nesting_budget_changes_invalidate_same_revision_analysis() {
 #[test]
 fn deep_iterative_source_is_rejected_with_queryable_prefix() {
     for max_tree_depth in [24, ParseLimits::default().max_tree_depth] {
-        let engine = KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library().modules().unwrap(),
-        )
-        .unwrap();
+        let engine = standard_session();
         engine.set_parse_limits(ParseLimits {
             max_tree_depth,
             ..Default::default()
@@ -612,11 +644,7 @@ fn default_parser_limits_retain_queryable_facts_across_recursive_syntax() {
         ),
     ];
     for (index, suffix) in cases.into_iter().enumerate() {
-        let engine = KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library().modules().unwrap(),
-        )
-        .unwrap();
+        let engine = standard_session();
         let text = format!("fn good(value: i32) -> i32 {{ value }} {suffix}");
         let id = engine
             .set_source("memory://deep.kgr", text, SourceLayer::Base)
@@ -663,11 +691,7 @@ fn default_parser_limits_retain_queryable_facts_across_recursive_syntax() {
 
 #[test]
 fn const_budgets_share_validation_and_evaluation_across_query_routes() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     let id = engine
         .set_source(
             "memory://const-budget.kgr",
@@ -762,11 +786,7 @@ fn const_budgets_share_validation_and_evaluation_across_query_routes() {
 
 #[test]
 fn const_budget_counts_short_circuit_work_and_rejects_deep_dependencies() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     engine.set_const_limits(ConstLimits {
         max_steps: 5,
         max_depth: 2,
@@ -785,11 +805,7 @@ fn const_budget_counts_short_circuit_work_and_rejects_deep_dependencies() {
             ))
             .is_err()
     );
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     let mut text = String::from("fn good(value: i32) -> i32 { value } ");
     for i in 0..1_000 {
         text.push_str(&format!("const C{i}: i32 = C{}; ", i + 1));
@@ -821,11 +837,7 @@ fn const_budget_counts_short_circuit_work_and_rejects_deep_dependencies() {
 
 #[test]
 fn zero_const_budget_accepts_no_consts_and_cancellation_remains_distinct() {
-    let engine = KagariEngine::with_native_modules(
-        Default::default(),
-        standard_library().modules().unwrap(),
-    )
-    .unwrap();
+    let engine = standard_session();
     engine.set_const_limits(ConstLimits {
         max_steps: 0,
         max_depth: 0,
@@ -859,11 +871,7 @@ fn zero_const_budget_accepts_no_consts_and_cancellation_remains_distinct() {
 fn invalid_const_types_cannot_bypass_validation_budget() {
     use kagari_source::diagnostic::DiagnosticKind;
     for max_steps in [0, 1, 3] {
-        let engine = KagariEngine::with_native_modules(
-            Default::default(),
-            standard_library().modules().unwrap(),
-        )
-        .unwrap();
+        let engine = standard_session();
         engine.set_const_limits(ConstLimits {
             max_steps,
             max_depth: 64,

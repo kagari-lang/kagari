@@ -495,7 +495,7 @@ impl NamespaceCatalog {
         Ok(LookupResult::Missing)
     }
 
-    fn module_accessible(
+    pub(super) fn module_accessible(
         &self,
         ctx: &LookupContext<'_>,
         identity: &ModuleHandle,

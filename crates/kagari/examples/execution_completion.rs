@@ -11,7 +11,6 @@ use kagari_runtime::{
     value::carriers::RootedValue,
 };
 use kagari_source::source::SourceFile;
-use kagari_stdlib::StandardLibrary;
 use std::{
     env,
     hint::black_box,
@@ -78,8 +77,9 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let mut builder = KagariEngine::builder().unwrap();
-        let library = StandardLibrary::new(builder.declarations()).unwrap();
-        builder.install_all(library.modules().unwrap()).unwrap();
+        builder
+            .install_standard_library(None, &Default::default())
+            .unwrap();
         let engine = builder.build().unwrap();
         let program = engine
             .compile_to_program(

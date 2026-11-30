@@ -1,5 +1,6 @@
+use crate::AnalyzerQueries;
 use crate::query_tests::imports_tests::{analyze, insert};
-use crate::{AnalyzerQueries, query_tests::test_analysis};
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::types::TypeId;
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -186,7 +187,7 @@ fn inferred_foreign_fields_invalidate_through_unchanged_function_facades() {
     let text = "use pkg::api::make; fn read() -> i32 { make().count }";
     let root = insert(&mut db, "root", text);
 
-    let mut analysis = test_analysis();
+    let mut analysis = AnalysisDatabase::default();
     let first = analysis
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
