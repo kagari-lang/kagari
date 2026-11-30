@@ -513,10 +513,11 @@ order and descriptor slots, and the commit and dirty-record guarantees, see
 Source checking and declaration export use authored `.kgr`, not Runtime
 registration records. The compiler checks provider documents in the selected
 source closure. The editor checks exported copies under its own
-`PackageEnvironment`, alongside project and bundled documents. Both retain the
-matching AST and source ranges; neither gets callback or path authority from text.
-Packaged core already owns its source and documentation, including through a
-`std` re-export. Do not supply replacement documents for it.
+`PackageEnvironment`, alongside project and bundled core/alloc documents. Both
+supply HIR a complete snapshot and retain the matching AST and source ranges;
+neither gets callback or path authority from text. A `std` re-export preserves the
+original declaration and documentation. To supplement core or alloc, use a distinct
+module identity; bundled modules cannot be replaced.
 
 An external Host handle is declared as `pub native host type Player;` or, for example,
 `pub native host type Player { pub var hp: i32 }`. These forms describe the handle
@@ -537,8 +538,8 @@ and [Host trait contracts](spec/host-interop.md#interaction-with-traits).
 
 Package aliases select canonical package owners in each importing package's scope.
 An alias does not open private declarations or, by itself, make trait impls
-participate. Replay needs the original source snapshot with its package environment
-along with the retained bundled core and query settings.
+participate. Replay needs the complete frozen source snapshot (including bundled
+documents and effective package scopes) and the original query settings.
 
 To publish a complete authored `&[ModuleDecl]` where the project's editor will
 find it, call `kagari::declaration_export::export_project_declarations(&modules, manifest_path)`.
@@ -552,7 +553,13 @@ is absent. A missing or invalid manifest is an error, not a request for the
 default. Export does not resolve the project graph or read project sources. Use
 `export_declarations(&modules, output_dir)` when you want to choose a directory
 without a manifest. In either case, use a dedicated directory and a single writer:
-export replaces the complete set in place, and a write error does not roll back.
+export replaces the complete set with only the batch you pass, and a write error
+does not roll back. Installing stdlib does not export it. If the editor needs stdlib
+and your API, combine the chosen authored standard declarations, including the
+official `std::prelude`, with your business declarations in one call. A second call
+with just business declarations would remove the standard exports. The editor
+[selects the prelude by published module identity](spec/packages.md#editor-declaration-exports),
+not by a flag or by finding an unrelated `prelude.kgr`.
 
 **Export from `build.rs`.** The Host owns the trigger; engine construction and
 script compilation do not export files. Make the source-enabled SDK and your shared

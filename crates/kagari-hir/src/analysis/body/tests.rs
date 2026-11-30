@@ -1,5 +1,8 @@
 use super::*;
-use crate::{declarations::DeclarationId, typeck::table::CallTarget, types::TypeId};
+use crate::{
+    declarations::DeclarationId, tests::with_foundation_sources, typeck::table::CallTarget,
+    types::TypeId,
+};
 use kagari_common::identity::{DefinitionKind, DefinitionPath, ModuleIdentity, PackageId};
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -42,10 +45,11 @@ fn query(
     sources: &SourceDatabase,
     owner: &DefinitionPath,
 ) -> Arc<FunctionAnalysis> {
-    db.declarations(sources.snapshot(), &Default::default())
+    let sources = with_foundation_sources(sources.snapshot());
+    db.declarations(sources.clone(), &Default::default())
         .unwrap();
     let owner = db.definitions.snapshot().lookup(owner).unwrap();
-    db.body(sources.snapshot(), &owner, &Default::default())
+    db.body(sources, &owner, &Default::default())
         .unwrap()
         .unwrap()
 }

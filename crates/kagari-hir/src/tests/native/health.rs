@@ -1,4 +1,8 @@
-use crate::{analysis::AnalysisDatabase, tests::authored_sources, types::TypeId};
+use crate::{
+    analysis::AnalysisDatabase,
+    tests::{authored_sources, with_foundation_sources},
+    types::TypeId,
+};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceSnapshot},
@@ -6,11 +10,11 @@ use kagari_source::{
 
 fn capture(documents: &mut SourceDatabase, trait_source: &str, alias: &str) -> SourceSnapshot {
     let client = include_str!("../../../tests/fixtures/native/health-package-client.kgr");
-    authored_sources(
+    with_foundation_sources(authored_sources(
         documents,
         [("health_api", "", trait_source), ("acme-game", "", client)],
         &[("acme-game", alias, "health_api")],
-    )
+    ))
 }
 
 #[test]

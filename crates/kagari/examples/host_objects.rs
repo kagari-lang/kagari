@@ -6,6 +6,7 @@ use kagari::{engine::KagariEngine, program::Program};
 use kagari_bytecode::artifact::KbcArtifact;
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
+use kagari_package::library::include_foundation;
 use kagari_runtime::native::{interfaces::Interface, objects::Object};
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -74,9 +75,10 @@ fn prepare(hp: i32) -> Program {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
+    let cancel = Default::default();
+    let source = include_foundation(sources.snapshot(), &cancel).unwrap();
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(source, &cancel)
         .unwrap();
     let checked = snapshot.check_program(root, &Default::default()).unwrap();
     let mir = lower_program_to_mir(

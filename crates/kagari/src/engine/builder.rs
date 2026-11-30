@@ -8,7 +8,7 @@ use crate::{
 #[cfg(feature = "source")]
 use kagari_compiler::source::core_library;
 #[cfg(feature = "source")]
-use kagari_hir::analysis::core_source::packaged_modules;
+use kagari_package::library::packaged_modules;
 use kagari_runtime::{
     error::RuntimeError,
     native::{

@@ -2,4 +2,5 @@
 
 mod foundation;
 mod host;
+mod library;
 mod tests;

@@ -4,8 +4,11 @@ use crate::{
     CompileResult,
     engine::{
         packages::PackageBuildInput,
-        source::{CheckedModule, PreparationOptions, analysis::SourceAnalysis, analysis_error},
-        source_providers::SourceProviders,
+        source::{
+            CheckedModule, PreparationOptions, analysis::SourceAnalysis, analysis_error,
+            is_foundation_file, is_foundation_package,
+        },
+        source_providers::ProviderSelection,
     },
     error::EmbeddingError,
 };
@@ -28,7 +31,7 @@ use std::{borrow::Cow, collections::BTreeSet, iter, sync::Arc};
 pub(crate) struct CheckedInputs {
     sources: SourceSnapshot,
     environment: Arc<AnalysisInputs>,
-    pub(super) source_providers: Option<Arc<SourceProviders>>,
+    pub(super) source_providers: Option<ProviderSelection>,
     root: ModuleIdentity,
     provenance: Option<PackageBuildInput>,
     edited: bool,
@@ -59,6 +62,7 @@ struct DocumentInput<'a> {
     name: Cow<'a, str>,
     module: &'a ModuleIdentity,
     text: &'a str,
+    foundation: bool,
 }
 
 impl CheckedInputs {
@@ -66,7 +70,7 @@ impl CheckedInputs {
         snapshot: &AnalysisSnapshot,
         root: FileId,
         provenance: Option<PackageBuildInput>,
-        source_providers: Option<Arc<SourceProviders>>,
+        source_providers: Option<ProviderSelection>,
     ) -> CompileResult<Arc<Self>> {
         let root = snapshot
             .file(root)
@@ -136,6 +140,7 @@ impl CheckedInputs {
                     name: Cow::Borrowed(file.name()),
                     module: file.module_identity(),
                     text: file.text(),
+                    foundation: is_foundation_file(file),
                 })
             })
             .collect()
@@ -166,7 +171,7 @@ impl CheckedInputs {
                     if !modified.insert(index) {
                         return Err(source_error("duplicate physical source edit"));
                     }
-                    documents[index].text = text;
+                    documents[index].replace(text)?;
                     continue;
                 }
                 SourceEdit::Replace { name, .. } | SourceEdit::Add { name, .. } => name,
@@ -204,7 +209,7 @@ impl CheckedInputs {
                 (SourceEdit::Document { .. }, _) => {
                     unreachable!("resolved documents handled above")
                 }
-                (SourceEdit::Replace { text, .. }, Some(document)) => document.text = text,
+                (SourceEdit::Replace { text, .. }, Some(document)) => document.replace(text)?,
                 (SourceEdit::Replace { .. }, None) => {
                     return Err(source_error(format!("unknown captured document: {name}")));
                 }
@@ -214,6 +219,12 @@ impl CheckedInputs {
                     )));
                 }
                 (SourceEdit::Add { module, text, .. }, None) => {
+                    if is_foundation_package(&module.package) {
+                        return Err(source_error(format!(
+                            "cannot add a document to foundation package: {}",
+                            module.package.0
+                        )));
+                    }
                     let captured = self.sources.packages().scope(&module.package).is_some()
                         || self
                             .sources
@@ -229,13 +240,16 @@ impl CheckedInputs {
                         name: Cow::Owned(key),
                         module,
                         text,
+                        foundation: false,
                     });
                 }
             }
         }
         let documents = capture_documents(documents, cancel)?;
-        let sources =
-            database.replace_captured(documents, self.sources.packages().clone(), cancel)?;
+        let foundation = self.sources.files().filter(|file| is_foundation_file(file));
+        let sources = database
+            .replace_captured(documents, self.sources.packages().clone(), cancel)?
+            .include_files(foundation.cloned(), cancel)?;
         Ok(Arc::new(Self {
             sources,
             environment: self.environment.clone(),
@@ -247,7 +261,7 @@ impl CheckedInputs {
         }))
     }
 
-    /// Reconstructs fresh source and analysis databases solely from immutable inputs.
+    /// Checks the complete frozen snapshot in a fresh analysis database.
     pub(crate) fn recheck(
         self: &Arc<Self>,
         cancel: &CancellationToken,
@@ -260,15 +274,13 @@ impl CheckedInputs {
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-        let mut sources = self.database(cancel)?;
-        let documents = capture_documents(self.documents(cancel)?, cancel)?;
-        let source =
-            sources.replace_captured(documents, self.sources.packages().clone(), cancel)?;
         if let Some(providers) = &self.source_providers {
-            providers.validate(&source, cancel)?;
+            providers.validate(&self.sources, cancel)?;
         }
         let mut database = self.environment.database()?;
-        let snapshot = database.snapshot(source, cancel).map_err(analysis_error)?;
+        let snapshot = database
+            .snapshot(self.sources.clone(), cancel)
+            .map_err(analysis_error)?;
         let root = snapshot
             .declaration_snapshot()
             .files()
@@ -276,19 +288,28 @@ impl CheckedInputs {
             .ok_or_else(|| source_error(format!("captured root is absent: {}", self.root)))?
             .source()
             .id();
-        let inputs = Arc::new(Self {
-            sources: snapshot.physical_sources().clone(),
-            ..self.as_ref().clone()
-        });
         Ok(SourceAnalysis {
             snapshot,
             root,
-            inputs,
+            inputs: self.clone(),
         })
     }
 }
 
-/// Validate final text sizes before any replay clones, including unchanged documents.
+impl<'a> DocumentInput<'a> {
+    fn replace(&mut self, text: &'a str) -> CompileResult<()> {
+        if self.foundation {
+            return Err(source_error(format!(
+                "cannot replace packaged foundation document: {}",
+                self.name
+            )));
+        }
+        self.text = text;
+        Ok(())
+    }
+}
+
+/// Validate final text sizes before copying candidate text, including unchanged documents.
 /// Source-package verification separately accounts for its metadata overhead.
 fn capture_documents(
     documents: Vec<DocumentInput<'_>>,
@@ -301,6 +322,7 @@ fn capture_documents(
     }
     documents
         .into_iter()
+        .filter(|document| !document.foundation)
         .enumerate()
         .map(|(index, document)| {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
@@ -514,7 +536,9 @@ mod tests {
     };
     use kagari_common::identity::PackageId;
     use kagari_hir::typeck::const_budget::ConstLimits;
-    use kagari_package::{modules::VirtualSources, project::ProjectInputs};
+    use kagari_package::{
+        library::packaged_modules, modules::VirtualSources, project::ProjectInputs,
+    };
     use kagari_runtime::native::typed::NativeContext;
     use kagari_source::{
         package::{PackageEnvironment, PackageScope},
@@ -683,11 +707,10 @@ mod tests {
             .into(),
         )
         .unwrap();
-        let snapshot = engine
-            .analyze(source.with_packages(packages), &cancel)
+        let (snapshot, providers) = engine
+            .analyze_inputs(source.with_packages(packages), false, &cancel)
             .unwrap();
-        let analysis =
-            SourceAnalysis::capture(snapshot, file, None, engine.source_providers.clone()).unwrap();
+        let analysis = SourceAnalysis::capture(snapshot, file, None, providers).unwrap();
         let environment = analysis.inputs().environment().clone();
         // Change the host session between analysis and its strict checked-program gate.
         engine.set_const_limits(Default::default());
@@ -768,6 +791,10 @@ mod tests {
         let cancel = CancellationToken::default();
         let rebuilt = capsule.checked().recheck(&cancel).unwrap();
         assert_eq!(execute(&engine, &rebuilt), 42);
+        for builtin in packaged_modules() {
+            let captured = rebuilt.inputs().sources().file(builtin.id()).unwrap();
+            assert!(Arc::ptr_eq(captured, builtin));
+        }
         let name = checked.source_name.clone();
         let candidate = capsule
             .with_edits(
@@ -792,6 +819,40 @@ mod tests {
         );
         assert_eq!(candidate.checked().root(), checked.module_identity());
         assert!(candidate.checked().provenance().is_none());
+        let builtin = &packaged_modules()[0];
+        let captured = changed.inputs().sources().file(builtin.id()).unwrap();
+        assert!(Arc::ptr_eq(captured, builtin));
+        let mut new_module = builtin.module_identity().clone();
+        new_module.path.push("extension".into());
+        for (edit, expected) in [
+            (
+                SourceEdit::Document {
+                    file: builtin.id(),
+                    text: String::new(),
+                },
+                "cannot replace packaged foundation document",
+            ),
+            (
+                SourceEdit::Replace {
+                    name: builtin.name().into(),
+                    text: String::new(),
+                },
+                "cannot replace packaged foundation document",
+            ),
+            (
+                SourceEdit::Add {
+                    name: "extension.kgr".into(),
+                    module: new_module,
+                    text: String::new(),
+                },
+                "cannot add a document to foundation package",
+            ),
+        ] {
+            assert!(matches!(
+                capsule.with_edits(&[edit], &cancel),
+                Err(EmbeddingError::Source { message }) if message.contains(expected)
+            ));
+        }
         for text in ["pub fn answer() -> i32 { true }", "pub fn answer( {"] {
             let invalid = capsule
                 .with_edits(
@@ -911,7 +972,14 @@ mod tests {
                 .count(),
             2
         );
-        assert!(packages.standard_library_enabled());
+        let prelude = packages
+            .scope(&capture.root().package)
+            .unwrap()
+            .prelude
+            .as_ref()
+            .unwrap();
+        assert_eq!(prelude.package.0, "std");
+        assert_eq!(prelude.path, ["prelude"]);
         let rebuilt = capture.recheck(&cancel).unwrap();
         assert_eq!(execute(&engine, &checked), execute(&engine, &rebuilt));
         assert_eq!(checked.package_fingerprint(), rebuilt.package_fingerprint());
@@ -970,6 +1038,7 @@ mod tests {
                     PackageScope {
                         dependency_aliases: [("rules".into(), dep.package.clone())].into(),
                         selection_fingerprint: Some([1; 32].into()),
+                        prelude: None,
                     },
                 ),
                 (
@@ -977,6 +1046,7 @@ mod tests {
                     PackageScope {
                         dependency_aliases: Default::default(),
                         selection_fingerprint: Some([2; 32].into()),
+                        prelude: None,
                     },
                 ),
             ]

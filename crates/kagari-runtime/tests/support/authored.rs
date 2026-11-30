@@ -5,6 +5,7 @@ use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lowe
 use kagari_hir::{
     analysis::AnalysisDatabase, compile_input::program::CheckedCompilation, program::CheckedProgram,
 };
+use kagari_package::library::include_foundation;
 use kagari_runtime::native::module::NativeModule;
 use kagari_source::{
     identity::FileId,
@@ -56,7 +57,12 @@ pub(crate) fn input(
     }
     scopes.insert(client, client_scope);
     let packages = PackageEnvironment::new(scopes).unwrap();
-    (sources.snapshot().with_packages(packages), root)
+    let source = include_foundation(
+        sources.snapshot().with_packages(packages),
+        &Default::default(),
+    )
+    .unwrap();
+    (source, root)
 }
 
 /// Match the authored source against storage, schema and callable contracts independently

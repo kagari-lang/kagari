@@ -1,4 +1,5 @@
 use kagari_common::identity::{ModuleIdentity, metadata::DefinitionMetadata};
+use kagari_package::library::{include_foundation, with_standard_imports};
 use kagari_runtime::host::HostError;
 use kagari_source::{
     package::PackageEnvironment, source::SourceFile, source_database::SourceSnapshot,
@@ -35,14 +36,16 @@ pub(crate) fn capture(source: SourceSnapshot) -> SourceSnapshot {
             .entry(file.module_identity().package.clone())
             .or_default();
     }
-    source
+    let packages = PackageEnvironment::from_projection(scopes).unwrap();
+    let importers = source
+        .files()
+        .map(|file| file.module_identity().package.clone());
+    let packages = with_standard_imports(&packages, importers).unwrap();
+    let source = source
         .include_files(STANDARD.iter().cloned(), &Default::default())
         .unwrap()
-        .with_packages(
-            PackageEnvironment::from_projection(scopes)
-                .unwrap()
-                .with_standard_library(),
-        )
+        .with_packages(packages);
+    include_foundation(source, &Default::default()).unwrap()
 }
 
 pub(super) fn capture_with_io(source: SourceSnapshot) -> SourceSnapshot {

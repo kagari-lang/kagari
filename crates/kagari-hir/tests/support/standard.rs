@@ -1,7 +1,6 @@
 //! Standard-library inputs for tests and benches below the compiler boundary.
-use kagari_source::{
-    package::PackageEnvironment, source::SourceFile, source_database::SourceSnapshot,
-};
+use kagari_package::library::{include_foundation, with_standard_imports};
+use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_stdlib::source;
 use std::sync::Arc;
 
@@ -29,18 +28,15 @@ impl StandardSources {
     /// Adds the authored documents and selects std in one package projection. The
     /// caller's document IDs, revisions and explicit package bindings are retained.
     pub(crate) fn capture(&self, source: SourceSnapshot) -> SourceSnapshot {
-        let mut scopes = source.packages().scopes().clone();
-        for file in &self.0 {
-            scopes
-                .entry(file.module_identity().package.clone())
-                .or_default();
-        }
-        let packages = PackageEnvironment::from_projection(scopes)
+        let importers = source
+            .files()
+            .map(|file| file.module_identity().package.clone());
+        let packages = with_standard_imports(source.packages(), importers).unwrap();
+        let cancel = Default::default();
+        let source = source
+            .include_files(self.0.iter().cloned(), &cancel)
             .unwrap()
-            .with_standard_library();
-        source
-            .include_files(self.0.iter().cloned(), &Default::default())
-            .unwrap()
-            .with_packages(packages)
+            .with_packages(packages);
+        include_foundation(source, &cancel).unwrap()
     }
 }

@@ -31,7 +31,8 @@ keeps workloads, measurement boundaries and limitations separate from API guaran
 ## Analysis flow: from source to checked facts
 
 This is the short map. The [detailed flow diagrams](hir-flow.md) follow each handoff,
-including how the SDK and editor supply one `PackageEnvironment` with each source snapshot.
+including how the SDK and editor assemble a complete `SourceSnapshot` with one
+effective `PackageEnvironment` before handing it to HIR.
 
 **Lowering records what was written. Resolution finds what a name refers to. Type
 checking decides whether the selected declaration can be used that way.** These
@@ -43,12 +44,10 @@ and one argument; it does not yet know which `height` the name means or whether
 
 ```mermaid
 flowchart TD
-    Source["SourceSnapshot: user, authored provider or editor-export .kgr"] --> Parse["Parse physical documents; discover inline modules"]
-    Core["Bundled core .kgr"] --> Parse
+    Source["Complete SourceSnapshot: all authored .kgr and one PackageEnvironment"] --> Parse["Parse physical documents; discover inline modules"]
     Parse --> Lower["Lower each logical AST view; retain source ranges"]
-    Lower --> Inputs["Index source units with PackageEnvironment and seed bundled inputs"]
-    Inputs --> Seed["Seed namespaces from prepared declarations"]
-    Seed --> Solve["Resolve imports and re-exports; finish dependency edges"]
+    Lower --> Seed["Index source units and seed namespaces with the supplied scopes"]
+    Seed --> Solve["Resolve imports, re-exports and selected preludes; finish dependency edges"]
     Solve --> Graph["ModuleGraph with NamespaceCatalog and per-source import facts"]
     Graph --> Declare["Collect named declaration IDs, sites and language items"]
     Declare --> Decls["DeclarationSnapshot: graph and FileDeclarations"]
@@ -60,12 +59,14 @@ flowchart TD
    a parse but have separate module identities and node tables. The editor and
    authored SDK providers both use this source path.
 2. **Build the shared namespace graph before checking types.** [Import graph construction](../../crates/kagari-hir/src/imports/builder.rs)
-   indexes the prepared modules and sets up import inputs before seeding declaration
-   names. Lookup uses the snapshot's package bindings and shared bundled aliases and
-   edges. The solver follows `use`, including interdependent re-exports and globs.
-   Its `ModuleImportFacts.scope` is the solved `NameTable` shared with the catalog,
-   not another scope supplied by the caller. The solver records dependency edges but
-   does not yet know the return type of a function.
+   indexes the prepared modules using the snapshot's one effective `PackageEnvironment`.
+   The shared assembler has already supplied library aliases and any selected prelude
+   before HIR starts; the graph reads them from the importing package's scope.
+   The solver follows written `use` directives and observes the selected prelude in the
+   same worklist as interdependent re-exports and globs. Its `ModuleImportFacts.scope`
+   is the solved `NameTable` shared with the catalog, not another scope supplied by the
+   caller. The solver records dependency edges but does not yet know the return type
+   of a function.
 3. **Attach identities and navigation sites.** [The declaration query](../../crates/kagari-hir/src/analysis/declarations.rs)
    publishes `FileDeclarations` with the module's lowering, name facts and
    `Declarations`. A definition ID identifies the declaration; its source site
@@ -173,15 +174,7 @@ tracks the naming and ownership questions separately from the current pipeline.
 | `types`, `callable` | Semantic types, substitutions and call signatures shared by checking and compiler-facing facts. |
 | `language`, `builtin` | Recognize and check language protocol declarations, and supply intrinsic capabilities such as scalar arithmetic. |
 | `identity_mapping`, `identity_records` | Validate or explicitly remap scoped definition references; a lowering's local node IDs are a separate scope. |
-
 | `analysis`, `program` | Request-local analysis, immutable snapshots, diagnostics, cancellation and complete checked dependency closures. |
-
-CLI and Web select optional stdlib through one `PackageEnvironment`. The graph
-observes the authored `std::prelude` namespace in the same import solver and adds
-its public type/value names as weak private bindings. Explicit imports and local
-names keep precedence. The prelude and written `use … as _;` edges contribute
-participation; listing a custom dependency does not. Independent editor analysis
-uses the disk capture and does not prepare Runtime bindings.
 | Analyzer library | Demand-built position/navigation indexes, calls, documentation and completion over matching semantic results. |
 | Lint | Usage summaries and attribute-policy scopes over semantic identities and positive eligibility. |
 | `compile_input` | Admits matching declaration environments, body roots/facts and provenance for the compiler. |
@@ -1022,13 +1015,13 @@ it also owns checked compiler/reload admission. No speedup is claimed.
 
 ## Query work, reuse and publication
 
-[AnalysisDatabase](../../crates/kagari-hir/src/analysis.rs) owns the inputs,
-settings and scoped identities for analysis. Each new request parses and lowers
-its source inputs and computes the declarations, signatures and bodies required
-by that entry point. It does not consult a previous source parse, HIR lowering or
-semantic result, even when the input snapshot is unchanged and the caller still
-holds the previous result. Replay reuses the authored documents, package
-environment and analysis settings, not syntax or earlier results.
+[AnalysisDatabase](../../crates/kagari-hir/src/analysis.rs) owns analysis settings
+and scoped identities. It does not own, prepare or inject core documents or project
+library scopes. Each request parses and lowers the complete snapshot supplied to it
+and computes the declarations, signatures and bodies required by that entry point.
+It does not consult a previous source parse, HIR lowering or semantic result. Replay
+uses the frozen complete source snapshot and analysis settings, not a new library
+assembly, syntax or earlier results.
 
 ```text
 declarations(source) -> parse, lower, resolve imports and declare -> DeclarationSnapshot
@@ -1082,15 +1075,17 @@ parses each physical source document once per request under its applicable parse
 limits, discovers logical modules and assigns parser diagnostics. It then lowers
 each logical module from a `ModuleLocation` paired with the exact parse that owns
 it. Authored providers and editor-exported declarations follow this same path.
-Inline children use their owning package's scope like any other module;
-bundled inline modules retain their resource's restricted bundle imports.
+Inline children, including bundled ones, use their owning package's scope like
+any other module.
 
 The database retains `inline_ids`, keyed by parent `FileId` and inline module
 name, so rediscovery can preserve a synthetic file ID without reusing an arena.
 It also retains the append-only `DefinitionContext`; returned snapshots retain
 immutable table prefixes, not a view that grows as new definitions are interned.
-The environment fingerprint covers bundled core and query settings, not request
-package selections or checked results.
+The analysis environment fingerprint covers query settings. The complete request
+snapshot carries the physical source capture, including bundled documents, and
+the effective package scopes with aliases, prelude selections and selection
+fingerprints.
 
 [`SourceFile`](../../crates/kagari-source/src/source.rs) distinguishes `SourceExtent::Whole`
 from `Inline { origin, range }`. For a whole source, `origin_id()` returns its own `FileId`.
@@ -1129,8 +1124,8 @@ preparation as foreign imports. Navigation uses the matching declaration sites.
 
 Native and Script declarations share the owned HIR tables, ordinary member links,
 resolution and checking. Every source-analysis module comes from authored text:
-project files, SDK provider captures or editor exports, and bundled core. Runtime
-registration records are not HIR inputs.
+project files, SDK provider captures or editor exports, and bundled core/alloc.
+Runtime registration records are not HIR inputs.
 
 ### Callable and type ownership
 
@@ -1194,10 +1189,12 @@ recovers each logical owner from its path and captures the file by its normalize
 physical path. Open and discovered copies of the same path share a file record;
 discovery updates its disk base and module binding without replacing an open overlay.
 Even with unchanged bytes, a corrected binding invalidates analysis. The
-[project settings](../spec/packages.md#editor-declaration-exports) supply the aliases
-for available exports in each request. A decoded owner grants no alias, and
-navigation to exported text uses its actual file URI and parsed range. Neither
-the editor nor its documents need registration IDs.
+[project settings](../spec/packages.md#editor-declaration-exports) supply ordinary
+aliases for available exports. The editor selects the standard prelude only from
+the published official module identity `(std, ["prelude"])`; another `prelude.kgr`
+is ordinary source. Absence withdraws that selection from new requests without
+blocking unrelated analysis. Navigation to exported text uses its actual file URI
+and parsed range. Neither the editor nor its documents need Runtime bindings.
 
 For disk projects, `EditorWorkspace::analyze_files` groups physical files by owning
 `PackageSelection`. Each group's analysis database has its own definition table and
@@ -1207,18 +1204,28 @@ Two groups may read the same `FileId`, revision and overlay without sharing sema
 IDs or the resolution of an import. [Contextual navigation](../spec/packages.md#graph-resolution-and-locking)
 compares physical target spans, not definition IDs from different groups.
 
-Packaged core is separate: [`AnalysisInputs::core_modules`](../../crates/kagari-hir/src/analysis/inputs.rs)
-and [`core_source::packaged_modules`](../../crates/kagari-hir/src/analysis/core_source.rs)
-expose slices of `Arc<SourceFile>`. The bundle constructs these documents directly from immutable
-text, a virtual URI and a logical module identity, without a `SourceDatabase`. Resource metadata is
-looked up by logical identity. Source owns declarations, fields, bounds and complete Script bodies.
+The [shared library assembly](hir-flow.md#3-how-inputs-become-loweredmodule)
+places packaged core and alloc documents inside the snapshot rather than storing
+them in `AnalysisDatabase`. Supplemental documents cannot replace bundled module
+identities. Source owns declarations, fields, bounds and complete Script bodies;
+HIR still checks canonical language-role identities and shapes.
 
-HIR lookup uses the snapshot's `PackageEnvironment` and the
-[shared bundle seed](../../crates/kagari-hir/src/imports/catalog/bundled.rs).
-Package aliases make names available;
-[resolved references](../../crates/kagari-hir/src/imports/participation.rs) and
-explicit module edges establish participation for program and impl checking.
-Dependencies grant reachability, never private member access.
+Standard import selection is outside HIR. The SDK selects standard imports when
+stdlib is explicitly installed, as in CLI and Web. Editor selection comes from
+the published declaration tree. Both routes supply the same
+[scope contract](hir-flow.md#4-how-hir-prepares-import-inputs):
+`PackageScope.prelude` names the exact module independently of aliases. The solver
+adds an edge to an accessible selected prelude and exposes its public type and
+value names as weak private bindings, without adding a written import or re-export.
+
+Package aliases, including `core` and `alloc`, make paths available but add no
+blanket participation. Written imports, resolved qualified references and the
+selected prelude contribute to reachable contracts for program and impl checking.
+[Lowered async functions, blocks and closures](../../crates/kagari-hir/src/imports/participation.rs)
+add a direct edge to the exact `core::future` owner when uniquely present. This
+keeps the authored `Future` reachable without inserting a name or an artificial
+import. Package membership still makes a participating package's modules reachable;
+reachability does not grant access to private members.
 
 The [orphan rule](../../crates/kagari-types/src/declaration/ownership.rs) uses the
 impl package, not the defining module. Owning the trait suffices.
@@ -1228,8 +1235,8 @@ signatures, overlap and visibility remain independent checks. This rule includes
 `From`/`TryFrom` for Host types; it is not the rule for inherent impls.
 
 To reproduce the request, restore its [AnalysisInputs](../../crates/kagari-hir/src/analysis/inputs.rs)
-(bundled core, source root and query limits) **and** supply its source snapshot
-with the captured documents and package environment.
+(source root and query limits) **and** supply its complete frozen source snapshot,
+including the bundled documents and effective package environment.
 These inputs permit analysis without an execution registry; successful client
 checking does not prove that an executable Host path or binding exists.
 

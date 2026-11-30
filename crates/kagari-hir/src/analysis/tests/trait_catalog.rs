@@ -4,7 +4,7 @@ use crate::{
     analysis::body::FunctionAnalysis,
     declarations::DeclarationId,
     semantic::signatures::FunctionImplementation,
-    tests::{authored_sources, with_standard_sources},
+    tests::{authored_sources, with_foundation_sources, with_standard_sources},
     typeck::table::CallTarget,
     types::TypeId,
 };
@@ -43,11 +43,11 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
     let invalid = include_str!("../../../tests/fixtures/native/defaults_invalid.kgr");
     let consumer = include_str!("../../../tests/fixtures/native/defaults_client.kgr");
     let capture = |docs: &mut SourceDatabase, provider| {
-        authored_sources(
+        with_foundation_sources(authored_sources(
             docs,
             [("demo", "bindings", provider), ("pkg", "root", consumer)],
             &[("pkg", "demo", "demo")],
-        )
+        ))
     };
     let sources = capture(&mut docs, provider);
     let root = sources

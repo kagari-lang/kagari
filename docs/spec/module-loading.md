@@ -68,10 +68,13 @@ resolution; there is no separate loader fallback order.
 
 ## Builtin Modules
 
-Source frontends supply the [packaged language core](builtins.md#namespaces-and-prelude)
-under stable module identities, without searching a checkout or installing a
-runtime. Optional Native modules and `std` re-exports are separate inputs from
-the host. A matching filename or package alias cannot replace a canonical owner.
+Source frontends use shared library assembly to put the
+[packaged core and alloc modules](builtins.md#namespaces-and-prelude) into the
+complete source snapshot under stable module identities, without searching a
+checkout or installing a runtime. Core and alloc supply no prelude. Optional
+Native modules and `std` re-exports come from explicit SDK installation or, for
+editor analysis only, from the [declaration export tree](packages.md#editor-declaration-exports).
+Supplemental modules may share a bundled package, but not a bundled module identity.
 
 ## Bytecode Artifact Loading
 

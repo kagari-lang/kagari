@@ -7,7 +7,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext},
 };
-use kagari_hir::analysis::core_source::packaged_modules;
+use kagari_package::library::packaged_modules;
 use kagari_runtime::{host::HostError, native::catalog::DeclarationCatalog};
 use kagari_source::source::SourceFile;
 use kagari_stdlib::{

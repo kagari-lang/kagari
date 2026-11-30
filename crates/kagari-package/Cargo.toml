@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 kagari-common.workspace = true
+kagari-core-source.workspace = true
 kagari-source.workspace = true
 kagari-syntax.workspace = true
 serde.workspace = true

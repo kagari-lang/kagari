@@ -20,7 +20,7 @@ pub enum AnalysisError {
     /// Scoped/portable definition metadata could not be mapped consistently.
     #[error("invalid analysis identity metadata: {0}")]
     Identity(DefinitionMappingError),
-    /// Invalid bundled-core input or reserved language constructor declaration.
+    /// Invalid Native API or reserved language constructor declaration.
     #[error("invalid installed native API: {0}")]
     NativeApi(#[from] DeclarationError),
 }

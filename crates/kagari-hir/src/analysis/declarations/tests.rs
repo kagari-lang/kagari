@@ -2,15 +2,13 @@ use super::*;
 use crate::{
     analysis::{AnalysisSnapshot, eligibility::BodyEligibility},
     declarations::DeclarationId,
-    imports::solver::ImportSolveError,
     resolver::resolved::ResolvedName,
-    tests::with_standard_sources,
+    tests::{authored_sources, with_foundation_sources, with_standard_sources},
 };
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_source::{
     diagnostic::{DiagnosticKind, Severity},
-    package::{PackageEnvironment, PackageScope},
-    source_database::{CapturedSource, SourceDatabase, SourceLayer},
+    source_database::{SourceDatabase, SourceLayer},
 };
 use kagari_types::declaration::names::NameNamespace;
 
@@ -20,66 +18,40 @@ fn query(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> DeclarationSnap
 }
 
 #[test]
-fn authored_projection_accepts_the_bundled_core_binding_but_rejects_a_replacement() {
+fn empty_snapshot_does_not_inject_foundation_sources() {
     let cancel = CancellationToken::default();
-    let app = PackageId("app".into());
-    let bundled = PackageId("kagari-core".into());
-    let other = PackageId("other".into());
-    let unavailable = PackageId("unavailable".into());
-    let input = |selected: &PackageId| {
-        let modules = [
-            (&app, "main", "use core::option::Option;"),
-            (&other, "api", ""),
-        ]
-        .map(|(package, name, text)| CapturedSource {
-            key: format!("mem://{}/{name}", package.0),
-            display_name: name.into(),
-            module: ModuleIdentity {
-                package: package.clone(),
-                path: vec![name.into()],
-            },
-            text: text.into(),
-        });
-        let packages = PackageEnvironment::from_projection(
-            [
-                (
-                    app.clone(),
-                    PackageScope {
-                        dependency_aliases: [
-                            ("core".into(), selected.clone()),
-                            ("unavailable".into(), unavailable.clone()),
-                        ]
-                        .into(),
-                        ..PackageScope::default()
-                    },
-                ),
-                (bundled.clone(), PackageScope::default()),
-                (other.clone(), PackageScope::default()),
-                (unavailable.clone(), PackageScope::default()),
-            ]
-            .into(),
-        )
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(SourceSnapshot::default(), &cancel)
         .unwrap();
-        SourceDatabase::default()
-            .replace_captured(modules.into(), packages, &cancel)
-            .unwrap()
-    };
-    let mut db = AnalysisDatabase::default();
-    let snapshot = db.declarations(input(&bundled), &cancel).unwrap();
-    let client = snapshot
-        .files()
-        .find(|file| file.source().module_identity().package == app)
-        .unwrap();
-    assert!(
-        client.diagnostics().is_empty(),
-        "{:?}",
-        client.diagnostics()
+    assert_eq!(snapshot.files().count(), 0);
+    assert_eq!(snapshot.declaration_snapshot().files().count(), 0);
+}
+
+#[test]
+fn core_alias_uses_only_the_supplied_projection() {
+    let sources = authored_sources(
+        &mut SourceDatabase::default(),
+        [
+            (
+                "app",
+                "main",
+                "use core::api::Number; fn value(x: Number) -> Number { x }",
+            ),
+            ("other", "api", "pub struct Number {}"),
+        ],
+        &[("app", "core", "other")],
     );
-    assert!(matches!(
-        db.declarations(input(&other), &cancel),
-        Err(AnalysisError::Imports(ImportSolveError::Packages(message)))
-            if message.contains("conflicting package binding core of app")
-    ));
+    let client = sources
+        .files()
+        .find(|file| file.module_identity().package.0 == "app")
+        .unwrap()
+        .id();
+    let cancel = CancellationToken::default();
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(sources, &cancel)
+        .unwrap();
+    snapshot.check_program(client, &cancel).unwrap();
+    assert_eq!(snapshot.files().count(), 2);
 }
 
 #[test]
@@ -409,30 +381,31 @@ fn changing_parser_budget_only_affects_new_requests() {
 }
 
 #[test]
-fn default_analysis_has_no_implicit_native_catalog() {
+fn bare_string_needs_the_selected_prelude_but_qualified_string_does_not() {
     let mut sources = SourceDatabase::default();
     sources
         .set(
             "main.kgr",
-            "fn value(x: Option<i32>) -> Option<i32> { x }".into(),
+            "fn bare(x: String) { }\nfn qualified(x: alloc::string::String) { }".into(),
             SourceLayer::Base,
         )
         .unwrap();
     let mut database = AnalysisDatabase::default();
     let root = sources.snapshot().files().next().unwrap().id();
-    let declarations = query(&mut database, &sources);
-    let source_files = 1 + database.inputs().core_modules().len();
-    assert_eq!(declarations.files().count(), source_files);
-    let analyzed = database
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
+    let foundation = with_foundation_sources(sources.snapshot());
+    let source_files = foundation.files().count();
+    let analyzed = database.snapshot(foundation, &Default::default()).unwrap();
+    let diagnostics = analyzed.file(root).unwrap().result().diagnostics();
     assert!(
-        !analyzed
-            .file(root)
-            .unwrap()
-            .result()
-            .diagnostics()
-            .is_empty()
+        matches!(
+            diagnostics,
+            [diagnostic] if matches!(
+                &diagnostic.kind,
+                DiagnosticKind::UnknownType { type_name, function_name, .. }
+                    if type_name == "String" && function_name == "bare"
+            )
+        ),
+        "{diagnostics:?}"
     );
     let installed = database
         .snapshot(
@@ -448,5 +421,8 @@ fn default_analysis_has_no_implicit_native_catalog() {
             .diagnostics()
             .is_empty()
     );
-    assert_eq!(declarations.files().count(), source_files);
+    assert_eq!(
+        analyzed.declaration_snapshot().files().count(),
+        source_files
+    );
 }

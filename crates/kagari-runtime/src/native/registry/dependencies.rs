@@ -583,10 +583,8 @@ mod tests {
         layout::{EnumLayout, EnumVariantLayout},
         types::{PublicItem, inherent::InherentTable, type_contract},
     };
-    use kagari_hir::{
-        analysis::{AnalysisDatabase, core_source::packaged_modules},
-        compile_input::program::CheckedCompilation,
-    };
+    use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
+    use kagari_package::library::{include_foundation, packaged_modules};
     use kagari_types::{
         callable::CallableImplementation,
         declaration::{
@@ -753,7 +751,8 @@ mod tests {
             .find(|m| m.module_identity() == &identity)
             .unwrap();
         let mut db = AnalysisDatabase::default();
-        let snapshot = db.snapshot(Default::default(), &cancel).unwrap();
+        let source = include_foundation(Default::default(), &cancel).unwrap();
+        let snapshot = db.snapshot(source, &cancel).unwrap();
         let checked = snapshot.check_program(cmp.id(), &cancel).unwrap();
         let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
         let items = module_contract(input.module(input.root()).unwrap(), &cancel)

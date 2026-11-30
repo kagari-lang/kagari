@@ -6,8 +6,9 @@ must install the matching binding. Neither route infers a Kagari API from a Rust
 signature or requires a separate binary declaration product.
 
 The compiler checks project, bundled and captured provider source. The editor
-checks the same Kagari surface using project, bundled and exported documents. Each
-request supplies one `PackageEnvironment`. Neither analysis installs implementations;
+checks the same Kagari surface using project, bundled and exported documents. Both
+supply HIR a complete `SourceSnapshot` with one effective `PackageEnvironment`
+assembled outside HIR. Neither analysis installs implementations;
 Runtime checks executable requirements against its own bindings and storage descriptors.
 [Architecture](../architecture.md#unified-library-registration) defines the owners.
 The [native registration guide](../native-registration.md) explains the authoring
@@ -79,11 +80,11 @@ missing callbacks. The declaration remains the signature and identity authority.
 Package names selected by the import environment resolve to their unique physical
 root module when present. Packages supplied only through child modules use an implicit
 namespace prefix; supplied children populate a unique parent's namespace only where
-no explicit declaration already owns that name. Explicit package aliases determine
-targets before dependency-derived spellings. All routes retain ordinary member
-visibility, ambiguity and selected-exposure checks; a dependency is not private-path
-access. The [package environment](../../crates/kagari-source/src/package.rs)
-selects importer-package aliases independently of HIR nodes.
+no explicit declaration already owns that name. The importing package's
+[scope](../../crates/kagari-source/src/package.rs) supplies aliases independently
+of HIR nodes; package IDs alone create no aliases. All routes retain ordinary
+member visibility, ambiguity and selected-exposure checks; a dependency is not
+private-path access.
 
 [`core::future::Future<T>`](../../library/core/future.kgr) is the canonical
 single-drive native storage type, with one invariant output parameter. Core
@@ -462,13 +463,13 @@ and the canonical `Result` constructor. A validated custom conversion designatio
 is not an orphan exemption and does not redirect ordinary trait calls or change
 their result type.
 
-One [`PackageEnvironment`](../../crates/kagari-source/src/package.rs) retains
-importer-package aliases and optional standard library selection in the request's
+One [`PackageEnvironment`](../../crates/kagari-source/src/package.rs) carries
+importer-package aliases and any selected prelude module in the complete
 `SourceSnapshot`. Inline and separate physical modules use their owning package's
-scope, with bundled imports from shared resource metadata. The solver publishes
-`ModuleImportFacts.scope` as the settled module name table. Accessible prelude names
-enter the implicit tier. Replay keeps core and limits in `AnalysisInputs` and
-requires the original documents and package selection separately.
+scope. The solver publishes `ModuleImportFacts.scope` as the settled module name
+table. Public names from an accessible selected prelude enter the implicit tier.
+Replay uses the frozen complete snapshot, including bundled, project and provider
+source and its effective scopes, with the original analysis settings.
 
 ## Engine source presentation
 
@@ -480,8 +481,11 @@ the owner and does not parse the text. The manifest selects only the export
 directory; no project graph, project sources, engine or callbacks are needed. A
 missing or invalid manifest fails export. Use `export_declarations(&modules, output_dir)`
 for an explicit directory without a manifest. Both return
-`Result<(), DeclarationExportError>`. Engine construction and compilation do not
-export. The [runnable SDK example](../../crates/kagari/examples/export_declarations.rs) exports
+`Result<(), DeclarationExportError>` and publish only the documents in the supplied
+batch. For editor support for stdlib and a business API, supply the chosen authored
+standard declarations (including the official prelude) and the business declarations
+in the same batch. Installing stdlib does not publish or append its declarations;
+engine construction and compilation do not publish anything either. The [runnable SDK example](../../crates/kagari/examples/export_declarations.rs) exports
 `acme-game::api::number` in `initial` mode and compiles and runs against the same
 authored declaration without exporting in `verify-no-export` mode. Export modes take an
 optional manifest path after the mode, defaulting to `Kagari.toml` in the working
@@ -541,9 +545,11 @@ an absent or partial tree. Readers can observe intermediate contents.
 
 The editor captures the tree as disk bases at startup and on
 [rescan](packages.md#editor-declaration-exports). It combines those documents with
-project source and packaged core using project-owned scopes. Navigation uses the
-parsed range at the real file URI. The tree is a tooling copy, not an executable input or an
-import-scope sidecar. Export cannot attach source evidence to an executable.
+project source and packaged core/alloc into the analysis snapshot. Only the exact
+published official prelude identity `(std, ["prelude"])` selects the editor prelude;
+no metadata sidecar is needed. Navigation uses the parsed range at the real file
+URI. The tree is a tooling copy, not an executable input, and cannot attach source
+evidence to an executable.
 
 Artifact-only and native-only consumers can use a prepared `NativeInstallation`
 without a source frontend, exported KGR or a declaration binary. Structured

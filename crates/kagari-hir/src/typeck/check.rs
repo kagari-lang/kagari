@@ -354,7 +354,7 @@ pub(crate) fn check_signatures(
                     ),
                 );
             }
-            asynchronous::future_type(declarations, return_type).unwrap_or_else(|| {
+            asynchronous::future_type(declarations, return_type, cancel).unwrap_or_else(|| {
                 diagnostics.push(
                     Diagnostic::error(DiagnosticKind::UnsupportedSyntax {
                         feature: "async requires core::future::Future",

@@ -8,7 +8,7 @@ use crate::{
         bindings::{LookupOutcome, PerNamespace},
         builder::{candidate, source_location},
         catalog::{LookupContext, LookupHit, LookupResult, NamespaceCatalog, NamespaceResult},
-        solver::{Observation, PendingGlobs},
+        solver::{ImportSolveError, Observation, PendingGlobs},
     },
     lower::LoweredModule,
     resolver::table::NameTable,
@@ -44,7 +44,7 @@ pub(super) struct ResolutionInputs<'a> {
 pub(super) fn resolve_imports(
     module: &LoweredModule,
     inputs: &ResolutionInputs<'_>,
-) -> Result<(ModuleImportFacts, Vec<BindingCandidate>), Cancelled> {
+) -> Result<(ModuleImportFacts, Vec<BindingCandidate>), ImportSolveError> {
     let ResolutionInputs {
         base,
         catalog,
@@ -54,6 +54,7 @@ pub(super) fn resolve_imports(
         pending_globs,
     } = inputs;
     let unit = SourceUnit::of(module, &catalog.definitions);
+    let prelude = catalog.source_prelude(unit.module)?;
     let context = ImportContext {
         lookup: LookupContext::draft(&unit.module, observations, pending_globs),
         catalog,
@@ -63,7 +64,7 @@ pub(super) fn resolve_imports(
     let mut names = (*base.namespaces[&NamespaceId::Module(unit)].names).clone();
     let mut result = ModuleImportFacts::default();
     let mut next_pending_globs = Vec::new();
-    let mut dependencies = catalog.bundled_dependencies(&unit.module).clone();
+    let mut dependencies = BTreeSet::new();
     for (slot, import) in module.module.imports.iter().enumerate() {
         cancel.check()?;
         let id = DirectiveId {
@@ -255,7 +256,15 @@ pub(super) fn resolve_imports(
         result.directives.push(directive);
     }
     diagnose_bindings(&mut names, &mut result, &mut dependencies);
-    add_prelude(&context, &mut names, &mut result, &mut dependencies)?;
+    if let Some(prelude) = prelude {
+        add_prelude(
+            &context,
+            prelude,
+            &mut names,
+            &mut result,
+            &mut dependencies,
+        )?;
+    }
     result.dependencies = dependencies.into_iter().collect();
     result.scope = Arc::new(names);
     Ok((result, next_pending_globs))
@@ -420,6 +429,7 @@ fn diagnose_bindings(
 
 fn add_prelude(
     context: &ImportContext<'_>,
+    source: SourceUnit,
     names: &mut NameTable,
     result: &mut ModuleImportFacts,
     dependencies: &mut BTreeSet<ModuleHandle>,
@@ -430,9 +440,6 @@ fn add_prelude(
         unit,
         cancel,
     } = context;
-    let Some(source) = catalog.source_prelude(unit.module) else {
-        return Ok(());
-    };
     if !catalog.module_accessible(ctx, &source.module, cancel)? {
         result.diagnostics.push(
             Diagnostic::error(DiagnosticKind::ImportNotPublic {
@@ -444,12 +451,13 @@ fn add_prelude(
     }
     dependencies.insert(source.module);
     let ns = NamespaceId::Module(source);
+    let ctx = ctx.public_only();
     // Even an empty draft can gain exports when a re-export or glob settles.
     ctx.observe(Observation::Namespace(ns));
     for name in catalog.namespace_names(&ns, &catalog.namespaces[&ns].names) {
         for namespace in NameNamespace::ALL {
             if let Some(hit) = catalog
-                .lookup_member(ctx, &ns, name, namespace, cancel)?
+                .lookup_member(&ctx, &ns, name, namespace, cancel)?
                 .hit()
             {
                 let mut binding = candidate(

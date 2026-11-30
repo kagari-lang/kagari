@@ -17,6 +17,7 @@ use kagari_common::{
     },
     span::Span,
 };
+use kagari_package::library::standard_prelude;
 use kagari_source::{
     diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceDatabase,
 };
@@ -240,7 +241,7 @@ fn authored_prelude_reexport_keeps_its_physical_import_site() {
     let prelude = graph
         .catalog
         .definitions
-        .lookup_module(&namespaces::prelude())
+        .lookup_module(&standard_prelude())
         .unwrap();
     let provider = graph.node(&prelude).unwrap();
     let analysis = snapshot.file(provider.file).unwrap();

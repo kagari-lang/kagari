@@ -1,7 +1,7 @@
 use crate::{
     analysis::AnalysisDatabase,
     hir::{expr::ExprKind, place::PlaceKind},
-    tests::authored_sources,
+    tests::{authored_sources, with_foundation_sources},
     typeck::table::CallTarget,
     types::TypeId,
 };
@@ -40,7 +40,9 @@ fn host_conversions_check_bodies_and_select_the_applied_method() {
     let mut db = AnalysisDatabase::default();
     let mut documents = SourceDatabase::default();
     let (sources, root) = capture(&mut documents, READONLY, client);
-    let snapshot = db.snapshot(sources, &cancel).unwrap();
+    let snapshot = db
+        .snapshot(with_foundation_sources(sources), &cancel)
+        .unwrap();
     let file = snapshot.file(root).unwrap();
     let diagnostics = file.result().diagnostics();
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -98,7 +100,9 @@ fn host_conversions_check_bodies_and_select_the_applied_method() {
 
     let invalid = include_str!("../../../tests/fixtures/native/host_conversion_invalid.kgr");
     let (sources, root) = capture(&mut documents, READONLY, invalid);
-    let snapshot = db.snapshot(sources, &cancel).unwrap();
+    let snapshot = db
+        .snapshot(with_foundation_sources(sources), &cancel)
+        .unwrap();
     let diagnostics = snapshot.file(root).unwrap().result().diagnostics();
     assert!(
         matches!(diagnostics, [d] if matches!(&d.kind, DiagnosticKind::ReturnTypeMismatch { function_name, expected, found } if function_name == "from" && expected.ends_with("Player") && found == "i32")),

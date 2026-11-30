@@ -292,18 +292,22 @@ struct PackageEnvironment {
 }
 
 struct PackageScope {
-    dependency_aliases: BTreeMap<String, PackageId>, // Kagari.toml dependency key -> package ID.
-    selection_fingerprint: Option<PackageSelectionFingerprint>, // None without a source selection.
+    dependency_aliases: BTreeMap<String, PackageId>,
+    prelude: Option<ModuleIdentity>,
+    selection_fingerprint: Option<PackageSelectionFingerprint>,
 }
 ```
 
 Each [`SourceSnapshot`](../crates/kagari-source/src/source_database.rs) pairs the request's
 documents with one `PackageEnvironment`; there are no per-module overrides. The
-[import builder](../crates/kagari-hir/src/imports/builder.rs) combines package aliases and
-bundled inputs before solving names. Explicit package aliases take precedence over
-dependency-derived spellings; reachability never grants private member access.
-[AnalysisInputs](../crates/kagari-hir/src/analysis/inputs.rs) retains bundled core and settings
-for replay, not the request's documents or package edges. `ModuleGraph`, `NamespaceCatalog`
+[import builder](../crates/kagari-hir/src/imports/builder.rs) consumes ordinary
+lowered modules and the effective package environment. The shared
+`kagari-package::library` assembler puts bundled core/alloc and effective library
+scopes in the snapshot before HIR. An alias makes a path available; reachability
+never grants private member access.
+[AnalysisInputs](../crates/kagari-hir/src/analysis/inputs.rs) retains analysis settings;
+replay also requires the frozen complete snapshot, including all library documents
+and effective package scopes. `ModuleGraph`, `NamespaceCatalog`
 and [`ModuleImportFacts`](../crates/kagari-hir/src/imports.rs) derive the graph, bindings and
 reachability from actual declarations and these inputs, not a live implementation registry.
 
@@ -715,7 +719,9 @@ per-importer `scopes` file. The editor defaults to `target/kagari/declarations/`
 project manifest; `declarations_dir` overrides it. `export_project_declarations` uses the same
 manifest-to-directory resolution without loading project sources or resolving a package graph.
 A missing or invalid manifest fails before publication. Hosts that supply a directory directly
-use `export_declarations` instead. For example, with canonical package ID `acme-game`:
+use `export_declarations` instead. Each call publishes only the supplied whole batch. To expose
+stdlib and a business API together, combine the chosen authored declarations in one call.
+Installing stdlib does not export anything. For example, with canonical package ID `acme-game`:
 
 ```text
 target/kagari/declarations/
@@ -739,11 +745,12 @@ discover child exports. This convention is for generated documents, not a change
 **Editor loading.** Scan at startup and capture exported sources using their real paths
 for navigation. Opening and editing use the ordinary editor overlay, not a disk-text
 comparison. If an editor opens a new file before discovery, the scan binds its canonical
-module without replacing the buffer or changing its `FileId`. A missing default directory
-means no Host input; an explicitly selected directory must exist at startup. The filename
-establishes only ownership: it does not grant visibility, an alias or an implicit import.
-The project supplies its
-import environment and HIR resolves written names across user, core and exported modules together.
+module without replacing the buffer or changing its `FileId`. A missing directory
+supplies no exports. Decoded paths establish ownership, not visibility or ordinary package
+aliases. Editor standard import selection uses the exact published `(std, ["prelude"])`
+identity, without a flag or sidecar; unrelated `prelude.kgr` files stay ordinary modules.
+The project supplies its import scopes, and shared library assembly completes the snapshot
+before HIR resolves written names across user, core/alloc and exported modules together.
 `[dependencies]` binds project aliases; an optional `[declaration_imports."<package>"]`
 table supplies aliases specifically for a generated importer package. Adding a user
 caller through a project's existing alias does not require exporting the Host again.
@@ -761,10 +768,10 @@ touch a staging or backup sibling or take a lock. There is no ownership marker: 
 files in that directory are disposable. An I/O error after removal may leave partial output.
 
 **Refresh means eventual convergence, not an atomic generation.** The workspace's watched
-rescan accepts transient absence (even of a configured directory) or a partial tree. A later
-scan after writes settle restores final navigation and diagnostics without a completion marker.
-A rejected scan leaves the previous inputs intact. Rescans update only the export-owned
-base; an open buffer remains the active source even if that base disappears. Closing
+rescan accepts transient absence (even of a configured directory) or a partial tree. If the official prelude is absent, new requests continue without it. A later scan after
+writes settle restores the selection without a completion marker. A rejected scan leaves the
+previous inputs intact. Rescans update only the export-owned base; an open buffer remains the
+active source even if that base disappears, but cannot keep a retired prelude selected. Closing
 reveals the latest disk base or removes the source if its export was retired. Import
 bindings follow the effective sources, and retained snapshots keep their own bytes and scopes.
 The [stdio watcher](../crates/kagari-analyzer/src/watch.rs)
@@ -1030,7 +1037,7 @@ route; it does not select replacement access semantics.
 
 | Fact | Owner and contract |
 | --- | --- |
-| Dependency edges, aliases and preludes | One [`PackageEnvironment`](../crates/kagari-source/src/package.rs) per source snapshot; the [import graph builder](../crates/kagari-hir/src/imports/builder.rs) combines the request's edges and bundled inputs. Explicit aliases take precedence; accessible prelude bindings use ordinary implicit tiers. |
+| Dependency edges, aliases and preludes | One [`PackageEnvironment`](../crates/kagari-source/src/package.rs) per source snapshot; the [import graph builder](../crates/kagari-hir/src/imports/builder.rs) looks up the effective importing package's scope. An accessible selected prelude supplies private, low-priority bindings from its public exports. |
 | Resolved edges and exposure | ModuleGraph/ModuleImportFacts and the [namespace catalog](../crates/kagari-hir/src/imports/catalog.rs); explicit and observed dependencies retain reachability without granting private access. |
 | Re-exports and failure origin | The solver checks written `pub use` leaves in both namespaces. The checked canonical `Result::Err` signature supplies `reports_failure`. |
 | Conversions and defaults | The checked forward conversion signature identifies the relationship. Omission inherits a default; a matching explicit impl wins, and a mismatched signature rejects. |
@@ -1038,9 +1045,9 @@ route; it does not select replacement access semantics.
 | Language roles and constructors | Canonical declaration ownership plus [independent role/shape checks](../crates/kagari-hir/src/language/items/shapes.rs); no foundation flag, attribute allowlist or registration privilege. |
 
 Conversion relationships must name actual accessible targets; extra supertraits/bounds unsupported
-by intrinsic derivation reject. [Immutable analysis inputs](../crates/kagari-hir/src/analysis/inputs.rs)
-retain bundled core and settings; the [environment fingerprint](../crates/kagari-hir/src/analysis/input_fingerprint.rs)
-covers bundled core and query limits. New requests supply their own documents and package projection.
+by intrinsic derivation reject. [Immutable analysis settings](../crates/kagari-hir/src/analysis/inputs.rs)
+are separate from the complete source snapshot. The HIR environment fingerprint covers query
+settings; the snapshot carries the documents and effective package environment for the request.
 
 ### F. Adapt producers and consumers across the pipeline
 

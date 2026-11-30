@@ -4,8 +4,7 @@ use self::disk_project::DiskProject;
 use crate::AnalyzerQueries;
 use kagari_common::cancellation::CancellationToken;
 use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot};
-use kagari_package::identity::PackageSelection;
-
+use kagari_package::{identity::PackageSelection, library::include_foundation};
 use kagari_source::{
     identity::{FileId, FileSpan},
     source_database::{SourceDatabase, SourceDatabaseError, SourceLayer},
@@ -18,7 +17,7 @@ mod disk_project;
 mod tests;
 
 /// Owns the live documents of a project and their analysis contexts.
-/// Analysis uses bundled core and ordinary source only; there is no registration input.
+/// Analysis uses authored source, including the packaged foundation, not runtime registrations.
 pub struct EditorWorkspace {
     sources: SourceDatabase,
     analysis: AnalysisDatabase,
@@ -166,8 +165,10 @@ impl EditorWorkspace {
         if let Some(project) = &self.disk_project {
             return project.analyze_all(&mut self.analysis, &self.sources, cancel);
         }
+        let source = include_foundation(self.sources.snapshot(), cancel)
+            .map_err(|error| error.to_string())?;
         self.analysis
-            .snapshot(self.sources.snapshot(), cancel)
+            .snapshot(source, cancel)
             .map_err(|error| error.to_string())
     }
 

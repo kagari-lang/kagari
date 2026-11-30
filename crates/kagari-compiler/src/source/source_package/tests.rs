@@ -11,6 +11,7 @@ use kagari_common::{
 };
 use kagari_contract::{source::ExecutableOrigin, updates::BodyClassification};
 use kagari_hir::{analysis::AnalysisDatabase, program::CheckedProgram};
+use kagari_package::library::include_foundation;
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase, SourceLayer},
@@ -21,10 +22,12 @@ fn checked(text: &str) -> CheckedProgram {
     let root = sources
         .set("exact.kgr", text.into(), SourceLayer::Base)
         .unwrap();
+    let cancel = CancellationToken::default();
+    let source = include_foundation(sources.snapshot(), &cancel).unwrap();
     AnalysisDatabase::default()
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(source, &cancel)
         .unwrap()
-        .check_program(root, &Default::default())
+        .check_program(root, &cancel)
         .unwrap()
 }
 

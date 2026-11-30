@@ -5,7 +5,7 @@ use crate::{
     engine::{
         packages::PackageBuildInput,
         source::{CheckedModule, inputs::CheckedInputs},
-        source_providers::SourceProviders,
+        source_providers::ProviderSelection,
     },
     error::EmbeddingError,
 };
@@ -46,7 +46,7 @@ impl SourceAnalysis {
         snapshot: AnalysisSnapshot,
         root: FileId,
         provenance: Option<PackageBuildInput>,
-        source_providers: Option<Arc<SourceProviders>>,
+        source_providers: Option<ProviderSelection>,
     ) -> CompileResult<Self> {
         let inputs = CheckedInputs::capture(&snapshot, root, provenance, source_providers)?;
         Ok(Self {

@@ -1,10 +1,8 @@
 //! Verified authoring input for the immutable core sources bundled with this frontend.
 use crate::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
-use kagari_hir::{
-    analysis::{AnalysisDatabase, core_source::packaged_modules},
-    compile_input::program::CheckedCompilation,
-};
+use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
+use kagari_package::library::{include_foundation, packaged_modules};
 use std::sync::LazyLock;
 
 /// Compile the packaged core in isolation, with no application inputs or Native providers.
@@ -23,8 +21,10 @@ fn compile() -> Result<VerifiedBytecodeProgram, String> {
     let cancel = Default::default();
     let mut db = AnalysisDatabase::new("/").map_err(|error| error.to_string())?;
 
+    let source = include_foundation(Default::default(), &cancel)
+        .map_err(|error| format!("capture packaged core: {error}"))?;
     let snapshot = db
-        .snapshot(Default::default(), &cancel)
+        .snapshot(source, &cancel)
         .map_err(|e| format!("analyze packaged core: {e:?}"))?;
     let checked = snapshot
         .check_program(root, &cancel)

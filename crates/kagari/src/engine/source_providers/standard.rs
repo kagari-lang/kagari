@@ -7,6 +7,7 @@ use crate::{
     error::EmbeddingError,
 };
 use kagari_common::{cancellation::CancellationToken, identity::metadata::DefinitionMetadata};
+use kagari_package::library::with_standard_imports;
 use kagari_runtime::{
     error::RuntimeError,
     native::{installation::source::HostRegistrations, storage::NativeStorage},
@@ -75,9 +76,9 @@ impl KagariEngineBuilder {
                 )));
             }
         }
-        let packages = PackageEnvironment::from_projection(scopes)
-            .map_err(source_error)?
-            .with_standard_library();
+        let packages = PackageEnvironment::from_projection(scopes).map_err(source_error)?;
+        let packages = with_standard_imports(&packages, packages.scopes().keys().cloned())
+            .map_err(source_error)?;
         let mut declarations = Vec::with_capacity(modules.len() + authored.len());
         let mut entries = Vec::with_capacity(modules.len());
         for module in modules {

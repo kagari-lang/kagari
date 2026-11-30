@@ -154,15 +154,16 @@ impl BodyChecker<'_> {
         self.loop_depth = old_loop_depth;
         self.loop_results = old_loop_results;
         if is_async {
-            result = async_types::future_type(self.declarations, result).unwrap_or_else(|| {
-                self.diagnostics.push(
-                    Diagnostic::error(DiagnosticKind::UnsupportedSyntax {
-                        feature: "async requires core::future::Future",
-                    })
-                    .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
-                );
-                TypeId::Error
-            });
+            result = async_types::future_type(self.declarations, result, self.cancel)
+                .unwrap_or_else(|| {
+                    self.diagnostics.push(
+                        Diagnostic::error(DiagnosticKind::UnsupportedSyntax {
+                            feature: "async requires core::future::Future",
+                        })
+                        .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
+                    );
+                    TypeId::Error
+                });
         }
         if is_block {
             result

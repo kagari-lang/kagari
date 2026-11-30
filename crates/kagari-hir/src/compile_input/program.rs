@@ -472,7 +472,8 @@ impl<'a> CheckedCompilation<'a> {
     /// Returns [`AdmissionError::Cancelled`] if interrupted, or
     /// [`AdmissionError::MissingHostSchema`], [`AdmissionError::MissingNativeStorage`] or
     /// [`AdmissionError::MissingNativeEvidence`] for authored declarations that need
-    /// independent evidence. Inconsistent completion, signatures or ownership return
+    /// independent evidence. Reserved owner-local Native bindings instead match the
+    /// independent Runtime ABI. Inconsistent completion, signatures or ownership return
     /// invalid-module/body errors. Static
     /// provenance validation shares one traversal budget across the closure; invalid
     /// scoped references or exhaustion return [`AdmissionError::Provenance`].

@@ -9,19 +9,20 @@ for dependency resolution, filesystem boundaries and execution commands.
 
 ## Editor declaration inputs
 
-An editor checks the effective project buffers, bundled core and a complete
-export of generated `.kgr` documents with **no registrations**. The SDK’s
-[declaration export](standard-declarations.md#engine-source-presentation) includes
-the solved import scopes: text alone cannot tell which package an alias selects.
-`EditorWorkspace::replace_generated(documents, imports, cancel)` replaces the
-generated set and its scopes together. Invalid or cancelled document replacement
-leaves both unchanged; a retained analysis still refers to its old revision.
+The editor checks effective project buffers, bundled core/alloc and authored
+`.kgr` exports with **no registrations**. The SDK's
+[declaration export](standard-declarations.md#engine-source-presentation) publishes
+only the supplied text at paths that encode module identities. The editor uses
+[project scopes and export discovery](packages.md#editor-declaration-exports),
+not a sidecar, to assemble the effective import environment before checking. If the
+published official prelude is temporarily absent, unrelated editing continues
+without it until a later rescan. Retained analyses keep their original source
+revisions and scopes.
 
 The checker reads `native host type Player` from the exported declaration. It
 does not infer a Host handle from the URI, an import alias or a hidden schema.
-A generated document’s stable key and module identity are independent of its
-display path. Opening it shows the exact published text; it is read-only, not a
-user overlay. Navigation uses ranges in that document, never Rust locations or
+An exported document has an ordinary editor overlay over its disk text.
+Navigation uses the real file URI and parsed range, never Rust locations or
 synthetic registration spans. None of this publishes files on behalf of CLI
 `check`, `lint`, `build` or `run`, or installs a callback.
 

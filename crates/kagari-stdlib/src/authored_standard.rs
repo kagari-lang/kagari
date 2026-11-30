@@ -11,6 +11,7 @@ use kagari_compiler::{
     source::{lower::instances::MirLoweringOptions, program::lower_program_to_mir},
 };
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
+use kagari_package::library::{include_foundation, with_standard_imports};
 use kagari_runtime::native::{installation::NativeInstallation, module::NativeModule};
 use kagari_source::{
     identity::FileId,
@@ -29,6 +30,20 @@ pub(crate) static STANDARD: LazyLock<NativeInstallation> =
     LazyLock::new(|| portable::installation(None, &Default::default()).unwrap());
 
 pub(crate) fn capture(
+    name: &str,
+    text: &str,
+    output: bool,
+    providers: &[Provider<'_>],
+) -> (SourceSnapshot, FileId) {
+    let (input, root) = capture_authored(name, text, output, providers);
+    (
+        include_foundation(input, &Default::default()).unwrap(),
+        root,
+    )
+}
+
+// Tests that add a package must do so before projecting foundation imports.
+pub(crate) fn capture_authored(
     name: &str,
     text: &str,
     output: bool,
@@ -59,7 +74,8 @@ pub(crate) fn capture(
         .iter()
         .map(|(module, _)| &module.declaration().identity.package)
         .collect();
-    for package in custom.iter().copied().chain([&client.package]) {
+    let importers = custom.iter().copied().chain([&client.package]);
+    for package in importers.clone() {
         let scope: &mut PackageScope = packages.entry(package.clone()).or_default();
         for &dependency in &custom {
             if dependency != package
@@ -91,9 +107,8 @@ pub(crate) fn capture(
         module: client.clone(),
         text: text.into(),
     });
-    let packages = PackageEnvironment::from_projection(packages)
-        .unwrap()
-        .with_standard_library();
+    let packages = PackageEnvironment::from_projection(packages).unwrap();
+    let packages = with_standard_imports(&packages, importers.cloned()).unwrap();
     let input = SourceDatabase::default()
         .replace_captured(documents, packages, &Default::default())
         .unwrap();

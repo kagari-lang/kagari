@@ -1,8 +1,9 @@
 use super::*;
-use crate::tests::analyze_with_standard;
+
 use crate::{
     analysis::AnalysisDatabase,
     hir::expr::ExprKind,
+    tests::{analyze_with_standard, with_foundation_sources},
     typeck::table::{CallTarget, ResolvedInterfaceImplementation},
 };
 use kagari_common::identity::map::DefinitionContext;
@@ -424,7 +425,10 @@ fn bare_receiver_cannot_override_standard_formatting() {
     let source = Arc::new(SourceFile::new_in_module("format-impl.kgr", text, owner).unwrap());
     let id = source.id();
     let snapshots = AnalysisDatabase::default()
-        .snapshot(SourceSnapshot::single_file(source), &Default::default())
+        .snapshot(
+            with_foundation_sources(SourceSnapshot::single_file(source)),
+            &Default::default(),
+        )
         .unwrap();
     let analysis = snapshots.file(id).unwrap().result();
     assert!(analysis.diagnostics().iter().any(|diagnostic| matches!(

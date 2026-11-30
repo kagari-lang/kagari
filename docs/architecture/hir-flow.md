@@ -7,7 +7,7 @@ piece of data is produced:
 1. [PackageEnvironment from a compiled project](#1-how-a-compiled-project-gets-a-packageenvironment)
 2. [PackageEnvironment from the editor's contextual projection](#2-how-the-editor-projects-a-packageenvironment)
 3. [Authored sources become LoweredModule](#3-how-inputs-become-loweredmodule)
-4. [Package scopes and bundled import inputs](#4-how-hir-prepares-import-inputs)
+4. [Effective package scopes and prelude selection](#4-how-hir-prepares-import-inputs)
 5. [Namespace tables, import solving and graph edges](#5-how-use-becomes-a-module-graph)
 6. [Declaration identities and navigation sites](#6-how-declarations-get-identities-and-sites)
 7. [Type signatures, aggregate contracts and impl checking](#7-how-signatures-and-aggregate-contracts-are-built)
@@ -36,8 +36,10 @@ flowchart TD
     Scopes --> Validate["PackageEnvironment::new validates the closed package map"]
     Files --> Capture["SourceDatabase::replace_captured"]
     Validate --> Capture
-    Capture --> Snapshot["SourceSnapshot: file revisions plus PackageEnvironment"]
-    Snapshot --> Sdk["SDK analyze_package validates any installed provider capture, then calls HIR"]
+    Capture --> Sdk["SDK validates provider captures; supplies explicitly installed std sources"]
+    Sdk --> Assemble["kagari-package::library: add core/alloc documents and effective library scopes"]
+    Assemble --> Snapshot["Complete SourceSnapshot: all file revisions plus one PackageEnvironment"]
+    Snapshot --> Query["HIR analysis"]
 ```
 
 - **The package loader**, not HIR, reads manifests, resolves `path` or a supplied Host *source
@@ -54,17 +56,23 @@ flowchart TD
   in `CapturedSource.module`, keeps the original display origin, and supplies the exact text.
   It skips inline entries here: HIR will discover them from their containing text.
 - **`PackageEnvironment`** in [kagari-source](../../crates/kagari-source/src/package.rs) is
-  `PackageId → PackageScope { dependency_aliases, selection_fingerprint }`. For app it can contain
-  `app_id → { dependency_aliases: { rules: rules_id }, selection_fingerprint: Some(…) }`.
+  `PackageId → PackageScope { dependency_aliases, prelude, selection_fingerprint }`.
+  In the package loader's snapshot, app can have `rules → rules_id`, no prelude and
+  `selection_fingerprint: Some(…)`. The optional prelude is a canonical `ModuleIdentity`,
+  independent of aliases and package acquisition.
   `rules` is the left-hand key in `[dependencies]` in app's `Kagari.toml` (e.g.
   `rules = { package = "combat-rules", path = "../combat-rules" }`); `rules_id` is the
   resolved package's canonical ID, not `"combat-rules"` or the path. The environment does
-  **not** store `Point`, individual module imports, or the version solver. Its constructor checks alias
-  validity, bounded size, target presence and package cycles. `SourceDatabase::replace_captured`
-  publishes the files and this validated map together. [`analyze_package`](../../crates/kagari/src/engine/source.rs)
-  selects the root module and analyzes that capture. For authored Native providers the SDK first
-  checks matching selected scopes, physical module membership and bytes; it does not add or replace
-  strict package documents. A standalone file with no package edges can use the empty environment.
+  **not** store `Point`, individual module imports, or the version solver. Its constructor checks
+  alias and prelude identities, bounds, target package presence and alias cycles.
+  `SourceDatabase::replace_captured` publishes the files and this validated map together.
+  [`analyze_package`](../../crates/kagari/src/engine/source.rs) selects the root module and
+  checks installed authored providers against the capture. It does not add or replace strict
+  project provider documents. An explicit SDK stdlib installation supplies its authored sources.
+  The shared `kagari-package::library` assembler adds the bundled core/alloc documents and
+  produces the effective package scopes, including the standard imports when selected. The
+  assembled snapshot, not the raw project capture, is the HIR input. A standalone file without
+  stdlib or other package bindings can start with the empty environment before assembly.
 
 A package selection is not a `ModuleIdentity`: a package root uses `path = []`, while its child
 `combat` uses `path = ["combat"]` with the same package ID. Nor does a dependency entry mean
@@ -87,7 +95,10 @@ flowchart TD
     Files --> Project["SourceSnapshot::project_modules: bind files and package scopes together"]
     Captured --> Project
     Validate --> Project
-    Project --> Query["AnalysisDatabase::snapshot for this context"]
+    Captured --> Prelude["Select the exact published official prelude identity, if present"]
+    Project --> Assemble["Shared library assembler adds core/alloc and effective scopes"]
+    Prelude --> Assemble
+    Assemble --> Query["AnalysisDatabase::snapshot for this context"]
 ```
 
 [Editor acquisition](../../crates/kagari-analyzer/src/workspace/disk_project.rs) uses the package
@@ -105,83 +116,89 @@ the resolution of `rules::Point`. Each context has its own analysis database.
 - An exported package gets no selection fingerprint. Its aliases come from the optional project
   `[declaration_imports."<package>"]` table, restricted to targets present in the exports.
   The exporter does not supply this table.
-- `PackageEnvironment::from_projection` validates alias names, bounds and target presence; a
-  lookup projection can have rootless packages and reciprocal alias edges. It is not a second
-  strict resolver. The workspace passes one environment with the projected files.
-  HIR adds bundled import inputs in
-  [step 4](#4-how-hir-prepares-import-inputs).
+- `PackageEnvironment::from_projection` validates the lookup scopes without requiring physical
+  roots or rejecting reciprocal alias edges. It is not a second strict resolver. The library
+  assembler emits one effective environment with the complete snapshot.
+- The editor always reads the declaration directory for the project. The standard prelude
+  selection uses the exact published `(std, ["prelude"])` identity, not a flag, a sidecar,
+  an overlay alone or any other file named `prelude.kgr`. If the export is temporarily absent,
+  analysis proceeds without the prelude until file events restore it. See
+  [editor declaration exports](../spec/packages.md#editor-declaration-exports).
 
 Example: `game` in the app's `[dependencies]` can map to `game_id`. The exported path
 `game_id/api.kgr` supplies the identity `(game_id, ["api"])`; it does not by itself give the
 app a `game` alias. A refresh replaces the captured disk bases. If an exported file is still
-open after its base is removed, its effective overlay can still supply that module until close.
-No registrant, callback, or semantic index is loaded by the editor. A standalone workspace with
-no manifest does not perform this configuration step.
+open after its base is removed, its effective overlay can still supply that module until close,
+but cannot keep an unpublished prelude selected. The editor loads no registrant,
+callback or persisted semantic index. A standalone workspace with no manifest
+has no project declaration directory to scan.
 
 ## 3. How inputs become LoweredModule
 
 ```mermaid
 flowchart TD
-    Core["core_source: shared packaged SourceFile inputs"] --> Parse["Parse physical documents under their applicable limits"]
-    Snap["SourceSnapshot: user, authored provider or editor-export text"] --> Parse
+    Snap["Complete SourceSnapshot: bundled, project, provider or editor-export text"] --> Parse["Parse physical documents under their applicable limits"]
     Parse --> Logical["Discover inline children; bind ModuleLocation and parser diagnostics"]
     Logical --> Ast["lower_module_controlled: allocate declarations, body nodes and source origins"]
-    Ast --> Owner["Check competing library owners; combine prepared source units"]
-    Owner --> Join["PreparedSource per logical FileId: ParsedModule plus LoweredModule"]
+    Ast --> Join["PreparedSource per logical FileId: ParsedModule plus LoweredModule"]
 ```
 
 | Part | What goes in and out |
 | --- | --- |
 | [`prepare_syntax`](../../crates/kagari-hir/src/analysis/source_preparation.rs) | `SourceFile` → shared `Arc<Parse>` plus each logical module's `ModuleLocation` in that exact parse. An inline child has a synthetic `FileId` keyed by parent/name and retains the physical origin and byte range. HIR discovers `mod inside { … }`; it does not open a file for `mod outside;`. |
 | [`lower_module_controlled`](../../crates/kagari-hir/src/lower.rs) | Logical AST → `LoweredModule`. A call stores callee/argument nodes, an annotation stores a `TypeRefId`, and a function stores a body root. This is true even for a declaration-only request. There is no type inference or lexical binding here. |
-| [`AnalysisDatabase::declarations`](../../crates/kagari-hir/src/analysis/declarations.rs) | Combines the prepared authored documents and bundled core. A request cannot replace a bundled owner. Multiple project units claiming the same logical identity reach the solver as an ambiguity, not a last-writer-wins overwrite. |
+| [`AnalysisDatabase::declarations`](../../crates/kagari-hir/src/analysis/declarations.rs) | Lowers the provided snapshot and uses its package scopes. It owns no separate core input or preparation path. Competing source units are not resolved by last-writer-wins. |
 
-The [core resource table](../../library/core/src/lib.rs) embeds authored `.kgr` text in the
-Rust build. [`core_source`](../../crates/kagari-hir/src/analysis/core_source.rs) validates unique
-resource names and URIs, then constructs shared `SourceFile`s directly, without an editable source
-database. For `ops`, the document URI is `kagari-core:///ops.kgr`, while the module identity is
-`(kagari-core, ["ops"])`. Resource lookup uses the logical identity, not the URI or table order.
-Each analysis still parses and lowers the bundled text under core's parse defaults; the
-process-wide sharing is of source, not checked facts.
+The [core resource table](../../library/core/src/lib.rs) publishes `PACKAGES: &[PackageSource]`
+with one entry for each canonical owner, `kagari-core` and `kagari-alloc`. Each package contains
+`ModuleSource` entries with a logical path, source URI and embedded authored text. For `ops`,
+the URI is `kagari-core:///ops.kgr` and the identity is `(kagari-core, ["ops"])`. The shared
+assembler captures this text alongside other source and permits additions to core/alloc only
+at distinct module identities. HIR lowers the assembled documents through the ordinary path.
 
 For [SDK authored providers](../../crates/kagari/src/engine/source_providers.rs), installation
 runs the ordinary signature query on captured `.kgr` before matching Native targets and preparing
 Rust adapters. The manifest-free route captures authored `kagari::declaration_export::ModuleDecl`
 documents with a supplied `PackageEnvironment`; the strict route uses `ProgramInputs`. On a later
 request, the provider documents still enter as source, not scoped registration records. Only the
-manifest-free batch can supply missing selected documents to a non-strict snapshot. Installation
-adds no aliases to the caller's graph. Binding evidence goes to admission, not source preparation.
+manifest-free batch can supply missing selected custom provider documents to a non-strict
+snapshot. Installing custom providers adds no aliases to the caller's graph; the optional stdlib
+uses the assembly route in [step 1](#1-how-a-compiled-project-gets-a-packageenvironment).
+Binding evidence goes to admission, not source preparation.
 
 
 ## 4. How HIR prepares import inputs
 
 ```mermaid
 flowchart TD
-    Inputs["Prepared logical modules and the snapshot's PackageEnvironment"] --> Index["Index module handles and exact source units in NamespaceCatalog"]
-    Index --> Bundle["Seed shared bundled aliases and module edges"]
-    Bundle --> Ready["Namespace seeding and import solving"]
+    Inputs["Prepared logical modules and the snapshot's effective PackageEnvironment"] --> Index["ModuleGraph indexes exact source units"]
+    Index --> Ready["Namespace seeding and import solving"]
 ```
 
-`ModuleGraph::build_with_limits` retains the snapshot's `PackageEnvironment`
-once in the [namespace catalog](../../crates/kagari-hir/src/imports/catalog.rs).
-Lookup reads the importing module's package scope there. The same path serves
-compiled project source, authored SDK providers and editor documents. A separate [bundled import seed](../../crates/kagari-hir/src/imports/catalog/bundled.rs)
-provides implicit bundle aliases such as `core` and module dependency edges. Ordinary importers
-share the bundle inputs; a bundled module uses its resource's declared edges, also used by its
-inline children. A conflicting binding for a visible bundled alias is rejected. The bundle seed
-is not a prelude selection or a mutation of the package snapshot.
+Before HIR, `kagari-package::library` supplies `core → kagari-core` and
+`alloc → kagari-alloc`, rejecting conflicting aliases. Neither bundled package
+provides or receives an implicit prelude. For ordinary importers, the standard
+import policy supplies the `std` alias and selects the exact official
+`(std, ["prelude"])` from metadata outside HIR. Standard documents come from an
+explicit SDK installation or the editor's export discovery. The completed snapshot
+already contains these decisions. `ModuleGraph` retains its one `PackageEnvironment`
+in the [namespace catalog](../../crates/kagari-hir/src/imports/catalog.rs). Every
+module, including inline and bundled modules, uses its owning package's scope;
+there is no HIR projection or separate library alias table.
 
-For app, `rules → rules_id` and `game → game_id` come from app's package scope, while `core` and
-its edges come from the bundle. These aliases are implicit lookup roots, not names copied into
-every module's `NameTable`. A binding lets HIR try the lookup; it does not pre-resolve `Point` in
-`rules::Point`. Making an optional package available does not make its impls participate.
-For example, `use extension as _;` can include the provider without adding a local name.
-See [participation](../../crates/kagari-hir/src/imports/participation.rs) and
-[package checking](../spec/packages.md#checking-and-host-entries).
+For app, `rules`, `game`, `core` and `alloc` are all package lookup roots. They are not entries
+copied into each module's `NameTable`: an alias lets HIR look up `rules::Point`, but does not
+resolve `Point` ahead of time or make an unused package's impls participate. Likewise,
+`core::fmt` can write `use alloc::string::String;` using its package's `alloc` alias without
+introducing a bare `String` into sibling modules.
 
-When stdlib is selected, the solver observes the authored `std::prelude` and adds
-its public Type/Value bindings at the implicit tier. Local declarations and explicit
-imports retain precedence.
+The [import solver](../../crates/kagari-hir/src/imports/resolve.rs) resolves a scope's optional
+prelude to exactly one accessible source module. Missing, ambiguous or inaccessible targets
+are reported rather than replaced by a fallback. The solver observes that module's namespace,
+including late re-exports, adds a dependency on the prelude module and contributes its public
+type and value names as weak private bindings. Local declarations, explicit imports and globs
+retain precedence. The solver neither synthesizes a `use` directive nor implicitly re-exports
+the names. Core-only analysis has no implicit prelude.
 
 ## 5. How use becomes a module graph
 
@@ -197,7 +214,7 @@ flowchart TD
     More -->|"no"| Settle{"Pending directives remain?"}
     Settle -->|"yes: close pending group and re-evaluate"| Queue
     Settle -->|"no: verify no pending barriers"| Solved["Final namespace tables and solved import facts"]
-    Solved --> Edges["Add reference participation and package membership edges"]
+    Solved --> Edges["Add qualified reference, async owner and package membership edges"]
     Edges --> Graph["Publish ModuleGraph: NamespaceCatalog and exact SourceUnit facts"]
 ```
 
@@ -220,9 +237,15 @@ flowchart TD
    weaker selection; an empty queue is not enough to treat pending work as missing. The solver
    closes pending groups and reevaluates, or returns an explicit error on cancellation, exhausted
    work or nonconvergence. Pending barriers are not published in the final graph.
-4. The graph adds reference participation and package membership to selected import/explicit
-   edges. Later code uses those edges for reachable contracts and program validation. Import-solver
-   *observation* edges are different: they only schedule another lookup while building the graph.
+4. Written imports (including `use extension as _;`), resolved qualified references and the
+   selected prelude establish participation. The graph does not add blanket edges to core.
+   For `async fn`, async blocks and async closures, [participation](../../crates/kagari-hir/src/imports/participation.rs)
+   inspects lowered HIR and links the exact authored `core::future` module when its unique
+   source unit is present: `async { 1 }` introduces the canonical `Future` type without a name
+   lookup, a synthetic import or an edge via a package prefix. Package membership edges still
+   make the rest of a participating package reachable. Later stages use the graph for reachable
+   contracts and [program validation](../spec/packages.md#checking-and-host-entries).
+   Import-solver *observation* edges only schedule another lookup while building the graph.
    For a concrete waiting glob, follow [an alias through a public glob](hir.md#an-alias-through-a-public-glob).
 
 ## 6. How declarations get identities and sites
@@ -399,7 +422,9 @@ flowchart TD
 ```
 
 The [SDK exporter](../../crates/kagari/src/declaration_export.rs) takes `&[ModuleDecl]` of
-source documents, not structured records or a project analysis result. It does not render or
-resolve declarations. The editor query uses the project scopes from
+source documents, not structured records or a project analysis result. It publishes only that
+whole batch. To publish stdlib and business declarations, combine the chosen documents in one
+call; stdlib installation does not trigger export. The exporter does not render or resolve
+declarations. The editor query uses the project scopes and export discovery from
 [step 2](#2-how-the-editor-projects-a-packageenvironment), not a serialized HIR graph or a scope
 table from export. The compiler does not read the export tree.

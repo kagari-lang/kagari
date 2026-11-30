@@ -1,12 +1,11 @@
-use kagari_hir::analysis::AnalysisDatabase;
-
-use crate::AnalyzerQueries;
+use crate::{AnalyzerQueries, query_tests::with_foundation};
 use kagari_common::identity::*;
 use kagari_hir::imports::*;
 use kagari_source::identity::*;
 
 use kagari_common::identity::PackageId;
-use kagari_hir::analysis::{AnalysisSnapshot, core_source::packaged_modules};
+use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot};
+
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -28,20 +27,8 @@ pub(super) fn insert(db: &mut SourceDatabase, name: &str, text: &str) -> FileId 
 
 pub(super) fn analyze(db: &SourceDatabase) -> AnalysisSnapshot {
     AnalysisDatabase::default()
-        .snapshot(db.snapshot(), &Default::default())
+        .snapshot(with_foundation(db.snapshot()), &Default::default())
         .unwrap()
-}
-
-fn expected_modules(names: &[&str]) -> Vec<ModuleIdentity> {
-    let mut expected = names.iter().map(|name| identity(name)).collect::<Vec<_>>();
-
-    expected.extend(
-        packaged_modules()
-            .iter()
-            .map(|module| module.module_identity().clone()),
-    );
-    expected.sort();
-    expected
 }
 
 #[test]
@@ -131,7 +118,7 @@ fn cycles_are_reachable_without_invalidating_dependents() {
                 .unwrap()
                 .clone())
             .collect::<Vec<_>>(),
-        expected_modules(&["a", "b", "caller"])
+        ["a", "b", "caller"].map(identity)
     );
     assert!(
         snapshot

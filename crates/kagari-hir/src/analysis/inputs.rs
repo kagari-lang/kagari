@@ -1,43 +1,27 @@
-//! Immutable core documents and settings for an independent analysis session.
+//! Immutable settings for an independent analysis session.
 use crate::{analysis::AnalysisDatabase, typeck::const_budget::ConstLimits};
 
-use kagari_source::{source::SourceFile, source_database::SourceDatabaseError};
+use kagari_source::source_database::SourceDatabaseError;
 use kagari_syntax::parser::ParseLimits;
 
 use std::sync::Arc;
 
-/// Immutable core documents, source root and query limits.
+/// Immutable source root and query limits.
 /// Restoring starts with a fresh identity context. Authored request documents and
 /// their package bindings are supplied separately in a `SourceSnapshot`.
 #[derive(Debug, Clone)]
 pub struct AnalysisInputs {
     source_root: String,
-
-    core: Arc<[Arc<SourceFile>]>,
     const_limits: ConstLimits,
     parse_limits: ParseLimits,
     max_semantic_diagnostics: usize,
 }
 
 impl AnalysisDatabase {
-    /// Exercise an altered bundled resource without exposing an alternate core policy.
-    #[cfg(test)]
-    pub(crate) fn replace_core_fixture(&mut self, fixture: Arc<SourceFile>) {
-        let bundled = Arc::make_mut(&mut self.core);
-        let owner = bundled
-            .iter_mut()
-            .find(|m| m.module_identity() == fixture.module_identity())
-            .expect("fixture must replace an existing core owner");
-        *owner = fixture;
-        self.environment_fingerprint.take();
-    }
-
     /// Captures only immutable inputs, independently of any returned results.
     pub fn inputs(&self) -> Arc<AnalysisInputs> {
         Arc::new(AnalysisInputs {
             source_root: self.source_root.clone(),
-
-            core: self.core.clone(),
             const_limits: self.const_limits,
             parse_limits: self.parse_limits,
             max_semantic_diagnostics: self.max_semantic_diagnostics,
@@ -46,11 +30,10 @@ impl AnalysisDatabase {
 }
 
 impl AnalysisInputs {
-    /// Creates a fresh analysis session with the captured core and settings, without I/O.
+    /// Creates a fresh analysis session with the captured settings, without I/O.
     pub fn database(&self) -> Result<AnalysisDatabase, SourceDatabaseError> {
         let mut database = AnalysisDatabase::new(&self.source_root)?;
 
-        database.core = self.core.clone();
         database.const_limits = self.const_limits;
         database.parse_limits = self.parse_limits;
         database.max_semantic_diagnostics = self.max_semantic_diagnostics;
@@ -59,11 +42,6 @@ impl AnalysisInputs {
 
     pub fn source_root(&self) -> &str {
         &self.source_root
-    }
-
-    /// Bundled authored documents, separate from the physical request snapshot.
-    pub fn core_modules(&self) -> &[Arc<SourceFile>] {
-        &self.core
     }
 
     pub fn const_limits(&self) -> ConstLimits {

@@ -9,6 +9,7 @@ pub mod graph;
 pub mod host;
 pub mod identity;
 pub mod input;
+pub mod library;
 pub mod lock;
 pub mod manifest;
 pub mod modules;

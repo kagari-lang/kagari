@@ -58,8 +58,9 @@ MIR options. Export derives metadata from the exact seal, while editable/importe
 artifacts remain untrusted and independently validated. Caller cancellation is
 carried by lowering options through source checking and preparation admission.
 
-SDK compilation checks captured authored documents with one `PackageEnvironment`,
-plus bundled core. It does not read the editor export tree. Source preparation
+SDK compilation checks a complete `SourceSnapshot`: captured authored documents,
+bundled core/alloc, and one effective `PackageEnvironment` assembled before HIR
+analysis. It does not read the editor export tree. Source preparation
 records a manifest and retains immutable compilation inputs. Artifacts do not
 carry the source package by default. `ArtifactOptions::retain_source = true`
 requires the complete compiler-captured manifest; a product without it cannot
@@ -75,11 +76,11 @@ standalone preparation, artifact emission and detached updates; Runtime validate
 them against the executable closure before publication. See
 [Host trait contracts](host-interop.md#interaction-with-traits).
 
-[AnalysisInputs](../../crates/kagari-hir/src/analysis/inputs.rs) retains bundled core,
-the source root and query limits for independent replay. Authored project, provider
-and editor documents and their `PackageEnvironment` belong to the corresponding
-`SourceSnapshot`. Old snapshots keep their original selections. Import scopes do
-not bypass visibility, bounds, coherence or language-shape checks.
+[AnalysisInputs](../../crates/kagari-hir/src/analysis/inputs.rs) retains the source
+root and query limits for independent replay. The frozen `SourceSnapshot` retains
+all authored inputs, including bundled library documents, and the effective
+`PackageEnvironment`. Replay does not rebuild the source or reselect a prelude.
+Import scopes do not bypass visibility, bounds, coherence or language-shape checks.
 
 Script defaults retain ordinary bodies and calls to declared helpers. Source-free
 origins and instruction-checked body records establish internal materialization
@@ -128,8 +129,8 @@ Callers select providers through their own package graph, not a global name
 created by installation. For a manifest-free `compile_snapshot`, the SDK can add
 missing selected documents only from a batch installed by `install_source_providers`.
 Strict `compile_package` never injects or replaces a project-selected source.
-An explicit standard library installation adds only its own bundled sources and
-prelude. Use `install_standard_and_providers` to seal a manifest-free batch with
+An explicit standard library installation supplies its own authored sources and
+selects the official prelude before analysis; it does not publish editor files. Use `install_standard_and_providers` to seal a manifest-free batch with
 the standard library; other providers still require the caller's package edges.
 Selected provider packages
 must have the same scopes (including selection fingerprints and dependency aliases)
@@ -164,8 +165,11 @@ provided to `ModuleDecl::from_source`, not a structured `kagari_types` record.
 The exporter syntax-checks the complete batch and validates owners and tree layout
 before rebuilding the dedicated directory with the original bytes. It takes no
 engine, callbacks or dependency table and performs no name resolution, type checking
-or executable validation. The Host chooses when to export; engine construction
-and compilation never publish declarations. See the
+or executable validation. The Host chooses when and what to export. Each call
+replaces the directory with only the supplied batch: combine the chosen standard
+and business declarations in one call if the editor needs both. No declarations
+are added automatically by the exporter, engine construction, installation or
+compilation. See the
 [runnable SDK example](../../crates/kagari/examples/export_declarations.rs) and the
 [declaration export contract](standard-declarations.md#engine-source-presentation).
 

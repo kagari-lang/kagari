@@ -2,16 +2,14 @@
 
 use super::tests::assert_clean;
 use crate::{
-    analysis::{
-        AnalysisDatabase, FileAnalysis,
-        core_source::{change_core, packaged_modules},
-    },
+    analysis::{AnalysisDatabase, FileAnalysis},
     compile_input::program::{AdmissionError, CheckedCompilation},
     resolver::resolved::ResolvedName,
-    tests::with_standard_sources,
+    tests::{edit_source, with_standard_sources},
     types::TypeId,
 };
 use kagari_common::identity::DefinitionKind;
+use kagari_package::library::packaged_modules;
 use kagari_source::{
     diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceSnapshot,
 };
@@ -138,23 +136,17 @@ fn authored_foundation_roles_and_forwarders_control_application_and_admission() 
         .iter()
         .find(|m| *m.module_identity() == Protocol::Add.module())
         .unwrap();
-    let mut altered = ops.clone();
-    change_core(&mut altered, |text| {
+    let (altered, _) = edit_source(&sources, ops, |text| {
         let method = text.find("    fn add(self, rhs: Rhs)").unwrap();
         let result = method + text[method..].find(" -> ").unwrap();
         let end = result + text[result..].find(';').unwrap();
         format!("{} -> i64{}", &text[..result], &text[end..])
     });
-    db.replace_core_fixture(altered);
-    assert_ne!(
-        fingerprint,
-        db.environment_fingerprint(&Default::default()).unwrap()
-    );
-    let rejected = db.snapshot(sources.clone(), &Default::default()).unwrap();
+    let rejected = db.snapshot(altered, &cancel).unwrap();
+    assert_eq!(fingerprint, db.environment_fingerprint(&cancel).unwrap());
     assert!(rejected.files().flat_map(|file| file.result().diagnostics()).any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidLanguageRole { role, reason } if role == "add" && reason.contains("member shapes"))));
     // Removing just the blanket leaves TryFrom and its concrete impls intact.
-    db.replace_core_fixture(ops.clone());
-    let mut missing = convert.clone();
+
     let facts = snapshot.file(convert.id()).unwrap().result().facts();
     let implementation = facts
         .lowered
@@ -164,13 +156,12 @@ fn authored_foundation_roles_and_forwarders_control_application_and_admission() 
         .find(|item| item.methods.iter().any(|method| method.name == "try_into"))
         .unwrap();
     let span = implementation.origin.diagnostic_span();
-    change_core(&mut missing, |text| {
+    let (missing, _) = edit_source(&sources, convert, |text| {
         let mut text = text.to_owned();
         text.replace_range(span.start..span.end, "");
         text
     });
-    db.replace_core_fixture(missing);
-    let rejected = db.snapshot(sources.clone(), &Default::default()).unwrap();
+    let rejected = db.snapshot(missing, &cancel).unwrap();
     assert!(
         rejected
             .file(root)
@@ -191,15 +182,16 @@ fn authored_foundation_roles_and_forwarders_control_application_and_admission() 
         ("pub trait TryFrom<S> {", "pub trait TryFrom<S: Marker> {"),
         (method, bounded_method.as_str()),
     ] {
-        let mut constrained = convert.clone();
-        change_core(&mut constrained, |text| {
+        let (constrained, replacement) = edit_source(&sources, convert, |text| {
             assert!(text.contains(from), "missing conversion witness {from}");
             format!("pub trait Marker {{}}\n{}", text.replace(from, to))
         });
-        let id = constrained.id();
-        db.replace_core_fixture(constrained);
-        let rejected = db.snapshot(sources.clone(), &Default::default()).unwrap();
-        let diagnostics = rejected.file(id).unwrap().result().diagnostics();
+        let rejected = db.snapshot(constrained, &cancel).unwrap();
+        let diagnostics = rejected
+            .file(replacement.id())
+            .unwrap()
+            .result()
+            .diagnostics();
         assert!(diagnostics.iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidLanguageRole { reason, .. } if reason == "invalid static conversion relationship")), "{from}: {diagnostics:?}");
         assert!(
             !diagnostics.iter().any(|diagnostic| matches!(
@@ -211,13 +203,10 @@ fn authored_foundation_roles_and_forwarders_control_application_and_admission() 
         assert!(rejected.check_program(root, &Default::default()).is_err());
     }
 
-    db.replace_core_fixture(convert.clone());
-    let mut incomplete = ops.clone();
-    change_core(&mut incomplete, |text| {
+    let (incomplete, _) = edit_source(&sources, ops, |text| {
         text.replace("#[lang = \"add\"]", "#[meta = \"add\"]")
     });
-    db.replace_core_fixture(incomplete);
-    let rejected = db.snapshot(sources, &Default::default()).unwrap();
+    let rejected = db.snapshot(incomplete, &cancel).unwrap();
     assert!(rejected.files().flat_map(|file| file.result().diagnostics()).any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidLanguageRole { role, reason } if role == "add" && reason.contains("missing required"))));
     let cancel = Default::default();
     let program = snapshot.check_program(root, &cancel).unwrap();

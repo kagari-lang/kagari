@@ -47,15 +47,15 @@ pub(crate) fn relationship(
 #[cfg(test)]
 mod tests {
     use crate::{
-        analysis::{AnalysisDatabase, core_source::packaged_modules},
+        analysis::AnalysisDatabase,
+        tests::{edit_source, with_foundation_sources},
         typeck::table::CallTarget,
         types::TypeId,
     };
     use kagari_common::identity::DefinitionKind;
+    use kagari_package::library::packaged_modules;
     use kagari_source::{
-        diagnostic::DiagnosticKind,
-        source::SourceFile,
-        source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
+        diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceSnapshot,
     };
     use kagari_types::language::{Protocol, binding};
     use std::sync::Arc;
@@ -69,24 +69,19 @@ mod tests {
             .unwrap();
         // Both the forward method and its blanket still agree on a binary enum.
         // Agreement alone must not authorize that enum as the conversion result.
-        let mut sources = SourceDatabase::default();
-        let uri = convert.name();
-        sources
-            .bind_module(uri, convert.module_identity().clone())
-            .unwrap();
-        let id = sources
-            .set(
-                uri,
-                convert.text().replace(
+        let (sources, replacement) = edit_source(
+            &with_foundation_sources(SourceSnapshot::default()),
+            convert,
+            |text| {
+                text.replace(
                     "use core::result::Result;",
                     "use core::ops::ControlFlow as Result;",
-                ),
-                SourceLayer::Base,
-            )
-            .unwrap();
+                )
+            },
+        );
+        let id = replacement.id();
         let mut db = AnalysisDatabase::new("/app").unwrap();
-        db.replace_core_fixture(sources.snapshot().file(id).unwrap().clone());
-        let snapshot = db.snapshot(SourceSnapshot::default(), &cancel).unwrap();
+        let snapshot = db.snapshot(sources, &cancel).unwrap();
         let file = snapshot.file(id).unwrap();
         let definitions = file.definitions();
         let signature = file
@@ -120,7 +115,10 @@ mod tests {
         let mut db = AnalysisDatabase::new("/app").unwrap();
 
         let snapshot = db
-            .snapshot(SourceSnapshot::single_file(ordinary.clone()), &cancel)
+            .snapshot(
+                with_foundation_sources(SourceSnapshot::single_file(ordinary.clone())),
+                &cancel,
+            )
             .unwrap();
         snapshot.check_program(ordinary.id(), &cancel).unwrap();
         for (file, canonical) in [(convert.id(), true), (ordinary.id(), false)] {

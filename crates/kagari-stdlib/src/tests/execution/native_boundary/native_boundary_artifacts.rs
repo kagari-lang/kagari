@@ -32,6 +32,7 @@ use kagari_common::identity::{
     ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
     table::DefinitionId,
 };
+use kagari_package::library::{include_foundation, with_standard_imports};
 use kagari_source::{package::PackageEnvironment, source::SourceFile};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use rstest::rstest;
@@ -123,24 +124,24 @@ fn fixture(
     provider: Option<Provider<'_>>,
 ) -> DefinitionMetadata<BytecodeProgram> {
     let providers = provider.as_slice();
-    let (input, root) = authored_standard::capture(
+    let (input, root) = authored_standard::capture_authored(
         "root.kgr",
         include_str!("../../../../tests/fixtures/execution/dependency-root.kgr"),
         false,
         providers,
     );
-    let package = PackageId("pkg".into());
     let dependency = Arc::new(
         SourceFile::new_in_module(
             "dependency.kgr",
             dependency_source,
             ModuleIdentity {
-                package: package.clone(),
+                package: PackageId("pkg".into()),
                 path: vec!["dependency".into()],
             },
         )
         .unwrap(),
     );
+    let package = &dependency.module_identity().package;
     let mut scopes = input.packages().scopes().clone();
     let scope = scopes.entry(package.clone()).or_default();
     for (module, _) in providers {
@@ -154,14 +155,14 @@ fn fixture(
         .get_mut(client)
         .unwrap()
         .dependency_aliases
-        .insert("pkg".into(), package);
-    let packages = PackageEnvironment::from_projection(scopes)
-        .unwrap()
-        .with_standard_library();
+        .insert("pkg".into(), package.clone());
+    let packages = PackageEnvironment::from_projection(scopes).unwrap();
+    let packages = with_standard_imports(&packages, [package.clone()]).unwrap();
     let input = input
         .include_files([dependency], &Default::default())
         .unwrap()
         .with_packages(packages);
+    let input = include_foundation(input, &Default::default()).unwrap();
     authored_standard::compile_capture(
         input,
         root,

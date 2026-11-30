@@ -4,15 +4,13 @@ mod local;
 
 use self::local::LocalGraph;
 use super::{ContextAnalysis, EditorWorkspace};
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{ModuleIdentity, PackageId},
-};
-use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot, core_source::packaged_modules};
+use kagari_common::{cancellation::CancellationToken, identity::PackageId};
+use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot};
 use kagari_package::{
     filesystem::{FilesystemSources, read_declaration_project},
     graph::{GraphLimits, resolve_local_sources},
     identity::{PackageSelection, SourceRevision},
+    library::{include_foundation, packaged_modules, standard_prelude, with_standard_imports},
     manifest::MANIFEST_NAME,
     workspace::WorkspaceInputs,
 };
@@ -36,16 +34,16 @@ pub(super) struct DiskProject {
     pub(super) directory: PathBuf,
     required: bool,
     graph: LocalGraph,
+
     // Definition tables and inline IDs are scoped to the importing selection;
     // edits and export rescans retain them, a new disk graph starts fresh.
     contexts: BTreeMap<Option<PackageSelection>, AnalysisDatabase>,
     declaration_imports: BTreeMap<PackageId, BTreeMap<String, PackageId>>,
 }
 
-#[derive(Default)]
-struct ExportSelection {
+struct ExportInputs {
     packages: BTreeSet<PackageId>,
-    standard_library: bool,
+    has_published_prelude: bool,
 }
 
 impl EditorWorkspace {
@@ -112,6 +110,7 @@ impl EditorWorkspace {
             directory: export_directory,
             required,
             graph,
+
             contexts: BTreeMap::new(),
             declaration_imports,
         });
@@ -131,8 +130,9 @@ impl EditorWorkspace {
             .map(|project| project.directory.as_path())
     }
 
-    /// Captures a complete tree before replacing generated inputs. Returns whether
-    /// the generated source revision changed, or `false` for a standalone workspace.
+    /// Captures the tree before replacing generated inputs. Returns whether the
+    /// effective sources or implicit prelude selection changed.
+    /// A standalone workspace returns `false`.
     pub fn refresh_declarations(&mut self, cancel: &CancellationToken) -> Result<bool, String> {
         let required = self
             .disk_project
@@ -155,16 +155,22 @@ impl EditorWorkspace {
         required: bool,
         cancel: &CancellationToken,
     ) -> Result<bool, String> {
-        let Some(project) = &self.disk_project else {
+        let Some(project) = &mut self.disk_project else {
             return Ok(false);
         };
         let generated = project.load_exports(required)?;
+        cancel
+            .check()
+            .map_err(|_| "declaration refresh cancelled")?;
         let previous = self.sources.snapshot().revision();
+        let had_prelude = project.has_published_prelude(&self.sources);
         let installed = self
             .sources
             .replace_generated(generated, cancel)
             .map_err(display_error)?;
-        Ok(previous != installed.revision())
+        // A rescan may change the prelude without changing any effective file bytes.
+        Ok(previous != installed.revision()
+            || had_prelude != project.has_published_prelude(&self.sources))
     }
 }
 
@@ -177,7 +183,7 @@ impl DiskProject {
     ) -> Result<AnalysisSnapshot, String> {
         let source = self.project_inputs(
             &sources.snapshot(),
-            &self.effective_exports(sources),
+            &self.export_inputs(sources),
             self.graph.nodes.keys().collect(),
             cancel,
         )?;
@@ -201,7 +207,7 @@ impl DiskProject {
             }
         }
         let physical = sources.snapshot();
-        let exports = self.effective_exports(sources);
+        let exports = self.export_inputs(sources);
         groups
             .into_iter()
             .map(|(owner, files)| {
@@ -229,13 +235,13 @@ impl DiskProject {
     fn project_inputs(
         &self,
         physical: &SourceSnapshot,
-        exports: &ExportSelection,
+        exports: &ExportInputs,
         selections: BTreeSet<&PackageSelection>,
         cancel: &CancellationToken,
     ) -> Result<SourceSnapshot, String> {
         let bindings = self.graph.bindings(&selections)?;
-        let packages = self.project_packages(exports, selections, cancel)?;
-        physical
+        let packages = self.project_packages(physical, exports, selections, cancel)?;
+        let source = physical
             .project_modules(
                 |file| {
                     if self.graph.owners.contains_key(&file.id()) {
@@ -247,12 +253,14 @@ impl DiskProject {
                 packages,
                 cancel,
             )
-            .map_err(display_error)
+            .map_err(display_error)?;
+        include_foundation(source, cancel).map_err(display_error)
     }
 
     fn project_packages(
         &self,
-        exports: &ExportSelection,
+        physical: &SourceSnapshot,
+        exports: &ExportInputs,
         selections: BTreeSet<&PackageSelection>,
         cancel: &CancellationToken,
     ) -> Result<PackageEnvironment, String> {
@@ -274,6 +282,7 @@ impl DiskProject {
                 importer.clone(),
                 PackageScope {
                     dependency_aliases,
+                    prelude: None,
                     selection_fingerprint: None,
                 },
             );
@@ -292,17 +301,24 @@ impl DiskProject {
                 selection.family.package_id(),
                 PackageScope {
                     dependency_aliases,
+                    prelude: None,
                     selection_fingerprint: Some(selection.fingerprint()),
                 },
             );
         }
         let packages = PackageEnvironment::from_projection(scopes).map_err(display_error)?;
-        // The independently published prelude selects std for this capture, not for the editor process.
-        if exports.standard_library {
-            Ok(packages.with_standard_library())
-        } else {
-            Ok(packages)
+        if !exports.has_published_prelude {
+            return Ok(packages);
         }
+        // Open files without a manifest owner also participate in this profile.
+        let mut importers: BTreeSet<_> = packages.scopes().keys().cloned().collect();
+        for file in physical.files() {
+            cancel.check().map_err(|_| "project analysis cancelled")?;
+            if !self.graph.owners.contains_key(&file.id()) {
+                importers.insert(file.module_identity().package.clone());
+            }
+        }
+        with_standard_imports(&packages, importers).map_err(display_error)
     }
 
     fn load_exports(&self, required: bool) -> Result<Vec<CapturedSource>, String> {
@@ -311,11 +327,7 @@ impl DiskProject {
             .iter()
             .map(|source| source.module_identity())
             .collect();
-        let bundled_packages: BTreeSet<_> =
-            core_modules.iter().map(|module| &module.package).collect();
-        let selects_standard = generated
-            .iter()
-            .any(|source| is_std_prelude(&source.module));
+
         let local_packages: BTreeSet<_> = self
             .graph
             .nodes
@@ -324,6 +336,7 @@ impl DiskProject {
             .collect();
         for source in &generated {
             let package = &source.module.package;
+
             if local_packages.contains(package) {
                 return Err(format!(
                     "{}: export shares package identity {} with project sources",
@@ -336,33 +349,29 @@ impl DiskProject {
                     source.display_name, source.module
                 ));
             }
-            if !selects_standard && bundled_packages.contains(package) {
-                return Err(format!(
-                    "{}: export shares bundled package identity {} without std::prelude",
-                    source.display_name, package.0
-                ));
-            }
         }
         Ok(generated)
     }
 
-    fn effective_exports(&self, sources: &SourceDatabase) -> ExportSelection {
-        // An open overlay can outlive a removed export base. Local bindings take
-        // precedence if a physical file is already owned by the selected source graph.
-        let mut exports = ExportSelection::default();
-        for file in sources.export_files() {
-            if !self.graph.owners.contains_key(&file.id()) {
-                let module = file.module_identity();
-                exports.packages.insert(module.package.clone());
-                exports.standard_library |= is_std_prelude(module);
-            }
+    fn export_inputs(&self, sources: &SourceDatabase) -> ExportInputs {
+        // The local graph owns the projected module identity at a shared path.
+        let packages = sources
+            .export_files()
+            .filter(|file| !self.graph.owners.contains_key(&file.id()))
+            .map(|file| file.module_identity().package.clone())
+            .collect();
+        ExportInputs {
+            packages,
+            has_published_prelude: self.has_published_prelude(sources),
         }
-        exports
     }
-}
 
-fn is_std_prelude(module: &ModuleIdentity) -> bool {
-    module.package.0 == "std" && module.path == ["prelude"]
+    fn has_published_prelude(&self, sources: &SourceDatabase) -> bool {
+        let prelude = standard_prelude();
+        sources.published_export_files().any(|file| {
+            file.module_identity() == &prelude && !self.graph.owners.contains_key(&file.id())
+        })
+    }
 }
 
 fn path_text(path: &Path) -> Result<&str, String> {

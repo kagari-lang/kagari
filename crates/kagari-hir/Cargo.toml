@@ -9,7 +9,7 @@ blake3 = "1"
 bincode.workspace = true
 kagari-types.workspace = true
 kagari-source.workspace = true
-kagari-core-source.workspace = true
+kagari-contract.workspace = true
 kagari-common.workspace = true
 kagari-syntax.workspace = true
 serde.workspace = true
@@ -19,6 +19,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 kagari-analyzer.workspace = true
+kagari-package.workspace = true
 kagari-stdlib.workspace = true
 rstest.workspace = true
 serde_json = "1"

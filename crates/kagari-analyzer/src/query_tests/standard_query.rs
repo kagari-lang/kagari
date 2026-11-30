@@ -1,6 +1,7 @@
 use crate::AnalyzerQueries;
 use crate::query_tests::{
-    fixture_module, native::insert_bindings, project_packages, set_fixture, with_standard_sources,
+    fixture_module, native::insert_bindings, project_packages, set_fixture, with_foundation,
+    with_standard_sources,
 };
 // Source query regressions, including native implementations and protocol views.
 use kagari_hir::{
@@ -185,7 +186,7 @@ mod interpolation_queries {
             .unwrap();
         let mut db = AnalysisDatabase::default();
         let old = db
-            .snapshot(sources.snapshot(), &Default::default())
+            .snapshot(with_foundation(sources.snapshot()), &Default::default())
             .unwrap();
         let offset = text.find("{value}").unwrap() + 1;
         let original = old
@@ -209,7 +210,7 @@ mod interpolation_queries {
             )
             .unwrap();
         let new = db
-            .snapshot(sources.snapshot(), &Default::default())
+            .snapshot(with_foundation(sources.snapshot()), &Default::default())
             .unwrap();
         let moved = new
             .file(file)

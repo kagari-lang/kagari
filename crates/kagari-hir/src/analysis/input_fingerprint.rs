@@ -1,7 +1,7 @@
-//! Portable fingerprint of bundled core documents and analysis limits.
+//! Portable fingerprint of analysis limits.
 
 use crate::{
-    analysis::{AnalysisDatabase, core_source, error::AnalysisError},
+    analysis::{AnalysisDatabase, error::AnalysisError},
     typeck::const_budget::ConstLimits,
 };
 use blake3::Hasher;
@@ -9,13 +9,14 @@ use kagari_common::cancellation::CancellationToken;
 use kagari_syntax::parser::ParseLimits;
 
 impl AnalysisDatabase {
-    /// Fingerprints the bundled core documents and query limits without parsing them.
+    /// Fingerprints the analysis query limits.
     ///
-    /// Caller sources and package selections belong to the physical request, not
-    /// this key. The replay root normalizes source names but does not affect analysis
-    /// of already captured documents. This key is not executable loading evidence.
+    /// Caller sources and package selections (including an optional prelude) belong
+    /// to the physical request, not this key. The replay root normalizes source names
+    /// but does not affect analysis of already captured documents. This key is not
+    /// executable loading evidence.
     ///
-    /// Reuses the fingerprint until core or query limits change. Cancellation is
+    /// Reuses the fingerprint until query limits change. Cancellation is
     /// checked even on a cache hit.
     pub fn environment_fingerprint(
         &self,
@@ -27,20 +28,6 @@ impl AnalysisDatabase {
         }
         let mut hash = Hasher::new_derive_key("kagari analysis environment v1");
 
-        hash.update(&(self.core.len() as u64).to_le_bytes());
-        for source in self.core.iter() {
-            let owner = source.module_identity();
-            let resource = core_source::resource(owner).expect("bundled core owner");
-            hash_bytes(&mut hash, format!("{owner:?}").as_bytes(), cancel)?;
-            hash.update(&source.revision().0.to_le_bytes());
-            hash_bytes(&mut hash, source.text().as_bytes(), cancel)?;
-            hash_bytes(&mut hash, resource.package_alias.as_bytes(), cancel)?;
-            hash_bytes(
-                &mut hash,
-                format!("{:?}", resource.dependencies).as_bytes(),
-                cancel,
-            )?;
-        }
         let ConstLimits {
             max_steps,
             max_depth,
@@ -65,19 +52,6 @@ impl AnalysisDatabase {
         let _ = self.environment_fingerprint.set(fingerprint.clone());
         Ok(fingerprint)
     }
-}
-
-fn hash_bytes(
-    hash: &mut Hasher,
-    bytes: &[u8],
-    cancel: &CancellationToken,
-) -> Result<(), AnalysisError> {
-    hash.update(&(bytes.len() as u64).to_le_bytes());
-    for chunk in bytes.chunks(64 * 1024) {
-        cancel.check()?;
-        hash.update(chunk);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

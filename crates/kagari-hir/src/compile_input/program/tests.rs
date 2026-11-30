@@ -5,6 +5,7 @@ use crate::{
     hir::ids::{FunctionId, HirOwner, ParamId},
     program::ProgramCheckError,
     resolver::resolved::ResolvedName,
+    tests::{edit_source, with_foundation_sources},
     types::TypeId,
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity};
@@ -20,11 +21,42 @@ use kagari_types::{
         },
         path::{HostIndexSegmentDeclaration, HostPathSegmentDeclaration},
     },
+    language::Protocol,
     scalar::BuiltinType,
     ty::{GenericParam, Ty},
     visibility::Visibility,
 };
 use std::sync::Arc;
+
+#[test]
+fn reserved_native_admission_uses_the_private_abi_not_packaged_source_bytes() {
+    let input = with_foundation_sources(Default::default());
+    let ops = input.module(&Protocol::Add.module()).unwrap();
+    let cancel = Default::default();
+    let mut database = AnalysisDatabase::default();
+    for visibility in ["", "pub(crate) "] {
+        let (source, replacement) = edit_source(&input, ops, |text| {
+            let edited = text.replace(
+                "native fn range_bound",
+                &format!("{visibility}native fn range_bound"),
+            );
+            format!("// Independently captured source.\n{edited}")
+        });
+        let snapshot = database.snapshot(source, &cancel).unwrap();
+        let checked = snapshot.check_program(replacement.id(), &cancel).unwrap();
+        let result = CheckedCompilation::from_program(&checked, &cancel);
+        if visibility.is_empty() {
+            result.unwrap();
+        } else {
+            assert!(matches!(
+                result,
+                Err(AdmissionError::InvalidModule(
+                    "reserved Native declaration and runtime ABI disagree"
+                ))
+            ));
+        }
+    }
+}
 
 fn host_provider(identity: &ModuleIdentity) -> (ExecutableModule, DefinitionContext, DefinitionId) {
     let context = DefinitionContext::new().unwrap();

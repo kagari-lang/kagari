@@ -10,10 +10,8 @@ use kagari_common::{
     },
 };
 use kagari_compiler::source::core_library;
-use kagari_hir::{
-    analysis::{AnalysisDatabase, core_source::packaged_modules},
-    compile_input::provider::project_provider_modules,
-};
+use kagari_hir::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
+use kagari_package::library::{include_foundation, packaged_modules};
 use kagari_runtime::native::{
     assembly::authoring::PendingBinding,
     catalog::{DeclarationCatalog, source::CheckedSourceModule},
@@ -186,7 +184,7 @@ fn capture(
         )
         .unwrap();
     let root = input.module(&client).unwrap().id();
-    (input, root)
+    (include_foundation(input, cancel).unwrap(), root)
 }
 
 pub(crate) fn requirement(

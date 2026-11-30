@@ -1,16 +1,13 @@
 use crate::{
-    analysis::{
-        AnalysisDatabase, AnalysisSnapshot,
-        core_source::{change_core, packaged_modules},
-        error::AnalysisError,
-    },
+    analysis::{AnalysisDatabase, AnalysisSnapshot, error::AnalysisError},
     compile_input::program::{AdmissionError, CheckedCompilation},
     hir::{item::function::FunctionImplementation, writeability::Writeability},
     semantic::signatures::FunctionImplementation as CheckedImplementation,
-    tests::authored_sources,
+    tests::{authored_sources, edit_source, with_foundation_sources},
     types::TypeId,
 };
 use kagari_common::identity::DefinitionKind;
+use kagari_package::library::packaged_modules;
 use kagari_source::{
     diagnostic::{DiagnosticKind, Severity},
     identity::FileId,
@@ -45,7 +42,9 @@ fn analyze(library: &str, text: &str) -> (AnalysisDatabase, AnalysisSnapshot, Fi
         .unwrap()
         .id();
     let mut db = AnalysisDatabase::default();
-    let snapshot = db.snapshot(sources, &Default::default()).unwrap();
+    let snapshot = db
+        .snapshot(with_foundation_sources(sources), &Default::default())
+        .unwrap();
     (db, snapshot, root, lib)
 }
 
@@ -325,14 +324,13 @@ fn reserved_constructors_require_the_declared_shape() {
             .iter()
             .find(|input| input.module_identity() == &owner)
             .unwrap();
+        let inputs = with_foundation_sources(SourceSnapshot::default());
         for text in invalid {
-            let mut declaration = bundled.clone();
-            change_core(&mut declaration, |source| {
+            let (edited, _) = edit_source(&inputs, bundled, |source| {
                 assert!(source.contains(valid));
                 source.replace(valid, text)
             });
-            shapes.replace_core_fixture(declaration);
-            let result = shapes.declarations(SourceSnapshot::default(), &Default::default());
+            let result = shapes.declarations(edited, &Default::default());
             assert!(
                 matches!(result, Err(AnalysisError::NativeApi(ref error)) if error.0.contains("invalid language constructor declaration shape")),
                 "{text}: {result:?}"
@@ -368,7 +366,7 @@ fn former_reference_owner_admits_ordinary_natives_from_authored_source() {
         .unwrap()
         .id();
     let snapshot = AnalysisDatabase::default()
-        .snapshot(captured, &Default::default())
+        .snapshot(with_foundation_sources(captured), &Default::default())
         .unwrap();
     let file = snapshot.file(root).unwrap();
     let diagnostics = file.result().diagnostics();

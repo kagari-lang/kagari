@@ -524,6 +524,41 @@ def check_rootless(exporter, analyzer_exe, project, timeout):
     print("PASS: first rootless export discovered from exact ignored-ancestor creation and re-registration")
 
 
+def check_standard_prelude(exporter, analyzer_exe, project, timeout):
+    fixture = REPO / "crates/kagari-analyzer/tests/fixtures/standard-disk.kgr"
+    root, text = write_project(project, fixture)
+    output = project / DEFAULT_OUTPUT
+    prelude = output / "std/prelude.kgr"
+    array = output / "kagari-core/array.kgr"
+    run_export(exporter, project, timeout, "initial-with-stdlib")
+    array_text = array.read_text(encoding="utf-8")
+
+    with analyzer(analyzer_exe, project, timeout, output) as client:
+        expect_definition(client.definition(root, text, "len"), array, array_text, "len")
+        client.open(root, text)
+        expect_clean(client, (root, 1))
+        draft = "// Unsaved client edit\n" + text
+        client.change(root, draft, 2)
+        expect_clean(client, (root, 2))
+        client.await_watches(client.tree_covered, "declaration tree watches")
+
+        prelude.unlink()
+        client.watched(prelude, DELETED)
+        [diagnostics] = client.diagnostics((root, 2))
+        require(any(item.get("code") == "KG_RESOLVE_UNKNOWN_NAME" and "Some" in item["message"]
+                    for item in diagnostics), f"expected missing prelude names, got {diagnostics}")
+        require(client.definition(root, draft, "len") is None,
+                "the removed prelude still supplies method imports")
+
+        run_export(exporter, project, timeout, "initial-with-stdlib")
+        client.watched(prelude, CREATED)
+        expect_clean(client, (root, 2))
+        expect_definition(client.definition(root, draft, "len"), array, array_text, "len")
+        require(root.read_text(encoding="utf-8") == text, "refresh wrote the unsaved draft to disk")
+
+    print("PASS: official disk prelude needs no editor flag and recovers after watched removal")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -555,6 +590,7 @@ def main():
         print("PASS: authored provider compiled and executed with no declaration export")
         check_lifecycle(exporter, analyzer_exe, scratch / "lifecycle", args.timeout)
         check_rootless(exporter, analyzer_exe, scratch / "rootless", args.timeout)
+        check_standard_prelude(exporter, analyzer_exe, scratch / "standard", args.timeout)
 
 
 if __name__ == "__main__":

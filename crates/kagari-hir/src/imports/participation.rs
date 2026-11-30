@@ -16,7 +16,7 @@ use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
     identity::{PackageId, table::module::ModuleHandle},
 };
-use kagari_types::declaration::names::NameNamespace;
+use kagari_types::{declaration::names::NameNamespace, language::binding};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn add_references(
@@ -34,7 +34,19 @@ pub(super) fn add_references(
                 .push(members[&catalog.identity(*prefix).package][0]);
         }
     }
-    for (path, lookup) in qualified_paths(module, cancel)? {
+    let References {
+        paths,
+        constructs_future,
+    } = collect_references(module, cancel)?;
+    // Async introduces a nominal return type without a written path. Require an
+    // actual source unit, not a retained identity or a namespace prefix.
+    if constructs_future
+        && let Some(unit) =
+            catalog.language_native_source(&binding::future_declaration(), cancel)?
+    {
+        facts.dependencies.push(unit.module);
+    }
+    for (path, lookup) in paths {
         cancel.check()?;
         let mut hit = match lookup {
             PathLookup::Name(namespace) => catalog
@@ -74,10 +86,23 @@ enum PathLookup {
     NamedFields,
 }
 
-fn qualified_paths<'a>(
+struct References<'a> {
+    paths: BTreeSet<(&'a str, PathLookup)>,
+    constructs_future: bool,
+}
+
+fn collect_references<'a>(
     module: &'a LoweredModule,
     cancel: &CancellationToken,
-) -> Result<BTreeSet<(&'a str, PathLookup)>, Cancelled> {
+) -> Result<References<'a>, Cancelled> {
+    let mut constructs_future = false;
+    for function in &module.module.functions {
+        cancel.check()?;
+        if function.is_async {
+            constructs_future = true;
+            break;
+        }
+    }
     let mut paths = BTreeSet::new();
     let mut record = |name: &'a str, category| {
         if name.contains("::") {
@@ -96,6 +121,9 @@ fn qualified_paths<'a>(
         match &expr.kind {
             ExprKind::Name { name, .. } => record(name, PathLookup::Name(NameNamespace::Value)),
             ExprKind::StructInit { path, .. } => record(path, PathLookup::NamedFields),
+            ExprKind::AsyncBlock { .. } | ExprKind::Closure { is_async: true, .. } => {
+                constructs_future = true;
+            }
             _ => {}
         }
     }
@@ -122,5 +150,95 @@ fn qualified_paths<'a>(
             _ => {}
         }
     }
-    Ok(paths)
+    Ok(References {
+        paths,
+        constructs_future,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::analysis::AnalysisDatabase;
+    use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
+    use kagari_package::library::packaged_modules;
+    use kagari_source::{
+        diagnostic::DiagnosticKind,
+        source_database::{CapturedSource, SourceDatabase},
+    };
+    use kagari_types::language::binding;
+
+    #[test]
+    fn only_constructing_a_future_adds_its_canonical_owner() {
+        let cases = [
+            ("function", "async fn work() -> i32 { 1 }", true),
+            ("block", "fn work() { val pending = async { 1 }; }", true),
+            (
+                "closure",
+                "fn work() { val pending = async |x: i32| x; }",
+                true,
+            ),
+            (
+                "plain",
+                "fn work() { val text = |x: i32| \"async\"; }",
+                false,
+            ),
+        ];
+        let path = |name| format!("{name}.kgr");
+        let identity = |name| ModuleIdentity::single_file(path(name));
+        let documents = cases
+            .iter()
+            .map(|&(name, text, _)| CapturedSource {
+                key: path(name),
+                display_name: path(name),
+                module: identity(name),
+                text: text.into(),
+            })
+            .collect();
+        let cancel = CancellationToken::default();
+        let source = SourceDatabase::default()
+            .replace_captured(documents, Default::default(), &cancel)
+            .unwrap();
+        let owner = binding::future_declaration().module;
+        let future_source = packaged_modules()
+            .iter()
+            .find(|file| file.module_identity() == &owner)
+            .unwrap();
+        let mut db = AnalysisDatabase::default();
+        // The syntax role works with just its owner, without any package alias.
+        let complete = source
+            .clone()
+            .include_files([future_source.clone()], &cancel)
+            .unwrap();
+        let snapshot = db.snapshot(complete, &cancel).unwrap();
+        // A previous query's interned identity cannot supply an omitted declaration.
+        let without_owner = db.snapshot(source, &cancel).unwrap();
+        let graph = snapshot.module_graph();
+        let module = |identity: &ModuleIdentity| {
+            graph.catalog.definitions().lookup_module(identity).unwrap()
+        };
+        let future = module(&binding::future_declaration().module);
+        for (name, _, constructs_future) in cases {
+            let node = graph.node(&module(&identity(name))).unwrap();
+            let expected = if constructs_future {
+                &[future][..]
+            } else {
+                &[]
+            };
+            assert_eq!(node.dependencies(), expected, "{name}");
+            snapshot.check_program(node.file, &cancel).unwrap();
+            let diagnostics = without_owner
+                .file(node.file)
+                .unwrap()
+                .result()
+                .diagnostics();
+            if constructs_future {
+                assert!(
+                    matches!(diagnostics, [diagnostic] if matches!(diagnostic.kind, DiagnosticKind::UnsupportedSyntax { feature: "async requires core::future::Future" })),
+                    "{name}: {diagnostics:?}"
+                );
+            } else {
+                assert!(diagnostics.is_empty(), "{name}: {diagnostics:?}");
+            }
+        }
+    }
 }

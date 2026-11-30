@@ -12,8 +12,11 @@ use kagari_source::{
 use kagari_types::language::Protocol;
 
 fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
-    db.snapshot(sources.snapshot(), &Default::default())
-        .unwrap()
+    db.snapshot(
+        crate::tests::with_foundation_sources(sources.snapshot()),
+        &Default::default(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -166,11 +169,9 @@ fn imported_supertraits_resolve_authored_associated_members_from_source_facts() 
     let declaration = snapshot
         .declaration(&DeclarationId::Definition(*member))
         .unwrap();
-    let inputs = snapshot.inputs();
-    let authored = inputs
-        .core_modules()
-        .iter()
-        .find(|input| *input.module_identity() == Protocol::Iterator.module())
+    let authored = snapshot
+        .physical_sources()
+        .module(&Protocol::Iterator.module())
         .unwrap();
     let start = authored.text().find("type Item;").unwrap() + "type ".len();
     let site = authored

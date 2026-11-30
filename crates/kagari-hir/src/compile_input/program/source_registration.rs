@@ -3,7 +3,6 @@
 use super::AdmissionError;
 use crate::{
     CheckedAnalysis, DiagnosticBuffer,
-    analysis::core_source,
     collections::{HashMap, HashSet},
     compile_input::native::{authored_native, project_declared_signature, project_signature},
     hir::item::{adt::NativeTypeDeclaration, function::FunctionImplementation},
@@ -23,6 +22,7 @@ use kagari_common::{
         table::{DefinitionId, DefinitionTable},
     },
 };
+use kagari_contract::native_import::foundation::FoundationNative;
 use kagari_types::{
     declaration::{
         FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
@@ -33,6 +33,7 @@ use kagari_types::{
     },
     language::binding::future_declaration,
     ty::{GenericBound, substitution::TypeTransformError},
+    visibility::Visibility,
 };
 
 use std::slice;
@@ -50,22 +51,6 @@ impl ProviderEvidence {
         provider: Option<&DefinitionMetadata<ExecutableModule>>,
         cancel: &CancellationToken,
     ) -> Result<Self, AdmissionError> {
-        let source = &module.lowered.source;
-        // The exact bundled core already has a separate compiler/runtime binding
-        // contract. A file name or a reserved package spelling is not that bundle.
-        if core_source::packaged_modules().iter().any(|packaged| {
-            source.module_identity() == packaged.module_identity()
-                && source.id() == packaged.id()
-                && source.text() == packaged.text()
-        }) {
-            return if provider.is_none() {
-                Ok(Self::default())
-            } else {
-                Err(AdmissionError::InvalidModule(
-                    "bundled core cannot take provider evidence",
-                ))
-            };
-        }
         let Some(provider) = provider else {
             match_schemas(module, Vec::new(), cancel)?;
             match_callables(module, Vec::new(), cancel)?;
@@ -424,6 +409,11 @@ fn match_callables(
     for mut native in callables {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
         let id = native.declaration;
+        if FoundationNative::for_id(id, module.definitions()).is_some() {
+            return Err(AdmissionError::InvalidModule(
+                "reserved Native binding cannot take provider evidence",
+            ));
+        }
         let (header, typed) = authored_native(
             &module.lowered,
             &module.declarations,
@@ -489,7 +479,27 @@ fn match_callables(
             .ok_or(AdmissionError::InvalidModule(
                 "missing authored Native identity",
             ))?;
-        if !result.contains_key(id) {
+        // These owner-local operations have an independent Runtime contract, not
+        // provider evidence or a source-bundle exemption.
+        if let Some(reserved) = FoundationNative::for_id(*id, module.definitions()) {
+            let typed = module.typed.signatures().function(function.id).ok_or(
+                AdmissionError::InvalidModule("missing normalized Native signature"),
+            )?;
+            let declaration = NativeDeclaration {
+                declaration: *id,
+                function: project_signature(module, *id, function, typed, cancel)?,
+                path_operation: None,
+                concrete_result: None,
+                callable_requirements: Vec::new(),
+            };
+            if function.visibility != Visibility::Private
+                || !reserved.declaration_matches(&declaration, module.definitions())
+            {
+                return Err(AdmissionError::InvalidModule(
+                    "reserved Native declaration and runtime ABI disagree",
+                ));
+            }
+        } else if !result.contains_key(id) {
             let path = module
                 .definitions()
                 .resolve(*id)

@@ -65,20 +65,22 @@ sketches, not existing declarations.
 
 ### Authority and installation
 
-The defining sources are the [packaged core modules](../library/core/) and, for
-optional Native APIs, the [module contributors](../crates/kagari-stdlib/src/foundation.rs),
-[composition/prelude](../crates/kagari-stdlib/src/assembly/composition.rs),
-[declaration catalog](../crates/kagari-stdlib/src/catalog.rs) and the owners
-linked below. [Standard declarations](spec/standard-declarations.md),
+The defining sources are the [packaged core and alloc modules](../library/core/)
+and the [authored standard declarations](../crates/kagari-stdlib/declarations/),
+including the [official prelude](../crates/kagari-stdlib/declarations/std/prelude.kgr).
+[Standard declarations](spec/standard-declarations.md),
 [builtins](spec/builtins.md), [collection access](spec/collection-access.md) and
 [value semantics](spec/value-semantics.md) own their detailed contracts. An internal
 Rust container or an old prospective name is not evidence of an installed API.
 
-The frontend compiles eleven authored modules, defining 26 language traits and
-nine ordinary traits. SDK and Runtime constructors install no Native providers.
-Hosts that select stdlib add the six collection interfaces, identity-preserving
-`std` facades, prelude and native operations. Source-free execution uses verified
-programs and any demanded bindings, not the `.kgr` files or a global stdlib catalog. Additional pure modules may be optional. Clocks, entropy,
+Source frontends include bundled core and alloc, with 26 language traits, nine
+ordinary traits and no implicit prelude. SDK and Runtime constructors install no
+Native providers. Explicit SDK stdlib installation adds the six collection
+interfaces, identity-preserving `std` facades, the official prelude and native
+operations. The editor instead reads the [published declarations](spec/packages.md#editor-declaration-exports)
+without those bindings. Source-free execution uses verified programs and any
+demanded bindings, not the `.kgr` files or a global stdlib catalog. Additional pure
+modules may be optional. Clocks, entropy,
 logging, IO and application services require host providers. New products do not
 automatically enter the prelude. These names do not imply Rust no_std semantics.
 

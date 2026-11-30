@@ -27,8 +27,8 @@ Module execution rules are defined in [modules.md](modules.md).
 
 The execution strategy is:
 
-1. parse user and packaged core source and prepare any supplied Native declarations
-2. resolve and check ordinary HIR declarations and callable applications
+1. assemble a complete source snapshot from user, bundled core/alloc and selected provider documents
+2. parse, lower, resolve and check ordinary HIR declarations and callable applications
 3. lower checked facts to concrete, verified MIR
 4. lower verified MIR to bytecode and portable executable contracts
 5. validate and link the complete program, then execute bytecode in a VM

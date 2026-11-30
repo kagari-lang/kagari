@@ -1,5 +1,5 @@
 use super::*;
-use crate::{declarations::DeclarationId, types::TypeId};
+use crate::{declarations::DeclarationId, tests::with_foundation_sources, types::TypeId};
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -9,8 +9,11 @@ use kagari_source::{
 use kagari_types::scalar::BuiltinType;
 
 fn query(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> SignatureSnapshot {
-    db.signatures(sources.snapshot(), &Default::default())
-        .unwrap()
+    db.signatures(
+        with_foundation_sources(sources.snapshot()),
+        &Default::default(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -59,7 +62,10 @@ fn applied_bounds_are_signature_diagnostics_and_rebase_without_body_analysis() {
         );
     }
     let full = db
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(
+            with_foundation_sources(sources.snapshot()),
+            &Default::default(),
+        )
         .unwrap();
     assert_eq!(full.file(id).unwrap().result().diagnostics().len(), 4);
     assert_eq!(
@@ -262,7 +268,10 @@ fn signature_bounds_stay_stable_across_body_edits_and_govern_calls() {
         .unwrap();
     assert_eq!(original.bounds, unchanged.bounds);
     let good = db
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(
+            with_foundation_sources(sources.snapshot()),
+            &Default::default(),
+        )
         .unwrap();
     assert!(good.file(id).unwrap().result().diagnostics().is_empty());
     sources
@@ -284,7 +293,10 @@ fn signature_bounds_stay_stable_across_body_edits_and_govern_calls() {
         .unwrap();
     assert_ne!(original.bounds, current.bounds);
     let bad = db
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(
+            with_foundation_sources(sources.snapshot()),
+            &Default::default(),
+        )
         .unwrap();
     let analysis = bad.file(id).unwrap();
     assert!(

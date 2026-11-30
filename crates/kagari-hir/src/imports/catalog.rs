@@ -1,22 +1,20 @@
 //! Snapshot-owned, unfiltered namespaces. Targets never carry member tables.
-mod bundled;
 
 use crate::{
     collections::{HashMap, HashSet},
     imports::{
         BindingCandidate, BindingOrigin, DirectiveId, LocalName, NamespaceId, ResolvedTarget,
-        SourceDeclRef, SourceUnit,
+        SourceDeclRef, SourceItem, SourceUnit,
         bindings::LookupOutcome,
         builder::candidate,
-        catalog::bundled::BundledImports,
-        solver::{Observation, PendingGlobs},
+        solver::{ImportSolveError, Observation, PendingGlobs},
     },
     resolver::table::NameTable,
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
     identity::{
-        ModuleIdentity, PackageId,
+        DefinitionPath, ModuleIdentity, PackageId,
         map::DefinitionContext,
         table::{DefinitionTable, module::ModuleHandle},
     },
@@ -65,8 +63,6 @@ pub struct NamespaceCatalog {
     pub(crate) namespaces: HashMap<NamespaceId, NamespaceTable>,
     /// One package projection, shared with the solver's draft catalog.
     packages: Arc<PackageEnvironment>,
-    /// Shared aliases, dependency restrictions, and prelude for bundled authored sources.
-    bundled: Arc<BundledImports>,
 }
 
 /// A canonical target plus the selected binding origins along its lookup path.
@@ -135,6 +131,7 @@ pub struct LookupContext<'a> {
     pub importer: &'a ModuleHandle,
     avoid: Option<(DirectiveId, NameNamespace)>,
     draft: Option<DraftLookup<'a>>,
+    public_only: bool,
 }
 
 impl<'a> LookupContext<'a> {
@@ -143,6 +140,7 @@ impl<'a> LookupContext<'a> {
             importer,
             draft: None,
             avoid: None,
+            public_only: false,
         }
     }
 
@@ -163,6 +161,11 @@ impl<'a> LookupContext<'a> {
     /// Excludes one directive/category's derivations, as during semantic import selection.
     pub fn excluding(mut self, directive: DirectiveId, namespace: NameNamespace) -> Self {
         self.avoid = Some((directive, namespace));
+        self
+    }
+
+    pub(super) fn public_only(mut self) -> Self {
+        self.public_only = true;
         self
     }
 
@@ -196,7 +199,6 @@ impl NamespaceCatalog {
             modules,
             namespaces: HashMap::default(),
             packages: Arc::new(packages.clone()),
-            bundled: Arc::default(),
         }
     }
 
@@ -222,10 +224,49 @@ impl NamespaceCatalog {
         visibility.allows(owner, accessor)
     }
 
+    fn admits(&self, ctx: &LookupContext<'_>, candidate: &BindingCandidate) -> bool {
+        if ctx.public_only {
+            candidate.visibility == Visibility::Public
+        } else {
+            self.allows(candidate.visibility, candidate.owner, *ctx.importer)
+        }
+    }
+
     pub(crate) fn valid(&self, unit: &SourceUnit) -> bool {
         self.modules
             .get(&unit.module)
             .is_some_and(|units| units.contains(unit))
+    }
+
+    /// Resolves a syntax-owned Native type directly by its canonical source owner.
+    /// This does not expose the type to written paths or add a package alias.
+    pub(crate) fn language_native_source(
+        &self,
+        path: &DefinitionPath,
+        cancel: &CancellationToken,
+    ) -> Result<Option<SourceUnit>, Cancelled> {
+        let Some(owner) = self.definitions.lookup_module(&path.module) else {
+            return Ok(None);
+        };
+        let (Some([unit]), [name]) = (self.modules.get(&owner).map(Vec::as_slice), &path.path[..])
+        else {
+            return Ok(None);
+        };
+        let target = self.lookup_member(
+            &LookupContext::new(&owner).public_only(),
+            &NamespaceId::Module(*unit),
+            &name.name,
+            NameNamespace::Type,
+            cancel,
+        )?;
+        Ok(match target.hit().map(|hit| hit.target) {
+            Some(ResolvedTarget::Source(source))
+                if source.unit == *unit && matches!(source.item, SourceItem::NativeType(_)) =>
+            {
+                Some(*unit)
+            }
+            _ => None,
+        })
     }
 
     /// Selects one member, checking source validity, precedence and importer visibility.
@@ -279,7 +320,7 @@ impl NamespaceCatalog {
             && ctx
                 .pending_globs(ns)
                 .iter()
-                .any(|candidate| self.allows(candidate.visibility, candidate.owner, *ctx.importer))
+                .any(|candidate| self.admits(ctx, candidate))
         {
             return Ok(LookupResult::Unresolved);
         }
@@ -299,7 +340,7 @@ impl NamespaceCatalog {
         }
         let admitted = candidates
             .iter()
-            .filter(|c| self.allows(c.visibility, c.owner, *ctx.importer))
+            .filter(|candidate| self.admits(ctx, candidate))
             .cloned()
             .collect::<Vec<_>>();
         if admitted.is_empty() {
@@ -689,35 +730,44 @@ impl NamespaceCatalog {
     }
 
     fn package_alias(&self, importer: ModuleHandle, name: &str) -> Option<&PackageId> {
-        self.declared_aliases(importer)
-            .and_then(|aliases| aliases.get(name))
-            .or_else(|| {
-                self.bundled
-                    .aliases
-                    .get(name)
-                    .filter(|package| self.bundled.allows(self, importer, package))
-            })
+        self.declared_aliases(importer)?.get(name)
     }
 
     fn package_aliases(
         &self,
         importer: ModuleHandle,
     ) -> impl Iterator<Item = (&str, &PackageId)> + Clone {
-        let declared = self.declared_aliases(importer);
-        declared
+        self.declared_aliases(importer)
             .into_iter()
             .flatten()
             .map(|(name, package)| (name.as_str(), package))
-            .chain(
-                self.bundled
-                    .aliases
-                    .iter()
-                    .filter_map(move |(&name, package)| {
-                        (declared.is_none_or(|aliases| !aliases.contains_key(name))
-                            && self.bundled.allows(self, importer, package))
-                        .then_some((name, package))
-                    }),
-            )
+    }
+
+    pub(super) fn source_prelude(
+        &self,
+        importer: ModuleHandle,
+    ) -> Result<Option<SourceUnit>, ImportSolveError> {
+        let package = &self.identity(importer).package;
+        let Some(prelude) = self
+            .packages
+            .scope(package)
+            .and_then(|scope| scope.prelude.as_ref())
+        else {
+            return Ok(None);
+        };
+        let units = self
+            .definitions
+            .lookup_module(prelude)
+            .and_then(|module| self.modules.get(&module));
+        let problem = match units.map(Vec::as_slice) {
+            Some([unit]) => return Ok(Some(*unit)),
+            Some(_) => "ambiguous",
+            None => "missing",
+        };
+        Err(ImportSolveError::Packages(format!(
+            "selected prelude {prelude} for {} is {problem}",
+            package.0,
+        )))
     }
 
     /// Aliases are private implicit roots, not copied into solved name tables.

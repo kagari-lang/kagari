@@ -1,10 +1,10 @@
-use crate::analysis::core_source::packaged_modules;
 use crate::analysis::*;
-use crate::{collections::HashSet, declarations::DeclarationId};
+use crate::{collections::HashSet, declarations::DeclarationId, tests::analyze_with_foundation};
 use kagari_common::{
     identity::{DefinitionKind, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity, PackageId},
     span::Span,
 };
+use kagari_package::library::packaged_modules;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -58,7 +58,7 @@ fn oversized_source_module_identities_are_rejected_without_panicking() {
 }
 
 #[test]
-fn single_source_analysis_uses_installed_declarations_without_replacing_source_identity() {
+fn supplied_foundation_resolves_without_replacing_client_source_identity() {
     let mut sources = SourceDatabase::default();
     let module = ModuleIdentity {
         package: PackageId("application".into()),
@@ -71,7 +71,7 @@ fn single_source_analysis_uses_installed_declarations_without_replacing_source_i
     sources.set("source.kgr", "use core::option::Option as Maybe; fn identity(value: Maybe<i32>) -> Maybe<i32> { value }".into(), SourceLayer::Overlay).unwrap();
     let files = sources.snapshot();
     let source = files.file(id).unwrap();
-    let result = crate::analyze_source(source).expect("installed declaration analysis");
+    let result = analyze_with_foundation(source).unwrap();
     assert!(
         result.diagnostics().is_empty(),
         "{:?}",

@@ -1220,10 +1220,11 @@ extensions over this shared identity and bound infrastructure.
 
 ## Unified callable protocol
 
-`core::ops::Fn<Args>` is a prelude trait with an associated `Output` and
-`fn call(self, args: Args) -> Self::Output`. Values of type `fn(...) -> R`, including closures, automatically
-implement it for their parameter tuple and result. User types may implement it
-with the ordinary `impl Fn<(T,)> for Receiver` syntax.
+`core::ops::Fn<Args>` has an associated `Output` and
+`fn call(self, args: Args) -> Self::Output`. The standard prelude re-exports it.
+Values of type `fn(...) -> R`, including closures, automatically implement it for
+their parameter tuple and result. User types may implement it with the ordinary
+`impl Fn<(T,)> for Receiver` syntax when `Fn` is in scope.
 
 In a trait reference, `Fn(A, B) -> R` abbreviates
 `Fn<(A, B), Output = R>`. Zero arguments use `()`, a single argument uses `(A,)`,

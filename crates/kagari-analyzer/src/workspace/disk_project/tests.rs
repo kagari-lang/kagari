@@ -4,11 +4,12 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
-use kagari_hir::{
-    analysis::{AnalysisSnapshot, core_source::packaged_modules},
-    types::TypeId,
+use kagari_hir::{analysis::AnalysisSnapshot, types::TypeId};
+use kagari_package::{
+    filesystem::FilesystemSources,
+    library::{include_foundation, packaged_modules, standard_prelude},
+    project::ProjectInputs,
 };
-use kagari_package::{filesystem::FilesystemSources, project::ProjectInputs};
 use kagari_source::{
     declaration_tree::publish, diagnostic::DiagnosticKind, source_database::SourceDatabase,
 };
@@ -45,33 +46,65 @@ impl Drop for TestProject {
 }
 
 #[test]
-fn authored_std_on_disk_selects_prelude_and_navigates_to_the_native_declaration() {
+fn editor_stdlib_follows_the_published_prelude_across_rescans() {
     let project = TestProject::new();
     let root = &project.0;
     let caller_path = root.join("main.kgr");
     let caller = include_str!("../../../tests/fixtures/standard-disk.kgr");
+    let call = caller.find("len()").unwrap();
+    let manifest_path = root.join("Kagari.toml");
+    let manifest = "declarations_dir = 'editor-api'\n\
+        [package]\nname = 'client'\nversion = '1.0.0'\nroot = 'main.kgr'\n";
     fs::write(&caller_path, caller).unwrap();
-    fs::write(
-        root.join("Kagari.toml"),
-        "[package]\nname = 'client'\nversion = '1.0.0'\nroot = 'main.kgr'\n",
-    )
-    .unwrap();
-    let exports = root.join("target/kagari/declarations");
+    fs::write(&manifest_path, manifest).unwrap();
+    let exports = root.join("editor-api");
+    let prelude = standard_prelude();
+    let unrelated = ModuleIdentity {
+        package: PackageId("other-api".into()),
+        path: prelude.path.clone(),
+    };
+    let unrelated_text = include_str!("../../../tests/fixtures/native-number.kgr");
+    let updated_text = include_str!("../../../tests/fixtures/native-number-updated.kgr");
+    let prelude_text = standard_documents()
+        .iter()
+        .find(|file| file.module_identity() == &prelude)
+        .unwrap()
+        .text();
     let mut documents: Vec<_> = standard_documents()
         .iter()
+        .filter(|file| file.module_identity() != &prelude)
         .map(|file| (file.module_identity().clone(), file.text().to_owned()))
         .collect();
+    documents.push((unrelated.clone(), unrelated_text.into()));
     publish(&exports, documents.clone()).unwrap();
-
     let cancel = CancellationToken::default();
     let mut workspace = EditorWorkspace::from_disk(root, &cancel).unwrap();
-    let file = workspace
-        .sources()
-        .file_id(caller_path.to_str().unwrap())
-        .unwrap();
+    let caller_path = caller_path.to_str().unwrap();
+    let draft = format!("{caller}// unsaved client text\n");
+    let file = workspace.open(caller_path, draft.clone()).unwrap();
+    let without_std = workspace.analyze(&cancel).unwrap();
+    let physical = without_std.physical_sources();
+    let client = &physical.file(file).unwrap().module_identity().package;
+    let client_scope = physical.packages().scope(client).unwrap();
+    let fingerprint = client_scope.selection_fingerprint.unwrap();
+    assert!(client_scope.prelude.is_none());
+    assert!(physical.module(&prelude).is_none());
+    assert_eq!(physical.module(&unrelated).unwrap().text(), unrelated_text);
+    assert!(without_std.check_program(file, &cancel).is_err());
+    assert!(without_std.queries().definition_at(file, call).is_none());
+
+    documents.push((prelude.clone(), prelude_text.into()));
+    publish(&exports, documents.clone()).unwrap();
+    assert!(workspace.refresh_watched_declarations(&cancel).unwrap());
     let snapshot = workspace.analyze(&cancel).unwrap();
     snapshot.check_program(file, &cancel).unwrap();
-    let call = caller.find("len()").unwrap();
+    let selected_scope = snapshot
+        .physical_sources()
+        .packages()
+        .scope(client)
+        .unwrap();
+    assert_eq!(selected_scope.prelude.as_ref(), Some(&prelude));
+    assert_eq!(selected_scope.selection_fingerprint, Some(fingerprint));
     let target = snapshot.queries().definition_at(file, call).unwrap();
     let span = target.source_location().unwrap();
     let source = snapshot.source(span.file).unwrap();
@@ -91,9 +124,18 @@ fn authored_std_on_disk_selects_prelude_and_navigates_to_the_native_declaration(
         target.id
     );
 
+    let scratch = workspace.open("scratch.kgr", draft.clone()).unwrap();
+    let contexts = workspace.analyze_files([scratch], &cancel).unwrap();
+    assert!(contexts[0].selection.is_none());
+    contexts[0]
+        .snapshot
+        .check_program(scratch, &cancel)
+        .unwrap();
+
     let core = &packaged_modules()[0];
-    documents.push((core.module_identity().clone(), core.text().to_owned()));
-    publish(&exports, documents).unwrap();
+    let mut colliding = documents.clone();
+    colliding.push((core.module_identity().clone(), core.text().to_owned()));
+    publish(&exports, colliding).unwrap();
     let revision = workspace.sources().snapshot().revision();
     let collision = workspace.refresh_declarations(&cancel).unwrap_err();
     assert!(
@@ -101,14 +143,119 @@ fn authored_std_on_disk_selects_prelude_and_navigates_to_the_native_declaration(
         "{collision}"
     );
     assert_eq!(workspace.sources().snapshot().revision(), revision);
+    workspace
+        .analyze(&cancel)
+        .unwrap()
+        .check_program(file, &cancel)
+        .unwrap();
+    publish(&exports, documents.clone()).unwrap();
 
-    fs::remove_dir_all(&exports).unwrap();
-    assert!(workspace.refresh_declarations(&cancel).unwrap());
-    let without_std = workspace.analyze(&cancel).unwrap();
-    assert!(without_std.check_program(file, &cancel).is_err());
-    assert!(without_std.queries().definition_at(file, call).is_none());
-    assert!(without_std.source(span.file).is_none());
+    let prelude_file = snapshot
+        .physical_sources()
+        .module(&prelude)
+        .unwrap()
+        .clone();
+    let prelude_draft = format!("{}\n// unsaved prelude text\n", prelude_file.text());
+    assert_eq!(
+        workspace
+            .open(prelude_file.name(), prelude_draft.clone())
+            .unwrap(),
+        prelude_file.id()
+    );
+    fs::remove_file(prelude_file.name()).unwrap();
+    let revision = workspace.sources().snapshot().revision();
+    // Retiring the base is observable even though its open buffer still has the same bytes.
+    assert!(workspace.refresh_watched_declarations(&cancel).unwrap());
+    assert_eq!(workspace.sources().snapshot().revision(), revision);
+    let contexts = workspace.analyze_files([file], &cancel).unwrap();
+    let absent = &contexts[0].snapshot;
+    let absent_sources = absent.physical_sources();
+    assert!(
+        absent_sources
+            .packages()
+            .scope(client)
+            .unwrap()
+            .prelude
+            .is_none()
+    );
+    assert_eq!(
+        absent.source(prelude_file.id()).unwrap().text(),
+        prelude_draft
+    );
+    assert!(absent.check_program(file, &cancel).is_err());
+    assert!(absent.queries().definition_at(file, call).is_none());
+
+    let unrelated_file = absent_sources.module(&unrelated).unwrap();
+    fs::write(unrelated_file.name(), updated_text).unwrap();
+    assert!(workspace.refresh_watched_declarations(&cancel).unwrap());
+    let partial = workspace.analyze(&cancel).unwrap();
+    assert_eq!(
+        partial.source(unrelated_file.id()).unwrap().text(),
+        updated_text
+    );
+    assert!(
+        partial
+            .physical_sources()
+            .packages()
+            .scope(client)
+            .unwrap()
+            .prelude
+            .is_none()
+    );
+    assert!(partial.queries().definition_at(file, call).is_none());
+
+    fs::write(prelude_file.name(), prelude_text).unwrap();
+    // Republishing restores the prelude even when the effective source bytes are unchanged.
+    let revision = workspace.sources().snapshot().revision();
+    assert!(workspace.refresh_watched_declarations(&cancel).unwrap());
+    assert_eq!(workspace.sources().snapshot().revision(), revision);
+    let restored = workspace.analyze(&cancel).unwrap();
+    restored.check_program(file, &cancel).unwrap();
+    assert_eq!(restored.source(file).unwrap().text(), draft);
+    assert_eq!(
+        restored.source(prelude_file.id()).unwrap().text(),
+        prelude_draft
+    );
+    assert_eq!(restored.queries().definition_at(file, call), Some(target));
+    let contexts = workspace.analyze_files([file], &cancel).unwrap();
+    contexts[0].snapshot.check_program(file, &cancel).unwrap();
+    assert_eq!(
+        ContextAnalysis::common_definition(&contexts, file, call),
+        Some(span)
+    );
+    assert!(!workspace.refresh_declarations(&cancel).unwrap());
     assert_eq!(snapshot.queries().definition_at(file, call), Some(target));
+}
+
+#[test]
+fn a_project_owned_export_path_does_not_select_the_standard_prelude() {
+    let project = TestProject::new();
+    let directory = project.0.join("editor-api");
+    let prelude = standard_prelude();
+    let text = include_str!("../../../tests/fixtures/native-number.kgr");
+    publish(&directory, vec![(prelude.clone(), text.into())]).unwrap();
+    let root = "editor-api/std/prelude.kgr";
+    fs::write(
+        project.0.join("Kagari.toml"),
+        format!(
+            "declarations_dir = 'editor-api'\n[package]\nname = 'client'\nversion = '1.0.0'\nroot = '{root}'\n"
+        ),
+    )
+    .unwrap();
+    let cancel = CancellationToken::default();
+    let mut workspace = EditorWorkspace::from_disk(&project.0, &cancel).unwrap();
+    let file = workspace.sources().file_id(root).unwrap();
+    let contexts = workspace.analyze_files([file], &cancel).unwrap();
+    let [context] = contexts.as_slice() else {
+        panic!("the shared path belongs to the local selection");
+    };
+    let package = context.selection.as_ref().unwrap().family.package_id();
+    let source = context.snapshot.physical_sources();
+    let local = source.file(file).unwrap();
+    assert_eq!(local.text(), text);
+    assert_eq!(local.module_identity().package, package);
+    assert!(source.module(&prelude).is_none());
+    assert!(source.packages().scope(&package).unwrap().prelude.is_none());
 }
 
 #[test]
@@ -219,6 +366,7 @@ fn disjoint_members_navigate_to_their_selected_rules() {
             panic!("member must have one selection")
         };
         entry.snapshot.check_program(user, &cancel).unwrap();
+        let source = include_foundation(source, &cancel).unwrap();
         assert_eq!(
             entry.snapshot.physical_sources().packages(),
             source.packages()
@@ -445,11 +593,11 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
     let refreshed_scopes = refreshed.physical_sources().packages();
     assert!(refreshed_scopes.scope(&health.package).is_none());
     assert!(
-        refreshed_scopes
+        !refreshed_scopes
             .scope(&player.package)
             .unwrap()
             .dependency_aliases
-            .is_empty()
+            .contains_key(alias)
     );
     let authored_aliases = &refreshed_scopes
         .scope(&authored.package)

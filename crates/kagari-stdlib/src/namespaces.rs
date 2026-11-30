@@ -92,7 +92,3 @@ pub fn is_language_module(identity: &ModuleIdentity) -> bool {
         .iter()
         .any(|path| *identity == module("core", path))
 }
-
-pub fn prelude() -> ModuleIdentity {
-    module("std", "prelude")
-}

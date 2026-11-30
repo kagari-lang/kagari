@@ -4,7 +4,10 @@ use crate::{
     declarations::Declarations,
     types::{NominalType, TypeId},
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId, table::DefinitionId};
+use kagari_common::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, PackageId, table::DefinitionId},
+};
 use kagari_types::language::binding;
 
 fn task_declaration(declarations: &Declarations) -> Option<DefinitionId> {
@@ -18,11 +21,13 @@ fn task_declaration(declarations: &Declarations) -> Option<DefinitionId> {
         .and_then(|root| definitions.lookup_child(root, DefinitionKind::NativeType, "Task", 0))
 }
 
-pub(super) fn future_type(declarations: &Declarations, output: TypeId) -> Option<TypeId> {
+pub(super) fn future_type(
+    declarations: &Declarations,
+    output: TypeId,
+    cancel: &CancellationToken,
+) -> Option<TypeId> {
     Some(TypeId::NativeObject(NominalType {
-        declaration: declarations
-            .definitions()
-            .lookup(&binding::future_declaration())?,
+        declaration: declarations.language_native(&binding::future_declaration(), cancel)?,
         arguments: vec![output],
         associated_types: Default::default(),
     }))

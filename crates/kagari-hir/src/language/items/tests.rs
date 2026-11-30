@@ -1,32 +1,24 @@
 use super::*;
 use crate::{
-    analysis::{AnalysisDatabase, core_source::packaged_modules},
-    declare_analysis, lower,
+    analysis::AnalysisDatabase,
+    tests::{edit_source, with_foundation_sources},
 };
-use kagari_common::identity::map::DefinitionContext;
-use kagari_source::{
-    source::SourceFile,
-    source_database::{SourceDatabase, SourceLayer},
-};
+use kagari_package::library::packaged_modules;
+use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
+use kagari_types::language::Protocol;
 use std::sync::Arc;
 
 fn check_core(mutate_source: impl Fn(&mut String)) -> DiagnosticBuffer {
-    let mut db = AnalysisDatabase::default();
-
+    let mut sources = with_foundation_sources(SourceSnapshot::default());
     for input in packaged_modules() {
         let mut text = input.text().to_owned();
         mutate_source(&mut text);
         if text != input.text() {
-            let mut sources = SourceDatabase::default();
-            sources
-                .bind_module(input.name(), input.module_identity().clone())
-                .unwrap();
-            let id = sources.set(input.name(), text, SourceLayer::Base).unwrap();
-            db.replace_core_fixture(sources.snapshot().file(id).unwrap().clone());
+            (sources, _) = edit_source(&sources, input, |_| text);
         }
     }
-    let snapshot = db
-        .snapshot(Default::default(), &Default::default())
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(sources, &Default::default())
         .unwrap();
     snapshot
         .files()
@@ -122,26 +114,17 @@ fn incorrect_role_visibility_binders_parents_and_members_are_rejected() {
 
 #[test]
 fn canonical_module_identity_still_requires_the_complete_role_set() {
-    let mut sources = SourceDatabase::default();
-    let uri = "memory://counterfeit.kgr";
-    sources
-        .bind_module(
-            uri,
-            language::identity(kagari_types::language::Protocol::Add).module,
-        )
+    let source = Arc::new(SourceFile::new_in_module(
+        "memory://counterfeit.kgr",
+        "#[lang = \"add\"] pub trait Add<Rhs> { type Output; fn add(self, rhs: Rhs) -> Self::Output; }",
+        Protocol::Add.module(),
+    ).unwrap());
+    let id = source.id();
+    let declared = AnalysisDatabase::default()
+        .declarations(SourceSnapshot::single_file(source), &Default::default())
         .unwrap();
-    let id = sources.set(uri, "#[lang = \"add\"] pub trait Add<Rhs> { type Output; fn add(self, rhs: Rhs) -> Self::Output; }".into(), SourceLayer::Base).unwrap();
-    let source = sources.snapshot().file(id).unwrap().clone();
-    let lowered = Arc::new(lower::lower_module(&source));
-    let declared = declare_analysis(
-        lowered,
-        Arc::default(),
-        Arc::default(),
-        &DefinitionContext::new().unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
-    assert!(declared.record.names.diagnostics.iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidLanguageRole { reason, .. } if reason.contains("missing required role"))));
+    let diagnostics = declared.file(id).unwrap().diagnostics();
+    assert!(diagnostics.iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidLanguageRole { role, reason } if role == "sub" && reason == "missing required role")), "{diagnostics:?}");
 }
 
 #[test]

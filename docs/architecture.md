@@ -183,9 +183,10 @@ include checked-input and emitted-content identity and do not bypass source
 checking. See [CLI loading](spec/module-loading.md#cli-loading) for selectors and the
 command-line filesystem policy.
 
-The HIR environment fingerprint covers bundled core and parser, constant and
-diagnostic limits. Request documents and their `PackageEnvironment` belong to the
-source snapshot. The SDK inputs also identify the exact package source, selection
+The HIR environment fingerprint covers analysis settings, including parser,
+constant and diagnostic limits. All request documents, including bundled core and
+alloc, and their effective `PackageEnvironment` belong to the source snapshot.
+The SDK inputs also identify the exact package source, selection
 and alias closure, callback-free authored provider contracts when applicable, and
 the compiler contract. Callback captures and physical tooling origins are not
 semantic input identity. A fingerprint is not executable evidence or a promise
@@ -331,11 +332,12 @@ canonical bound normalizer: if two parameters both become `i32`, their constrain
 merge and sort by exact definition identity, independently of ID allocation order.
 Source lowering, linked proofs and Native builders consume that same result.
 
-HIR takes [packaged core](../library/core/src/lib.rs) as ordinary authored sources.
-All other declarations arrive as source documents with one `PackageEnvironment`
-per request. Language-role validation checks canonical identity and signature;
-callers explicitly select optional providers and the standard prelude. Retained
-snapshots keep the original documents, package selection and checked facts.
+`kagari-package::library` assembles the complete `SourceSnapshot` and one
+`PackageEnvironment` before calling HIR. [Packaged core and alloc](../library/core/src/lib.rs)
+arrive as ordinary authored documents alongside user and selected provider source.
+HIR does not acquire library source or project import scopes. It still validates
+language roles by canonical identity and signature. Retained snapshots keep the
+original documents, effective scopes and checked facts.
 
 ## Reusable preparation and independent sessions
 
@@ -359,9 +361,9 @@ applications needing different captures must prepare different registrations.
 The SDK retains a baseline analysis database at engine construction.
 `KagariEngine::new_session(config)` starts with empty user sources and a clone of
 that baseline, not another session's user files or later settings. It also shares
-the sealed installation and any authored provider capture. Analysis clones
-share an append-only `DefinitionContext` and bundled core documents. They do not
-carry parses, previous HIR or checked source facts. Each request prepares fresh
+the sealed installation and any authored provider capture. Analysis clones share
+an append-only `DefinitionContext`, not a separate core input. They do not carry
+parses, previous HIR or checked source facts. Each request prepares fresh
 lowerings and checks the requested stages; a retained snapshot stays readable
 through its own immutable records. See the
 [HIR query contract](architecture/hir.md#query-work-reuse-and-publication).
@@ -647,8 +649,10 @@ including propagation, blanket conversions and iterator adapters. Declaring the
 
 SDK, CLI and editor analysis use the same packaged text, module identities and
 stable source URIs. Checked `std` re-exports resolve to the authored definitions,
-member spans and documentation. External documents do not replace bundled core owners. Core inputs participate in analysis replay and
-fingerprinting; a new source snapshot does not change an admitted program.
+member spans and documentation. Supplemental source can add modules to core or
+alloc but cannot replace a bundled module identity. Replay freezes these documents
+with the rest of the source snapshot; a new snapshot does not change an admitted
+program.
 Runtime and bytecode use verified executable contracts, not core source, HIR,
 stdlib or a second declaration binary. Admission checks actual Native imports
 against installed implementations. The ownership model below preserves source-free execution.
@@ -699,8 +703,9 @@ any native cursor remains responsible for its own payload and consistency checks
 
 ## Crate responsibility target
 
-Shared semantic models are separate from executable contracts. HIR depends on
-packaged core and explicit semantic providers; stdlib owns the optional native library.
+Shared semantic models are separate from executable contracts. Source frontends
+use the package assembler to supply library and user documents to HIR; stdlib
+owns the optional native library.
 The [execution roadmap](implementation-roadmap.md) records implementation work,
 while these boundaries define continuing ownership.
 
@@ -709,6 +714,7 @@ while these boundaries define continuing ownership.
 | `kagari-common` | Spans, cooperative cancellation and portable/scoped definition identity, tables and mappings; no host or language API inventory |
 | `kagari-types` | Source-independent types, signatures, traits, generic/member constraints, module declarations/docs, semantic role metadata, offline host schemas, numeric semantics and declaration-level checks |
 | `kagari-source` | Source documents/revisions, line indices, diagnostics, literal grammar and navigation provenance |
+| `kagari-package` | Package acquisition, graph resolution and library assembly for complete source snapshots |
 | `kagari-syntax` | Lexer, parser, CST and AST |
 | `kagari-hir` | Owned HIR, recoverable resolution/inference/trait selection, semantic facts and checked admission |
 | `kagari-analyzer` | Borrowing editor queries and demand-built position/navigation indexes; separate LSP lifecycle |
@@ -721,7 +727,7 @@ while these boundaries define continuing ownership.
 | `kagari-codegen` | Compilation-only backend interface over verified MIR and owned native products |
 | `kagari-codegen-cranelift` | Cranelift machine-code emission |
 | `kagari-runtime` | Canonical executable Program, Runtime, interpreter/debugger, scheduling, values, GC, Host/Native APIs, linking and versions |
-| `kagari-core-source` | Packaged `.kgr` resources, identities and dependencies for source frontends |
+| `kagari-core-source` | Packaged core and alloc `.kgr` text, module paths and source URIs, grouped by canonical package owner |
 | `kagari-stdlib` | Optional native declarations, exports, Rust bindings and library algorithms |
 | `kagari` | Source/MIR/backend preparation, artifacts and Engine composition over the canonical Runtime |
 | `kagari-cli` | Arguments, filesystem IO and presentation |
@@ -734,7 +740,8 @@ representations. HIR does not need execution models to understand a declaration.
 types     -> common
 source    -> common
 syntax    -> source, common
-HIR       -> core-source, source, syntax, types, common
+package library assembly -> core-source, source
+HIR       -> source, syntax, types, common
 contract  -> types, ABI, common
 MIR       -> types, contract, ABI, common
 bytecode  -> types, contract, ABI, common
@@ -776,7 +783,8 @@ different stage and need not absorb incomplete-source analysis state. HIR conver
 checked declarations to shared semantic records without depending on execution.
 
 ```text
-user, packaged core and provider .kgr + one PackageEnvironment
+user, packaged core/alloc and provider .kgr + package scopes
+  -> library assembly -> complete SourceSnapshot with one PackageEnvironment
   -> parse/lower -> HIR checking -> checked program -> compiler admission
     -> compiler lowering/specialization -> verified MIR
       -> bytecode emission -> verified bytecode
@@ -804,8 +812,8 @@ authored provider .kgr + package scopes -> checked source signatures
 
 structured NativeModule batch -> sealed NativeInstallation only
 
-explicit export of authored .kgr -> editor SourceSnapshot + PackageEnvironment
-  -> ordinary parsing and checking (no installed bindings)
+explicit export of authored .kgr -> editor disk capture and project overlays
+  -> library assembly -> complete SourceSnapshot -> ordinary parsing and checking
 ```
 
 The [SDK provider builder](../crates/kagari/src/engine/source_providers.rs) owns
@@ -835,37 +843,43 @@ type needs matching schema evidence at executable admission. The authored route
 supplies it through `HostRegistrations`; linking independently checks the
 receiving installation.
 
-A `SourceSnapshot` supplies authored documents and one
-[`PackageEnvironment`](../crates/kagari-source/src/package.rs). Graph construction
-uses importer-package aliases and bundled inputs. The solver publishes
+The shared assembler in `kagari-package::library` builds the full `SourceSnapshot`
+with packaged core/alloc and one effective
+[`PackageEnvironment`](../crates/kagari-source/src/package.rs). Core and alloc
+supply no prelude. Standard import policy selects the official `(std, ["prelude"])`
+from library metadata outside HIR. HIR lowers only the supplied documents and
+resolves imports from those effective scopes. The solver publishes
 `ModuleImportFacts.scope`, the module's settled `NameTable` shared with the
-namespace catalog. The optional authored `std::prelude` contributes accessible
-implicit bindings, below explicit/local names. Coherence uses the impl package's
-ownership of the trait or an ordered input type.
-[AnalysisInputs](../crates/kagari-hir/src/analysis/inputs.rs) retains core, source root
-and query limits; replay also requires the original source snapshot. The
+namespace catalog. A package's selected prelude contributes public names as
+private implicit bindings below local declarations, explicit imports and globs.
+Coherence uses the impl package's ownership of the trait or an ordered input type.
+[AnalysisInputs](../crates/kagari-hir/src/analysis/inputs.rs) retains the source root
+and query limits; replay uses the complete frozen snapshot, not a fresh assembly. The
 [HIR input contract](architecture/hir.md#native-declaration-inputs-and-origins)
 describes syntax, origins and compiler evidence.
 
 The independent [SDK exporter](../crates/kagari/src/declaration_export.rs) takes
 an authored `&[ModuleDecl]`, not structured records, an engine or a project graph.
-A manifest selects only the editor's directory. The SDK checks syntax, and the
-[source tree protocol](../crates/kagari-source/src/declaration_tree.rs) validates
-owners, paths and existing entries before writing the exact text. It does not
+A manifest selects only the editor's directory. The exporter publishes only
+the supplied whole batch: combine the chosen standard declarations with business
+declarations in one call. Installing stdlib does not export it. The SDK checks
+syntax, and the [source tree protocol](../crates/kagari-source/src/declaration_tree.rs)
+validates owners, paths and existing entries before writing the exact text. It does not
 render declarations, resolve imports or type-check them. There is no lock,
 staging tree, rollback or generation marker.
 
 The analyzer captures the selected directory at startup. Its [LSP watcher](../crates/kagari-analyzer/src/watch.rs)
 rescans on relevant client notifications and registration acknowledgements; manual
-refresh is the fallback. Project configuration supplies importer scopes; the tree
-carries no alias sidecar.
-Discovery reconciles export bases by normalized physical name. A successful scan
-replaces those bases, even for a partial tree. Exported files use the ordinary editor
-overlay: edits are analyzed immediately; a rescan updates the disk base underneath,
-and closing reveals the latest base or removes a retired file. An open overlay retains
-its discovered module and import bindings even if its disk base disappears. Old
-analysis snapshots retain their bytes and scopes in memory, not as immutable disk files. For local package queries the workspace projects those
-physical revisions into each [exact selection's closure](spec/packages.md#graph-resolution-and-locking).
+refresh is the fallback. Project configuration supplies ordinary importer aliases.
+The exact published official prelude identity selects the editor prelude without a
+manifest flag or sidecar. A missing directory or a partial rebuild can remove that
+selection without blocking unrelated editing; later file events restore it.
+Discovery reconciles export bases by normalized physical name. Exported files use
+ordinary editor overlays: a rescan updates the disk base underneath, and closing
+reveals the latest base or removes a retired file. An open overlay can keep a
+retired document editable but cannot keep a retired prelude selected. Old analysis
+snapshots retain their bytes and scopes in memory, not as immutable disk files.
+For local package queries the workspace projects those physical revisions into each [exact selection's closure](spec/packages.md#graph-resolution-and-locking).
 This preserves canonical module identities without merging distinct dependency edges. See the
 [Host export guide](native-registration.md#analysis-and-declaration-presentation).
 
@@ -2832,7 +2846,8 @@ role. Range construction does not imply an installed iterator provider.
 ### Declaration preparation and dependency direction
 
 ```text
-packaged core, provider and user documents + one PackageEnvironment
+packaged core/alloc, provider and user documents + package scopes
+  -> assemble complete SourceSnapshot with one PackageEnvironment
   -> parse/lower -> resolve and check roles, declarations and bodies
   -> compiler admission -> verified MIR -> bytecode/native products
 

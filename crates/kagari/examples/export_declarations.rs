@@ -1,12 +1,14 @@
 //! Publish the sample Host API without constructing an engine or binding callbacks.
 //! Run with `cargo run -p kagari --example export_declarations -- initial [path/to/Kagari.toml]`.
 //! Without a path, the exporter uses `Kagari.toml` in the working directory.
+//! Use `initial-with-stdlib` or `initial-with-stdlib-io` to publish the Host API and
+//! the explicitly selected standard documents in the same batch.
 //! The Host chooses when to run this command; `verify-no-export` compiles and
 //! executes against the same in-memory declaration without publishing it.
 
 use kagari::{
     context::ExecutionContext,
-    declaration_export::{ModuleDecl, export_project_declarations},
+    declaration_export::{DeclarationError, ModuleDecl, export_project_declarations},
     engine::{
         KagariEngine,
         source_bindings::{NativeBindings, NativeTarget},
@@ -23,6 +25,7 @@ use kagari_source::{
     source::SourceFile,
     source_database::SourceSnapshot,
 };
+use kagari_stdlib::{io, namespaces, source};
 use std::{env, error::Error, process::ExitCode, slice, sync::Arc};
 
 const PACKAGE: &str = "acme-game";
@@ -97,8 +100,17 @@ fn verify_no_export() -> ExampleResult<()> {
     Ok(())
 }
 
+fn standard_declarations(include_io: bool) -> Result<Vec<ModuleDecl>, DeclarationError> {
+    source::modules()
+        .into_iter()
+        .map(|module| (module.identity, module.text))
+        .chain(include_io.then(|| (namespaces::module("std", "io"), io::SOURCE)))
+        .map(|(identity, text)| ModuleDecl::from_source(identity, text))
+        .collect()
+}
+
 fn run() -> ExampleResult<()> {
-    let usage = "usage: export_declarations <initial|rootless|remove|invalid|invalid-syntax> [path/to/Kagari.toml]\n       export_declarations verify-no-export";
+    let usage = "usage: export_declarations <initial|initial-with-stdlib|initial-with-stdlib-io|rootless|remove|invalid|invalid-syntax> [path/to/Kagari.toml]\n       export_declarations verify-no-export";
     let mut args = env::args_os().skip(1);
     let mode = args.next().ok_or(usage)?;
     let manifest = args.next();
@@ -113,6 +125,11 @@ fn run() -> ExampleResult<()> {
     let retained = || ModuleDecl::from_source(identity(&[]), RETAINED_SOURCE);
     let modules = match mode.to_str() {
         Some("initial") => vec![retained()?, number()?],
+        Some(mode @ ("initial-with-stdlib" | "initial-with-stdlib-io")) => {
+            let mut modules = vec![retained()?, number()?];
+            modules.extend(standard_declarations(mode == "initial-with-stdlib-io")?);
+            modules
+        }
         Some("rootless") => vec![number()?],
         Some("remove") => vec![retained()?],
         Some("invalid") => {

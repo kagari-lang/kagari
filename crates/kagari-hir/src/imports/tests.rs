@@ -1,20 +1,22 @@
 use super::*;
 use crate::{
-    analysis::{AnalysisDatabase, AnalysisSnapshot, core_source::packaged_modules},
+    analysis::{AnalysisDatabase, AnalysisSnapshot},
     imports::catalog::{LookupContext, LookupResult},
     lower::lower_module,
-    tests::authored_sources,
+    tests::{authored_sources, with_foundation_sources},
 };
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{PackageId, map::DefinitionContext},
 };
+use kagari_package::library::packaged_modules;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase, SourceLayer},
 };
 use kagari_types::declaration::names::NameNamespace;
+use std::slice;
 
 fn identity(name: &str) -> ModuleIdentity {
     ModuleIdentity {
@@ -33,17 +35,6 @@ pub(super) fn analyze(db: &SourceDatabase) -> AnalysisSnapshot {
     AnalysisDatabase::default()
         .snapshot(db.snapshot(), &Default::default())
         .unwrap()
-}
-
-fn expected_modules(names: &[&str]) -> Vec<ModuleIdentity> {
-    let mut expected = names.iter().map(|name| identity(name)).collect::<Vec<_>>();
-    expected.extend(
-        packaged_modules()
-            .iter()
-            .map(|input| input.module_identity().clone()),
-    );
-    expected.sort();
-    expected
 }
 
 #[test]
@@ -389,7 +380,7 @@ fn wildcard_import_expands_authored_native_module_declarations() {
 #[test]
 fn diamond_has_deterministic_reachable_order() {
     let mut db = SourceDatabase::default();
-    insert(
+    let root = insert(
         &mut db,
         "root",
         "use pkg::right; use pkg::left; fn good() -> i32 { 42 }",
@@ -404,75 +395,37 @@ fn diamond_has_deterministic_reachable_order() {
             SourceLayer::Base,
         )
         .unwrap();
-    let snapshot = analyze(&db);
-    let graph = snapshot.module_graph();
-    assert_eq!(
-        graph
-            .reachable_order(
-                &graph
-                    .catalog
-                    .definitions
-                    .lookup_module(&identity("root"))
-                    .unwrap(),
-                &Default::default()
-            )
-            .unwrap()
-            .iter()
-            .map(|module| graph.catalog.identity(*module).clone())
-            .collect::<Vec<_>>(),
-        expected_modules(&["left", "right", "root", "shared"])
-    );
-    assert_eq!(
-        graph
-            .reachable_order(
-                &graph
-                    .catalog
-                    .definitions
-                    .lookup_module(snapshot.file(unrelated).unwrap().source().module_identity())
-                    .unwrap(),
-                &Default::default()
-            )
-            .unwrap()
-            .iter()
-            .map(|module| graph.catalog.identity(*module).clone())
-            .collect::<Vec<_>>(),
-        {
-            let mut expected = expected_modules(&[]);
-            expected.push(
-                snapshot
-                    .file(unrelated)
-                    .unwrap()
-                    .source()
-                    .module_identity()
-                    .clone(),
-            );
-            expected.sort();
-            expected
-        }
-    );
-    let root = graph
-        .node(
-            &snapshot
-                .module_graph()
-                .catalog
-                .definitions
-                .lookup_module(&identity("root"))
-                .unwrap(),
-        )
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(with_foundation_sources(db.snapshot()), &Default::default())
         .unwrap();
+    let graph = snapshot.module_graph();
+    let module = |id: &ModuleIdentity| graph.catalog.definitions.lookup_module(id).unwrap();
+    let reachable = |id: &ModuleIdentity| {
+        graph
+            .reachable_order(&module(id), &Default::default())
+            .unwrap()
+            .into_iter()
+            .map(|module| graph.catalog.identity(module).clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        reachable(&identity("root")),
+        ["left", "right", "root", "shared"].map(identity)
+    );
+    // Foundation sources are indexed, but this file's self import reaches none of them.
+    let foundation = packaged_modules()[0].module_identity();
+    assert!(graph.node(&module(foundation)).is_some());
+    let unrelated = snapshot.file(unrelated).unwrap().source().module_identity();
+    assert_eq!(reachable(unrelated), slice::from_ref(unrelated));
     assert!(
         snapshot
-            .file(root.file)
+            .file(root)
             .unwrap()
             .result()
             .diagnostics()
             .is_empty()
     );
-    assert!(
-        snapshot
-            .check_program(root.file, &Default::default())
-            .is_ok()
-    );
+    assert!(snapshot.check_program(root, &Default::default()).is_ok());
 }
 
 #[test]
@@ -581,7 +534,6 @@ fn package_projection_resolves_rootless_imports_and_only_links_used_packages() {
         &lowered,
         &DefinitionContext::new().unwrap(),
         source.packages(),
-        &[],
         &cancel,
         None,
     )
@@ -816,7 +768,7 @@ fn cycles_are_reachable_without_invalidating_dependents() {
             .iter()
             .map(|module| graph.catalog.identity(*module).clone())
             .collect::<Vec<_>>(),
-        expected_modules(&["a", "b", "caller"])
+        ["a", "b", "caller"].map(identity)
     );
     assert!(
         snapshot

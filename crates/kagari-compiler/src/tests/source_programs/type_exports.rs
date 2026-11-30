@@ -199,10 +199,9 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap();
-    // The program also admits the four generic core enum templates:
-    // Option, Result, Bound, and ControlFlow.
+    // The three closed Cell applications each require a matching Inner layout.
     let options = MirLoweringOptions {
-        max_generic_instances: 4 + 6,
+        max_generic_instances: 6,
         ..Default::default()
     };
     let program = lower_program_to_mir(&compilation(&checked), &options).unwrap();
@@ -295,6 +294,6 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
     assert!(matches!(error, SourceProgramError::Lowering {
         module, error: MirLoweringError::Diagnostic(diagnostic)
     } if module.path == ["types"] && matches!(diagnostic.kind, DiagnosticKind::CompileLimitExceeded {
-        resource: "generic instances", limit: 9
+        resource: "generic instances", limit: 5
     })));
 }

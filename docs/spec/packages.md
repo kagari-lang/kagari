@@ -82,11 +82,9 @@ from the prepared batch for non-strict snapshots. See the
 
 ## Editor declaration exports
 
-On initialization with `Kagari.toml`, the language server reads exported `.kgr`
-from the dedicated `target/kagari/declarations` directory by default. Set
-`declarations_dir` as a top-level key in that project manifest to override it,
-relative to the manifest. At editor startup, an absent default directory means no
-exports; an absent explicitly configured directory is an error. The [SDK's
+With `Kagari.toml`, the language server always inspects the project's declaration
+export directory. It defaults to `target/kagari/declarations`; set the top-level
+`declarations_dir` key to override it relative to the manifest. The [SDK's
 `export_project_declarations`](standard-declarations.md#engine-source-presentation)
 accepts authored `&[ModuleDecl]` and uses the same directory resolution without
 loading project sources or resolving dependencies. It requires a valid manifest even
@@ -95,7 +93,7 @@ resolves local project edges without reading or publishing `Kagari.lock`; export
 are not a substitute for locked inputs.
 
 ```toml
-# Optional top-level override, before any tables:
+# Optional top-level key, before any tables:
 # declarations_dir = "target/editor-api"
 
 [package]
@@ -115,6 +113,17 @@ exported root file. The tree carries no package versions or acquisition metadata
 it does not satisfy ordinary `HostPackage` resolution, provide Rust bindings or
 alter the package lock.
 
+To make the standard library visible in the editor, publish the chosen standard
+and business declarations together in one export batch. The editor selects the
+standard prelude only when the published tree contains the official module
+identity `(std, ["prelude"])`, decoded from `std/prelude.kgr` relative to the
+export directory. There is no manifest switch or sidecar. For example,
+`acme-game/prelude.kgr` remains an ordinary module, and an open buffer alone
+cannot select the official prelude. Exports may supplement the bundled core or
+alloc packages only with distinct module identities; they cannot replace bundled
+modules. Publication grants no Runtime authority and does not affect executable
+package resolution.
+
 Add a `declaration_imports` table to the project manifest only if an exported
 importer needs an ordinary package alias. For example, if the `acme-game` document
 uses `health_api::traits` to refer to `acme-health`, add:
@@ -130,8 +139,9 @@ and the value is the exact target package ID. The alias must be an ordinary
 identifier, not a keyword or `_`. An entry applies only when both packages are
 present in the export tree; it cannot bind a target found only in project source
 or add an alias to project importers. Filenames and canonical IDs create no hidden
-aliases. Project files use their own declared dependencies; both routes retain
-ordinary bundled-core scopes and access checks.
+aliases. Project files use their own declared dependencies. Shared library
+assembly supplies the `core` and `alloc` aliases, and ordinary access checks
+apply to both project and exported modules.
 
 Clients supporting dynamic `workspace/didChangeWatchedFiles` registration refresh
 automatically. If a parent of the export directory is missing, the server watches
@@ -143,19 +153,22 @@ after the client acknowledges its replacement and rescans on acknowledgement to
 pick up changes during the handoff. Clients without dynamic registration can send
 the parameterless `kagari/refreshDeclarations` request after export.
 
-A rescan replaces the discovered files and their scopes together. Watched scans
-treat a temporarily absent directory as empty, even for an explicit path; manual
-refresh, like startup, requires an explicitly configured directory to exist. No
-completion marker separates batches: a partial tree may produce diagnostics until
-a later scan observes the settled files. Reinitialize to pick up manifest edits.
+A successful rescan replaces the discovered files and their scopes together.
+A missing directory supplies no exports. If the official prelude disappears
+while the directory is being rebuilt, the editor removes the implicit prelude
+from new analysis without blocking unrelated editing. Code that used its names
+may report ordinary unresolved-name diagnostics. No completion marker separates
+batches: a later file event restores the prelude once its export reappears, without
+reinitialization. Reinitialize to pick up manifest edits.
 
 The editor can open overlays on exported files as on other source documents.
 A rescan replaces the disk bases without overwriting open buffers. Closing an
 overlay reveals the latest base or removes the document if its base was retired.
-Two different files cannot claim one module in a context. A failed scan leaves
-prior inputs intact; retained analysis snapshots still own their bytes, ranges
-and scopes. Go-to-definition uses the real file URI, not a promise that old bytes
-remain on disk.
+An overlay on a retired prelude remains editable but does not keep the prelude
+selected for other modules. Two different files cannot claim one module in a
+context. A rejected scan leaves prior inputs intact; retained analysis snapshots
+still own their bytes, ranges and scopes. Go-to-definition uses the real file URI,
+not a promise that old bytes remain on disk.
 
 ## Workspaces
 

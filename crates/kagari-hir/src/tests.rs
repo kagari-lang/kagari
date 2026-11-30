@@ -23,12 +23,48 @@ use crate::{
     tests::standard_sources::StandardSources,
 };
 use kagari_common::identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata};
+use kagari_package::library::include_foundation;
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source::SourceFile,
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
 use std::sync::{Arc, LazyLock};
+
+pub(crate) fn with_foundation_sources(source: SourceSnapshot) -> SourceSnapshot {
+    include_foundation(source, &Default::default()).unwrap()
+}
+
+/// Replaces an explicitly supplied library document without changing package selection.
+pub(crate) fn edit_source(
+    source: &SourceSnapshot,
+    original: &SourceFile,
+    change: impl FnOnce(&str) -> String,
+) -> (SourceSnapshot, Arc<SourceFile>) {
+    let cancel = Default::default();
+    let replacement = Arc::new(
+        SourceFile::new_in_module(
+            original.name(),
+            change(original.text()),
+            original.module_identity().clone(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        source.module(original.module_identity()).unwrap().id(),
+        original.id()
+    );
+    let source = source
+        .project_modules(
+            |file| (file.id() != original.id()).then(|| file.module_identity().clone()),
+            source.packages().clone(),
+            &cancel,
+        )
+        .unwrap()
+        .include_files([replacement.clone()], &cancel)
+        .unwrap();
+    (source, replacement)
+}
 
 pub(crate) fn with_standard_sources(source: SourceSnapshot) -> SourceSnapshot {
     static STANDARD: LazyLock<StandardSources> = LazyLock::new(StandardSources::new);
@@ -39,8 +75,22 @@ pub(crate) fn with_standard_sources(source: SourceSnapshot) -> SourceSnapshot {
 pub(crate) fn analyze_with_standard(
     source: &SourceFile,
 ) -> Result<AnalysisResult<AnalyzedModule>, AnalysisError> {
+    analyze_with(source, with_standard_sources)
+}
+
+/// Analyzes the caller's source with the authored foundation and no standard prelude.
+pub(crate) fn analyze_with_foundation(
+    source: &SourceFile,
+) -> Result<AnalysisResult<AnalyzedModule>, AnalysisError> {
+    analyze_with(source, with_foundation_sources)
+}
+
+fn analyze_with(
+    source: &SourceFile,
+    assemble: impl FnOnce(SourceSnapshot) -> SourceSnapshot,
+) -> Result<AnalysisResult<AnalyzedModule>, AnalysisError> {
     let cancel = Default::default();
-    let inputs = with_standard_sources(SourceSnapshot::single_file(Arc::new(source.clone())));
+    let inputs = assemble(SourceSnapshot::single_file(Arc::new(source.clone())));
     let snapshot = AnalysisDatabase::default().snapshot(inputs, &cancel)?;
     snapshot
         .file(source.id())

@@ -4,7 +4,10 @@ use kagari_common::{
     identity::{ModuleIdentity, PackageId},
     span::Span,
 };
-use kagari_source::declaration_tree::{DEFAULT_DIRECTORY, publish};
+use kagari_source::{
+    declaration_tree::{DEFAULT_DIRECTORY, publish},
+    source_database::normalize_source_name,
+};
 use std::{
     env, fs,
     path::PathBuf,
@@ -26,6 +29,31 @@ fn provider_module() -> ModuleIdentity {
 }
 
 #[test]
+fn standalone_analysis_attaches_foundation_without_editing_the_workspace() {
+    let cancel = CancellationToken::default();
+    let mut workspace = EditorWorkspace::new(SourceDatabase::default()).unwrap();
+    let text = "use core::cmp::Eq;\n";
+    let file = workspace.open("untitled:prelude.kgr", text.into()).unwrap();
+    let before = workspace.sources().snapshot();
+    let contexts = workspace.analyze_files([file], &cancel).unwrap();
+    let [context] = contexts.as_slice() else {
+        panic!("a standalone file has one context");
+    };
+    assert!(context.selection.is_none());
+    context.snapshot.check_program(file, &cancel).unwrap();
+    let target =
+        ContextAnalysis::common_definition(&contexts, file, text.find("Eq").unwrap()).unwrap();
+    assert_eq!(
+        context.snapshot.source(target.file).unwrap().name(),
+        "kagari-core:///cmp.kgr"
+    );
+    let sources = workspace.sources().snapshot();
+    assert!(sources.file(target.file).is_none());
+    assert_eq!(sources.file(file).unwrap().text(), text);
+    assert_eq!(sources.revision(), before.revision());
+}
+
+#[test]
 fn unsaved_buffer_navigates_to_each_snapshots_own_export_then_close_restores_disk() {
     let root = TestProject::new();
     fs::write(root.0.join("Kagari.toml"), PROJECT_MANIFEST).unwrap();
@@ -33,7 +61,7 @@ fn unsaved_buffer_navigates_to_each_snapshots_own_export_then_close_restores_dis
     let directory = root.0.join(DEFAULT_DIRECTORY);
     publish(&directory, vec![(provider_module(), NUMBER.into())]).unwrap();
     let provider_path = directory.join("simulation/api.kgr");
-    let provider_path = provider_path.to_str().unwrap();
+    let provider_path = normalize_source_name(provider_path.to_str().unwrap()).unwrap();
     let cancel = CancellationToken::default();
     let mut workspace = EditorWorkspace::from_disk(&root.0, &cancel).unwrap();
     let user = workspace
@@ -41,7 +69,7 @@ fn unsaved_buffer_navigates_to_each_snapshots_own_export_then_close_restores_dis
         .unwrap();
     let edited = DISK.replace("score()", "unsaved_score()");
     workspace.change("main.kgr", edited.clone()).unwrap();
-    let provider = workspace.sources().file_id(provider_path).unwrap();
+    let provider = workspace.sources().file_id(&provider_path).unwrap();
 
     let old = workspace.analyze(&cancel).unwrap();
     publish(&directory, vec![(provider_module(), UPDATED.into())]).unwrap();
@@ -66,10 +94,7 @@ fn unsaved_buffer_navigates_to_each_snapshots_own_export_then_close_restores_dis
         let packages = snapshot.physical_sources().packages();
         let scope = &packages.scopes()[&client.package];
         assert!(scope.selection_fingerprint.is_some());
-        assert_eq!(
-            scope.dependency_aliases,
-            [("game".into(), provider_module().package)].into()
-        );
+        assert_eq!(scope.dependency_aliases["game"], provider_module().package);
         assert_eq!(snapshot.source(user).unwrap().text(), edited);
         snapshot.check_program(user, &cancel).unwrap();
         let target = snapshot

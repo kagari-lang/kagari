@@ -23,7 +23,6 @@ use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
     identity::FileSpan,
     package::PackageEnvironment,
-    source::SourceFile,
 };
 use kagari_types::{declaration::names::NameNamespace, visibility::Visibility};
 use std::{
@@ -45,7 +44,6 @@ impl ModuleGraph {
             sources,
             definitions,
             &PackageEnvironment::default(),
-            &[],
             cancel,
             None,
         )
@@ -55,12 +53,11 @@ impl ModuleGraph {
         sources: impl IntoIterator<Item = &'a LoweredModule>,
         definitions: &DefinitionContext,
         packages: &PackageEnvironment,
-        bundled: &[Arc<SourceFile>],
         cancel: &CancellationToken,
         limits: Option<SolverLimits>,
     ) -> Result<Self, ImportSolveError> {
         let (units, mut base) = index_modules(sources, definitions, packages, cancel)?;
-        base.seed_bundled_imports(&units.sources, bundled, &units.members, cancel)?;
+
         seed_namespaces(&units.sources, &mut base, cancel)?;
         let solved = solve(&units.sources, base, cancel, limits)?;
         Ok(finish_graph(units, solved, cancel)?)

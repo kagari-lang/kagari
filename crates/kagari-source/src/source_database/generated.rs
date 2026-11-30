@@ -18,6 +18,15 @@ impl SourceDatabase {
             .filter_map(|doc| self.snapshot.file(doc.id).map(Arc::as_ref))
     }
 
+    /// Exported documents whose disk base is still present, using effective text.
+    /// A retained overlay alone does not represent a published declaration.
+    pub fn published_export_files(&self) -> impl Iterator<Item = &SourceFile> {
+        self.documents
+            .values()
+            .filter(|doc| doc.export_base && doc.base.is_some())
+            .filter_map(|doc| self.snapshot.file(doc.id).map(Arc::as_ref))
+    }
+
     /// Reconciles one complete export with existing documents by normalized source name.
     /// Discovery supplies the base and module binding, never the editor overlay. Retired
     /// bases disappear unless an overlay still holds the document. Invalid or cancelled

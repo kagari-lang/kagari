@@ -1,4 +1,4 @@
-use crate::query_tests::with_standard_sources;
+use crate::query_tests::{with_foundation, with_standard_sources};
 use crate::{AnalyzerQueries, query_tests::common::assert_source_spelling};
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_hir::{analysis::*, types::*};
@@ -10,7 +10,7 @@ use kagari_source::{
 use kagari_types::{language::binding, scalar::BuiltinType};
 
 fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
-    db.snapshot(sources.snapshot(), &Default::default())
+    db.snapshot(with_foundation(sources.snapshot()), &Default::default())
         .unwrap()
 }
 
@@ -527,7 +527,11 @@ fn selected_body_queries_keep_constructor_targets_and_detect_payload_changes() {
         panic!("function")
     };
     let body = db
-        .body(sources.snapshot(), owner, &Default::default())
+        .body(
+            with_foundation(sources.snapshot()),
+            owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     assert!(body.diagnostics().is_empty());
@@ -547,7 +551,11 @@ fn selected_body_queries_keep_constructor_targets_and_detect_payload_changes() {
         .set("cache.kgr", changed.clone(), SourceLayer::Overlay)
         .unwrap();
     let current = db
-        .body(sources.snapshot(), owner, &Default::default())
+        .body(
+            with_foundation(sources.snapshot()),
+            owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     assert!(current.diagnostics().is_empty());
@@ -572,7 +580,11 @@ fn selected_body_queries_keep_constructor_targets_and_detect_payload_changes() {
         )
         .unwrap();
     let mismatched = db
-        .body(sources.snapshot(), owner, &Default::default())
+        .body(
+            with_foundation(sources.snapshot()),
+            owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     assert!(

@@ -1,5 +1,8 @@
 //! An ordinary conversion trait retains its own checked result and selected implementation.
-use crate::{analysis::AnalysisDatabase, typeck::table::CallTarget, types::TypeId};
+use crate::{
+    analysis::AnalysisDatabase, tests::with_foundation_sources, typeck::table::CallTarget,
+    types::TypeId,
+};
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{language::binding, scalar::BuiltinType};
@@ -30,7 +33,9 @@ fn source_conversion_keeps_the_sibling_impl_and_selected_result() {
             SourceLayer::Base,
         )
         .unwrap();
-    let snapshot = db.snapshot(sources.snapshot(), &cancel).unwrap();
+    let snapshot = db
+        .snapshot(with_foundation_sources(sources.snapshot()), &cancel)
+        .unwrap();
     let file = snapshot.file(root).unwrap();
     let diagnostics = file.result().diagnostics();
     assert!(diagnostics.is_empty(), "{diagnostics:?}");

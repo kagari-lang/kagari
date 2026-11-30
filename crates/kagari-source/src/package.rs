@@ -1,11 +1,17 @@
 //! Immutable package bindings supplied to source analysis, without acquisition policy.
 
-use kagari_common::{identifier::is_package_alias, identity::PackageId};
+use kagari_common::{
+    identifier::is_package_alias,
+    identity::{ModuleIdentity, PackageId},
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::{self, Display, Formatter},
 };
 use thiserror::Error;
+
+const MAX_PACKAGES: usize = 4096;
+const MAX_ALIAS_EDGES: usize = 16384;
 
 /// Opaque digest of an exact package selection, not of source text or import aliases.
 /// Package acquisition computes it; source analysis only retains and compares it.
@@ -28,13 +34,16 @@ impl Display for PackageSelectionFingerprint {
     }
 }
 
-/// One package's direct import aliases and optional selection identity.
+/// One package's direct import aliases, implicit prelude and optional selection identity.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PackageScope {
     /// Importer-local alias → canonical target package ID.
     /// In `Kagari.toml`'s `[dependencies]`, `rules = { package = "combat-rules", … }`
     /// contributes the key `rules`, not `combat-rules` or a source path.
     pub dependency_aliases: BTreeMap<String, PackageId>,
+    /// Canonical module to import implicitly, independent of any alias.
+    /// HIR resolves it against the captured modules and checks accessibility.
+    pub prelude: Option<ModuleIdentity>,
     /// Absent when the caller supplies bindings without a resolved source package.
     pub selection_fingerprint: Option<PackageSelectionFingerprint>,
 }
@@ -44,10 +53,9 @@ pub struct PackageScope {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PackageEnvironment {
     scopes: BTreeMap<PackageId, PackageScope>,
-    standard_library: bool,
 }
 
-/// A package graph that cannot be retained as a source analysis environment.
+/// Invalid or conflicting inputs to a source analysis package environment.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum PackageEnvironmentError {
     #[error("package environment exceeds package limit")]
@@ -60,13 +68,31 @@ pub enum PackageEnvironmentError {
     InvalidAlias { alias: String },
     #[error("missing package for dependency {alias}")]
     MissingDependency { alias: String, target: PackageId },
+    #[error("invalid prelude module identity `{module}`")]
+    InvalidPreludeIdentity { module: ModuleIdentity },
+    #[error("missing package for prelude `{module}`")]
+    MissingPreludePackage { module: ModuleIdentity },
+    #[error("package {} binds alias {alias:?} to {}, not {}", .importer.0, .existing.0, .requested.0)]
+    ConflictingAlias {
+        importer: PackageId,
+        alias: String,
+        existing: PackageId,
+        requested: PackageId,
+    },
+    #[error("package {} already selects prelude `{existing}`, not `{requested}`", .importer.0)]
+    ConflictingPrelude {
+        importer: PackageId,
+        existing: ModuleIdentity,
+        requested: ModuleIdentity,
+    },
     #[error("package dependency cycle at {}", .package.0)]
     DependencyCycle { package: PackageId },
 }
 
 impl PackageEnvironment {
-    /// Validates a closed, bounded, acyclic graph for a strict package selection.
-    /// Acquisition separately checks versions, locks and source roots.
+    /// Validates a closed, bounded projection and rejects cycles in dependency aliases.
+    /// A prelude is not an acquisition dependency. Acquisition separately checks
+    /// versions, locks and source roots.
     pub fn new(scopes: BTreeMap<PackageId, PackageScope>) -> Result<Self, PackageEnvironmentError> {
         let environment = Self::from_projection(scopes)?;
         environment.validate_acyclic()?;
@@ -74,41 +100,65 @@ impl PackageEnvironment {
     }
 
     /// Validates a bounded lookup projection, allowing reciprocal edges and rootless packages.
-    /// Every alias must be valid and target a package in the map; omit unavailable edges.
-    /// This does not validate that a graph is suitable for strict package acquisition.
+    /// Aliases and preludes must be valid and target packages in the map. This does
+    /// not check module existence or whether the graph is suitable for acquisition.
     pub fn from_projection(
         scopes: BTreeMap<PackageId, PackageScope>,
     ) -> Result<Self, PackageEnvironmentError> {
-        if scopes.len() > 4096 {
+        if scopes.len() > MAX_PACKAGES {
             return Err(PackageEnvironmentError::PackageLimitExceeded);
         }
-        let mut edge_count = 0usize;
-        for (package, scope) in &scopes {
+        let environment = Self { scopes };
+        let mut edge_count = 0;
+        for (package, scope) in &environment.scopes {
             if package.0.is_empty() {
                 return Err(PackageEnvironmentError::EmptyPackageIdentity);
             }
+            edge_count += scope.dependency_aliases.len();
+            if edge_count > MAX_ALIAS_EDGES {
+                return Err(PackageEnvironmentError::EdgeLimitExceeded);
+            }
             for (alias, target) in &scope.dependency_aliases {
-                edge_count += 1;
-                if edge_count > 16384 {
-                    return Err(PackageEnvironmentError::EdgeLimitExceeded);
-                }
-                if !is_package_alias(alias) {
-                    return Err(PackageEnvironmentError::InvalidAlias {
-                        alias: alias.clone(),
-                    });
-                }
-                if !scopes.contains_key(target) {
-                    return Err(PackageEnvironmentError::MissingDependency {
-                        alias: alias.clone(),
-                        target: target.clone(),
-                    });
-                }
+                environment.validate_alias(alias, target)?;
+            }
+            if let Some(module) = &scope.prelude {
+                environment.validate_prelude(module)?;
             }
         }
-        Ok(Self {
-            scopes,
-            standard_library: false,
-        })
+        Ok(environment)
+    }
+
+    fn validate_alias(
+        &self,
+        alias: &str,
+        target: &PackageId,
+    ) -> Result<(), PackageEnvironmentError> {
+        if !is_package_alias(alias) {
+            return Err(PackageEnvironmentError::InvalidAlias {
+                alias: alias.to_owned(),
+            });
+        }
+        if !self.scopes.contains_key(target) {
+            return Err(PackageEnvironmentError::MissingDependency {
+                alias: alias.to_owned(),
+                target: target.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    fn validate_prelude(&self, module: &ModuleIdentity) -> Result<(), PackageEnvironmentError> {
+        if module.validate_source().is_err() {
+            return Err(PackageEnvironmentError::InvalidPreludeIdentity {
+                module: module.clone(),
+            });
+        }
+        if !self.scopes.contains_key(&module.package) {
+            return Err(PackageEnvironmentError::MissingPreludePackage {
+                module: module.clone(),
+            });
+        }
+        Ok(())
     }
 
     fn validate_acyclic(&self) -> Result<(), PackageEnvironmentError> {
@@ -142,22 +192,79 @@ impl PackageEnvironment {
         Ok(())
     }
 
-    /// Opts this source selection into the optional bundled standard library.
+    /// Returns a lookup projection with defaults applied only to the given importers.
     ///
-    /// The capture must supply the authored module with package ID `std` and path
-    /// `["prelude"]`. HIR reserves the `std` alias and imports that module's public
-    /// bindings implicitly, except within `kagari-core`, `kagari-alloc` and `std`.
-    /// An explicit `std` alias for an eligible package must target `std`. This cannot
-    /// be combined with HIR's legacy per-module import scopes.
-    /// This does not load documents, change explicit package scopes or install native bindings.
-    pub fn with_standard_library(mut self) -> Self {
-        self.standard_library = true;
-        self
-    }
+    /// Target scopes must already exist in this environment, even if also listed as
+    /// importers. Missing importer scopes are created without selection fingerprints.
+    /// Existing aliases and preludes must agree where defaults overlap; `None` leaves
+    /// existing preludes untouched. Defaults do not alter package selection identities
+    /// or turn lookup edges into acquisition dependencies.
+    pub fn with_import_defaults(
+        &self,
+        importers: impl IntoIterator<Item = PackageId>,
+        aliases: &BTreeMap<String, PackageId>,
+        prelude: Option<&ModuleIdentity>,
+    ) -> Result<Self, PackageEnvironmentError> {
+        if aliases.len() > MAX_ALIAS_EDGES {
+            return Err(PackageEnvironmentError::EdgeLimitExceeded);
+        }
+        for (alias, target) in aliases {
+            self.validate_alias(alias, target)?;
+        }
+        if let Some(module) = prelude {
+            self.validate_prelude(module)?;
+        }
 
-    /// Whether this capture explicitly selects the bundled standard library.
-    pub fn standard_library_enabled(&self) -> bool {
-        self.standard_library
+        let mut projection = self.clone();
+        let mut edge_count: usize = self
+            .scopes
+            .values()
+            .map(|scope| scope.dependency_aliases.len())
+            .sum();
+        for importer in importers {
+            if importer.0.is_empty() {
+                return Err(PackageEnvironmentError::EmptyPackageIdentity);
+            }
+            if projection.scopes.len() == MAX_PACKAGES && !projection.scopes.contains_key(&importer)
+            {
+                return Err(PackageEnvironmentError::PackageLimitExceeded);
+            }
+            let scope = projection.scopes.entry(importer.clone()).or_default();
+            for (alias, requested) in aliases {
+                if let Some(existing) = scope.dependency_aliases.get(alias) {
+                    if existing != requested {
+                        return Err(PackageEnvironmentError::ConflictingAlias {
+                            importer,
+                            alias: alias.clone(),
+                            existing: existing.clone(),
+                            requested: requested.clone(),
+                        });
+                    }
+                    continue;
+                }
+                if edge_count == MAX_ALIAS_EDGES {
+                    return Err(PackageEnvironmentError::EdgeLimitExceeded);
+                }
+                edge_count += 1;
+                scope
+                    .dependency_aliases
+                    .insert(alias.clone(), requested.clone());
+            }
+            if let Some(requested) = prelude {
+                match &scope.prelude {
+                    Some(existing) if existing != requested => {
+                        return Err(PackageEnvironmentError::ConflictingPrelude {
+                            importer,
+                            existing: existing.clone(),
+                            requested: requested.clone(),
+                        });
+                    }
+                    Some(_) => {}
+                    None => scope.prelude = Some(requested.clone()),
+                }
+            }
+        }
+        Ok(projection)
     }
 
     pub fn scopes(&self) -> &BTreeMap<PackageId, PackageScope> {
@@ -214,8 +321,22 @@ mod tests {
             dependency_aliases: [("app".into(), app.clone())].into(),
             ..Default::default()
         };
+        let selection = PackageEnvironment::new(
+            [
+                (app.clone(), scope.clone()),
+                (dep.clone(), PackageScope::default()),
+            ]
+            .into(),
+        )
+        .unwrap();
+        let projection = selection
+            .with_import_defaults([dep.clone()], &back_edge.dependency_aliases, None)
+            .unwrap();
         let scopes = BTreeMap::from([(app.clone(), scope), (dep.clone(), back_edge)]);
-        let projection = PackageEnvironment::from_projection(scopes.clone()).unwrap();
+        assert_eq!(
+            PackageEnvironment::from_projection(scopes.clone()),
+            Ok(projection.clone())
+        );
         assert_eq!(
             projection.scope(&app).unwrap().dependency_aliases["dep"],
             dep
@@ -231,26 +352,230 @@ mod tests {
     }
 
     #[test]
+    fn prelude_requires_a_valid_identity_and_package_but_is_not_an_acquisition_edge() {
+        let app = PackageId("app".into());
+        let library = PackageId("library".into());
+        let mut module = ModuleIdentity {
+            package: library.clone(),
+            path: vec!["Self".into()],
+        };
+        let scope = |module: &ModuleIdentity| PackageScope {
+            prelude: Some(module.clone()),
+            ..Default::default()
+        };
+        let library_scope = PackageScope {
+            dependency_aliases: [("app".into(), app.clone())].into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            PackageEnvironment::from_projection(
+                [
+                    (app.clone(), scope(&module)),
+                    (library.clone(), library_scope.clone()),
+                ]
+                .into(),
+            ),
+            Err(PackageEnvironmentError::InvalidPreludeIdentity {
+                module: module.clone(),
+            })
+        );
+        module.path = vec!["exports".into(), "defaults".into()];
+        assert_eq!(
+            PackageEnvironment::from_projection([(app.clone(), scope(&module))].into()),
+            Err(PackageEnvironmentError::MissingPreludePackage {
+                module: module.clone(),
+            })
+        );
+        let selection = PackageEnvironment::new(
+            [(app.clone(), scope(&module)), (library, library_scope)].into(),
+        )
+        .unwrap();
+        assert_eq!(
+            selection.scope(&app).unwrap().prelude.as_ref(),
+            Some(&module)
+        );
+    }
+
+    #[test]
+    fn import_defaults_extend_only_listed_scopes_without_reselecting_packages() {
+        let app = PackageId("app".into());
+        let standalone = PackageId("standalone".into());
+        let library = PackageId("library".into());
+        let module = ModuleIdentity {
+            package: library.clone(),
+            path: Vec::new(),
+        };
+        let app_scope = PackageScope {
+            dependency_aliases: [("existing".into(), library.clone())].into(),
+            selection_fingerprint: Some([7; 32].into()),
+            ..Default::default()
+        };
+        let selection = PackageEnvironment::new(
+            [
+                (app.clone(), app_scope.clone()),
+                (
+                    library.clone(),
+                    PackageScope {
+                        selection_fingerprint: Some([8; 32].into()),
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into(),
+        )
+        .unwrap();
+        let defaults = BTreeMap::from([("default_lib".into(), library.clone())]);
+        let importers = || [app.clone(), standalone.clone(), app.clone()];
+        let projection = selection
+            .with_import_defaults(importers(), &defaults, Some(&module))
+            .unwrap();
+
+        assert_eq!(selection.scope(&app), Some(&app_scope));
+        assert_eq!(selection.scope(&standalone), None);
+        assert_eq!(projection.scope(&library), selection.scope(&library));
+        assert_eq!(
+            projection.scope(&app),
+            Some(&PackageScope {
+                dependency_aliases: [
+                    ("default_lib".into(), library.clone()),
+                    ("existing".into(), library.clone()),
+                ]
+                .into(),
+                prelude: Some(module.clone()),
+                selection_fingerprint: app_scope.selection_fingerprint,
+            })
+        );
+        assert_eq!(
+            projection.scope(&standalone),
+            Some(&PackageScope {
+                dependency_aliases: defaults.clone(),
+                prelude: Some(module.clone()),
+                selection_fingerprint: None,
+            })
+        );
+        assert_eq!(
+            projection.with_import_defaults(importers(), &defaults, Some(&module)),
+            Ok(projection.clone())
+        );
+        assert_eq!(
+            projection.with_import_defaults(importers(), &defaults, None),
+            Ok(projection)
+        );
+    }
+
+    #[test]
+    fn import_defaults_reject_conflicting_aliases_and_preludes() {
+        let app = PackageId("app".into());
+        let library = PackageId("library".into());
+        let alternative = PackageId("alternative".into());
+        let existing = ModuleIdentity {
+            package: library.clone(),
+            path: vec!["first".into()],
+        };
+        let requested = ModuleIdentity {
+            package: library.clone(),
+            path: vec!["second".into()],
+        };
+        let selection = PackageEnvironment::new(
+            [
+                (
+                    app.clone(),
+                    PackageScope {
+                        dependency_aliases: [("profile".into(), library.clone())].into(),
+                        prelude: Some(existing.clone()),
+                        ..Default::default()
+                    },
+                ),
+                (library.clone(), PackageScope::default()),
+                (alternative.clone(), PackageScope::default()),
+            ]
+            .into(),
+        )
+        .unwrap();
+        assert_eq!(
+            selection.with_import_defaults(
+                [app.clone()],
+                &[("profile".into(), alternative.clone())].into(),
+                None,
+            ),
+            Err(PackageEnvironmentError::ConflictingAlias {
+                importer: app.clone(),
+                alias: "profile".into(),
+                existing: library,
+                requested: alternative,
+            })
+        );
+        assert_eq!(
+            selection.with_import_defaults([app.clone()], &BTreeMap::new(), Some(&requested)),
+            Err(PackageEnvironmentError::ConflictingPrelude {
+                importer: app,
+                existing,
+                requested,
+            })
+        );
+    }
+
+    #[test]
+    fn import_defaults_do_not_synthesize_target_scopes() {
+        let selection = PackageEnvironment::default();
+        let target = PackageId("library".into());
+        let module = ModuleIdentity {
+            package: target.clone(),
+            path: Vec::new(),
+        };
+        assert_eq!(
+            selection.with_import_defaults(
+                [target.clone()],
+                &[("library".into(), target.clone())].into(),
+                None,
+            ),
+            Err(PackageEnvironmentError::MissingDependency {
+                alias: "library".into(),
+                target: target.clone(),
+            })
+        );
+        assert_eq!(
+            selection.with_import_defaults([target], &BTreeMap::new(), Some(&module)),
+            Err(PackageEnvironmentError::MissingPreludePackage { module })
+        );
+    }
+
+    #[test]
     fn lookup_projection_enforces_identity_and_size_limits() {
         let empty = [(PackageId(String::new()), PackageScope::default())].into();
         assert_eq!(
             PackageEnvironment::from_projection(empty),
             Err(PackageEnvironmentError::EmptyPackageIdentity)
         );
-        let packages = (0..=4096)
+        let mut packages: BTreeMap<_, _> = (0..4096)
             .map(|index| (PackageId(format!("pkg{index}")), PackageScope::default()))
             .collect();
+        let app = PackageId("app".into());
+        let projection = PackageEnvironment::from_projection(packages.clone()).unwrap();
+        assert_eq!(
+            projection.with_import_defaults([app.clone()], &BTreeMap::new(), None),
+            Err(PackageEnvironmentError::PackageLimitExceeded)
+        );
+        packages.insert(app.clone(), PackageScope::default());
         assert_eq!(
             PackageEnvironment::from_projection(packages),
             Err(PackageEnvironmentError::PackageLimitExceeded)
         );
-        let app = PackageId("app".into());
-        let dense = PackageScope {
-            dependency_aliases: (0..=16384)
+
+        let mut dense = PackageScope {
+            dependency_aliases: (0..16384)
                 .map(|index| (format!("dep{index}"), app.clone()))
                 .collect(),
             ..Default::default()
         };
+        let projection =
+            PackageEnvironment::from_projection([(app.clone(), dense.clone())].into()).unwrap();
+        let additional = ("extra".into(), app.clone());
+        assert_eq!(
+            projection.with_import_defaults([app.clone()], &[additional.clone()].into(), None),
+            Err(PackageEnvironmentError::EdgeLimitExceeded)
+        );
+        dense.dependency_aliases.insert(additional.0, additional.1);
         assert_eq!(
             PackageEnvironment::from_projection([(app, dense)].into()),
             Err(PackageEnvironmentError::EdgeLimitExceeded)

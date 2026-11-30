@@ -2,6 +2,7 @@ use crate::analysis::AnalysisDatabase;
 use crate::types::*;
 use crate::{
     hir::{expr::ExprKind, pattern::PatternKind},
+    tests::with_standard_sources,
     typeck::scalar::ScalarValue,
 };
 use kagari_source::{
@@ -55,7 +56,10 @@ fn classify(value: char) -> char {
         .unwrap();
     let mut db = AnalysisDatabase::default();
     let snapshot = db
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
         .unwrap();
     let result = snapshot.file(file).unwrap().result();
     assert!(

@@ -1,8 +1,8 @@
 use crate::{
-    analysis::{AnalysisDatabase, core_source::packaged_modules},
-    declarations::DeclarationId,
-    program::exports::TypeExport,
+    analysis::AnalysisDatabase, declarations::DeclarationId, program::exports::TypeExport,
+    tests::with_foundation_sources,
 };
+use kagari_package::library::packaged_modules;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_stdlib::{namespaces, source};
 
@@ -24,7 +24,7 @@ fn std_facades_export_the_authored_core_owner() {
             .set(&path, facade.text.into(), SourceLayer::Base)
             .unwrap();
         let snapshot = AnalysisDatabase::default()
-            .snapshot(documents.snapshot(), &cancel)
+            .snapshot(with_foundation_sources(documents.snapshot()), &cancel)
             .unwrap();
         let handle = snapshot
             .module_graph()

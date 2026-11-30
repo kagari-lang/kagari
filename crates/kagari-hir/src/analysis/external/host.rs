@@ -2,7 +2,7 @@ use crate::{
     analysis::{AnalysisDatabase, AnalysisSnapshot},
     hir::expr::ExprKind,
     resolver::resolved::ResolvedName,
-    tests::{authored_sources, with_standard_sources},
+    tests::{authored_sources, with_foundation_sources, with_standard_sources},
     typeck::table::CallTarget,
     types::TypeId,
 };
@@ -35,7 +35,7 @@ fn analyze(text: &str, standard: bool) -> (AnalysisSnapshot, FileId) {
     let inputs = if standard {
         with_standard_sources(inputs)
     } else {
-        inputs
+        with_foundation_sources(inputs)
     };
     (
         AnalysisDatabase::default()
@@ -70,7 +70,7 @@ fn host_and_opaque_receivers_keep_distinct_protocol_and_identity_rules() {
             .unwrap()
             .id();
         let snapshot = AnalysisDatabase::default()
-            .snapshot(sources, &cancel)
+            .snapshot(with_foundation_sources(sources), &cancel)
             .unwrap();
         let file = snapshot.file(root).unwrap();
         let diagnostics = file.result().diagnostics();

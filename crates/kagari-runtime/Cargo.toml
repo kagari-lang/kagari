@@ -34,6 +34,7 @@ stacker.workspace = true
 kagari-derive.workspace = true
 rstest.workspace = true
 kagari-hir.workspace = true
+kagari-package.workspace = true
 kagari-source.workspace = true
 kagari-compiler = { workspace = true, features = ["source"] }
 kagari-mir.workspace = true

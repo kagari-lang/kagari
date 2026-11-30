@@ -92,6 +92,7 @@ impl ProgramInputs {
                         .map(|(alias, selection)| selection.dependency(alias))
                         .map(|edge| (edge.name, edge.target))
                         .collect(),
+                    prelude: None,
                     selection_fingerprint: Some(selection.fingerprint()),
                 },
             );

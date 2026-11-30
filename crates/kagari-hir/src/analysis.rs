@@ -1,6 +1,5 @@
 //! Protocol-independent immutable source analysis. Queries never execute code.
 
-pub mod core_source;
 #[cfg(test)]
 pub(crate) mod external;
 mod input_fingerprint;
@@ -102,7 +101,7 @@ impl FileAnalysis {
 /// Choose the required depth explicitly:
 ///
 /// ```text
-/// SourceSnapshot (documents + package bindings) + bundled core documents
+/// SourceSnapshot (all documents + package bindings)
 ///   declarations() -> DeclarationSnapshot: parse, lower, imports, declaration names
 ///   signatures()   -> SignatureSnapshot: declarations + checked signatures
 ///   body(owner)    -> FunctionAnalysis: signatures + selected body/constant prerequisites
@@ -114,7 +113,7 @@ impl FileAnalysis {
 /// solver failure or invalid inputs/identity metadata; ordinary source errors are retained as diagnostics.
 ///
 /// Each request computes source facts from its current inputs. Clones share the
-/// definition context and core documents, not previous analysis results. Returned
+/// definition context, not previous analysis results. Returned
 /// snapshots retain the exact source, records and identity owner.
 #[derive(Debug, Clone)]
 pub struct AnalysisDatabase {
@@ -128,8 +127,7 @@ pub struct AnalysisDatabase {
     max_semantic_diagnostics: usize,
     /// Stable synthetic file IDs keyed by parent file and inline-module name.
     inline_ids: HashMap<(FileId, String), FileId>,
-    core: Arc<[Arc<SourceFile>]>,
-    /// Portable core/settings identity, invalidated when either changes.
+    /// Portable analysis settings identity, invalidated when query limits change.
     environment_fingerprint: OnceCell<String>,
 }
 
@@ -140,8 +138,8 @@ impl Default for AnalysisDatabase {
 }
 
 impl AnalysisDatabase {
-    /// Creates analysis with packaged core and an explicit absolute root for replay.
-    /// Core resources are shared; parsing and semantic checking start only on query.
+    /// Creates an analysis session with an explicit absolute root for replay.
+    /// Each query supplies its complete source and package environment.
     ///
     /// No filesystem access or working-directory lookup is performed. Invalid or
     /// relative roots return an error. Supplied snapshots retain their own source names.
@@ -157,7 +155,7 @@ impl AnalysisDatabase {
             const_limits: Default::default(),
             max_semantic_diagnostics: DEFAULT_MAX_SEMANTIC_DIAGNOSTICS,
             inline_ids: HashMap::default(),
-            core: core_source::shared_modules(),
+
             environment_fingerprint: OnceCell::new(),
         })
     }
@@ -300,12 +298,12 @@ pub struct AnalysisSnapshot {
 }
 
 impl AnalysisSnapshot {
-    /// Bundled core and settings captured when these facts were checked.
+    /// Analysis settings captured when these facts were checked.
     pub fn inputs(&self) -> &Arc<AnalysisInputs> {
         &self.inputs
     }
 
-    /// Exact supplied documents and package bindings, excluding bundled core and derived inline views.
+    /// Exact supplied documents and package bindings, excluding derived inline views.
     pub fn physical_sources(&self) -> &SourceSnapshot {
         &self.source
     }
@@ -354,7 +352,7 @@ impl AnalysisSnapshot {
             .find_map(|file| file.result.records().facts().declarations.get(&id))
     }
 
-    /// Reads a source owned by this analysis, including bundled core.
+    /// Reads a physical or derived source owned by this analysis.
     pub fn source(&self, file: FileId) -> Option<&SourceFile> {
         self.declaration_snapshot().source(file)
     }

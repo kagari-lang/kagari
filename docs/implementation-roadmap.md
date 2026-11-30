@@ -1403,15 +1403,42 @@ or `cargo test -p kagari --lib <test>` respectively. Their owners are analyzer
 invalidation, Runtime source inspection and executable Host validation, not disk export.
 
 **Authored input cutover implemented and checked locally.** SDK `ModuleDecl`, editor
-exports, and source-enabled CLI/Web feed the same ordinary lowering and one package
-projection. The structured lowerer, renderers, `LibraryPaths`, per-module overrides
-and SDK structured preparation were removed. The solver's import scope remains a
-result. SDK compilation borrows callback-free evidence from a reusable installation;
-source-disabled clients use the verified bundled provider image independently of
-application bytes. Runtime registration still provides checked execution authority.
-The lasting contracts are in the [HIR architecture](architecture/hir.md) and
-[embedding spec](spec/embedding-api.md#authored-source-providers). The declaration
-builder, declaration error ownership and signature/body redesign remain separate.
+exports, and source-enabled CLI/Web feed the same ordinary lowering. The structured
+lowerer, renderers, `LibraryPaths`, per-module overrides and SDK structured preparation
+were removed. The solver's import scope remains a result. SDK compilation borrows
+callback-free evidence from a reusable installation; source-disabled clients use the
+verified bundled provider image independently of application bytes. Runtime registration
+still provides checked execution authority. The lasting contracts are in the
+[HIR architecture](architecture/hir.md) and [embedding spec](spec/embedding-api.md#authored-source-providers).
+The combined library cutover places [complete snapshot assembly and standard import
+selection](architecture/hir-flow.md#4-how-hir-prepares-import-inputs) outside HIR.
+The [editor export contract](spec/packages.md#editor-declaration-exports) owns
+published prelude discovery and recovery. The local results below predate this
+combined cutover. Declaration builders, declaration error ownership and
+signature/body redesign remain separate.
+
+**Queued: separate library inputs from project package acquisition.**
+[`kagari-package::library`](../crates/kagari-package/src/library.rs) currently owns
+library input assembly, so the compiler's core bootstrap pulls in project package
+acquisition, and the resolver depends on bundled library resources. Move library
+assembly and official prelude metadata to the existing library-source crate. Keep
+`kagari-package` responsible for manifests, dependency selection, locks, and capture
+of the selected project sources; it does not select or install language libraries.
+
+- **Core is required for normal semantic analysis.** The frontend always supplies
+  the bundled `core`/`alloc` packages; there is no user install switch. HIR knows and
+  checks canonical language roles in the supplied modules, but does not acquire
+  their source or give all core modules blanket participation.
+- **Stdlib is optional.** Deliver its authored modules grouped by canonical package,
+  as with core. Engine installation adds those sources and selected prelude to the
+  analysis inputs; Rust callbacks and storage go separately to Runtime. Supplements
+  may add modules to existing packages but must not replace an existing owner.
+  Independent LSP keeps discovering the optional library from the published export
+  tree without an Engine or an extra switch.
+- **One HIR input.** The caller supplies one complete `SourceSnapshot` with its
+  `PackageEnvironment`; all sources lower alike. Verify that resolving a project no
+  longer depends on bundled resources, core bootstrap no longer depends on project
+  acquisition, and installed/uninstalled and disk-prelude behavior stays the same.
 
 Local sampling passed CLI Task storage/cancellation, Web source and artifact routes,
 independent export/LSP processes, source-free Host interface and installed-trait

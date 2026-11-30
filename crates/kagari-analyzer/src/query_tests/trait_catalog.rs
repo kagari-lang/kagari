@@ -1,5 +1,5 @@
 use crate::AnalyzerQueries;
-use crate::query_tests::{native::insert_bindings, project_packages};
+use crate::query_tests::{native::insert_bindings, project_packages, with_foundation};
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_hir::{
     aggregates::{
@@ -29,7 +29,7 @@ fn insert(sources: &mut SourceDatabase, name: &str, text: &str) -> FileId {
 }
 
 fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
-    db.snapshot(sources.snapshot(), &Default::default())
+    db.snapshot(with_foundation(sources.snapshot()), &Default::default())
         .unwrap()
 }
 
@@ -442,7 +442,11 @@ fn imported_method_contract_edits_refresh_consumers_and_preserve_old_snapshots()
         panic!("function");
     };
     let body = db
-        .body(sources.snapshot(), owner, &Default::default())
+        .body(
+            with_foundation(sources.snapshot()),
+            owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     assert!(body.diagnostics().is_empty());
@@ -455,7 +459,11 @@ fn imported_method_contract_edits_refresh_consumers_and_preserve_old_snapshots()
         )
         .unwrap();
     let refreshed = db
-        .body(sources.snapshot(), owner, &Default::default())
+        .body(
+            with_foundation(sources.snapshot()),
+            owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     assert!(refreshed.diagnostics().is_empty());
@@ -475,7 +483,11 @@ fn imported_method_contract_edits_refresh_consumers_and_preserve_old_snapshots()
         )
         .unwrap();
     let changed = db
-        .body(sources.snapshot(), owner, &Default::default())
+        .body(
+            with_foundation(sources.snapshot()),
+            owner,
+            &Default::default(),
+        )
         .unwrap()
         .unwrap();
     assert!(

@@ -4,6 +4,7 @@ use crate::{
     analysis::AnalysisSnapshot,
     language::{semantics as traits, semantics::ProtocolSemantics},
     semantic::signatures::FunctionImplementation,
+    tests::with_foundation_sources,
     types::{TypeId, TypeSubstitution},
 };
 use kagari_common::identity::DefinitionKind;
@@ -29,7 +30,10 @@ fn snapshot(text: &str) -> (AnalysisSnapshot, FileId) {
         .set("native-contracts.kgr", text.into(), SourceLayer::Base)
         .unwrap();
     let snapshot = AnalysisDatabase::default()
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(
+            with_foundation_sources(sources.snapshot()),
+            &Default::default(),
+        )
         .unwrap();
     (snapshot, root)
 }
@@ -316,7 +320,10 @@ fn main() {}
 #[test]
 fn every_native_signature_retains_resolved_public_types() {
     let signatures = AnalysisDatabase::default()
-        .signatures(SourceDatabase::default().snapshot(), &Default::default())
+        .signatures(
+            with_foundation_sources(Default::default()),
+            &Default::default(),
+        )
         .unwrap();
     let mut count = 0;
     for source in signatures.declaration_snapshot().files() {

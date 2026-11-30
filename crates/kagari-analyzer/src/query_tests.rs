@@ -3,6 +3,7 @@
 use kagari_common::identity::{
     DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, PackageId,
 };
+use kagari_package::library::{include_foundation, with_standard_imports};
 use kagari_source::{
     identity::FileId,
     package::{PackageEnvironment, PackageScope},
@@ -33,20 +34,24 @@ pub(crate) fn standard_documents() -> &'static [Arc<SourceFile>] {
     &DOCUMENTS
 }
 
+pub(crate) fn with_foundation(source: SourceSnapshot) -> SourceSnapshot {
+    include_foundation(source, &Default::default()).unwrap()
+}
+
 pub(crate) fn with_standard_sources(source: SourceSnapshot) -> SourceSnapshot {
     let mut scopes = source.packages().scopes().clone();
-    for file in standard_documents() {
+    for file in source.files().chain(standard_documents()) {
         scopes
             .entry(file.module_identity().package.clone())
             .or_default();
     }
-    let packages = PackageEnvironment::new(scopes)
-        .unwrap()
-        .with_standard_library();
-    source
+    let packages = PackageEnvironment::new(scopes).unwrap();
+    let packages = with_standard_imports(&packages, packages.scopes().keys().cloned()).unwrap();
+    let source = source
         .include_files(standard_documents().iter().cloned(), &Default::default())
         .unwrap()
-        .with_packages(packages)
+        .with_packages(packages);
+    with_foundation(source)
 }
 
 pub(crate) fn fixture_module(package: &str, path: &[&str]) -> ModuleIdentity {
@@ -66,7 +71,7 @@ pub(crate) fn set_fixture(
     sources.set(path, text.into(), SourceLayer::Base).unwrap()
 }
 
-/// Bind source packages explicitly, just as the editor does for a selected context.
+/// Assemble a foundation-only test context with explicit package aliases.
 pub(crate) fn project_packages(
     source: SourceSnapshot,
     dependencies: &[(&str, &str, &str)],
@@ -87,7 +92,7 @@ pub(crate) fn project_packages(
             .dependency_aliases
             .insert(alias.into(), PackageId(target.into()));
     }
-    source.with_packages(PackageEnvironment::from_projection(scopes).unwrap())
+    with_foundation(source.with_packages(PackageEnvironment::from_projection(scopes).unwrap()))
 }
 
 pub(crate) fn definition_path(

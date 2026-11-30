@@ -29,10 +29,14 @@ remain withdrawn; no compatibility aliases are installed.
 
 The [packaged modules](../../library/core/src/lib.rs) are `core::{cmp,
 convert, default, fmt, future, hash, iter, ops, option, result, str}` and `alloc::string`.
-Their explicit paths work without stdlib or a prelude. The other modules below
+The `core` and `alloc` package aliases make these qualified paths available even
+without stdlib. Core-only analysis has no implicit prelude: for example, write
+`alloc::string::String` or import it explicitly to use `String` as a type name.
+Alias availability alone does not make library modules or impls participate; see
+[package checking](packages.md#checking-and-host-entries). The other modules below
 require the optional bundle or a separately installed provider (`std::io`). The
-`std` re-exports preserve definition identities,
-including associated members, constructors, documentation and navigation.
+`std` re-exports preserve definition identities, including associated members,
+constructors, documentation and navigation.
 
 | Canonical module | Declarations |
 | --- | --- |
@@ -61,11 +65,26 @@ and `std::string` expose the canonical declarations through checked re-exports.
 The package/module spelling does not change Kagari's GC or shared-object semantics.
 There is no installed `core::language` module or ArrayList declaration.
 
+Explicit SDK installation of the optional standard library selects the authored
+`std::prelude` for ordinary importer packages before analysis. Independent editor
+analysis selects it from the [declaration export tree](packages.md#editor-declaration-exports)
+only when the official module identity `(std, ["prelude"])` is published. An export
+supplies source, not Runtime bindings.
+
 `std::prelude` explicitly exports Iterator, Iterable, FromIterator, PartialEq,
 Eq, PartialOrd, Ord, From, Into, TryFrom, TryInto, Default, Fn, Option, Result, Some, None,
 Ok, Err, String, Future, Task, TaskScope and SpawnError. `join` and `try_join`
-require an explicit import or qualified call. Iterable is a retained Kagari extension. Local declarations
-and explicit imports take precedence over these implicit imports.
+require an explicit import or qualified call. Iterable is a retained Kagari extension.
+The selected prelude participates as a module dependency. Its public type and value
+names are weak private bindings, not written imports or implicit re-exports. Local
+declarations, explicit imports and globs take precedence.
+
+`async fn`, async blocks and async closures use the authored
+[`core::future::Future`](../../library/core/future.kgr) by its exact declaration
+identity, even without stdlib. These constructs make that owner participate without
+bringing a bare `Future` into scope. Written types still use ordinary name lookup:
+without stdlib, import `core::future::Future` or write the qualified type path.
+
 Operators use their checked language roles independently of name imports; writing
 an explicit operator trait bound or implementation requires that name in scope.
 Hash, Debug, Display, operator traits other than Fn, collection interfaces,
@@ -303,7 +322,7 @@ stability remains the author's responsibility.
 `Option<T>` and `Result<T, E>` are standard enum types.
 
 Their constructors `Some(value)`, `None`, `Ok(value)` and `Err(error)` are
-available through the prelude, `Option::Some` / `Option::None`,
+available through the selected standard prelude, `Option::Some` / `Option::None`,
 `Result::Ok` / `Result::Err`, and the `core::option` / `core::result` namespaces
 (or their `std` re-exports).
 Standard-module imports support aliases and wildcard imports for these variants.
@@ -623,7 +642,7 @@ optional numeric implementations return zero for an empty sum and one for an
 empty product; integer overflow traps at the declared scalar width. Bundled
 Vec, HashSet and HashMap construction is deferred.
 
-`core::iter::{Iterator, Iterable}` are prelude traits:
+The standard prelude re-exports `core::iter::{Iterator, Iterable}`:
 
 ```kagari
 trait Iterator {

@@ -22,7 +22,7 @@ use kagari_source::{
     source_database::SourceSnapshot,
 };
 use kagari_syntax::ast::module::ModuleSyntax;
-use kagari_types::declaration::module::DeclarationError;
+
 use std::{collections::BTreeMap, sync::Arc};
 
 #[cfg(test)]
@@ -94,7 +94,7 @@ impl FileDeclarations {
     }
 }
 
-/// Immutable declarations and import graph for supplied sources, inline modules and bundled core.
+/// Immutable declarations and import graph for supplied sources and discovered inline modules.
 ///
 /// `files` maps each `FileId` to a shared [`FileDeclarations`]. Inline modules have
 /// synthetic file IDs while retaining their physical source origin and byte offsets.
@@ -119,7 +119,7 @@ impl DeclarationSnapshot {
         self.files.get(&id)
     }
 
-    /// Enumerates the snapshot's supplied documents, inline modules and bundled core.
+    /// Enumerates the snapshot's supplied documents and discovered inline modules.
     /// Source identities and declarations remain owned by this snapshot.
     pub fn files(&self) -> impl Iterator<Item = &FileDeclarations> {
         self.files.values().map(AsRef::as_ref)
@@ -154,7 +154,7 @@ impl DeclarationSnapshot {
 impl AnalysisDatabase {
     /// Parses/lowers sources and resolves imports and declaration names without checking bodies.
     ///
-    /// Includes bundled core and recursively discovered inline modules.
+    /// Uses the supplied package environment and recursively discovers inline modules.
     /// Source errors remain in each file's diagnostics. The returned snapshot pairs
     /// each logical lowering with its parse and resolves names using the current inputs.
     ///
@@ -168,8 +168,7 @@ impl AnalysisDatabase {
         cancel: &CancellationToken,
     ) -> Result<DeclarationSnapshot, AnalysisError> {
         cancel.check()?;
-        let mut lowered_files = self.prepare_core(cancel)?;
-        let project = source_preparation::prepare(
+        let lowered_files = source_preparation::prepare(
             SourcePreparer {
                 inline_ids: &mut self.inline_ids,
                 limits: self.parse_limits,
@@ -179,23 +178,6 @@ impl AnalysisDatabase {
         )?;
         cancel.check()?;
 
-        // Competing bundled core owners are input errors; two supplied files claiming one
-        // module must both reach the import solver so it can diagnose ambiguity.
-        for (id, prepared) in &project {
-            cancel.check()?;
-            if lowered_files.contains_key(id)
-                || lowered_files.values().any(|library| {
-                    library.lowered.source.module_identity()
-                        == prepared.lowered.source.module_identity()
-                })
-            {
-                return Err(DeclarationError(
-                    "source conflicts with library declaration input".into(),
-                )
-                .into());
-            }
-        }
-        lowered_files.extend(project);
         #[cfg(test)]
         let limits = self.import_solver_limits;
         #[cfg(not(test))]
@@ -205,7 +187,6 @@ impl AnalysisDatabase {
             modules,
             &self.definitions,
             source.packages(),
-            &self.core,
             cancel,
             limits,
         )?;

@@ -614,11 +614,10 @@ Notes:
   references the resolved package without binding a local name; its impls can
   participate even if no item is imported. A manifest alias alone has no such
   effect. See [package participation](packages.md#checking-and-host-entries).
-- Supplied `core`, `alloc`, and `std` declarations can be accessed by paths selected
-  by the analysis import environment, such as `core::hash::Hash`, without a `use`.
-  Explicit package aliases determine their targets before dependency-derived package
-  spellings. The environment also selects the implicit prelude; selection is not
-  a privilege attached to registered source, and conflicting preludes are diagnosed.
+- A package alias in the importing package's scope can be used in a qualified
+  path, such as `core::hash::Hash`, without a `use`. A package ID alone does not
+  create an alias. The same scope optionally selects the implicit prelude by
+  module identity; this selection is independent of aliases and source origin.
   The explicit `std::prelude` inventory is defined in [builtins](builtins.md#namespaces-and-prelude).
   Standard modules, native functions, traits and enum variants follow ordinary
   resolution, visibility and shadowing in independent Type and Value spaces. A local

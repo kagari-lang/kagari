@@ -5,7 +5,10 @@ use crate::{
     declaration_export::ModuleDecl,
     engine::{
         builder::KagariEngineBuilder,
-        source::inputs::{SourceTextBudget, copy_source_text},
+        source::{
+            inputs::{SourceTextBudget, copy_source_text},
+            is_foundation_file, with_foundation,
+        },
         source_bindings::{BindingError, NativeBindings, check_bindings},
     },
     error::EmbeddingError,
@@ -20,14 +23,17 @@ use kagari_common::{
 };
 use kagari_compiler::source::core_library;
 use kagari_hir::{
-    analysis::{AnalysisDatabase, core_source::packaged_modules},
+    analysis::AnalysisDatabase,
     compile_input::{
         program::{AdmissionError, CheckedCompilation},
         provider::project_provider_modules,
     },
     program::CheckedProgram,
 };
-use kagari_package::snapshot::ProgramInputs;
+use kagari_package::{
+    library::{packaged_modules, standard_prelude, with_standard_imports},
+    snapshot::ProgramInputs,
+};
 use kagari_runtime::native::{
     catalog::{DeclarationCatalog, source::CheckedSourceModule},
     installation::{
@@ -36,7 +42,7 @@ use kagari_runtime::native::{
     },
 };
 use kagari_source::{
-    package::PackageEnvironment,
+    package::{PackageEnvironment, PackageEnvironmentError},
     source::SourceFile,
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
@@ -197,9 +203,9 @@ impl KagariEngineBuilder {
             .flat_map(NativeBindings::take_storage)
             .collect::<Vec<_>>();
         let mut analysis = AnalysisDatabase::new(source_root)?;
+        let source = with_foundation(capture.source.clone(), cancel)?;
         let (signatures, checked) =
-            check_bindings(&mut analysis, capture.source.clone(), bindings, cancel)
-                .map_err(binding_error)?;
+            check_bindings(&mut analysis, source, bindings, cancel).map_err(binding_error)?;
         let owners = signatures
             .declaration_snapshot()
             .files()
@@ -282,6 +288,26 @@ pub(super) struct SourceProviders {
     fingerprint: [u8; 32],
 }
 
+/// Provider package selection was checked before library defaults added any
+/// scopes. Replay keeps that same selection and checks edited document bytes.
+#[derive(Debug, Clone)]
+pub(super) struct ProviderSelection {
+    pub(super) providers: Arc<SourceProviders>,
+    packages: BTreeSet<PackageId>,
+}
+
+impl ProviderSelection {
+    pub(super) fn validate(
+        &self,
+        source: &SourceSnapshot,
+        cancel: &CancellationToken,
+    ) -> CompileResult<()> {
+        self.providers
+            .check_documents(source, &self.packages, |_| false, cancel)
+            .map(|_| ())
+    }
+}
+
 impl SourceProviders {
     fn new(
         capture: ProviderCapture,
@@ -321,30 +347,35 @@ impl SourceProviders {
     }
 
     pub(super) fn capture(
-        &self,
+        self: &Arc<Self>,
         source: SourceSnapshot,
         strict: bool,
         cancel: &CancellationToken,
-    ) -> CompileResult<SourceSnapshot> {
+    ) -> CompileResult<(SourceSnapshot, ProviderSelection)> {
         let source = if self.bundled.is_empty() {
             source
         } else {
-            let packages = self.standard_projection(source.packages())?;
+            let packages = self.standard_projection(&source)?;
             source.with_packages(packages)
         };
-        let additional = self.check(
+        let selected = self.select(&source, cancel)?;
+        let additional = self.check_documents(
             &source,
+            &selected,
             |owner| self.bundled.contains(owner) || (self.standalone && !strict),
             cancel,
         )?;
-        Ok(source.include_files(additional, cancel)?)
+        Ok((
+            source.include_files(additional, cancel)?,
+            ProviderSelection {
+                providers: self.clone(),
+                packages: selected,
+            },
+        ))
     }
 
-    fn standard_projection(
-        &self,
-        packages: &PackageEnvironment,
-    ) -> CompileResult<PackageEnvironment> {
-        let mut scopes = packages.scopes().clone();
+    fn standard_projection(&self, source: &SourceSnapshot) -> CompileResult<PackageEnvironment> {
+        let mut scopes = source.packages().scopes().clone();
         for package in &self.bundled {
             let scope = self
                 .packages
@@ -363,27 +394,23 @@ impl SourceProviders {
                 scopes.insert(package.clone(), scope.clone());
             }
         }
-        PackageEnvironment::from_projection(scopes)
-            .map(PackageEnvironment::with_standard_library)
-            .map_err(|error| EmbeddingError::Source {
-                message: error.to_string(),
-            })
+        let error = |error: PackageEnvironmentError| EmbeddingError::Source {
+            message: error.to_string(),
+        };
+        let packages = PackageEnvironment::from_projection(scopes).map_err(error)?;
+        let importers = packages.scopes().keys().cloned().chain(
+            source
+                .files()
+                .map(|file| file.module_identity().package.clone()),
+        );
+        with_standard_imports(&packages, importers).map_err(error)
     }
 
-    pub(super) fn validate(
+    fn select(
         &self,
         source: &SourceSnapshot,
         cancel: &CancellationToken,
-    ) -> CompileResult<()> {
-        self.check(source, |_| false, cancel).map(|_| ())
-    }
-
-    fn check(
-        &self,
-        source: &SourceSnapshot,
-        allow_additions: impl Fn(&PackageId) -> bool,
-        cancel: &CancellationToken,
-    ) -> CompileResult<Vec<Arc<SourceFile>>> {
+    ) -> CompileResult<BTreeSet<PackageId>> {
         let present = source
             .files()
             .map(|file| &file.module_identity().package)
@@ -396,7 +423,7 @@ impl SourceProviders {
         let mut selected = BTreeSet::new();
         while let Some(package) = pending.pop() {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-            if !selected.insert(package) {
+            if !selected.insert(package.clone()) {
                 continue;
             }
             if let Some(scope) = self.packages.scope(package) {
@@ -409,13 +436,23 @@ impl SourceProviders {
                     });
                 }
                 pending.extend(scope.dependency_aliases.values());
+                pending.extend(scope.prelude.iter().map(|target| &target.package));
             }
         }
+        Ok(selected)
+    }
+
+    fn check_documents(
+        &self,
+        source: &SourceSnapshot,
+        selected: &BTreeSet<PackageId>,
+        allow_additions: impl Fn(&PackageId) -> bool,
+        cancel: &CancellationToken,
+    ) -> CompileResult<Vec<Arc<SourceFile>>> {
         let mut matched = BTreeSet::new();
-        for file in source
-            .files()
-            .filter(|file| selected.contains(&file.module_identity().package))
-        {
+        for file in source.files().filter(|file| {
+            selected.contains(&file.module_identity().package) && !is_foundation_file(file)
+        }) {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
             let identity = file.module_identity();
             if !matched.insert(identity)
@@ -482,7 +519,7 @@ fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> Compi
             providers.standalone,
             &providers.roots,
             &providers.bundled,
-            providers.packages.standard_library_enabled(),
+            (!providers.bundled.is_empty()).then(standard_prelude),
             providers.packages.scopes().len(),
             providers.files.len(),
             providers.evidence.len(),
@@ -497,6 +534,7 @@ fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> Compi
             &(
                 package,
                 &scope.dependency_aliases,
+                &scope.prelude,
                 scope.selection_fingerprint.map(|f| f.to_string()),
             ),
         )

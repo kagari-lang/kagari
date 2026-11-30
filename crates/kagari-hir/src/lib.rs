@@ -24,7 +24,7 @@
 //! elaboration; MIR verification and runtime execution have other owners.
 //!
 //! Start with [`lower::lower_module`] for a runnable node/storage example and
-//! [`analyze_source`] for single-source semantic analysis with packaged core.
+//! [`analyze_source`] for semantic analysis of a single, self-contained source.
 //! The [repository reading guide](https://github.com/kagari-lang/kagari/blob/HEAD/docs/architecture/hir.md)
 //! links the local and cross-module example traces to their implementation owners.
 
@@ -492,7 +492,7 @@ fn analyze_prepared(
     })
 }
 
-/// Analyzes one source with packaged core.
+/// Analyzes one source without adding library inputs.
 ///
 /// Returns recoverable facts and source diagnostics. This convenience entrypoint
 /// creates a fresh database; use [`AnalysisDatabase`] for additional inputs or staged queries.

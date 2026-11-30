@@ -1,5 +1,5 @@
 use crate::analysis::AnalysisDatabase;
-use crate::tests::{analyze_with_standard, authored_sources};
+use crate::tests::{analyze_with_standard, authored_sources, with_foundation_sources};
 use crate::{
     hir::expr::ExprKind, semantic::signatures::FunctionImplementation, typeck::table::CallTarget,
     types::TypeId,
@@ -291,7 +291,7 @@ fn native_generic_bounds_and_authority_do_not_depend_on_script_visibility() {
             .unwrap()
             .id();
         let snapshot = AnalysisDatabase::default()
-            .snapshot(inputs, &Default::default())
+            .snapshot(with_foundation_sources(inputs), &Default::default())
             .unwrap();
         let analysis = snapshot.file(root).unwrap();
         let diagnostics = analysis.result().diagnostics();

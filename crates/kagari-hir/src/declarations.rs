@@ -27,7 +27,7 @@ use crate::{
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
     identity::{
-        DefinitionKind,
+        DefinitionKind, DefinitionPath,
         map::DefinitionContext,
         mapping::DefinitionMappingError,
         table::{DefinitionId, DefinitionTable},
@@ -712,6 +712,16 @@ impl Declarations {
                 .lookup_name(&self.names, name, NameNamespace::Type, cancel),
             Ok(LookupResult::Inaccessible(_))
         )
+    }
+
+    /// Resolve an implicit Native type from this request, not just the append-only identity table.
+    pub(crate) fn language_native(
+        &self,
+        path: &DefinitionPath,
+        cancel: &CancellationToken,
+    ) -> Option<DefinitionId> {
+        self.catalog.language_native_source(path, cancel).ok()??;
+        self.definitions.lookup(path)
     }
 
     /// Check a type identity supplied by portable Native evidence against this source scope.

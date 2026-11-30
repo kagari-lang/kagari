@@ -499,10 +499,10 @@ fn generic_layouts_keep_arguments_across_facades_and_share_program_limits() {
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap();
-    // Four core templates, the Packet template and application, and three Cell
-    // applications (the shared bool application occurs in both modules).
+    // The owner emits Packet<T> and Cell<bool>; the root emits Packet<i32>,
+    // Cell<i32>, and its own Cell<bool>. The program budget counts all five.
     let options = MirLoweringOptions {
-        max_generic_instances: 4 + 2 + 3,
+        max_generic_instances: 5,
         ..Default::default()
     };
     let ir = lower_program_to_mir(&compilation(&checked), &options).unwrap();

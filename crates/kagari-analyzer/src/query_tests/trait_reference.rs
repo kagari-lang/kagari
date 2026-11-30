@@ -1,5 +1,5 @@
 use crate::AnalyzerQueries;
-use crate::query_tests::with_standard_sources;
+use crate::query_tests::{with_foundation, with_standard_sources};
 use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_hir::{analysis::*, types::*};
 use kagari_hir::{
@@ -13,7 +13,7 @@ use kagari_source::{
 use kagari_types::scalar::BuiltinType;
 
 fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
-    db.snapshot(sources.snapshot(), &Default::default())
+    db.snapshot(with_foundation(sources.snapshot()), &Default::default())
         .unwrap()
 }
 
