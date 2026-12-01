@@ -26,7 +26,7 @@ pub fn owns_inherent_methods(
             .as_ref()
             .is_none_or(|m| m.package.0 == "kagari-alloc" && m.path == ["string"])
     {
-        return module.package.0 == "std" && module.path == ["string"];
+        return module.package.0 == "kagari-std" && module.path == ["string"];
     }
     defining.as_ref() == Some(module)
 }

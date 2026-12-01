@@ -977,7 +977,7 @@ mod tests {
             .prelude
             .as_ref()
             .unwrap();
-        assert_eq!(prelude.package.0, "std");
+        assert_eq!(prelude.package.0, "kagari-std");
         assert_eq!(prelude.path, ["prelude"]);
         let rebuilt = capture.recheck(&cancel).unwrap();
         assert_eq!(execute(&engine, &checked), execute(&engine, &rebuilt));

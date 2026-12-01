@@ -8,6 +8,7 @@ pub fn module(package: &str, path: &str) -> ModuleIdentity {
             match package {
                 "core" => "kagari-core",
                 "alloc" => "kagari-alloc",
+                "std" => "kagari-std",
                 other => other,
             }
             .into(),
@@ -20,6 +21,7 @@ pub fn source_module(identity: &ModuleIdentity) -> String {
     let package = match identity.package.0.as_str() {
         "kagari-core" => "core",
         "kagari-alloc" => "alloc",
+        "kagari-std" => "std",
         other => other,
     };
     format!("{package}::{}", identity.path.join("::"))

@@ -1191,7 +1191,7 @@ discovery updates its disk base and module binding without replacing an open ove
 Even with unchanged bytes, a corrected binding invalidates analysis. The
 [project settings](../spec/packages.md#editor-declaration-exports) supply ordinary
 aliases for available exports. The editor selects the standard prelude only from
-the published official module identity `(std, ["prelude"])`; another `prelude.kgr`
+the published official module identity `(kagari-std, ["prelude"])`; another `prelude.kgr`
 is ordinary source. Absence withdraws that selection from new requests without
 blocking unrelated analysis. Navigation to exported text uses its actual file URI
 and parsed range. Neither the editor nor its documents need Runtime bindings.

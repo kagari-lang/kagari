@@ -15,86 +15,44 @@ use std::{
 pub const CORE_PACKAGE_ID: &str = "kagari-core";
 pub const ALLOC_PACKAGE_ID: &str = "kagari-alloc";
 
+macro_rules! module {
+    ($package:literal, $name:literal) => {
+        ModuleSource {
+            path: &[$name],
+            uri: concat!("kagari-core:///", $package, "/", $name, ".kgr"),
+            text: include_str!(concat!("../", $package, "/", $name, ".kgr")),
+        }
+    };
+}
+
 pub const LIBRARY: LibrarySource = LibrarySource {
     packages: &[
         PackageSource {
             id: CORE_PACKAGE_ID,
             alias: Some("core"),
-            ordinary_modules: CORE_MODULES,
+            ordinary_modules: &[
+                module!("core", "cmp"),
+                module!("core", "option"),
+                module!("core", "convert"),
+                module!("core", "default"),
+                module!("core", "ops"),
+                module!("core", "result"),
+                module!("core", "future"),
+                module!("core", "fmt"),
+                module!("core", "iter"),
+                module!("core", "hash"),
+                module!("core", "str"),
+            ],
             offered_prelude: None,
         },
         PackageSource {
             id: ALLOC_PACKAGE_ID,
             alias: Some("alloc"),
-            ordinary_modules: ALLOC_MODULES,
+            ordinary_modules: &[module!("alloc", "string")],
             offered_prelude: None,
         },
     ],
 };
-
-const CORE_MODULES: &[ModuleSource] = &[
-    ModuleSource {
-        path: &["cmp"],
-        uri: "kagari-core:///cmp.kgr",
-        text: include_str!("../cmp.kgr"),
-    },
-    ModuleSource {
-        path: &["option"],
-        uri: "kagari-core:///option.kgr",
-        text: include_str!("../option.kgr"),
-    },
-    ModuleSource {
-        path: &["convert"],
-        uri: "kagari-core:///convert.kgr",
-        text: include_str!("../convert.kgr"),
-    },
-    ModuleSource {
-        path: &["default"],
-        uri: "kagari-core:///default.kgr",
-        text: include_str!("../default.kgr"),
-    },
-    ModuleSource {
-        path: &["ops"],
-        uri: "kagari-core:///ops.kgr",
-        text: include_str!("../ops.kgr"),
-    },
-    ModuleSource {
-        path: &["result"],
-        uri: "kagari-core:///result.kgr",
-        text: include_str!("../result.kgr"),
-    },
-    ModuleSource {
-        path: &["future"],
-        uri: "kagari-core:///future.kgr",
-        text: include_str!("../future.kgr"),
-    },
-    ModuleSource {
-        path: &["fmt"],
-        uri: "kagari-core:///fmt.kgr",
-        text: include_str!("../fmt.kgr"),
-    },
-    ModuleSource {
-        path: &["iter"],
-        uri: "kagari-core:///iter.kgr",
-        text: include_str!("../iter.kgr"),
-    },
-    ModuleSource {
-        path: &["hash"],
-        uri: "kagari-core:///hash.kgr",
-        text: include_str!("../hash.kgr"),
-    },
-    ModuleSource {
-        path: &["str"],
-        uri: "kagari-core:///str.kgr",
-        text: include_str!("../str.kgr"),
-    },
-];
-
-const ALLOC_MODULES: &[ModuleSource] = &[ModuleSource {
-    path: &["string"],
-    uri: "kagari-alloc:///string.kgr",
-    text: include_str!("../string.kgr"),
-}];
 
 static FOUNDATION: LazyLock<Vec<Arc<SourceFile>>> = LazyLock::new(|| LIBRARY.documents());
 static ALIASES: LazyLock<BTreeMap<String, PackageId>> = LazyLock::new(|| LIBRARY.aliases());

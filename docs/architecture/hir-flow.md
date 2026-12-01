@@ -120,7 +120,7 @@ the resolution of `rules::Point`. Each context has its own analysis database.
   roots or rejecting reciprocal alias edges. It is not a second strict resolver. The library
   assembler emits one effective environment with the complete snapshot.
 - The editor always reads the declaration directory for the project. The standard prelude
-  selection uses the exact published `(std, ["prelude"])` identity, not a flag, a sidecar,
+  selection uses the exact published `(kagari-std, ["prelude"])` identity, not a flag, a sidecar,
   an overlay alone or any other file named `prelude.kgr`. If the export is temporarily absent,
   analysis proceeds without the prelude until file events restore it. See
   [editor declaration exports](../spec/packages.md#editor-declaration-exports).
@@ -152,7 +152,7 @@ flowchart TD
 The [core resource table](../../library/core/src/lib.rs) publishes a `LibrarySource`
 with one entry for each canonical owner, `kagari-core` and `kagari-alloc`. Each package contains
 `ModuleSource` entries with a logical path, source URI and embedded authored text. For `ops`,
-the URI is `kagari-core:///ops.kgr` and the identity is `(kagari-core, ["ops"])`. The shared
+the URI is `kagari-core:///core/ops.kgr` and the identity is `(kagari-core, ["ops"])`. The shared
 assembler captures this text alongside other source and permits additions to core/alloc only
 at distinct module identities. HIR lowers the assembled documents through the ordinary path.
 
@@ -178,7 +178,7 @@ flowchart TD
 Before HIR, the packaged core-source inventory supplies `core → kagari-core` and
 `alloc → kagari-alloc`, rejecting conflicting aliases. Neither bundled package
 provides or receives an implicit prelude. For ordinary importers, the standard
-import policy supplies the `std` alias and the offered `(std, ["prelude"])` to selected
+import policy supplies the `std` alias and the offered `(kagari-std, ["prelude"])` to selected
 project and loose importer scopes. Providers do not inherit these defaults. Standard documents come from an
 explicit SDK installation or the editor's export discovery. The completed snapshot
 already contains these decisions. `ModuleGraph` retains its one `PackageEnvironment`

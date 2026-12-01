@@ -135,7 +135,7 @@ impl<'a> BodyChecker<'a> {
     ) -> Option<(NominalType, DefinitionId)> {
         let definitions = self.declarations.definitions();
         let module = definitions.lookup_root(&ModuleIdentity {
-            package: PackageId("std".into()),
+            package: PackageId("kagari-std".into()),
             path: vec!["collections".into()],
         })?;
         let owner = definitions.lookup_child(module, DefinitionKind::Trait, "MutableList", 0)?;

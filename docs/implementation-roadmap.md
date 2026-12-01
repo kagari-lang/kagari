@@ -1763,7 +1763,7 @@ No public Driver, mandatory executor, compatibility Runtime alias or parallel he
 execution was added. Explicit backend-owned staging remains for tooling, low-level
 contracts and the browser's sliced ordinary-main protocol, not normal SDK calls.
 
-The [core Future declaration](../library/core/future.kgr) now ships as authored
+The [core Future declaration](../library/core/core/future.kgr) now ships as authored
 source; Runtime supplies storage and checks the compiled declaration before
 publication. The standard facade only re-exports it. A bare SDK source-free
 round trip runs nested script awaits and releases its roots. Selected frontend-free

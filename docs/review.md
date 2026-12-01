@@ -69,7 +69,7 @@ not a separate review finding. Reconfirm affected behavior when activating a tas
 
 ## Map callback representation
 
-In [core](../library/core/iter.kgr), `Iterator.map<U>` returns `MapIterator<Self::Item, U>`.
+In [core](../library/core/core/iter.kgr), `Iterator.map<U>` returns `MapIterator<Self::Item, U>`.
 For `Iterator<Item = T>`, the result is `MapIterator<T, U>` regardless of the cursor's
 concrete type. The adapter stores `source: Iterator<Item = T>` and calls `source.next()`
 through that interface. The separate `fn(T) -> U` transform runs only on `Some`.

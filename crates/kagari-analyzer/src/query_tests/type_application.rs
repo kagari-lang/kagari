@@ -34,23 +34,23 @@ fn core_type_annotations_resolve_aliases_and_qualified_source_declarations() {
     );
     let annotation = |parameter: &str| text.find(parameter).unwrap() + parameter.len();
     for (left, right, uri, spelling) in [
-        ("a: ", "b: ", "kagari-alloc:///string.kgr", "String"),
+        ("a: ", "b: ", "kagari-core:///alloc/string.kgr", "String"),
         (
             "a: ",
             "c: library::",
-            "kagari-alloc:///string.kgr",
+            "kagari-core:///alloc/string.kgr",
             "String",
         ),
         (
             "d: language::",
             "e: ",
-            "kagari-core:///option.kgr",
+            "kagari-core:///core/option.kgr",
             "Option",
         ),
         (
             "f: core::ops::",
             "g: ",
-            "kagari-core:///ops.kgr",
+            "kagari-core:///core/ops.kgr",
             "RangeFull",
         ),
     ] {
@@ -126,7 +126,7 @@ fn source_bindings_shadow_native_types_and_the_standard_namespace() {
         assert_source_spelling(
             &snapshot,
             declaration,
-            "kagari-core:///ops.kgr",
+            "kagari-core:///core/ops.kgr",
             "RangeFull",
         );
         let offset = text.find("value: ").unwrap() + "value: ".len();

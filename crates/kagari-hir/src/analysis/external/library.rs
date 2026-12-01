@@ -61,7 +61,7 @@ fn core_only_client_imports_the_authored_traits_selected_by_language_roles() {
         let owner = snapshot.file(target.unit.file).unwrap().result().facts();
         assert_eq!(
             owner.lowered.source.name(),
-            format!("kagari-core:///{module}.kgr")
+            format!("kagari-core:///core/{module}.kgr")
         );
         assert!(
             target
@@ -150,7 +150,7 @@ fn core_only_async_and_explicit_future_share_the_authored_declaration() {
         .unwrap();
     let location = declaration.source_location().unwrap();
     let authored = snapshot.source(location.file).unwrap();
-    assert_eq!(authored.name(), "kagari-core:///future.kgr");
+    assert_eq!(authored.name(), "kagari-core:///core/future.kgr");
     assert_eq!(
         &authored.text()[location.range.start..location.range.end],
         "Future"
@@ -253,9 +253,10 @@ fn packaged_core_checks_point_and_navigates_to_authored_trait() {
         let id = member.lowered.source.id();
         let replayed = snapshot.file(id).unwrap();
         assert_eq!(replayed.source().module_identity(), &owner);
+        let dir = owner.package.0.strip_prefix("kagari-").unwrap();
         assert_eq!(
             replayed.source().name(),
-            format!("{}:///{name}.kgr", owner.package.0)
+            format!("kagari-core:///{dir}/{name}.kgr")
         );
         let packaged = packaged_modules()
             .iter()
@@ -276,7 +277,7 @@ fn packaged_core_checks_point_and_navigates_to_authored_trait() {
         .unwrap();
     let location = declaration.source_location().unwrap();
     let source = snapshot.source(location.file).unwrap();
-    assert_eq!(source.name(), "kagari-core:///cmp.kgr");
+    assert_eq!(source.name(), "kagari-core:///core/cmp.kgr");
     assert_eq!(location.file, cmp.id());
     assert_eq!(
         &source.text()[location.range.start..location.range.end],

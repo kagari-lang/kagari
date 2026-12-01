@@ -36,7 +36,7 @@ fn owner(name: &str) -> ModuleIdentity {
 
 fn string_module() -> ModuleIdentity {
     ModuleIdentity {
-        package: PackageId("std".into()),
+        package: PackageId("kagari-std".into()),
         path: vec!["string".into()],
     }
 }

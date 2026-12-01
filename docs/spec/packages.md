@@ -116,7 +116,7 @@ alter the package lock.
 To make the standard library visible in the editor, publish the chosen standard
 and business declarations together in one export batch. The editor selects the
 standard prelude only when the published tree contains the official module
-identity `(std, ["prelude"])`, decoded from `std/prelude.kgr` relative to the
+identity `(kagari-std, ["prelude"])`, decoded from `kagari-std/prelude.kgr` relative to the
 export directory. There is no manifest switch or sidecar. For example,
 `acme-game/prelude.kgr` remains an ordinary module, and an open buffer alone
 cannot select the official prelude. Project and loose editor documents receive

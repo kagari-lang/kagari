@@ -3,6 +3,8 @@
 use kagari_core_source::{ALLOC_PACKAGE_ID, CORE_PACKAGE_ID};
 use kagari_source::library_source::{LibrarySource, ModuleSource, PackageSource};
 
+pub const STD_PACKAGE_ID: &str = "kagari-std";
+
 macro_rules! module {
     ($package:literal, $name:literal) => {
         ModuleSource {
@@ -33,7 +35,7 @@ pub const LIBRARY: LibrarySource = LibrarySource {
             offered_prelude: None,
         },
         PackageSource {
-            id: "std",
+            id: STD_PACKAGE_ID,
             alias: Some("std"),
             ordinary_modules: &[
                 module!("std", "array"),
@@ -62,7 +64,7 @@ pub const LIBRARY: LibrarySource = LibrarySource {
 /// Source input for the independently selected host output adapter.
 pub const OUTPUT: LibrarySource = LibrarySource {
     packages: &[PackageSource {
-        id: "std",
+        id: STD_PACKAGE_ID,
         alias: None,
         ordinary_modules: &[module!("std", "io")],
         offered_prelude: None,

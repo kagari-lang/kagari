@@ -133,7 +133,7 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
     for declared in snapshot.declaration_snapshot().files() {
         if !matches!(
             declared.source().module_identity().package.0.as_str(),
-            "kagari-core" | "kagari-alloc" | "std"
+            "kagari-core" | "kagari-alloc" | "kagari-std"
         ) {
             continue;
         }

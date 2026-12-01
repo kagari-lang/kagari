@@ -528,7 +528,7 @@ def check_standard_prelude(exporter, analyzer_exe, project, timeout):
     fixture = REPO / "crates/kagari-analyzer/tests/fixtures/standard-disk.kgr"
     root, text = write_project(project, fixture)
     output = project / DEFAULT_OUTPUT
-    prelude = output / "std/prelude.kgr"
+    prelude = output / "kagari-std/prelude.kgr"
     array = output / "kagari-core/array.kgr"
     run_export(exporter, project, timeout, "initial-with-stdlib")
     array_text = array.read_text(encoding="utf-8")

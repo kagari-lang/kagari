@@ -5,7 +5,7 @@ This is the authoritative error-reporting contract. Errors remain ordinary
 
 ## Origin ownership and propagation
 
-Only the checked `Err` member of the [canonical Result type](../../library/core/result.kgr)
+Only the checked `Err` member of the [canonical Result type](../../library/core/core/result.kgr)
 has the `reports_failure` layout bit. Neither a spelling nor an external flag grants it. A newly constructed `Result::Err(e)` captures the current source location
 and synchronous script stack, innermost frame first. The metadata belongs to the
 Result value, not to `e`. It records the original call stack, not a history of

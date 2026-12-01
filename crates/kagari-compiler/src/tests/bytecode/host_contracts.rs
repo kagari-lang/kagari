@@ -22,7 +22,7 @@ fn host_imports_are_interned_and_checked_before_execution() {
         common::bytecode_ok_with_io(include_str!("../../../tests/fixtures/native-print.kgr")),
     );
     let owner = ModuleIdentity {
-        package: PackageId("std".into()),
+        package: PackageId("kagari-std".into()),
         path: vec!["io".into()],
     };
     let declaration = common::adopt(

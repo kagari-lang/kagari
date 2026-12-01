@@ -304,7 +304,7 @@ fn adapter_navigation_resolves_authored_docs_and_signatures() {
     let source = snapshot
         .source(target.source_location().unwrap().file)
         .unwrap();
-    assert_eq!(source.name(), "kagari-core:///iter.kgr");
+    assert_eq!(source.name(), "kagari-core:///core/iter.kgr");
     assert_eq!(
         &source.text()[target.source_location().unwrap().range.start
             ..target.source_location().unwrap().range.end],

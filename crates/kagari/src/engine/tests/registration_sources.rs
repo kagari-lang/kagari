@@ -242,7 +242,7 @@ fn exported_native_reexport_navigates_to_authored_core() {
         .unwrap();
     let location = declaration.source_location().unwrap();
     let source = snapshot.source(location.file).unwrap();
-    assert_eq!(source.name(), "kagari-core:///cmp.kgr");
+    assert_eq!(source.name(), "kagari-core:///core/cmp.kgr");
     assert_eq!(
         &source.text()[location.range.start..location.range.end],
         "PartialEq"
@@ -439,7 +439,12 @@ fn task_navigation_uses_canonical_authored_members_and_docs() {
         .set_source("memory://tasks.kgr", text.into(), SourceLayer::Base)
         .unwrap();
     let snapshot = engine
-        .analyze(engine.source_snapshot(), &Default::default())
+        .analyze(
+            engine
+                .prepare_session_snapshot(&Default::default())
+                .unwrap(),
+            &Default::default(),
+        )
         .unwrap();
     snapshot.check_program(file, &Default::default()).unwrap();
     let owner = namespaces::module("core", "task");
@@ -505,7 +510,7 @@ fn task_navigation_uses_canonical_authored_members_and_docs() {
     assert_eq!(identity.module(), &namespaces::module("core", "future"));
     let location = future.declaration.source_location().unwrap();
     let source = snapshot.source(location.file).unwrap();
-    assert_eq!(source.name(), "kagari-core:///future.kgr");
+    assert_eq!(source.name(), "kagari-core:///core/future.kgr");
     let range = source.local_range(location).unwrap();
     assert_eq!(&source.text()[range.start..range.end], "Future");
     assert!(!future.documentation.is_empty());

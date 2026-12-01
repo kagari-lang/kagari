@@ -214,7 +214,7 @@ or synthetic AST.
    publish a partial result on error. Defaults are not retained as a second
    lookup table and cannot overwrite an acquisition fingerprint.
 
-For example, in the [authored `fmt.kgr`](../library/core/fmt.kgr),
+For example, in the [authored `fmt.kgr`](../library/core/core/fmt.kgr),
 `use alloc::string::String;` first resolves `alloc` in the core package's scope,
 then finds `(kagari-alloc, ["string"])` among the bundled documents. Supplying
 only the documents would leave the first step unresolved; supplying only the
@@ -997,7 +997,7 @@ for navigation. Opening and editing use the ordinary editor overlay, not a disk-
 comparison. If an editor opens a new file before discovery, the scan binds its canonical
 module without replacing the buffer or changing its `FileId`. A missing directory
 supplies no exports. Decoded paths establish ownership, not visibility or ordinary package
-aliases. Editor standard import selection uses the exact published `(std, ["prelude"])`
+aliases. Editor standard import selection uses the exact published `(kagari-std, ["prelude"])`
 identity, without a flag or sidecar; unrelated `prelude.kgr` files stay ordinary modules.
 The project supplies its import scopes, and shared library assembly completes the snapshot
 before HIR resolves written names across user, core/alloc and exported modules together.

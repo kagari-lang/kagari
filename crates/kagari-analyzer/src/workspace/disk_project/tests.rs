@@ -10,7 +10,7 @@ use kagari_package::{filesystem::FilesystemSources, project::ProjectInputs};
 use kagari_source::{
     declaration_tree::publish, diagnostic::DiagnosticKind, source_database::SourceDatabase,
 };
-use kagari_std_source::{LIBRARY, OUTPUT};
+use kagari_std_source::{LIBRARY, OUTPUT, STD_PACKAGE_ID};
 use std::{
     env, fs,
     io::ErrorKind,
@@ -243,7 +243,7 @@ fn a_project_owned_export_path_does_not_select_the_standard_prelude() {
     let prelude = LIBRARY.offered_preludes().next().unwrap();
     let text = include_str!("../../../tests/fixtures/native-number.kgr");
     publish(&directory, vec![(prelude.clone(), text.into())]).unwrap();
-    let root = "editor-api/std/prelude.kgr";
+    let root = "editor-api/kagari-std/prelude.kgr";
     fs::write(
         project.0.join("Kagari.toml"),
         format!(
@@ -675,7 +675,7 @@ fn io_only_export_preserves_explicit_std_binding_while_standard_contribution_off
         .unwrap()
         .dependency_aliases["std"]
         .clone();
-    assert_ne!(local_std_pkg, PackageId("std".into()));
+    assert_ne!(local_std_pkg, PackageId(STD_PACKAGE_ID.into()));
 
     let io_docs: Vec<_> = OUTPUT
         .modules()
@@ -711,7 +711,7 @@ fn io_only_export_preserves_explicit_std_binding_while_standard_contribution_off
     fs::write(&plain_file, plain_src).unwrap();
     let option_module = LIBRARY
         .modules()
-        .find(|(package, module)| package.id == "std" && module.path == ["option"])
+        .find(|(package, module)| package.id == STD_PACKAGE_ID && module.path == ["option"])
         .map(|(package, module)| (package.identity(module), module.text.to_owned()))
         .unwrap();
     publish(&plain_exports, vec![option_module]).unwrap();
@@ -736,7 +736,7 @@ fn io_only_export_preserves_explicit_std_binding_while_standard_contribution_off
         .unwrap();
     assert_eq!(
         plain_scope.dependency_aliases["std"],
-        PackageId("std".into())
+        PackageId(STD_PACKAGE_ID.into())
     );
     assert!(plain_scope.prelude.is_none());
 }

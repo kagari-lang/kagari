@@ -45,7 +45,7 @@ fn standalone_analysis_attaches_foundation_without_editing_the_workspace() {
         ContextAnalysis::common_definition(&contexts, file, text.find("Eq").unwrap()).unwrap();
     assert_eq!(
         context.snapshot.source(target.file).unwrap().name(),
-        "kagari-core:///cmp.kgr"
+        "kagari-core:///core/cmp.kgr"
     );
     let sources = workspace.sources().snapshot();
     assert!(sources.file(target.file).is_none());

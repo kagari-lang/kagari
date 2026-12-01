@@ -86,7 +86,7 @@ of HIR nodes; package IDs alone create no aliases. All routes retain ordinary
 member visibility, ambiguity and selected-exposure checks; a dependency is not
 private-path access.
 
-[`core::future::Future<T>`](../../library/core/future.kgr) is the canonical
+[`core::future::Future<T>`](../../library/core/core/future.kgr) is the canonical
 single-drive native storage type, with one invariant output parameter. Core
 source owns the declaration and Runtime owns its storage binding. Basic `async`
 and `.await` require no optional standard library. The optional `std::future`
@@ -546,7 +546,7 @@ an absent or partial tree. Readers can observe intermediate contents.
 The editor captures the tree as disk bases at startup and on
 [rescan](packages.md#editor-declaration-exports). It combines those documents with
 project source and packaged core/alloc into the analysis snapshot. Only the exact
-published official prelude identity `(std, ["prelude"])` selects the editor prelude;
+published official prelude identity `(kagari-std, ["prelude"])` selects the editor prelude;
 no metadata sidecar is needed. Navigation uses the parsed range at the real file
 URI. The tree is a tooling copy, not an executable input, and cannot attach source
 evidence to an executable.
@@ -614,7 +614,7 @@ result and access contract for independent matching to the installed implementat
 These are ordinary callable/body contracts, not a serialized default recipe.
 
 In contrast, the canonical `Into` and `TryInto` blanket impls are compiled
-from [core source](../../library/core/convert.kgr), not authenticated against an
+from [core source](../../library/core/core/convert.kgr), not authenticated against an
 installed Script template. The ordinary executable proof must establish the
 forward bound; `TryInto` takes its `Error` from the selected `TryFrom` impl.
 A Script forward call needs no provider. A native one still requires its checked binding.
@@ -708,7 +708,7 @@ bound methods can be selected or forwarded through the same validated witness
 path as receiver methods; no execution-time trait search is added.
 
 Result branch copies origin into its residual, and FromResidual copies it into
-the returned failure after conversion. The [authored bodies](../../library/core/result.kgr)
+the returned failure after conversion. The [authored bodies](../../library/core/core/result.kgr)
 request that transfer explicitly; constructing an unrelated new `Err` does not.
 The compiler's generic `?` path selects calls and ControlFlow variant operations
 for the operand's checked carrier, not a hardcoded Option/Result branch.

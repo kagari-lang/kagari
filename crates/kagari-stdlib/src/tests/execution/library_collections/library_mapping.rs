@@ -272,7 +272,7 @@ fn adapter_completion_navigates_to_its_authored_next_method() {
     let source = snapshot
         .source(declaration.source_location().unwrap().file)
         .unwrap();
-    assert_eq!(source.name(), "kagari-core:///iter.kgr");
+    assert_eq!(source.name(), "kagari-core:///core/iter.kgr");
     assert_eq!(
         &source.text()[declaration.source_location().unwrap().range.start
             ..declaration.source_location().unwrap().range.end],

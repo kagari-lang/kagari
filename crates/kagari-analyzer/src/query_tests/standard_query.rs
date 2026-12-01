@@ -136,7 +136,7 @@ mod trait_tests {
             assert!(item.documentation.starts_with(docs), "{item:?}");
             let location = target.source_location().unwrap();
             let source = snapshot.source(location.file).unwrap();
-            assert_eq!(source.name(), "kagari-core:///cmp.kgr");
+            assert_eq!(source.name(), "kagari-core:///core/cmp.kgr");
             let range = source.local_range(location).unwrap();
             assert_eq!(&source.text()[range.start..range.end], name);
         }
@@ -165,7 +165,7 @@ mod trait_tests {
                 .source(declaration.source_location().unwrap().file)
                 .unwrap()
                 .name(),
-            "kagari-core:///iter.kgr"
+            "kagari-core:///core/iter.kgr"
         );
     }
 }

@@ -86,8 +86,8 @@ automatically enter the prelude. These names do not imply Rust no_std semantics.
 
 ## 1. Protocols and conversions
 
-**Implemented in core** — see [comparison](../library/core/cmp.kgr),
-[conversion](../library/core/convert.kgr) and [operators](../library/core/ops.kgr).
+**Implemented in core** — see [comparison](../library/core/core/cmp.kgr),
+[conversion](../library/core/core/convert.kgr) and [operators](../library/core/core/ops.kgr).
 
 ```text
 trait PartialEq {
@@ -175,8 +175,8 @@ match Rust's trait count or simulate constants through compiler-recognized names
 
 ## 2. Option, Result and ControlFlow
 
-**Implemented in core** — [Option](../library/core/option.kgr),
-[Result](../library/core/result.kgr) and [propagation protocols](../library/core/ops.kgr):
+**Implemented in core** — [Option](../library/core/core/option.kgr),
+[Result](../library/core/core/result.kgr) and [propagation protocols](../library/core/core/ops.kgr):
 
 ```text
 Option<T> = Some(T) | None
@@ -395,7 +395,7 @@ rational types are optional candidates, not automatic arithmetic promotion.
 ## 4. Strings, characters and bytes
 
 **Implemented with `std::string` installed** — [extension methods and Default](../crates/kagari-stdlib/src/foundation/string.rs)
-on the [core String declaration](../library/core/string.kgr):
+on the [core String declaration](../library/core/alloc/string.kgr):
 
 ```text
 String {
@@ -898,7 +898,7 @@ Such APIs need concrete demand and traced lifetime/partial-consumption contracts
 
 ### Iteration and construction
 
-**Implemented** — [iteration](../library/core/iter.kgr):
+**Implemented** — [iteration](../library/core/core/iter.kgr):
 
 ```text
 trait Iterator {
@@ -1075,7 +1075,7 @@ entire source to simulate a capability it does not have.
 
 ## 11. Ranges
 
-**Implemented in core** — [ranges and their bounds](../library/core/ops.kgr):
+**Implemented in core** — [ranges and their bounds](../library/core/core/ops.kgr):
 
 ```text
 Bound<T> = Included(T) | Excluded(T) | Unbounded

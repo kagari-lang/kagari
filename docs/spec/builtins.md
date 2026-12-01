@@ -2,7 +2,7 @@
 
 The foundation combines authored core modules with explicitly installed Native
 providers. For example, `core::iter` declares its traits, adapter types and Script
-implementations in [iter.kgr](../../library/core/iter.kgr); using them on a
+implementations in [iter.kgr](../../library/core/core/iter.kgr); using them on a
 script-defined cursor requires no Native provider. Structured Native records
 lower into the same HIR checks, but declaration text alone grants no Native
 binding. The installed providers
@@ -69,7 +69,7 @@ Selecting the optional authored standard library can add `std::prelude` to
 project and loose client packages. The SDK bundle convenience API makes that
 source selection alongside, but independently of, Rust execution bindings. Independent editor
 analysis selects it from the [declaration export tree](packages.md#editor-declaration-exports)
-only when the official module identity `(std, ["prelude"])` is published. An export
+only when the official module identity `(kagari-std, ["prelude"])` is published. An export
 supplies source, not Runtime bindings.
 
 `std::prelude` explicitly exports Iterator, Iterable, FromIterator, PartialEq,
@@ -81,7 +81,7 @@ names are weak private bindings, not written imports or implicit re-exports. Loc
 declarations, explicit imports and globs take precedence.
 
 `async fn`, async blocks and async closures use the authored
-[`core::future::Future`](../../library/core/future.kgr) by its exact declaration
+[`core::future::Future`](../../library/core/core/future.kgr) by its exact declaration
 identity, even without stdlib. These constructs make that owner participate without
 bringing a bare `Future` into scope. Written types still use ordinary name lookup:
 without stdlib, import `core::future::Future` or write the qualified type path.
@@ -365,7 +365,7 @@ See [failure semantics](failure-semantics.md) for traps and termination, which
 
 ### Propagation protocols
 
-[Core source](../../library/core/ops.kgr) owns the following declarations, also re-exported
+[Core source](../../library/core/core/ops.kgr) owns the following declarations, also re-exported
 by `std::ops`:
 
 ```kagari
@@ -679,7 +679,7 @@ Iterator method overrides retain precedence.
 | `any(fn(T) -> bool)` / `all(fn(T) -> bool)` | bool |
 | `for_each(fn(T) -> ())` | () |
 
-The adapters in [core::iter](../../library/core/iter.kgr) are shared Script
+The adapters in [core::iter](../../library/core/core/iter.kgr) are shared Script
 objects. Each stores its upstream cursor as an `Iterator` interface with the
 corresponding `Item` binding; `zip` and `chain` store both cursors. Construction
 never calls `next` or invokes an element callback.
