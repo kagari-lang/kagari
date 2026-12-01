@@ -10,7 +10,7 @@ use kagari_package::{filesystem::FilesystemSources, project::ProjectInputs};
 use kagari_source::{
     declaration_tree::publish, diagnostic::DiagnosticKind, source_database::SourceDatabase,
 };
-use kagari_std_source::LIBRARY;
+use kagari_std_source::{LIBRARY, OUTPUT};
 use std::{
     env, fs,
     io::ErrorKind,
@@ -621,5 +621,213 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
             .dependency_aliases
             .get(alias),
         Some(&health.package)
+    );
+}
+
+#[test]
+fn io_only_export_preserves_explicit_std_binding_while_standard_contribution_offers_alias() {
+    let project = TestProject::new();
+    let root = &project.0;
+    let app = root.join("app");
+    let local_std = root.join("local-std");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::create_dir_all(local_std.join("src")).unwrap();
+    fs::write(
+        local_std.join("Kagari.toml"),
+        "[package]\nname = 'local-std'\nversion = '1.0.0'\n",
+    )
+    .unwrap();
+    let local_std_src = "pub fn local_answer() -> i32 { 42 }\n";
+    let local_std_file = local_std.join("src/lib.kgr");
+    fs::write(&local_std_file, local_std_src).unwrap();
+    fs::write(
+        app.join("Kagari.toml"),
+        "declarations_dir = 'editor-api'\n\
+         [package]\nname = 'app'\nversion = '1.0.0'\n\
+         [dependencies]\nstd = { package = 'local-std', path = '../local-std' }\n",
+    )
+    .unwrap();
+    let app_src = "pub fn main() -> i32 { std::local_answer() }\n";
+    let app_file = app.join("src/lib.kgr");
+    fs::write(&app_file, app_src).unwrap();
+    let exports = app.join("editor-api");
+    fs::create_dir_all(&exports).unwrap();
+
+    let cancel = CancellationToken::default();
+    let mut workspace = EditorWorkspace::from_disk(&app, &cancel).unwrap();
+    let app_id = workspace
+        .sources()
+        .file_id(app_file.to_str().unwrap())
+        .unwrap();
+    let before = workspace.analyze(&cancel).unwrap();
+    before.check_program(app_id, &cancel).unwrap();
+    let app_pkg = before
+        .physical_sources()
+        .file(app_id)
+        .unwrap()
+        .module_identity()
+        .package
+        .clone();
+    let local_std_pkg = before
+        .physical_sources()
+        .packages()
+        .scope(&app_pkg)
+        .unwrap()
+        .dependency_aliases["std"]
+        .clone();
+    assert_ne!(local_std_pkg, PackageId("std".into()));
+
+    let io_docs: Vec<_> = OUTPUT
+        .modules()
+        .map(|(package, module)| (package.identity(module), module.text.to_owned()))
+        .collect();
+    publish(&exports, io_docs).unwrap();
+    assert!(workspace.refresh_watched_declarations(&cancel).unwrap());
+
+    let after_io = workspace.analyze(&cancel).unwrap();
+    after_io.check_program(app_id, &cancel).unwrap();
+    let scope = after_io
+        .physical_sources()
+        .packages()
+        .scope(&app_pkg)
+        .unwrap();
+    assert_eq!(scope.dependency_aliases["std"], local_std_pkg);
+    assert!(scope.prelude.is_none());
+
+    // Without a local `std` binding, publishing an alias-providing standard contribution
+    // offers `std` even when `std::prelude` is absent.
+    let plain = TestProject::new();
+    let plain_root = &plain.0;
+    let plain_exports = plain_root.join("editor-api");
+    fs::write(
+        plain_root.join("Kagari.toml"),
+        "declarations_dir = 'editor-api'\n\
+         [package]\nname = 'plain'\nversion = '1.0.0'\nroot = 'main.kgr'\n",
+    )
+    .unwrap();
+    let plain_src =
+        "use std::option::Option;\npub fn id(value: Option<i32>) -> Option<i32> { value }\n";
+    let plain_file = plain_root.join("main.kgr");
+    fs::write(&plain_file, plain_src).unwrap();
+    let option_module = LIBRARY
+        .modules()
+        .find(|(package, module)| package.id == "std" && module.path == ["option"])
+        .map(|(package, module)| (package.identity(module), module.text.to_owned()))
+        .unwrap();
+    publish(&plain_exports, vec![option_module]).unwrap();
+    let mut plain_workspace = EditorWorkspace::from_disk(plain_root, &cancel).unwrap();
+    let plain_id = plain_workspace
+        .sources()
+        .file_id(plain_file.to_str().unwrap())
+        .unwrap();
+    let plain_analysis = plain_workspace.analyze(&cancel).unwrap();
+    plain_analysis.check_program(plain_id, &cancel).unwrap();
+    let plain_pkg = plain_analysis
+        .physical_sources()
+        .file(plain_id)
+        .unwrap()
+        .module_identity()
+        .package
+        .clone();
+    let plain_scope = plain_analysis
+        .physical_sources()
+        .packages()
+        .scope(&plain_pkg)
+        .unwrap();
+    assert_eq!(
+        plain_scope.dependency_aliases["std"],
+        PackageId("std".into())
+    );
+    assert!(plain_scope.prelude.is_none());
+}
+
+#[test]
+fn editor_refreshes_module_bindings_when_external_mod_declarations_change() {
+    let project = TestProject::new();
+    let root = &project.0;
+    fs::write(
+        root.join("Kagari.toml"),
+        "[package]\nname = 'app'\nversion = '1.0.0'\nroot = 'main.kgr'\n",
+    )
+    .unwrap();
+    let main_path = root.join("main.kgr");
+    let child_path = root.join("child.kgr");
+    fs::write(&main_path, "pub fn run() -> i32 { 0 }\n").unwrap();
+    fs::write(&child_path, "pub fn answer() -> i32 { 1 }\n").unwrap();
+
+    let cancel = CancellationToken::default();
+    let mut workspace = EditorWorkspace::from_disk(root, &cancel).unwrap();
+    let main_name = main_path.to_str().unwrap();
+    let child_name = child_path.to_str().unwrap();
+    let main_id = workspace.sources().file_id(main_name).unwrap();
+
+    let child_draft = "pub fn answer() -> i32 { 42 } // unsaved child\n";
+    let child_id = workspace.open(child_name, child_draft.into()).unwrap();
+    let before = workspace.analyze_files([child_id], &cancel).unwrap();
+    assert_eq!(before.len(), 1);
+    assert!(before[0].selection.is_none());
+
+    let main_with_mod = "mod child;\npub fn run() -> i32 { child::answer() }\n";
+    let call_offset = main_with_mod.find("answer()").unwrap();
+    assert_eq!(
+        workspace.open(main_name, main_with_mod.into()).unwrap(),
+        main_id
+    );
+    assert_eq!(workspace.sources().file_id(child_name), Some(child_id));
+
+    let linked = workspace
+        .analyze_files([main_id, child_id], &cancel)
+        .unwrap();
+    assert_eq!(linked.len(), 1);
+    assert!(linked[0].selection.is_some());
+    assert!(linked[0].files.contains(&main_id));
+    assert!(linked[0].files.contains(&child_id));
+    let retained = linked[0].snapshot.clone();
+    retained.check_program(main_id, &cancel).unwrap();
+    assert_eq!(retained.source(child_id).unwrap().text(), child_draft);
+    let target = retained
+        .queries()
+        .definition_at(main_id, call_offset)
+        .unwrap();
+    let span = target.source_location().unwrap();
+    assert_eq!(span.file, child_id);
+    let range = retained
+        .source(child_id)
+        .unwrap()
+        .local_range(span)
+        .unwrap();
+    assert_eq!(&child_draft[range.start..range.end], "answer");
+
+    // Removing the declaration revokes ownership without changing FileId or open overlay.
+    workspace
+        .change(main_name, "pub fn run() -> i32 { 2 }\n".into())
+        .unwrap();
+    assert_eq!(workspace.sources().file_id(child_name), Some(child_id));
+    let detached = workspace.analyze_files([child_id], &cancel).unwrap();
+    assert_eq!(detached.len(), 1);
+    assert!(detached[0].selection.is_none());
+    assert_eq!(
+        detached[0].snapshot.source(child_id).unwrap().text(),
+        child_draft
+    );
+
+    // Re-adding restores ownership, and closing the unsaved root overlay revokes it again.
+    workspace.change(main_name, main_with_mod.into()).unwrap();
+    let relinked = workspace.analyze_files([child_id], &cancel).unwrap();
+    assert_eq!(relinked.len(), 1);
+    assert!(relinked[0].selection.is_some());
+
+    workspace.close(main_name).unwrap();
+    assert_eq!(workspace.sources().file_id(child_name), Some(child_id));
+    let closed = workspace.analyze_files([child_id], &cancel).unwrap();
+    assert_eq!(closed.len(), 1);
+    assert!(closed[0].selection.is_none());
+    assert_eq!(
+        closed[0].snapshot.source(child_id).unwrap().text(),
+        child_draft
+    );
+    assert_eq!(
+        retained.queries().definition_at(main_id, call_offset),
+        Some(target)
     );
 }

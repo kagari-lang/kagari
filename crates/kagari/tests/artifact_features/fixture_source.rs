@@ -103,6 +103,9 @@ pub fn emit(script: &str) -> DefinitionMetadata<BytecodeArtifact> {
         .replace_captured(files, packages, &cancel)
         .unwrap();
     let file = sources.module(&root).unwrap().id();
+    let sources = engine
+        .prepare_snapshot(sources, [&root.package], &cancel)
+        .unwrap();
     let checked = engine.compile_snapshot(sources, file, &cancel).unwrap();
     engine.emit_artifact(&checked, Default::default()).unwrap()
 }

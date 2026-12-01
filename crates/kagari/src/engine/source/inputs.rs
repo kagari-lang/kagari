@@ -707,7 +707,7 @@ mod tests {
         )
         .unwrap();
         let (snapshot, providers) = engine
-            .analyze_inputs(source.with_packages(packages), None, &cancel)
+            .analyze_inputs(source.with_packages(packages), false, &cancel)
             .unwrap();
         let analysis = SourceAnalysis::capture(snapshot, file, None, providers).unwrap();
         let environment = analysis.inputs().environment().clone();

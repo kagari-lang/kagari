@@ -71,7 +71,7 @@ fn main() {
         [
             (application.clone(), PackageScope::default()),
             (
-                client,
+                client.clone(),
                 PackageScope {
                     dependency_aliases: [("application".into(), application)].into(),
                     ..Default::default()
@@ -88,6 +88,7 @@ fn main() {
             &cancel,
         )
         .unwrap();
+    let source = engine.prepare_snapshot(source, [&client], &cancel).unwrap();
     let checked = engine.compile_snapshot(source, file, &cancel).unwrap();
     let program = engine.prepare(&checked, Default::default()).unwrap();
 

@@ -826,3 +826,36 @@ fn cycles_are_reachable_without_invalidating_dependents() {
     assert_eq!(forward.catalog.namespaces, reverse.catalog.namespaces);
     assert_eq!(forward.source_facts, reverse.source_facts);
 }
+
+#[test]
+fn package_prefixes_seed_type_slot_alongside_same_named_value() {
+    let mut db = SourceDatabase::default();
+    insert(&mut db, "api", "pub fn child() -> i32 { 42 }");
+    insert(
+        &mut db,
+        "api::child",
+        "pub struct Token { pub val id: i32 }",
+    );
+    let caller = insert(
+        &mut db,
+        "caller",
+        "use pkg::api::child;\nuse pkg::api::child::Token;\nfn main() -> i32 { val t: Token = Token { id: child() }; t.id }\n",
+    );
+    let snapshot = analyze(&db);
+    snapshot.check_program(caller, &Default::default()).unwrap();
+
+    let graph = snapshot.module_graph();
+    let api_handle = graph
+        .catalog
+        .definitions
+        .lookup_module(&identity("api"))
+        .unwrap();
+    let api_unit = graph.catalog.modules[&api_handle][0];
+    let api_names = &graph.catalog.namespaces[&NamespaceId::Module(api_unit)].names;
+    assert!(
+        api_names
+            .candidates("child", NameNamespace::Value)
+            .is_some()
+    );
+    assert!(api_names.candidates("child", NameNamespace::Type).is_some());
+}

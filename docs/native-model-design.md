@@ -160,10 +160,6 @@ either library source crate in the generic merge.
 
 #### Which packages receive a default prelude?
 
-This section describes the intended selection boundary. The
-[open library selection follow-ups](implementation-roadmap.md#open-library-selection-follow-ups)
-record the SDK and editor paths that do not yet meet it.
-
 The frontend selects recipient scopes, not every document owner. The SDK bundle
 convenience route selects project-authored packages (including local dependencies)
 or loose caller documents. Installed provider captures retain their own explicit

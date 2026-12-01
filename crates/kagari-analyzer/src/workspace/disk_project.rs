@@ -47,6 +47,7 @@ pub(super) struct DiskProject {
 
 struct ExportInputs {
     packages: BTreeSet<PackageId>,
+    aliases: BTreeMap<String, PackageId>,
     prelude: Option<ModuleIdentity>,
 }
 
@@ -84,7 +85,8 @@ impl EditorWorkspace {
         .map_err(display_error)?;
         let packages =
             resolve_local_sources(&input, &project, limits, cancel).map_err(display_error)?;
-        let graph = LocalGraph::capture(packages, &input, volume, &mut sources, cancel)?;
+        let graph =
+            LocalGraph::capture(packages, input, volume.to_path_buf(), &mut sources, cancel)?;
         // A physical document may belong to disjoint programs, never to two modules
         // in the same program. The package resolver already checks family conflicts.
         if graph.owners.values().any(|owners| owners.len() > 1) {
@@ -167,18 +169,30 @@ impl EditorWorkspace {
             .check()
             .map_err(|_| "declaration refresh cancelled")?;
         let previous = self.sources.snapshot().revision();
+        let had_aliases = project.published_aliases(&self.sources);
         let had_prelude = project.published_prelude(&self.sources);
         let installed = self
             .sources
             .replace_generated(generated, cancel)
             .map_err(display_error)?;
-        // A rescan may change the prelude without changing any effective file bytes.
+        // A rescan may change default aliases or prelude without changing effective bytes.
         Ok(previous != installed.revision()
+            || had_aliases != project.published_aliases(&self.sources)
             || had_prelude != project.published_prelude(&self.sources))
     }
 }
 
 impl DiskProject {
+    pub(super) fn refresh_file(
+        &mut self,
+        file: FileId,
+        sources: &mut SourceDatabase,
+        buffers: &BTreeSet<String>,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        self.graph.refresh_file(file, sources, buffers, cancel)
+    }
+
     pub(super) fn analyze_all(
         &self,
         analysis: &mut AnalysisDatabase,
@@ -258,9 +272,7 @@ impl DiskProject {
                 cancel,
             )
             .map_err(display_error)?;
-        let mut aliases = LIBRARY.aliases();
-        aliases.retain(|_, target| exports.packages.contains(target));
-        let have_defaults = !aliases.is_empty() || exports.prelude.is_some();
+        let have_defaults = !exports.aliases.is_empty() || exports.prelude.is_some();
         let mut importers = BTreeSet::new();
         if have_defaults {
             importers.extend(
@@ -280,7 +292,7 @@ impl DiskProject {
         }
         let defaults = have_defaults.then_some(ImportDefaults {
             importers: &importers,
-            aliases: &aliases,
+            aliases: &exports.aliases,
             prelude: exports.prelude.as_ref(),
         });
         assemble(source, [], defaults, cancel).map_err(display_error)
@@ -378,8 +390,17 @@ impl DiskProject {
             .collect();
         ExportInputs {
             packages,
+            aliases: self.published_aliases(sources),
             prelude: self.published_prelude(sources),
         }
+    }
+
+    fn published_aliases(&self, sources: &SourceDatabase) -> BTreeMap<String, PackageId> {
+        LIBRARY.offered_aliases_for(|module| {
+            sources.published_export_files().any(|file| {
+                file.module_identity() == module && !self.graph.owners.contains_key(&file.id())
+            })
+        })
     }
 
     fn published_prelude(&self, sources: &SourceDatabase) -> Option<ModuleIdentity> {

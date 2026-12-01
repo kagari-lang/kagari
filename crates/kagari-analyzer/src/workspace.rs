@@ -103,6 +103,14 @@ impl EditorWorkspace {
             .set(&name, text, SourceLayer::Overlay)
             .map_err(|error| error.to_string())?;
         self.buffers.insert(name);
+        if let Some(project) = &mut self.disk_project {
+            project.refresh_file(
+                id,
+                &mut self.sources,
+                &self.buffers,
+                &CancellationToken::default(),
+            )?;
+        }
         Ok(id)
     }
 
@@ -137,10 +145,19 @@ impl EditorWorkspace {
         if !self.buffers.contains(&name) {
             return Err("document is not open".into());
         }
-        self.sources
+        let id = self
+            .sources
             .set(&name, text, SourceLayer::Overlay)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        if let Some(project) = &mut self.disk_project {
+            project.refresh_file(
+                id,
+                &mut self.sources,
+                &self.buffers,
+                &CancellationToken::default(),
+            )?;
+        }
+        Ok(())
     }
 
     /// Closes a view, revealing its current base or removing a document with no base.
@@ -152,10 +169,19 @@ impl EditorWorkspace {
         if !self.buffers.contains(&name) {
             return Err("document is not open".into());
         }
+        let id = self.sources.file_id(&name);
         self.sources
             .close_overlay(&name)
             .map_err(|error| error.to_string())?;
         self.buffers.remove(&name);
+        if let (Some(project), Some(id)) = (&mut self.disk_project, id) {
+            project.refresh_file(
+                id,
+                &mut self.sources,
+                &self.buffers,
+                &CancellationToken::default(),
+            )?;
+        }
         Ok(())
     }
 

@@ -111,6 +111,9 @@ fn main() {
         &cancel,
     )
     .unwrap();
+    let source = engine
+        .prepare_snapshot(source, [&client.package], &cancel)
+        .unwrap();
     let checked = engine.compile_snapshot(source, file, &cancel).unwrap();
     let program = engine.prepare(&checked, Default::default()).unwrap();
 

@@ -43,7 +43,10 @@ use kagari_source::{
     },
 };
 use kagari_syntax::parser::ParseLimits;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 pub(super) fn analysis_error(error: AnalysisError) -> EmbeddingError {
     match error {
@@ -262,7 +265,8 @@ impl KagariEngine {
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
         let root = self.set_source(source.name(), source.text().to_owned(), SourceLayer::Base)?;
-        let (snapshot, providers) = self.analyze_inputs(self.source_snapshot(), None, cancel)?;
+        let source = self.prepare_session_snapshot(cancel)?;
+        let (snapshot, providers) = self.analyze_inputs(source, false, cancel)?;
         SourceAnalysis::capture(snapshot, root, None, providers)
     }
 
@@ -305,7 +309,9 @@ impl KagariEngine {
                 message: format!("captured package root is absent: {root}"),
             })?
             .id();
-        let (snapshot, providers) = self.analyze_inputs(source, Some(inputs), cancel)?;
+        let recipients = inputs.default_import_recipients();
+        let source = self.prepare_snapshot(source, &recipients, cancel)?;
+        let (snapshot, providers) = self.analyze_inputs(source, true, cancel)?;
         SourceAnalysis::capture(
             snapshot,
             file,
@@ -360,63 +366,79 @@ impl KagariEngine {
         self.sources.borrow().snapshot()
     }
 
+    /// Apply this engine's installed convenience library documents and import defaults
+    /// to the selected recipient packages.
+    ///
+    /// General analysis (`analyze`, `compile_snapshot`, `declarations`, `signatures`, `body`)
+    /// honors the snapshot's package scopes without applying convenience defaults.
+    pub fn prepare_snapshot<'a>(
+        &self,
+        source: SourceSnapshot,
+        recipients: impl IntoIterator<Item = &'a PackageId>,
+        cancel: &CancellationToken,
+    ) -> CompileResult<SourceSnapshot> {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        let Some(providers) = &self.source_providers else {
+            return Ok(source);
+        };
+        let Some(captured) = providers.capture_bundle(&source, cancel)? else {
+            return Ok(source);
+        };
+        let mut importers = BTreeSet::new();
+        for package in recipients {
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+            if !providers.owns_package(package) && !is_foundation_package(package) {
+                importers.insert(package.clone());
+            }
+        }
+        let defaults = (!importers.is_empty()).then_some(ImportDefaults {
+            importers: &importers,
+            aliases: &captured.bundle.aliases,
+            prelude: captured.bundle.prelude.as_ref(),
+        });
+        source
+            .assemble(captured.documents, &BTreeMap::new(), defaults, cancel)
+            .map_err(assembly_error)
+    }
+
+    /// Snapshot the session's editable input and apply this engine's installed
+    /// convenience library defaults to its loose caller packages.
+    pub fn prepare_session_snapshot(
+        &self,
+        cancel: &CancellationToken,
+    ) -> CompileResult<SourceSnapshot> {
+        let source = self.source_snapshot();
+        let recipients: BTreeSet<_> = source
+            .files()
+            .map(|file| file.module_identity().package.clone())
+            .collect();
+        self.prepare_snapshot(source, &recipients, cancel)
+    }
+
     fn assemble_source(
         &self,
         source: SourceSnapshot,
-        project: Option<&ProgramInputs>,
+        strict: bool,
         cancel: &CancellationToken,
     ) -> CompileResult<(SourceSnapshot, Option<ProviderSelection>)> {
         let (additional, providers) = match &self.source_providers {
             Some(providers) => {
-                let (additional, selected) =
-                    providers.capture(&source, project.is_some(), cancel)?;
+                let (additional, selected) = providers.capture(&source, strict, cancel)?;
                 (additional, Some(selected))
             }
             None => (Vec::new(), None),
         };
-        let mut importers = BTreeSet::new();
-        let installed = providers
-            .as_ref()
-            .and_then(|selection| Some((selection, selection.bundle()?)));
-        if let Some((selection, _)) = installed {
-            let mut add = |package: &PackageId| -> CompileResult<()> {
-                cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-                // Provider contributions and foundation documents are not script inputs.
-                if !selection.contains(package) && !is_foundation_package(package) {
-                    importers.insert(package.clone());
-                }
-                Ok(())
-            };
-            if let Some(project) = project {
-                for package in project
-                    .packages()
-                    .keys()
-                    .filter(|selection| selection.family.host_source().is_none())
-                {
-                    add(&package.family.package_id())?;
-                }
-            } else {
-                for file in source.files() {
-                    add(&file.module_identity().package)?;
-                }
-            }
-        }
-        let defaults = installed.map(|(_, bundle)| ImportDefaults {
-            importers: &importers,
-            aliases: &bundle.aliases,
-            prelude: bundle.prelude.as_ref(),
-        });
-        let source = assemble(source, additional, defaults, cancel).map_err(assembly_error)?;
+        let source = assemble(source, additional, None, cancel).map_err(assembly_error)?;
         Ok((source, providers))
     }
 
     fn analyze_inputs(
         &self,
         source: SourceSnapshot,
-        project: Option<&ProgramInputs>,
+        strict: bool,
         cancel: &CancellationToken,
     ) -> CompileResult<(AnalysisSnapshot, Option<ProviderSelection>)> {
-        let (source, providers) = self.assemble_source(source, project, cancel)?;
+        let (source, providers) = self.assemble_source(source, strict, cancel)?;
         let snapshot = self
             .analysis
             .borrow_mut()
@@ -431,7 +453,7 @@ impl KagariEngine {
         source: SourceSnapshot,
         cancel: &CancellationToken,
     ) -> CompileResult<AnalysisSnapshot> {
-        self.analyze_inputs(source, None, cancel)
+        self.analyze_inputs(source, false, cancel)
             .map(|(snapshot, _)| snapshot)
     }
 
@@ -441,7 +463,7 @@ impl KagariEngine {
         source: SourceSnapshot,
         cancel: &CancellationToken,
     ) -> CompileResult<DeclarationSnapshot> {
-        let (source, _) = self.assemble_source(source, None, cancel)?;
+        let (source, _) = self.assemble_source(source, false, cancel)?;
         self.analysis
             .borrow_mut()
             .declarations(source, cancel)
@@ -454,7 +476,7 @@ impl KagariEngine {
         source: SourceSnapshot,
         cancel: &CancellationToken,
     ) -> CompileResult<SignatureSnapshot> {
-        let (source, _) = self.assemble_source(source, None, cancel)?;
+        let (source, _) = self.assemble_source(source, false, cancel)?;
         self.analysis
             .borrow_mut()
             .signatures(source, cancel)
@@ -468,7 +490,7 @@ impl KagariEngine {
         function: &DefinitionId,
         cancel: &CancellationToken,
     ) -> CompileResult<Option<Arc<FunctionAnalysis>>> {
-        let (source, _) = self.assemble_source(source, None, cancel)?;
+        let (source, _) = self.assemble_source(source, false, cancel)?;
         self.analysis
             .borrow_mut()
             .body(source, function, cancel)
@@ -481,7 +503,7 @@ impl KagariEngine {
         file: FileId,
         cancel: &CancellationToken,
     ) -> CompileResult<CheckedModule> {
-        let (snapshot, providers) = self.analyze_inputs(source, None, cancel)?;
+        let (snapshot, providers) = self.analyze_inputs(source, false, cancel)?;
         SourceAnalysis::capture(snapshot, file, None, providers)?.check(cancel)
     }
 

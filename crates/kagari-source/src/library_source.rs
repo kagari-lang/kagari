@@ -73,6 +73,26 @@ impl LibrarySource {
             .collect()
     }
 
+    /// Returns the offered package aliases whose contributing modules match `has_module`,
+    /// independently of whether any prelude is selected.
+    pub fn offered_aliases_for(
+        &self,
+        mut has_module: impl FnMut(&ModuleIdentity) -> bool,
+    ) -> BTreeMap<String, PackageId> {
+        self.packages
+            .iter()
+            .filter_map(|package| {
+                let alias = package.alias?;
+                let offered = package
+                    .ordinary_modules
+                    .iter()
+                    .chain(&package.offered_prelude)
+                    .any(|module| has_module(&package.identity(module)));
+                offered.then(|| (alias.into(), PackageId(package.id.into())))
+            })
+            .collect()
+    }
+
     /// Materializes the immutable authored inventory for in-process reuse.
     ///
     /// Panics for invalid or duplicate static resource entries.

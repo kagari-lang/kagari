@@ -36,7 +36,13 @@ pub fn add(a:Box<i32>,b:i32)->Box<i32> {plus(a,b)}
         }
     }
     let checked = engine
-        .compile_snapshot(engine.source_snapshot(), root.unwrap(), &Default::default())
+        .compile_snapshot(
+            engine
+                .prepare_session_snapshot(&Default::default())
+                .unwrap(),
+            root.unwrap(),
+            &Default::default(),
+        )
         .unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     let artifact =

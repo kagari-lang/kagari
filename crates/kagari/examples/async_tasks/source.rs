@@ -70,6 +70,9 @@ pub fn compile(io: &FakeIo) -> Result<(KagariEngine, CheckedModule), Box<dyn Err
         packages,
         &cancel,
     )?;
+    let source = engine
+        .prepare_snapshot(source, [&client.package], &cancel)
+        .map_err(|error| format!("{error:?}"))?;
     let checked = engine
         .compile_snapshot(source, file, &cancel)
         .map_err(|error| format!("{error:?}"))?;

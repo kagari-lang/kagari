@@ -6,12 +6,15 @@ use crate::{
     path,
 };
 use blake3::Hasher;
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_common::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, PackageId},
+};
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase, SourceDatabaseError, SourceSnapshot},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Immutable source/module capture for one exact selection.
 #[derive(Debug, Clone)]
@@ -135,6 +138,16 @@ impl ProgramInputs {
 
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+
+    /// Project-authored packages eligible for frontend convenience import defaults.
+    /// Host-supplied packages retain their own explicit scopes.
+    pub fn default_import_recipients(&self) -> BTreeSet<PackageId> {
+        self.packages
+            .keys()
+            .filter(|selection| selection.family.host_source().is_none())
+            .map(|selection| selection.family.package_id())
+            .collect()
     }
 }
 

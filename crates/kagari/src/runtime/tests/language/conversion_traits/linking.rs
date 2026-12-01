@@ -45,7 +45,13 @@ fn main()->i32 {match propagate(){Err(w)=>total(w),Ok(x)=>x}}
         }
     }
     let checked = engine
-        .compile_snapshot(engine.source_snapshot(), root.unwrap(), &Default::default())
+        .compile_snapshot(
+            engine
+                .prepare_session_snapshot(&Default::default())
+                .unwrap(),
+            root.unwrap(),
+            &Default::default(),
+        )
         .unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     let artifact =

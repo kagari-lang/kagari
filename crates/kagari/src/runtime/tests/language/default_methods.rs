@@ -86,7 +86,13 @@ fn imported_defaults_preserve_private_helpers_and_definition_context() {
         }
     }
     let checked = engine
-        .compile_snapshot(engine.source_snapshot(), root.unwrap(), &Default::default())
+        .compile_snapshot(
+            engine
+                .prepare_session_snapshot(&Default::default())
+                .unwrap(),
+            root.unwrap(),
+            &Default::default(),
+        )
         .unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     let module = &artifact.records().program.modules[artifact.records().program.root.index()];
@@ -496,7 +502,13 @@ fn main() -> i32 {
         }
     }
     let checked = engine
-        .compile_snapshot(engine.source_snapshot(), root.unwrap(), &Default::default())
+        .compile_snapshot(
+            engine
+                .prepare_session_snapshot(&Default::default())
+                .unwrap(),
+            root.unwrap(),
+            &Default::default(),
+        )
         .unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     let decoded =

@@ -586,7 +586,10 @@ fn add_package_prefixes(
                 });
             let names = Arc::make_mut(&mut table.names);
             let name = LocalName::new(&portable.path[len]).expect("installed module component");
-            if !names.entries.contains_key(&name) {
+            if names
+                .candidates(&portable.path[len], NameNamespace::Type)
+                .is_none()
+            {
                 names.add(
                     NameNamespace::Type,
                     name,

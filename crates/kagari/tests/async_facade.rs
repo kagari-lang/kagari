@@ -154,7 +154,7 @@ impl Fixture {
             [
                 (package.clone(), PackageScope::default()),
                 (
-                    caller,
+                    caller.clone(),
                     PackageScope {
                         dependency_aliases: [("test".into(), package)].into(),
                         ..Default::default()
@@ -164,8 +164,15 @@ impl Fixture {
             .into(),
         )
         .unwrap();
+        let source = engine
+            .prepare_snapshot(
+                source.with_packages(packages),
+                [&caller],
+                &Default::default(),
+            )
+            .unwrap();
         let checked = engine
-            .compile_snapshot(source.with_packages(packages), entry, &Default::default())
+            .compile_snapshot(source, entry, &Default::default())
             .unwrap();
         let program = engine
             .prepare(&checked, Default::default())

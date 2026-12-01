@@ -21,6 +21,8 @@ use kagari_common::{
 };
 use kagari_package::{
     filesystem::FilesystemSources,
+    host::HostPackage,
+    identity::PackageFamily,
     input::InputTree,
     lock::ResolutionOptions,
     modules::VirtualSources,
@@ -37,7 +39,7 @@ use kagari_runtime::{
 };
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
-    source_database::SourceLayer,
+    source_database::{SourceDatabase, SourceLayer},
 };
 use std::{
     fs,
@@ -640,4 +642,111 @@ fn selected_root_changes_follow_transitive_inputs_and_provider_contracts() {
         PackageBuildSet::capture(&engine, &project, &cancelled),
         Err(EmbeddingError::Cancelled)
     ));
+}
+
+#[test]
+fn host_script_packages_do_not_receive_implicit_standard_defaults_across_entries() {
+    let cancel = CancellationToken::default();
+    let host_script =
+        include_str!("../../../tests/fixtures/embedding/source-modules/explicit-prelude.kgr");
+    let family = PackageFamily::host("tests/sdk/host-script", "host-script").unwrap();
+    let host = HostPackage::new(
+        family.clone(),
+        "pin-1",
+        "[package]\nname = 'host-script'\nversion = '1.0.0'\n",
+        VirtualSources::new([("src/lib.kgr".into(), Arc::from(host_script))], &cancel).unwrap(),
+        &cancel,
+    )
+    .unwrap();
+    let host_id = family.package_id();
+    let sources = virtual_inputs(
+        vec![
+            (
+                "Kagari.toml",
+                "[package]\nname = 'app'\nversion = '1.0.0'\n[dependencies]\nhost_dep = { package = 'host-script', host = 'host-script-key' }\n".into(),
+            ),
+            (
+                "src/lib.kgr",
+                "use host_dep::selected;\npub fn run() -> Option<i32> { selected() }\n".into(),
+            ),
+        ],
+        "tests/host-script-recipients",
+        &cancel,
+    );
+    let options = ProjectOptions {
+        hosts: [("host-script-key".into(), Arc::new(host))].into(),
+        ..Default::default()
+    };
+    let project = ProjectInputs::load(&sources, "", &options, &cancel).unwrap();
+    let inputs = &project.programs()[""];
+    let app_id = inputs.root().family.package_id();
+    let recipients = inputs.default_import_recipients();
+    assert!(recipients.contains(&app_id));
+    assert!(!recipients.contains(&host_id));
+
+    let engine = standard_session();
+    let package_analysis = engine.analyze_package(inputs, &cancel).unwrap();
+    let package_scopes = package_analysis.snapshot().physical_sources().packages();
+    assert!(package_scopes.scope(&app_id).unwrap().prelude.is_some());
+    assert!(
+        package_scopes
+            .scope(&app_id)
+            .unwrap()
+            .dependency_aliases
+            .contains_key("std")
+    );
+    let host_scope = package_scopes.scope(&host_id).unwrap();
+    assert!(host_scope.prelude.is_none());
+    assert!(!host_scope.dependency_aliases.contains_key("std"));
+    let Err(EmbeddingError::Diagnostics { diagnostics }) = package_analysis.check(&cancel) else {
+        panic!("expected unresolved Option/Some in Host package via analyze_package");
+    };
+    assert!(
+        diagnostics.iter().any(|d| d.message.contains("Option")),
+        "{diagnostics:?}"
+    );
+    assert!(
+        diagnostics.iter().any(|d| d.message.contains("Some")),
+        "{diagnostics:?}"
+    );
+
+    let raw = inputs
+        .source_snapshot(&mut SourceDatabase::default(), &cancel)
+        .unwrap();
+    let root_file = raw
+        .module(&ModuleIdentity {
+            package: app_id.clone(),
+            path: vec![],
+        })
+        .unwrap()
+        .id();
+    let raw_analysis = engine.analyze(raw.clone(), &cancel).unwrap();
+    let raw_host_scope = raw_analysis
+        .physical_sources()
+        .packages()
+        .scope(&host_id)
+        .unwrap();
+    assert!(raw_host_scope.prelude.is_none());
+    assert!(!raw_host_scope.dependency_aliases.contains_key("std"));
+    assert!(raw_analysis.check_program(root_file, &cancel).is_err());
+
+    let prepared = engine
+        .prepare_snapshot(raw.clone(), &recipients, &cancel)
+        .unwrap();
+    let prepared_analysis = engine.analyze(prepared, &cancel).unwrap();
+    let prepared_scopes = prepared_analysis.physical_sources().packages();
+    assert!(prepared_scopes.scope(&app_id).unwrap().prelude.is_some());
+    let prepared_host_scope = prepared_scopes.scope(&host_id).unwrap();
+    assert!(prepared_host_scope.prelude.is_none());
+    assert!(!prepared_host_scope.dependency_aliases.contains_key("std"));
+    assert!(prepared_analysis.check_program(root_file, &cancel).is_err());
+
+    let explicit = engine
+        .prepare_snapshot(raw, [&app_id, &host_id], &cancel)
+        .unwrap();
+    engine
+        .analyze(explicit, &cancel)
+        .unwrap()
+        .check_program(root_file, &cancel)
+        .unwrap();
 }

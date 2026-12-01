@@ -563,7 +563,13 @@ fn imported_error_frames_keep_their_own_source_locations() {
         }
     }
     let checked = engine
-        .compile_snapshot(engine.source_snapshot(), root.unwrap(), &Default::default())
+        .compile_snapshot(
+            engine
+                .prepare_session_snapshot(&Default::default())
+                .unwrap(),
+            root.unwrap(),
+            &Default::default(),
+        )
         .unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     let artifact =

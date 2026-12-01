@@ -72,13 +72,55 @@ fn prelude_selection_is_source_input_without_rust_installation() {
         .clone()
         .assemble(LIBRARY.documents(), &BTreeMap::new(), [], &cancel)
         .unwrap();
-    assert!(
-        engine
-            .analyze(available, &cancel)
-            .unwrap()
-            .check_program(client.id(), &cancel)
-            .is_err()
+    for engine in [KagariEngine::new(Default::default()), standard_session()] {
+        let result = engine.analyze(available.clone(), &cancel).unwrap();
+        assert!(result.check_program(client.id(), &cancel).is_err());
+        let scope = result
+            .physical_sources()
+            .packages()
+            .scope(&package)
+            .unwrap();
+        assert!(scope.prelude.is_none());
+        assert!(!scope.dependency_aliases.contains_key("std"));
+    }
+
+    let custom_prelude = ModuleIdentity {
+        package: PackageId("custom".into()),
+        path: vec!["defaults".into()],
+    };
+    let custom_doc = Arc::new(
+        SourceFile::new_in_module(
+            "memory://custom-defaults.kgr",
+            "pub use core::option::Option;\npub use core::option::Option::Some;\n",
+            custom_prelude.clone(),
+        )
+        .unwrap(),
     );
+    let custom = raw
+        .clone()
+        .assemble(
+            LIBRARY.documents().into_iter().chain([custom_doc]),
+            &BTreeMap::new(),
+            [ImportDefaults {
+                importers: &[package.clone()].into(),
+                aliases: &BTreeMap::new(),
+                prelude: Some(&custom_prelude),
+            }],
+            &cancel,
+        )
+        .unwrap();
+    for engine in [KagariEngine::new(Default::default()), standard_session()] {
+        let result = engine.analyze(custom.clone(), &cancel).unwrap();
+        result.check_program(client.id(), &cancel).unwrap();
+        let scope = result
+            .physical_sources()
+            .packages()
+            .scope(&package)
+            .unwrap();
+        assert_eq!(scope.prelude.as_ref(), Some(&custom_prelude));
+        assert!(!scope.dependency_aliases.contains_key("std"));
+    }
+
     let prelude = LIBRARY.offered_preludes().next().unwrap();
     let source = raw
         .assemble(
@@ -205,14 +247,16 @@ fn edited_snapshot_emits_the_same_artifact_as_fresh_analysis() {
             SourceLayer::Base,
         )
         .unwrap();
-    engine.analyze(engine.source_snapshot(), &token).unwrap();
+    engine
+        .analyze(engine.prepare_session_snapshot(&token).unwrap(), &token)
+        .unwrap();
     let edited = format!(
         "fn a() -> i32 {{ val shifted: (i32, [i32]) = (10, [20]); shifted[0] + shifted[1][0] + 30 }} {unchanged}"
     );
     engine
         .set_source("memory://reuse.kgr", edited.clone(), SourceLayer::Overlay)
         .unwrap();
-    let snapshot = engine.source_snapshot();
+    let snapshot = engine.prepare_session_snapshot(&token).unwrap();
     let updated = engine.compile_snapshot(snapshot, id, &token).unwrap();
     let fresh_engine = standard_session();
     let fresh = fresh_engine
@@ -351,7 +395,7 @@ fn compilation_and_tools_share_overlay_revision_and_profile() {
         .emit_artifact(&checked, ArtifactOptions::default())
         .unwrap();
     let from_snapshot = engine
-        .compile_snapshot(engine.source_snapshot(), id, &token)
+        .compile_snapshot(engine.prepare_session_snapshot(&token).unwrap(), id, &token)
         .unwrap();
     let from_snapshot = engine
         .emit_artifact(&from_snapshot, ArtifactOptions::default())

@@ -268,6 +268,11 @@ pub(super) struct InstalledBundle {
     pub(super) prelude: Option<ModuleIdentity>,
 }
 
+pub(super) struct CapturedBundle<'a> {
+    pub(super) documents: Vec<Arc<SourceFile>>,
+    pub(super) bundle: &'a InstalledBundle,
+}
+
 struct ProviderCapture {
     source: SourceSnapshot,
     roots: BTreeSet<PackageId>,
@@ -281,6 +286,7 @@ struct ProviderCapture {
 pub(super) struct SourceProviders {
     packages: PackageEnvironment,
     roots: BTreeSet<PackageId>,
+    provider_packages: BTreeSet<PackageId>,
     files: BTreeMap<ModuleIdentity, Arc<SourceFile>>,
     standalone: bool,
     bundled: Option<InstalledBundle>,
@@ -297,14 +303,6 @@ pub(super) struct ProviderSelection {
 }
 
 impl ProviderSelection {
-    pub(super) fn bundle(&self) -> Option<&InstalledBundle> {
-        self.providers.bundled.as_ref()
-    }
-
-    pub(super) fn contains(&self, package: &PackageId) -> bool {
-        self.packages.contains(package)
-    }
-
     pub(super) fn validate(
         &self,
         source: &SourceSnapshot,
@@ -334,10 +332,26 @@ impl SourceProviders {
                 .iter()
                 .map(|module| module.records().identity.package.clone()),
         );
+        let mut provider_packages = BTreeSet::new();
+        let mut pending: Vec<&PackageId> = roots.iter().collect();
+        if let Some(bundle) = &bundled {
+            pending.extend(bundle.owners.iter());
+        }
+        while let Some(package) = pending.pop() {
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+            if !provider_packages.insert(package.clone()) {
+                continue;
+            }
+            if let Some(scope) = source.packages().scope(package) {
+                pending.extend(scope.dependency_aliases.values());
+                pending.extend(scope.prelude.iter().map(|target| &target.package));
+            }
+        }
         let mut providers = Self {
             fingerprint: [0; 32],
             packages: source.packages().clone(),
             roots,
+            provider_packages,
             files: source
                 .files()
                 .map(|file| (file.module_identity().clone(), file.clone()))
@@ -352,6 +366,37 @@ impl SourceProviders {
 
     pub(super) fn fingerprint(&self) -> &[u8; 32] {
         &self.fingerprint
+    }
+
+    pub(super) fn owns_package(&self, package: &PackageId) -> bool {
+        self.provider_packages.contains(package)
+    }
+
+    pub(super) fn capture_bundle(
+        &self,
+        source: &SourceSnapshot,
+        cancel: &CancellationToken,
+    ) -> CompileResult<Option<CapturedBundle<'_>>> {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        let Some(bundle) = &self.bundled else {
+            return Ok(None);
+        };
+        for package in &bundle.owners {
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+            if let Some(expected) = self.packages.scope(package)
+                && let Some(requested) = source.packages().scope(package)
+                && requested != expected
+            {
+                return Err(EmbeddingError::Source {
+                    message: format!(
+                        "script selects a different provider package scope for {}",
+                        package.0
+                    ),
+                });
+            }
+        }
+        let documents = self.check_documents(source, &bundle.owners, |_| true, cancel)?;
+        Ok(Some(CapturedBundle { documents, bundle }))
     }
 
     pub(super) fn capture(

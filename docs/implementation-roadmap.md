@@ -1421,56 +1421,44 @@ signature/body redesign remain separate.
 
 The review of `20f941ac6` covered SDK and LSP inputs through HIR namespace seeding,
 before `ModuleGraph` builds dependency edges. Keep one complete `SourceSnapshot`
-with one effective `PackageEnvironment` as the HIR input. The two behavior gaps
-below were reproduced during review; library source ownership is the first
-checkpoint, independent of those fixes.
+with one effective `PackageEnvironment` as the HIR input. All three checkpoints
+and the library selection follow-ups from `a82c7afd9` are implemented and verified
+locally; full workspace tests and exhaustive matrices remain CI-only.
 
-1. **Library ownership and shared assembly implemented; selection follow-ups open.**
+1. **Library ownership, shared assembly and frontend selection implemented.**
    The [library source input design](native-model-design.md#library-source-input-ownership)
-   owns crate placement, data, assembly, provider matching and acceptance. Use one
-   source descriptor for core, std and future libraries, including their optional
-   offered preludes. Core owns foundation documents and aliases; std's source
-   crate owns the complete optional authored inventory, independently of Rust
-   adapters. SDK and LSP each select their inputs; `kagari-source` validates
-   composition without knowing concrete libraries. Neither foundation nor package
-   acquisition selects std. The common merge only applies defaults to the
-   recipients it is given. The [library selection follow-ups](#open-library-selection-follow-ups)
-   track where SDK and LSP still make the wrong choice. The other two
-   source-input review findings are independent.
-   Local checks covered the SDK with matching explicit standard scopes, strict provider
-   matching, source-layer conflict and recipient rules, and the four
-   cross-process declaration export and editor scenarios. The regenerated
-   standard provider image and binding map reproduce byte-for-byte, and an
-   independently compiled artifact executed against the embedded image with
-   explicit I/O. The mixed-provider standalone artifact consumer also passed
-   without source-side crates. The targeted dependency graph checks cover
-   project acquisition, core bootstrap, the editor, and the SDK with and without
-   source. Rust and affected fixture formatting, structure, workspace all-target Clippy and
-   diff checks passed. Full workspace tests remain CI-only.
+   owns crate placement, data, assembly, provider matching and acceptance. Core owns
+   foundation documents and aliases; std's source crate owns the complete optional
+   authored inventory, independently of Rust adapters. `kagari-source` validates
+   composition without knowing concrete libraries and applies defaults only to the
+   recipients it is given.
+   Convenience source defaults are now selected at input preparation
+   (`KagariEngine::prepare_snapshot`, `KagariEngine::prepare_session_snapshot` and
+   `ProgramInputs::default_import_recipients`), while general analysis (`analyze`,
+   `compile_snapshot`, `declarations`, `signatures`, `body`) honors the snapshot's
+   explicit scopes regardless of installed bundles. Host-supplied Script packages
+   receive neither the implicit `std` alias nor `std::prelude` across `analyze_package`
+   or `analyze` unless explicitly selected. Editor default alias selection uses
+   `LibrarySource::offered_aliases_for` against published export modules so an
+   I/O-only export (`alias: None`) preserves an explicit local `std` binding while
+   alias-providing standard contributions still offer `std` without a published
+   prelude.
    The pre-existing full feature graph check still rejects HIR's existing
    `kagari-contract`/`kagari-abi` dependencies. It is separate from these
    library-source graph checks.
-2. **Seed package prefixes in the Type slot.** Register `pkg::api::child` as a
-   separate module exporting `Token`, and declare `pub fn child()` in `pkg::api`.
-   `use pkg::api::child::Token;` fails; removing only the function makes it work.
-   [`add_package_prefixes`](../crates/kagari-hir/src/imports/builder.rs) checks whether
-   the spelling exists anywhere in `NameTable`, but the
-   [module rules](spec/modules.md) select only Type for nonterminal path components.
-   Check the existing Type slot rather than introducing module-specific precedence.
-   Cover both bindings in one HIR regression: the function remains available in
-   Value and the qualified import resolves to the child module's `Token`.
-
-3. **Refresh editor module bindings as external declarations change.** In a running
-   workspace, add unsaved `mod child;` to the root while `child.kgr` already exists
-   and is open. Analysis still cannot resolve the child; saving the root and opening
-   a new workspace works. [`LocalGraph`](../crates/kagari-analyzer/src/workspace/disk_project/local.rs)
-   captures file ownership at startup, while
-   [editor operations](../crates/kagari-analyzer/src/workspace.rs) only update text.
-   Reuse declared-module discovery on the affected trees using effective text,
-   without a whole-workspace rescan on each edit or replacing open overlays.
-   Validate this separately: adding the declaration enables navigation to the
-   existing file, and removing it or closing the unsaved root overlay revokes
-   ownership. The child keeps its `FileId` and retained snapshots remain valid.
+2. **Package prefixes seed the Type slot.**
+   [`add_package_prefixes`](../crates/kagari-hir/src/imports/builder.rs) now checks
+   only `NameNamespace::Type`, allowing a child module prefix (such as
+   `pkg::api::child::Token`) to coexist with a same-named Value declaration
+   (`pub fn child()` in `pkg::api`).
+3. **Editor module bindings refresh on edits.**
+   [`LocalGraph`](../crates/kagari-analyzer/src/workspace/disk_project/local.rs) and
+   [editor operations](../crates/kagari-analyzer/src/workspace.rs) now re-discover
+   only the package trees owning the edited file using effective overlay/disk text,
+   without a whole-workspace rescan or replacing open overlays. Adding unsaved
+   `mod child;` enables navigation to an existing open `child.kgr`, and removing it
+   or closing the root overlay revokes ownership while keeping `FileId`s and retained
+   snapshots valid.
 
 **Deferred cleanup, not required for those fixes:**
 
@@ -1488,42 +1476,6 @@ checkpoint, independent of those fixes.
   `LoweredModule` with its `SourceUnit` when indexing the graph and reuse the pair
   within that graph; keep conflict sources distinct and never share local IDs
   across lowerings or definition tables. No second HIR or identity model is needed.
-
-#### Open library selection follow-ups
-
-All three cases reproduced against the library-source migration. They are
-frontend selection issues. Keep the shared merge and HIR import semantics unchanged.
-
-- **P1 — SDK installation still changes an already prepared source selection.**
-  Pass the same snapshot with standard declarations and no selected prelude to
-  two engines. Bare `Option` fails on an empty engine and resolves after
-  `install_standard_library`. With `custom::defaults` explicitly selected, the
-  empty engine succeeds and the bundled engine rejects the conflict. The
-  [existing regression](../crates/kagari/src/engine/tests/source_snapshots.rs)
-  compares engines only when both request `std::prelude`. Select convenience
-  source defaults at input preparation and have the general analysis entry
-  consume that selection. Verify both an absent prelude and an explicitly
-  selected alternate prelude with the same library documents and different
-  executable installations. [SDK assembly](../crates/kagari/src/engine/source.rs)
-- **P2 — Two SDK entries infer different recipients for the same project.**
-  In a strict capture, let the application call a Host-supplied Script function
-  whose body uses bare `Option<i32>` and `Some`. `analyze_package` reports both
-  unresolved because the Host package is not a recipient. Construct a snapshot
-  from the same `ProgramInputs` and pass it to `analyze`, and checking succeeds:
-  that entry treats the dependency's physical document as a client. Fix this
-  with P1 by carrying one recipient decision through the handoff. Verify the
-  Host package receives neither implicit binding in either entry unless its
-  source scope explicitly selects it. [Project capture](../crates/kagari-package/src/snapshot.rs)
-- **P2 — LSP treats an I/O-only export as an offer of the `std` alias.** Publish
-  only `std::io` in a project that already binds `std` to a local path dependency.
-  Analysis worked before publication and then fails with a conflicting alias.
-  The [I/O contribution](../library/std/src/lib.rs) declares `alias: None`, but
-  [editor assembly](../crates/kagari-analyzer/src/workspace/disk_project.rs)
-  only tests whether the canonical package exists in the export. Base the
-  default on an actual alias-providing contribution, independently of whether
-  the prelude is published. Verify I/O-only refresh preserves the explicit
-  binding and the standard alias works for a selected standard contribution
-  with no published prelude.
 
 ### Prior validation and related checkpoints
 

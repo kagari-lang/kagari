@@ -178,6 +178,9 @@ fn emit(
     cancel: &CancellationToken,
 ) -> Vec<u8> {
     let (source, file) = authored::capture(root, text, declarations, packages, cancel).unwrap();
+    let source = engine
+        .prepare_snapshot(source, [&root.package], cancel)
+        .unwrap();
     let checked = engine.compile_snapshot(source, file, cancel).unwrap();
     let artifact = engine
         .emit_artifact(
