@@ -8,7 +8,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
-use kagari_core_source::{assemble, packaged_modules};
+use kagari_core_source::{add_foundation, packaged_modules};
 use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot};
 use kagari_package::{
     filesystem::{FilesystemSources, read_declaration_project},
@@ -21,7 +21,7 @@ use kagari_source::{
     declaration_tree::load,
     identity::FileId,
     package::{PackageEnvironment, PackageScope},
-    source_database::{CapturedSource, ImportDefaults, SourceDatabase, SourceSnapshot},
+    source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
 use kagari_std_source::LIBRARY;
 use std::{
@@ -290,12 +290,15 @@ impl DiskProject {
                 }
             }
         }
-        let defaults = have_defaults.then_some(ImportDefaults {
-            importers: &importers,
-            aliases: &exports.aliases,
-            prelude: exports.prelude.as_ref(),
-        });
-        assemble(source, [], defaults, cancel).map_err(display_error)
+        let mut assembly = source.assembly();
+        add_foundation(&mut assembly);
+        if have_defaults {
+            assembly.add_aliases(&importers, &exports.aliases);
+            if let Some(prelude) = &exports.prelude {
+                assembly.add_prelude(&importers, prelude);
+            }
+        }
+        assembly.finish(cancel).map_err(display_error)
     }
 
     fn project_packages(

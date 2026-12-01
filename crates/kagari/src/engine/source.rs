@@ -23,7 +23,7 @@ use kagari_common::{
     identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata, table::DefinitionId},
 };
 use kagari_compiler::source::lower::instances::MirLoweringOptions;
-use kagari_core_source::{assemble, foundation_fingerprint, packaged_modules};
+use kagari_core_source::{add_foundation, foundation_fingerprint, packaged_modules};
 use kagari_hir::{
     analysis::{
         AnalysisSnapshot, body::FunctionAnalysis, declarations::DeclarationSnapshot,
@@ -38,15 +38,10 @@ use kagari_package::snapshot::ProgramInputs;
 use kagari_source::{
     identity::FileId,
     source::SourceFile,
-    source_database::{
-        ImportDefaults, SourceAssemblyError, SourceDatabaseError, SourceLayer, SourceSnapshot,
-    },
+    source_database::{SourceAssemblyError, SourceDatabaseError, SourceLayer, SourceSnapshot},
 };
 use kagari_syntax::parser::ParseLimits;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeSet, sync::Arc};
 
 pub(super) fn analysis_error(error: AnalysisError) -> EmbeddingError {
     match error {
@@ -391,14 +386,15 @@ impl KagariEngine {
                 importers.insert(package.clone());
             }
         }
-        let defaults = (!importers.is_empty()).then_some(ImportDefaults {
-            importers: &importers,
-            aliases: &captured.bundle.aliases,
-            prelude: captured.bundle.prelude.as_ref(),
-        });
-        source
-            .assemble(captured.documents, &BTreeMap::new(), defaults, cancel)
-            .map_err(assembly_error)
+        let mut assembly = source.assembly();
+        assembly.add_files(captured.documents);
+        if !importers.is_empty() {
+            assembly.add_aliases(&importers, &captured.bundle.aliases);
+            if let Some(prelude) = &captured.bundle.prelude {
+                assembly.add_prelude(&importers, prelude);
+            }
+        }
+        assembly.finish(cancel).map_err(assembly_error)
     }
 
     /// Snapshot the session's editable input and apply this engine's installed
@@ -408,10 +404,7 @@ impl KagariEngine {
         cancel: &CancellationToken,
     ) -> CompileResult<SourceSnapshot> {
         let source = self.source_snapshot();
-        let recipients: BTreeSet<_> = source
-            .files()
-            .map(|file| file.module_identity().package.clone())
-            .collect();
+        let recipients = source.package_ids();
         self.prepare_snapshot(source, &recipients, cancel)
     }
 
@@ -428,7 +421,10 @@ impl KagariEngine {
             }
             None => (Vec::new(), None),
         };
-        let source = assemble(source, additional, None, cancel).map_err(assembly_error)?;
+        let mut assembly = source.assembly();
+        add_foundation(&mut assembly);
+        assembly.add_files(additional);
+        let source = assembly.finish(cancel).map_err(assembly_error)?;
         Ok((source, providers))
     }
 

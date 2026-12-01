@@ -28,29 +28,25 @@ fn library_assembly_applies_only_explicit_alias_and_prelude_recipients() {
     let source = Arc::new(
         SourceFile::new_in_module("memory://convenience.kgr", "", prelude.clone()).unwrap(),
     );
-    let defaults = [
-        ImportDefaults {
-            importers: &[consumer.clone()].into(),
-            aliases: &BTreeMap::new(),
-            prelude: Some(&prelude),
-        },
-        ImportDefaults {
-            importers: &[alias_only.clone()].into(),
-            aliases: &[("lib".into(), library.clone())].into(),
-            prelude: None,
-        },
-    ];
+    let aliases: BTreeMap<_, _> = [("lib".into(), library.clone())].into();
     let cancel = Default::default();
+    let mut missing = raw.clone().assembly();
+    missing
+        .add_prelude([&consumer], &prelude)
+        .add_aliases([&alias_only], &aliases);
     assert!(matches!(
-        raw.clone().assemble([], &BTreeMap::new(), defaults, &cancel),
+        missing.finish(&cancel),
         Err(SourceAssemblyError::Packages(PackageEnvironmentError::MissingPreludePackage { module }))
             if module == prelude
     ));
     assert_eq!(raw.packages().scope(&consumer), Some(&package_scope));
     assert!(raw.packages().scope(&library).is_none());
-    let assembled = raw
-        .assemble([source.clone()], &BTreeMap::new(), defaults, &cancel)
-        .unwrap();
+    let mut assembly = raw.assembly();
+    assembly
+        .add_files([source.clone()])
+        .add_prelude([&consumer], &prelude)
+        .add_aliases([&alias_only], &aliases);
+    let assembled = assembly.finish(&cancel).unwrap();
     let scope = assembled.packages().scope(&consumer).unwrap();
     assert_eq!(scope.prelude.as_ref(), Some(&prelude));
     assert_eq!(

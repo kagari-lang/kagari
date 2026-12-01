@@ -1,7 +1,16 @@
 //! Optional authored standard library, independent of Rust bindings or activation.
 
+use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_core_source::{ALLOC_PACKAGE_ID, CORE_PACKAGE_ID};
-use kagari_source::library_source::{LibrarySource, ModuleSource, PackageSource};
+use kagari_source::{
+    library_source::{LibrarySource, ModuleSource, PackageSource},
+    source::SourceFile,
+    source_database::SourceAssembly,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, LazyLock},
+};
 
 pub const STD_PACKAGE_ID: &str = "kagari-std";
 
@@ -70,3 +79,47 @@ pub const OUTPUT: LibrarySource = LibrarySource {
         offered_prelude: None,
     }],
 };
+
+static STANDARD: LazyLock<Vec<Arc<SourceFile>>> = LazyLock::new(|| LIBRARY.documents());
+static OUTPUT_DOCUMENTS: LazyLock<Vec<Arc<SourceFile>>> = LazyLock::new(|| OUTPUT.documents());
+static ALIASES: LazyLock<BTreeMap<String, PackageId>> = LazyLock::new(|| LIBRARY.aliases());
+static PRELUDE: LazyLock<ModuleIdentity> = LazyLock::new(|| {
+    LIBRARY
+        .offered_preludes()
+        .next()
+        .expect("standard library offers one prelude")
+});
+
+/// Shared standard library documents with stable process-local source identities.
+pub fn packaged_modules() -> &'static [Arc<SourceFile>] {
+    &STANDARD
+}
+
+/// Shared optional I/O adapter documents with stable process-local source identities.
+pub fn output_modules() -> &'static [Arc<SourceFile>] {
+    &OUTPUT_DOCUMENTS
+}
+
+/// Adds the standard library's default `std` alias and prelude only to `recipients`,
+/// assuming the standard library documents are already present in the assembly.
+pub fn add_standard_defaults<'a>(
+    assembly: &mut SourceAssembly,
+    recipients: impl IntoIterator<Item = &'a PackageId>,
+) {
+    let recipients: BTreeSet<_> = recipients.into_iter().cloned().collect();
+    if !recipients.is_empty() {
+        assembly
+            .add_aliases(&recipients, &ALIASES)
+            .add_prelude(&recipients, &PRELUDE);
+    }
+}
+
+/// Adds the optional standard library documents and applies its default `std` alias
+/// and prelude only to `recipients`.
+pub fn add_standard<'a>(
+    assembly: &mut SourceAssembly,
+    recipients: impl IntoIterator<Item = &'a PackageId>,
+) {
+    assembly.add_files(packaged_modules().iter().cloned());
+    add_standard_defaults(assembly, recipients);
+}

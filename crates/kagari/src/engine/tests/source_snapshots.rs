@@ -20,16 +20,15 @@ use kagari_source::package::{PackageEnvironment, PackageScope};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source::SourceFile,
-    source_database::{ImportDefaults, SourceLayer, SourceSnapshot},
+    source_database::{SourceLayer, SourceSnapshot},
 };
-use kagari_std_source::LIBRARY;
+use kagari_std_source::{LIBRARY, add_standard};
 use kagari_syntax::parser::ParseLimits;
 use kagari_types::declaration::{
     TypeDeclaration, TypeDef, TypeDefKind,
     host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
 };
 use std::{
-    collections::BTreeMap,
     slice,
     sync::Arc,
     sync::{Mutex, OnceLock},
@@ -68,10 +67,9 @@ fn prelude_selection_is_source_input_without_rust_installation() {
             .is_err()
     );
 
-    let available = raw
-        .clone()
-        .assemble(LIBRARY.documents(), &BTreeMap::new(), [], &cancel)
-        .unwrap();
+    let mut available_assembly = raw.clone().assembly();
+    available_assembly.add_files(LIBRARY.documents());
+    let available = available_assembly.finish(&cancel).unwrap();
     for engine in [KagariEngine::new(Default::default()), standard_session()] {
         let result = engine.analyze(available.clone(), &cancel).unwrap();
         assert!(result.check_program(client.id(), &cancel).is_err());
@@ -96,19 +94,12 @@ fn prelude_selection_is_source_input_without_rust_installation() {
         )
         .unwrap(),
     );
-    let custom = raw
-        .clone()
-        .assemble(
-            LIBRARY.documents().into_iter().chain([custom_doc]),
-            &BTreeMap::new(),
-            [ImportDefaults {
-                importers: &[package.clone()].into(),
-                aliases: &BTreeMap::new(),
-                prelude: Some(&custom_prelude),
-            }],
-            &cancel,
-        )
-        .unwrap();
+    let mut custom_assembly = raw.clone().assembly();
+    custom_assembly
+        .add_files(LIBRARY.documents())
+        .add_files([custom_doc])
+        .add_prelude([&package], &custom_prelude);
+    let custom = custom_assembly.finish(&cancel).unwrap();
     for engine in [KagariEngine::new(Default::default()), standard_session()] {
         let result = engine.analyze(custom.clone(), &cancel).unwrap();
         result.check_program(client.id(), &cancel).unwrap();
@@ -122,18 +113,9 @@ fn prelude_selection_is_source_input_without_rust_installation() {
     }
 
     let prelude = LIBRARY.offered_preludes().next().unwrap();
-    let source = raw
-        .assemble(
-            LIBRARY.documents(),
-            &BTreeMap::new(),
-            [ImportDefaults {
-                importers: &[package.clone()].into(),
-                aliases: &LIBRARY.aliases(),
-                prelude: Some(&prelude),
-            }],
-            &cancel,
-        )
-        .unwrap();
+    let mut source_assembly = raw.assembly();
+    add_standard(&mut source_assembly, [&package]);
+    let source = source_assembly.finish(&cancel).unwrap();
     for engine in [engine, standard_session()] {
         let result = engine.analyze(source.clone(), &cancel).unwrap();
         result.check_program(client.id(), &cancel).unwrap();

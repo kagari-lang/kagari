@@ -105,14 +105,6 @@ pub struct CapturedSource {
     pub text: String,
 }
 
-/// Lookup defaults selected for explicit recipients by the source caller.
-#[derive(Clone, Copy)]
-pub struct ImportDefaults<'a> {
-    pub importers: &'a BTreeSet<PackageId>,
-    pub aliases: &'a BTreeMap<String, PackageId>,
-    pub prelude: Option<&'a ModuleIdentity>,
-}
-
 /// Assembly failed without modifying the input database or retained snapshots.
 #[derive(Debug, Error)]
 pub enum SourceAssemblyError {
@@ -120,6 +112,106 @@ pub enum SourceAssemblyError {
     Documents(#[from] SourceDatabaseError),
     #[error(transparent)]
     Packages(#[from] PackageEnvironmentError),
+}
+
+#[derive(Debug)]
+enum ScopedDefault {
+    Aliases(BTreeSet<PackageId>, BTreeMap<String, PackageId>),
+    Prelude(BTreeSet<PackageId>, ModuleIdentity),
+}
+
+/// Builds one validated [`SourceSnapshot`] from additional documents and lookup defaults.
+///
+/// Common aliases apply to every available package scope. Scoped aliases and preludes
+/// apply only to the explicitly named recipients. Defaults cannot invent absent
+/// recipient or target scopes, and conflicting bindings fail atomically in [`Self::finish`].
+#[derive(Debug)]
+pub struct SourceAssembly {
+    source: SourceSnapshot,
+    files: Vec<Arc<SourceFile>>,
+    common_aliases: Vec<BTreeMap<String, PackageId>>,
+    scoped: Vec<ScopedDefault>,
+}
+
+impl SourceAssembly {
+    /// Adds physical documents to the snapshot.
+    pub fn add_files(&mut self, files: impl IntoIterator<Item = Arc<SourceFile>>) -> &mut Self {
+        self.files.extend(files);
+        self
+    }
+
+    /// Adds default dependency aliases to every available package scope in the snapshot.
+    pub fn add_common_aliases(&mut self, aliases: &BTreeMap<String, PackageId>) -> &mut Self {
+        if !aliases.is_empty() {
+            self.common_aliases.push(aliases.clone());
+        }
+        self
+    }
+
+    /// Adds default dependency aliases only to `recipients`.
+    pub fn add_aliases<'a>(
+        &mut self,
+        recipients: impl IntoIterator<Item = &'a PackageId>,
+        aliases: &BTreeMap<String, PackageId>,
+    ) -> &mut Self {
+        if !aliases.is_empty() {
+            self.scoped.push(ScopedDefault::Aliases(
+                recipients.into_iter().cloned().collect(),
+                aliases.clone(),
+            ));
+        }
+        self
+    }
+
+    /// Selects an implicit prelude module only for `recipients`.
+    pub fn add_prelude<'a>(
+        &mut self,
+        recipients: impl IntoIterator<Item = &'a PackageId>,
+        prelude: &ModuleIdentity,
+    ) -> &mut Self {
+        self.scoped.push(ScopedDefault::Prelude(
+            recipients.into_iter().cloned().collect(),
+            prelude.clone(),
+        ));
+        self
+    }
+
+    /// Validates document ownership, package budgets and default bindings atomically.
+    pub fn finish(self, cancel: &CancellationToken) -> Result<SourceSnapshot, SourceAssemblyError> {
+        let check = || {
+            cancel
+                .check()
+                .map_err(|_| SourceDatabaseError::CaptureCancelled)
+        };
+        check()?;
+        let source = self.source.include_files(self.files, cancel)?;
+        let mut packages = source.packages().clone();
+        for file in source.files() {
+            check()?;
+            packages.include_owner(&file.module_identity().package)?;
+        }
+        if !self.common_aliases.is_empty() {
+            let importers: Vec<_> = packages.scopes().keys().cloned().collect();
+            for aliases in &self.common_aliases {
+                check()?;
+                packages.add_import_defaults(&importers, aliases, None)?;
+            }
+        }
+        let empty = BTreeMap::new();
+        for entry in &self.scoped {
+            check()?;
+            match entry {
+                ScopedDefault::Aliases(importers, aliases) => {
+                    packages.add_import_defaults(importers, aliases, None)?;
+                }
+                ScopedDefault::Prelude(importers, prelude) => {
+                    packages.add_import_defaults(importers, &empty, Some(prelude))?;
+                }
+            }
+        }
+        check()?;
+        Ok(source.with_packages(packages))
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -130,38 +222,22 @@ pub struct SourceSnapshot {
 }
 
 impl SourceSnapshot {
-    /// Adds documents and lookup defaults, without selecting packages or acquiring sources.
-    /// Common aliases apply to all available scopes. Scoped defaults apply only to
-    /// the given recipients. Defaults cannot create their own recipient or target scopes.
-    pub fn assemble<'a>(
-        self,
-        additional: impl IntoIterator<Item = Arc<SourceFile>>,
-        common_aliases: &BTreeMap<String, PackageId>,
-        defaults: impl IntoIterator<Item = ImportDefaults<'a>>,
-        cancel: &CancellationToken,
-    ) -> Result<Self, SourceAssemblyError> {
-        let check = || {
-            cancel
-                .check()
-                .map_err(|_| SourceDatabaseError::CaptureCancelled)
-        };
-        check()?;
-        let source = self.include_files(additional, cancel)?;
-        let mut packages = source.packages().clone();
-        for file in source.files() {
-            check()?;
-            packages.include_owner(&file.module_identity().package)?;
+    /// Starts a bounded assembly of additional documents and package lookup defaults.
+    pub fn assembly(self) -> SourceAssembly {
+        SourceAssembly {
+            source: self,
+            files: Vec::new(),
+            common_aliases: Vec::new(),
+            scoped: Vec::new(),
         }
-        if !common_aliases.is_empty() {
-            let importers: Vec<_> = packages.scopes().keys().cloned().collect();
-            packages.add_import_defaults(&importers, common_aliases, None)?;
-        }
-        for defaults in defaults {
-            check()?;
-            packages.add_import_defaults(defaults.importers, defaults.aliases, defaults.prelude)?;
-        }
-        check()?;
-        Ok(source.with_packages(packages))
+    }
+
+    /// Distinct package identities owning at least one document in this snapshot.
+    pub fn package_ids(&self) -> BTreeSet<PackageId> {
+        self.files
+            .values()
+            .map(|file| file.module_identity().package.clone())
+            .collect()
     }
 
     /// Analyze an existing file without allocating a new source or module identity.

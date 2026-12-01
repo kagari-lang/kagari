@@ -5,7 +5,7 @@ use kagari_common::{cancellation::CancellationToken, identity::PackageId};
 use kagari_source::{
     library_source::{LibrarySource, ModuleSource, PackageSource},
     source::SourceFile,
-    source_database::{ImportDefaults, SourceAssemblyError, SourceSnapshot},
+    source_database::{SourceAssembly, SourceAssemblyError, SourceSnapshot},
 };
 use std::{
     collections::BTreeMap,
@@ -62,19 +62,11 @@ pub fn packaged_modules() -> &'static [Arc<SourceFile>] {
     &FOUNDATION
 }
 
-/// Project the required foundation alongside any explicitly selected source contributions.
-pub fn assemble<'a>(
-    source: SourceSnapshot,
-    additional: impl IntoIterator<Item = Arc<SourceFile>>,
-    defaults: impl IntoIterator<Item = ImportDefaults<'a>>,
-    cancel: &CancellationToken,
-) -> Result<SourceSnapshot, SourceAssemblyError> {
-    source.assemble(
-        packaged_modules().iter().cloned().chain(additional),
-        &ALIASES,
-        defaults,
-        cancel,
-    )
+/// Adds the required foundation documents and `core`/`alloc` aliases to an assembly.
+pub fn add_foundation(assembly: &mut SourceAssembly) {
+    assembly
+        .add_files(packaged_modules().iter().cloned())
+        .add_common_aliases(&ALIASES);
 }
 
 /// The normal source-analysis input always includes the foundation.
@@ -82,7 +74,9 @@ pub fn include_foundation(
     source: SourceSnapshot,
     cancel: &CancellationToken,
 ) -> Result<SourceSnapshot, SourceAssemblyError> {
-    assemble(source, [], [], cancel)
+    let mut assembly = source.assembly();
+    add_foundation(&mut assembly);
+    assembly.finish(cancel)
 }
 
 /// Content identity of the packaged foundation and its default import aliases.

@@ -32,10 +32,9 @@ use kagari_common::identity::{
     ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
     table::DefinitionId,
 };
-use kagari_core_source::assemble;
-use kagari_source::source_database::ImportDefaults;
+use kagari_core_source::add_foundation;
 use kagari_source::{package::PackageEnvironment, source::SourceFile};
-use kagari_std_source::LIBRARY;
+use kagari_std_source::add_standard_defaults;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use rstest::rstest;
 use std::sync::Arc;
@@ -159,17 +158,11 @@ fn fixture(
         .dependency_aliases
         .insert("pkg".into(), package.clone());
     let packages = PackageEnvironment::from_projection(scopes).unwrap();
-    let input = assemble(
-        input.with_packages(packages),
-        [dependency],
-        [ImportDefaults {
-            importers: &[package.clone()].into(),
-            aliases: &LIBRARY.aliases(),
-            prelude: LIBRARY.offered_preludes().next().as_ref(),
-        }],
-        &Default::default(),
-    )
-    .unwrap();
+    let mut assembly = input.with_packages(packages).assembly();
+    add_foundation(&mut assembly);
+    assembly.add_files([dependency]);
+    add_standard_defaults(&mut assembly, [&package]);
+    let input = assembly.finish(&Default::default()).unwrap();
     authored_standard::compile_capture(
         input,
         root,

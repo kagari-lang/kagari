@@ -16,9 +16,9 @@ use kagari_runtime::native::{installation::NativeInstallation, module::NativeMod
 use kagari_source::{
     identity::FileId,
     package::{PackageEnvironment, PackageScope},
-    source_database::{CapturedSource, ImportDefaults, SourceDatabase, SourceSnapshot},
+    source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
-use kagari_std_source::LIBRARY;
+use kagari_std_source::add_standard_defaults;
 use kagari_types::declaration::{TypeDeclaration, TypeDefKind, executable::ExecutableModule};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -113,18 +113,9 @@ pub(crate) fn capture_authored(
     let input = SourceDatabase::default()
         .replace_captured(documents, packages, &Default::default())
         .unwrap();
-    let input = input
-        .assemble(
-            [],
-            &BTreeMap::new(),
-            [ImportDefaults {
-                importers: &importers.cloned().collect(),
-                aliases: &LIBRARY.aliases(),
-                prelude: LIBRARY.offered_preludes().next().as_ref(),
-            }],
-            &Default::default(),
-        )
-        .unwrap();
+    let mut assembly = input.assembly();
+    add_standard_defaults(&mut assembly, importers);
+    let input = assembly.finish(&Default::default()).unwrap();
     let root = input.module(&client).unwrap().id();
     (input, root)
 }
