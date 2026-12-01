@@ -1417,28 +1417,64 @@ published prelude discovery and recovery. The local results below predate this
 combined cutover. Declaration builders, declaration error ownership and
 signature/body redesign remain separate.
 
-**Queued: separate library inputs from project package acquisition.**
-[`kagari-package::library`](../crates/kagari-package/src/library.rs) currently owns
-library input assembly, so the compiler's core bootstrap pulls in project package
-acquisition, and the resolver depends on bundled library resources. Move library
-assembly and official prelude metadata to the existing library-source crate. Keep
-`kagari-package` responsible for manifests, dependency selection, locks, and capture
-of the selected project sources; it does not select or install language libraries.
+### Pending source-input review findings
 
-- **Core is required for normal semantic analysis.** The frontend always supplies
-  the bundled `core`/`alloc` packages; there is no user install switch. HIR knows and
-  checks canonical language roles in the supplied modules, but does not acquire
-  their source or give all core modules blanket participation.
-- **Stdlib is optional.** Deliver its authored modules grouped by canonical package,
-  as with core. Engine installation adds those sources and selected prelude to the
-  analysis inputs; Rust callbacks and storage go separately to Runtime. Supplements
-  may add modules to existing packages but must not replace an existing owner.
-  Independent LSP keeps discovering the optional library from the published export
-  tree without an Engine or an extra switch.
-- **One HIR input.** The caller supplies one complete `SourceSnapshot` with its
-  `PackageEnvironment`; all sources lower alike. Verify that resolving a project no
-  longer depends on bundled resources, core bootstrap no longer depends on project
-  acquisition, and installed/uninstalled and disk-prelude behavior stays the same.
+The review of `20f941ac6` covered SDK and LSP inputs through HIR namespace seeding,
+before `ModuleGraph` builds dependency edges. Keep one complete `SourceSnapshot`
+with one effective `PackageEnvironment` as the HIR input. The two behavior gaps
+below were reproduced during review; library source ownership is the first
+checkpoint, independent of those fixes.
+
+1. **Separate library ownership from package acquisition.**
+   The [library source input design](native-model-design.md#library-source-input-ownership)
+   owns crate placement, data, assembly, provider matching and acceptance. Use one
+   source descriptor for core, std and future libraries, including their optional
+   offered preludes. Core owns foundation documents and aliases; std's source
+   crate owns the complete optional authored inventory, independently of Rust
+   adapters. SDK and LSP each select their inputs; `kagari-source` validates
+   composition without knowing concrete libraries. Neither foundation nor package
+   acquisition selects std. Resolve the open [default prelude recipient policy](native-model-design.md#open-which-packages-receive-a-default-prelude)
+   before replacing the current package-name filter.
+2. **Seed package prefixes in the Type slot.** Register `pkg::api::child` as a
+   separate module exporting `Token`, and declare `pub fn child()` in `pkg::api`.
+   `use pkg::api::child::Token;` fails; removing only the function makes it work.
+   [`add_package_prefixes`](../crates/kagari-hir/src/imports/builder.rs) checks whether
+   the spelling exists anywhere in `NameTable`, but the
+   [module rules](spec/modules.md) select only Type for nonterminal path components.
+   Check the existing Type slot rather than introducing module-specific precedence.
+   Cover both bindings in one HIR regression: the function remains available in
+   Value and the qualified import resolves to the child module's `Token`.
+
+3. **Refresh editor module bindings as external declarations change.** In a running
+   workspace, add unsaved `mod child;` to the root while `child.kgr` already exists
+   and is open. Analysis still cannot resolve the child; saving the root and opening
+   a new workspace works. [`LocalGraph`](../crates/kagari-analyzer/src/workspace/disk_project/local.rs)
+   captures file ownership at startup, while
+   [editor operations](../crates/kagari-analyzer/src/workspace.rs) only update text.
+   Reuse declared-module discovery on the affected trees using effective text,
+   without a whole-workspace rescan on each edit or replacing open overlays.
+   Validate this separately: adding the declaration enables navigation to the
+   existing file, and removing it or closing the unsaved root overlay revokes
+   ownership. The child keeps its `FileId` and retained snapshots remain valid.
+
+**Deferred cleanup, not required for those fixes:**
+
+- [Package discovery](../crates/kagari-package/src/modules.rs) must walk into
+  `mod a { mod b; }` to locate `b`, and must retain duplicate checks, discovery
+  errors and budgets. But both [SDK capture](../crates/kagari-package/src/snapshot.rs)
+  and editor capture discard the recorded inline ranges before HIR rediscovers them.
+  Share thin syntax-level declaration traversal where the rules agree; return only
+  physical bindings, necessary counts and errors from acquisition. HIR owns inline
+  views and their source positions. Do not add a cross-layer parse cache.
+- [HIR source preparation](../crates/kagari-hir/src/analysis/source_preparation.rs)
+  can emit `PreparedSource` per physical file instead of collecting the whole
+  `PreparedSyntax` batch and then lowering it. Retain `ParsedModule` for the shared
+  physical parse, exact logical location and diagnostic ownership. Pair each
+  `LoweredModule` with its `SourceUnit` when indexing the graph and reuse the pair
+  within that graph; keep conflict sources distinct and never share local IDs
+  across lowerings or definition tables. No second HIR or identity model is needed.
+
+### Prior validation and related checkpoints
 
 Local sampling passed CLI Task storage/cancellation, Web source and artifact routes,
 independent export/LSP processes, source-free Host interface and installed-trait
