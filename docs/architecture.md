@@ -332,7 +332,7 @@ canonical bound normalizer: if two parameters both become `i32`, their constrain
 merge and sort by exact definition identity, independently of ID allocation order.
 Source lowering, linked proofs and Native builders consume that same result.
 
-`kagari-package::library` assembles the complete `SourceSnapshot` and one
+The source layer assembles the complete `SourceSnapshot` and one
 `PackageEnvironment` before calling HIR. [Packaged core and alloc](../library/core/src/lib.rs)
 arrive as ordinary authored documents alongside user and selected provider source.
 HIR does not acquire library source or project import scopes. It still validates
@@ -714,7 +714,7 @@ while these boundaries define continuing ownership.
 | `kagari-common` | Spans, cooperative cancellation and portable/scoped definition identity, tables and mappings; no host or language API inventory |
 | `kagari-types` | Source-independent types, signatures, traits, generic/member constraints, module declarations/docs, semantic role metadata, offline host schemas, numeric semantics and declaration-level checks |
 | `kagari-source` | Source documents/revisions, line indices, diagnostics, literal grammar and navigation provenance |
-| `kagari-package` | Package acquisition, graph resolution and library assembly for complete source snapshots |
+| `kagari-package` | Package acquisition, graph resolution and capture of the selected project sources |
 | `kagari-syntax` | Lexer, parser, CST and AST |
 | `kagari-hir` | Owned HIR, recoverable resolution/inference/trait selection, semantic facts and checked admission |
 | `kagari-analyzer` | Borrowing editor queries and demand-built position/navigation indexes; separate LSP lifecycle |
@@ -727,7 +727,8 @@ while these boundaries define continuing ownership.
 | `kagari-codegen` | Compilation-only backend interface over verified MIR and owned native products |
 | `kagari-codegen-cranelift` | Cranelift machine-code emission |
 | `kagari-runtime` | Canonical executable Program, Runtime, interpreter/debugger, scheduling, values, GC, Host/Native APIs, linking and versions |
-| `kagari-core-source` | Packaged core and alloc `.kgr` text, module paths and source URIs, grouped by canonical package owner |
+| `kagari-core-source` | Required core and alloc authored modules and alias metadata |
+| `kagari-std-source` | Optional authored library contributions and offered prelude metadata, independent of Runtime |
 | `kagari-stdlib` | Optional native declarations, exports, Rust bindings and library algorithms |
 | `kagari` | Source/MIR/backend preparation, artifacts and Engine composition over the canonical Runtime |
 | `kagari-cli` | Arguments, filesystem IO and presentation |
@@ -843,11 +844,12 @@ type needs matching schema evidence at executable admission. The authored route
 supplies it through `HostRegistrations`; linking independently checks the
 receiving installation.
 
-The shared assembler in `kagari-package::library` builds the full `SourceSnapshot`
+The shared assembler in `kagari-source` builds the full `SourceSnapshot`
 with packaged core/alloc and one effective
 [`PackageEnvironment`](../crates/kagari-source/src/package.rs). Core and alloc
-supply no prelude. Standard import policy selects the official `(std, ["prelude"])`
-from library metadata outside HIR. HIR lowers only the supplied documents and
+supply no prelude. Frontends select recipient package scopes for the prelude offered by
+[`kagari-std-source`](../library/std/src/lib.rs). Acquired provider and library scopes
+do not inherit a client's implicit prelude. HIR lowers only the supplied documents and
 resolves imports from those effective scopes. The solver publishes
 `ModuleImportFacts.scope`, the module's settled `NameTable` shared with the
 namespace catalog. A package's selected prelude contributes public names as
@@ -909,7 +911,7 @@ of sealed pending work without running factories or sealing again. Recipes and
 configuration callbacks remain local; final native callbacks keep their existing
 thread-safety requirements. No registration operation enables concurrent heap use.
 
-Stdlib signatures and prose live in [authored documents](../crates/kagari-stdlib/declarations/).
+Stdlib signatures and prose live in [authored documents](../library/std/).
 The Rust `foundation` owners supply adapters, storage and library algorithms, not
 parallel declarations. The source SDK installs checked authored providers; the
 [portable installer](../crates/kagari-stdlib/src/portable.rs) checks the trusted
@@ -931,7 +933,7 @@ uses explicitly generated, committed Rust regions for instruction definitions,
 preparation and dispatch, with a readable handwritten control-flow skeleton.
 
 [`foundation/numeric`](../crates/kagari-stdlib/src/foundation/numeric.rs) owns scalar
-numeric adapters; [the authored document](../crates/kagari-stdlib/declarations/core/num.kgr)
+numeric adapters; [the authored document](../library/std/core/num.kgr)
 owns signatures and documentation. `integer.rs` selects existing
 `IntegerMethodContract` facts and the runtime's shared width-aware integer kernels;
 `float.rs` owns utilities/bit reinterpretation, `math.rs` owns bounded extended math,

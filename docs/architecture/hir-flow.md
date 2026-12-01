@@ -37,7 +37,7 @@ flowchart TD
     Files --> Capture["SourceDatabase::replace_captured"]
     Validate --> Capture
     Capture --> Sdk["SDK validates provider captures; supplies explicitly installed std sources"]
-    Sdk --> Assemble["kagari-package::library: add core/alloc documents and effective library scopes"]
+    Sdk --> Assemble["kagari-source: merge library documents and selected package lookup defaults"]
     Assemble --> Snapshot["Complete SourceSnapshot: all file revisions plus one PackageEnvironment"]
     Snapshot --> Query["HIR analysis"]
 ```
@@ -69,7 +69,7 @@ flowchart TD
   [`analyze_package`](../../crates/kagari/src/engine/source.rs) selects the root module and
   checks installed authored providers against the capture. It does not add or replace strict
   project provider documents. An explicit SDK stdlib installation supplies its authored sources.
-  The shared `kagari-package::library` assembler adds the bundled core/alloc documents and
+  The shared `kagari-source` assembler adds the bundled core/alloc documents and
   produces the effective package scopes, including the standard imports when selected. The
   assembled snapshot, not the raw project capture, is the HIR input. A standalone file without
   stdlib or other package bindings can start with the empty environment before assembly.
@@ -149,7 +149,7 @@ flowchart TD
 | [`lower_module_controlled`](../../crates/kagari-hir/src/lower.rs) | Logical AST → `LoweredModule`. A call stores callee/argument nodes, an annotation stores a `TypeRefId`, and a function stores a body root. This is true even for a declaration-only request. There is no type inference or lexical binding here. |
 | [`AnalysisDatabase::declarations`](../../crates/kagari-hir/src/analysis/declarations.rs) | Lowers the provided snapshot and uses its package scopes. It owns no separate core input or preparation path. Competing source units are not resolved by last-writer-wins. |
 
-The [core resource table](../../library/core/src/lib.rs) publishes `PACKAGES: &[PackageSource]`
+The [core resource table](../../library/core/src/lib.rs) publishes a `LibrarySource`
 with one entry for each canonical owner, `kagari-core` and `kagari-alloc`. Each package contains
 `ModuleSource` entries with a logical path, source URI and embedded authored text. For `ops`,
 the URI is `kagari-core:///ops.kgr` and the identity is `(kagari-core, ["ops"])`. The shared
@@ -175,11 +175,11 @@ flowchart TD
     Index --> Ready["Namespace seeding and import solving"]
 ```
 
-Before HIR, `kagari-package::library` supplies `core → kagari-core` and
+Before HIR, the packaged core-source inventory supplies `core → kagari-core` and
 `alloc → kagari-alloc`, rejecting conflicting aliases. Neither bundled package
 provides or receives an implicit prelude. For ordinary importers, the standard
-import policy supplies the `std` alias and selects the exact official
-`(std, ["prelude"])` from metadata outside HIR. Standard documents come from an
+import policy supplies the `std` alias and the offered `(std, ["prelude"])` to selected
+project and loose importer scopes. Providers do not inherit these defaults. Standard documents come from an
 explicit SDK installation or the editor's export discovery. The completed snapshot
 already contains these decisions. `ModuleGraph` retains its one `PackageEnvironment`
 in the [namespace catalog](../../crates/kagari-hir/src/imports/catalog.rs). Every

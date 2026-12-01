@@ -10,8 +10,8 @@ use kagari_common::{
     },
 };
 use kagari_compiler::source::core_library;
+use kagari_core_source::{include_foundation, packaged_modules};
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
-use kagari_package::library::{include_foundation, packaged_modules};
 use kagari_runtime::native::{
     assembly::authoring::PendingBinding,
     catalog::{DeclarationCatalog, source::CheckedSourceModule},

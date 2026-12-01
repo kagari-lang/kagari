@@ -11,8 +11,8 @@ use kagari_compiler::{
     source::{program::lower_program_to_mir, source_package::build_source_package},
 };
 use kagari_contract::source::ExecutableOrigin;
+use kagari_core_source::include_foundation;
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
-use kagari_package::library::include_foundation;
 use kagari_runtime::{
     Runtime,
     error::{RuntimeError, RuntimeErrorKind},

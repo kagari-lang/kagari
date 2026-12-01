@@ -10,14 +10,15 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{lower::instances::MirLoweringOptions, program::lower_program_to_mir},
 };
+use kagari_core_source::include_foundation;
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
-use kagari_package::library::{include_foundation, with_standard_imports};
 use kagari_runtime::native::{installation::NativeInstallation, module::NativeModule};
 use kagari_source::{
     identity::FileId,
     package::{PackageEnvironment, PackageScope},
-    source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
+    source_database::{CapturedSource, ImportDefaults, SourceDatabase, SourceSnapshot},
 };
+use kagari_std_source::LIBRARY;
 use kagari_types::declaration::{TypeDeclaration, TypeDefKind, executable::ExecutableModule};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -108,9 +109,21 @@ pub(crate) fn capture_authored(
         text: text.into(),
     });
     let packages = PackageEnvironment::from_projection(packages).unwrap();
-    let packages = with_standard_imports(&packages, importers.cloned()).unwrap();
+
     let input = SourceDatabase::default()
         .replace_captured(documents, packages, &Default::default())
+        .unwrap();
+    let input = input
+        .assemble(
+            [],
+            &BTreeMap::new(),
+            [ImportDefaults {
+                importers: &importers.cloned().collect(),
+                aliases: &LIBRARY.aliases(),
+                prelude: LIBRARY.offered_preludes().next().as_ref(),
+            }],
+            &Default::default(),
+        )
         .unwrap();
     let root = input.module(&client).unwrap().id();
     (input, root)

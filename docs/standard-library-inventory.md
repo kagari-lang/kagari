@@ -66,8 +66,8 @@ sketches, not existing declarations.
 ### Authority and installation
 
 The defining sources are the [packaged core and alloc modules](../library/core/)
-and the [authored standard declarations](../crates/kagari-stdlib/declarations/),
-including the [official prelude](../crates/kagari-stdlib/declarations/std/prelude.kgr).
+and the [authored standard declarations](../library/std/),
+including the [official prelude](../library/std/std/prelude.kgr).
 [Standard declarations](spec/standard-declarations.md),
 [builtins](spec/builtins.md), [collection access](spec/collection-access.md) and
 [value semantics](spec/value-semantics.md) own their detailed contracts. An internal

@@ -5,8 +5,8 @@
 use kagari::{engine::KagariEngine, program::Program};
 use kagari_bytecode::artifact::KbcArtifact;
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
+use kagari_core_source::include_foundation;
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
-use kagari_package::library::include_foundation;
 use kagari_runtime::native::{interfaces::Interface, objects::Object};
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};

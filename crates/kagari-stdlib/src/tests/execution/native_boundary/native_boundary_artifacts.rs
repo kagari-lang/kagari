@@ -32,8 +32,10 @@ use kagari_common::identity::{
     ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
     table::DefinitionId,
 };
-use kagari_package::library::{include_foundation, with_standard_imports};
+use kagari_core_source::assemble;
+use kagari_source::source_database::ImportDefaults;
 use kagari_source::{package::PackageEnvironment, source::SourceFile};
+use kagari_std_source::LIBRARY;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use rstest::rstest;
 use std::sync::Arc;
@@ -141,7 +143,7 @@ fn fixture(
         )
         .unwrap(),
     );
-    let package = &dependency.module_identity().package;
+    let package = dependency.module_identity().package.clone();
     let mut scopes = input.packages().scopes().clone();
     let scope = scopes.entry(package.clone()).or_default();
     for (module, _) in providers {
@@ -157,12 +159,17 @@ fn fixture(
         .dependency_aliases
         .insert("pkg".into(), package.clone());
     let packages = PackageEnvironment::from_projection(scopes).unwrap();
-    let packages = with_standard_imports(&packages, [package.clone()]).unwrap();
-    let input = input
-        .include_files([dependency], &Default::default())
-        .unwrap()
-        .with_packages(packages);
-    let input = include_foundation(input, &Default::default()).unwrap();
+    let input = assemble(
+        input.with_packages(packages),
+        [dependency],
+        [ImportDefaults {
+            importers: &[package.clone()].into(),
+            aliases: &LIBRARY.aliases(),
+            prelude: LIBRARY.offered_preludes().next().as_ref(),
+        }],
+        &Default::default(),
+    )
+    .unwrap();
     authored_standard::compile_capture(
         input,
         root,

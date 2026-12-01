@@ -23,7 +23,7 @@ use crate::{
     tests::standard_sources::StandardSources,
 };
 use kagari_common::identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata};
-use kagari_package::library::include_foundation;
+use kagari_core_source::include_foundation;
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source::SourceFile,

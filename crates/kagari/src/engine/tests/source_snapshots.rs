@@ -17,14 +17,21 @@ use kagari_common::{
 use kagari_hir::typeck::const_budget::ConstLimits;
 use kagari_runtime::native::installation::source::HostRegistrations;
 use kagari_source::package::{PackageEnvironment, PackageScope};
-use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceLayer};
+use kagari_source::{
+    diagnostic::DiagnosticKind,
+    source::SourceFile,
+    source_database::{ImportDefaults, SourceLayer, SourceSnapshot},
+};
+use kagari_std_source::LIBRARY;
 use kagari_syntax::parser::ParseLimits;
 use kagari_types::declaration::{
     TypeDeclaration, TypeDef, TypeDefKind,
     host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
 };
 use std::{
+    collections::BTreeMap,
     slice,
+    sync::Arc,
     sync::{Mutex, OnceLock},
 };
 
@@ -41,6 +48,59 @@ pub(super) fn standard_session() -> KagariEngine {
         .lock()
         .unwrap()
         .new_session(Default::default())
+}
+
+#[test]
+fn prelude_selection_is_source_input_without_rust_installation() {
+    let cancel = CancellationToken::default();
+    let engine = KagariEngine::new(Default::default());
+    let client = Arc::new(SourceFile::new(
+        "memory://explicit-prelude.kgr",
+        include_str!("../../../tests/fixtures/embedding/source-modules/explicit-prelude.kgr"),
+    ));
+    let package = client.module_identity().package.clone();
+    let raw = SourceSnapshot::single_file(client.clone());
+    assert!(
+        engine
+            .analyze(raw.clone(), &cancel)
+            .unwrap()
+            .check_program(client.id(), &cancel)
+            .is_err()
+    );
+
+    let available = raw
+        .clone()
+        .assemble(LIBRARY.documents(), &BTreeMap::new(), [], &cancel)
+        .unwrap();
+    assert!(
+        engine
+            .analyze(available, &cancel)
+            .unwrap()
+            .check_program(client.id(), &cancel)
+            .is_err()
+    );
+    let prelude = LIBRARY.offered_preludes().next().unwrap();
+    let source = raw
+        .assemble(
+            LIBRARY.documents(),
+            &BTreeMap::new(),
+            [ImportDefaults {
+                importers: &[package.clone()].into(),
+                aliases: &LIBRARY.aliases(),
+                prelude: Some(&prelude),
+            }],
+            &cancel,
+        )
+        .unwrap();
+    for engine in [engine, standard_session()] {
+        let result = engine.analyze(source.clone(), &cancel).unwrap();
+        result.check_program(client.id(), &cancel).unwrap();
+        let packages = result.physical_sources().packages();
+        let scope = packages.scope(&package).unwrap();
+        assert_eq!(scope.prelude.as_ref(), Some(&prelude));
+        assert_eq!(scope.dependency_aliases["std"], prelude.package);
+        assert!(packages.scope(&prelude.package).unwrap().prelude.is_none());
+    }
 }
 
 #[test]

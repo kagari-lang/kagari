@@ -4,15 +4,13 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
+use kagari_core_source::{include_foundation, packaged_modules};
 use kagari_hir::{analysis::AnalysisSnapshot, types::TypeId};
-use kagari_package::{
-    filesystem::FilesystemSources,
-    library::{include_foundation, packaged_modules, standard_prelude},
-    project::ProjectInputs,
-};
+use kagari_package::{filesystem::FilesystemSources, project::ProjectInputs};
 use kagari_source::{
     declaration_tree::publish, diagnostic::DiagnosticKind, source_database::SourceDatabase,
 };
+use kagari_std_source::LIBRARY;
 use std::{
     env, fs,
     io::ErrorKind,
@@ -58,7 +56,7 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
     fs::write(&caller_path, caller).unwrap();
     fs::write(&manifest_path, manifest).unwrap();
     let exports = root.join("editor-api");
-    let prelude = standard_prelude();
+    let prelude = LIBRARY.offered_preludes().next().unwrap();
     let unrelated = ModuleIdentity {
         package: PackageId("other-api".into()),
         path: prelude.path.clone(),
@@ -88,6 +86,7 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
     let client_scope = physical.packages().scope(client).unwrap();
     let fingerprint = client_scope.selection_fingerprint.unwrap();
     assert!(client_scope.prelude.is_none());
+    assert_eq!(client_scope.dependency_aliases["std"], prelude.package);
     assert!(physical.module(&prelude).is_none());
     assert_eq!(physical.module(&unrelated).unwrap().text(), unrelated_text);
     assert!(without_std.check_program(file, &cancel).is_err());
@@ -105,6 +104,16 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
         .unwrap();
     assert_eq!(selected_scope.prelude.as_ref(), Some(&prelude));
     assert_eq!(selected_scope.selection_fingerprint, Some(fingerprint));
+    for owner in [
+        &prelude.package,
+        &unrelated.package,
+        &packaged_modules()[0].module_identity().package,
+    ] {
+        let scope = snapshot.physical_sources().packages().scope(owner).unwrap();
+        assert!(scope.prelude.is_none(), "{owner:?}");
+        assert!(!scope.dependency_aliases.contains_key("std"), "{owner:?}");
+    }
+
     let target = snapshot.queries().definition_at(file, call).unwrap();
     let span = target.source_location().unwrap();
     let source = snapshot.source(span.file).unwrap();
@@ -231,7 +240,7 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
 fn a_project_owned_export_path_does_not_select_the_standard_prelude() {
     let project = TestProject::new();
     let directory = project.0.join("editor-api");
-    let prelude = standard_prelude();
+    let prelude = LIBRARY.offered_preludes().next().unwrap();
     let text = include_str!("../../../tests/fixtures/native-number.kgr");
     publish(&directory, vec![(prelude.clone(), text.into())]).unwrap();
     let root = "editor-api/std/prelude.kgr";

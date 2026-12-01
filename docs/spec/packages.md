@@ -119,7 +119,10 @@ standard prelude only when the published tree contains the official module
 identity `(std, ["prelude"])`, decoded from `std/prelude.kgr` relative to the
 export directory. There is no manifest switch or sidecar. For example,
 `acme-game/prelude.kgr` remains an ordinary module, and an open buffer alone
-cannot select the official prelude. Exports may supplement the bundled core or
+cannot select the official prelude. Project and loose editor documents receive
+the default. The `std` alias independently names the canonical package when
+it is available in the export inputs, even before the prelude is published.
+Exported provider packages use their own explicit imports. Exports may supplement the bundled core or
 alloc packages only with distinct module identities; they cannot replace bundled
 modules. Publication grants no Runtime authority and does not affect executable
 package resolution.

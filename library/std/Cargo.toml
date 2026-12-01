@@ -1,0 +1,12 @@
+[package]
+name = "kagari-std-source"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Authored Kagari standard library sources for frontends"
+include = ["src/lib.rs", "**/*.kgr"]
+
+[dependencies]
+kagari-common.workspace = true
+kagari-core-source.workspace = true
+kagari-source.workspace = true

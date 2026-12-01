@@ -6,8 +6,9 @@ use crate::{
     engine::{
         builder::KagariEngineBuilder,
         source::{
+            assembly_error,
             inputs::{SourceTextBudget, copy_source_text},
-            is_foundation_file, with_foundation,
+            is_foundation_file,
         },
         source_bindings::{BindingError, NativeBindings, check_bindings},
     },
@@ -22,6 +23,7 @@ use kagari_common::{
     },
 };
 use kagari_compiler::source::core_library;
+use kagari_core_source::{include_foundation, packaged_modules};
 use kagari_hir::{
     analysis::AnalysisDatabase,
     compile_input::{
@@ -30,10 +32,7 @@ use kagari_hir::{
     },
     program::CheckedProgram,
 };
-use kagari_package::{
-    library::{packaged_modules, standard_prelude, with_standard_imports},
-    snapshot::ProgramInputs,
-};
+use kagari_package::snapshot::ProgramInputs;
 use kagari_runtime::native::{
     catalog::{DeclarationCatalog, source::CheckedSourceModule},
     installation::{
@@ -42,7 +41,7 @@ use kagari_runtime::native::{
     },
 };
 use kagari_source::{
-    package::{PackageEnvironment, PackageEnvironmentError},
+    package::PackageEnvironment,
     source::SourceFile,
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
@@ -77,14 +76,7 @@ impl KagariEngineBuilder {
         host: HostRegistrations,
         cancel: &CancellationToken,
     ) -> CompileResult<()> {
-        self.install_provider_documents(
-            declarations,
-            packages,
-            bindings,
-            host,
-            BTreeSet::new(),
-            cancel,
-        )
+        self.install_provider_documents(declarations, packages, bindings, host, None, cancel)
     }
 
     fn install_provider_documents(
@@ -93,7 +85,7 @@ impl KagariEngineBuilder {
         packages: PackageEnvironment,
         bindings: Vec<NativeBindings<'_>>,
         host: HostRegistrations,
-        bundled: BTreeSet<PackageId>,
+        bundled: Option<InstalledBundle>,
         cancel: &CancellationToken,
     ) -> CompileResult<()> {
         self.check_source_provider_mode()?;
@@ -165,7 +157,7 @@ impl KagariEngineBuilder {
                 source,
                 roots,
                 standalone: false,
-                bundled: BTreeSet::new(),
+                bundled: None,
             },
             bindings,
             host,
@@ -203,7 +195,7 @@ impl KagariEngineBuilder {
             .flat_map(NativeBindings::take_storage)
             .collect::<Vec<_>>();
         let mut analysis = AnalysisDatabase::new(source_root)?;
-        let source = with_foundation(capture.source.clone(), cancel)?;
+        let source = include_foundation(capture.source.clone(), cancel).map_err(assembly_error)?;
         let (signatures, checked) =
             check_bindings(&mut analysis, source, bindings, cancel).map_err(binding_error)?;
         let owners = signatures
@@ -268,11 +260,19 @@ impl KagariEngineBuilder {
     }
 }
 
+/// Source-side selection made by the convenience SDK bundle entry point.
+#[derive(Debug)]
+pub(super) struct InstalledBundle {
+    owners: BTreeSet<PackageId>,
+    pub(super) aliases: BTreeMap<String, PackageId>,
+    pub(super) prelude: Option<ModuleIdentity>,
+}
+
 struct ProviderCapture {
     source: SourceSnapshot,
     roots: BTreeSet<PackageId>,
     standalone: bool,
-    bundled: BTreeSet<PackageId>,
+    bundled: Option<InstalledBundle>,
 }
 
 /// Pins the selected provider closure and shares only callback-free contracts with
@@ -283,7 +283,7 @@ pub(super) struct SourceProviders {
     roots: BTreeSet<PackageId>,
     files: BTreeMap<ModuleIdentity, Arc<SourceFile>>,
     standalone: bool,
-    bundled: BTreeSet<PackageId>,
+    bundled: Option<InstalledBundle>,
     evidence: Arc<[DefinitionMetadata<ExecutableModule>]>,
     fingerprint: [u8; 32],
 }
@@ -297,6 +297,14 @@ pub(super) struct ProviderSelection {
 }
 
 impl ProviderSelection {
+    pub(super) fn bundle(&self) -> Option<&InstalledBundle> {
+        self.providers.bundled.as_ref()
+    }
+
+    pub(super) fn contains(&self, package: &PackageId) -> bool {
+        self.packages.contains(package)
+    }
+
     pub(super) fn validate(
         &self,
         source: &SourceSnapshot,
@@ -348,25 +356,19 @@ impl SourceProviders {
 
     pub(super) fn capture(
         self: &Arc<Self>,
-        source: SourceSnapshot,
+        source: &SourceSnapshot,
         strict: bool,
         cancel: &CancellationToken,
-    ) -> CompileResult<(SourceSnapshot, ProviderSelection)> {
-        let source = if self.bundled.is_empty() {
-            source
-        } else {
-            let packages = self.standard_projection(&source)?;
-            source.with_packages(packages)
-        };
-        let selected = self.select(&source, cancel)?;
+    ) -> CompileResult<(Vec<Arc<SourceFile>>, ProviderSelection)> {
+        let selected = self.select(source, cancel)?;
         let additional = self.check_documents(
-            &source,
+            source,
             &selected,
-            |owner| self.bundled.contains(owner) || (self.standalone && !strict),
+            |owner| self.is_bundled(owner) || (self.standalone && !strict),
             cancel,
         )?;
         Ok((
-            source.include_files(additional, cancel)?,
+            additional,
             ProviderSelection {
                 providers: self.clone(),
                 packages: selected,
@@ -374,36 +376,10 @@ impl SourceProviders {
         ))
     }
 
-    fn standard_projection(&self, source: &SourceSnapshot) -> CompileResult<PackageEnvironment> {
-        let mut scopes = source.packages().scopes().clone();
-        for package in &self.bundled {
-            let scope = self
-                .packages
-                .scope(package)
-                .expect("bundled provider scope");
-            if let Some(found) = scopes.get(package) {
-                if found != scope {
-                    return Err(EmbeddingError::Source {
-                        message: format!(
-                            "script selects a different standard library scope for {}",
-                            package.0
-                        ),
-                    });
-                }
-            } else {
-                scopes.insert(package.clone(), scope.clone());
-            }
-        }
-        let error = |error: PackageEnvironmentError| EmbeddingError::Source {
-            message: error.to_string(),
-        };
-        let packages = PackageEnvironment::from_projection(scopes).map_err(error)?;
-        let importers = packages.scopes().keys().cloned().chain(
-            source
-                .files()
-                .map(|file| file.module_identity().package.clone()),
-        );
-        with_standard_imports(&packages, importers).map_err(error)
+    fn is_bundled(&self, package: &PackageId) -> bool {
+        self.bundled
+            .as_ref()
+            .is_some_and(|bundle| bundle.owners.contains(package))
     }
 
     fn select(
@@ -418,7 +394,11 @@ impl SourceProviders {
         let mut pending = self
             .roots
             .iter()
-            .filter(|root| source.packages().scope(root).is_some() || present.contains(root))
+            .filter(|root| {
+                self.is_bundled(root)
+                    || source.packages().scope(root).is_some()
+                    || present.contains(root)
+            })
             .collect::<Vec<_>>();
         let mut selected = BTreeSet::new();
         while let Some(package) = pending.pop() {
@@ -427,7 +407,8 @@ impl SourceProviders {
                 continue;
             }
             if let Some(scope) = self.packages.scope(package) {
-                if source.packages().scope(package) != Some(scope) {
+                let requested = source.packages().scope(package);
+                if requested != Some(scope) && !(requested.is_none() && self.is_bundled(package)) {
                     return Err(EmbeddingError::Source {
                         message: format!(
                             "script selects a different provider package scope for {}",
@@ -518,8 +499,10 @@ fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> Compi
         &(
             providers.standalone,
             &providers.roots,
-            &providers.bundled,
-            (!providers.bundled.is_empty()).then(standard_prelude),
+            providers
+                .bundled
+                .as_ref()
+                .map(|bundle| (&bundle.owners, &bundle.aliases, &bundle.prelude)),
             providers.packages.scopes().len(),
             providers.files.len(),
             providers.evidence.len(),

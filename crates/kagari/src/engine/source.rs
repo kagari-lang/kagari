@@ -23,6 +23,7 @@ use kagari_common::{
     identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata, table::DefinitionId},
 };
 use kagari_compiler::source::lower::instances::MirLoweringOptions;
+use kagari_core_source::{assemble, foundation_fingerprint, packaged_modules};
 use kagari_hir::{
     analysis::{
         AnalysisSnapshot, body::FunctionAnalysis, declarations::DeclarationSnapshot,
@@ -33,17 +34,16 @@ use kagari_hir::{
     typeck::const_budget::ConstLimits,
 };
 use kagari_mir::passes::PassOptions;
-use kagari_package::{
-    library::{LibraryInputError, foundation_fingerprint, include_foundation, packaged_modules},
-    snapshot::ProgramInputs,
-};
+use kagari_package::snapshot::ProgramInputs;
 use kagari_source::{
     identity::FileId,
     source::SourceFile,
-    source_database::{SourceLayer, SourceSnapshot},
+    source_database::{
+        ImportDefaults, SourceAssemblyError, SourceDatabaseError, SourceLayer, SourceSnapshot,
+    },
 };
 use kagari_syntax::parser::ParseLimits;
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 pub(super) fn analysis_error(error: AnalysisError) -> EmbeddingError {
     match error {
@@ -63,16 +63,15 @@ pub(super) fn analysis_error(error: AnalysisError) -> EmbeddingError {
     }
 }
 
-pub(super) fn with_foundation(
-    source: SourceSnapshot,
-    cancel: &CancellationToken,
-) -> CompileResult<SourceSnapshot> {
-    include_foundation(source, cancel).map_err(|error| match error {
-        LibraryInputError::Cancelled => EmbeddingError::Cancelled,
+pub(super) fn assembly_error(error: SourceAssemblyError) -> EmbeddingError {
+    match error {
+        SourceAssemblyError::Documents(SourceDatabaseError::CaptureCancelled) => {
+            EmbeddingError::Cancelled
+        }
         error => EmbeddingError::Source {
             message: error.to_string(),
         },
-    })
+    }
 }
 
 pub(super) fn is_foundation_file(file: &SourceFile) -> bool {
@@ -263,7 +262,7 @@ impl KagariEngine {
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
         let root = self.set_source(source.name(), source.text().to_owned(), SourceLayer::Base)?;
-        let (snapshot, providers) = self.analyze_inputs(self.source_snapshot(), false, cancel)?;
+        let (snapshot, providers) = self.analyze_inputs(self.source_snapshot(), None, cancel)?;
         SourceAnalysis::capture(snapshot, root, None, providers)
     }
 
@@ -306,7 +305,7 @@ impl KagariEngine {
                 message: format!("captured package root is absent: {root}"),
             })?
             .id();
-        let (snapshot, providers) = self.analyze_inputs(source, true, cancel)?;
+        let (snapshot, providers) = self.analyze_inputs(source, Some(inputs), cancel)?;
         SourceAnalysis::capture(
             snapshot,
             file,
@@ -364,28 +363,60 @@ impl KagariEngine {
     fn assemble_source(
         &self,
         source: SourceSnapshot,
-        strict: bool,
+        project: Option<&ProgramInputs>,
         cancel: &CancellationToken,
     ) -> CompileResult<(SourceSnapshot, Option<ProviderSelection>)> {
-        // Match provider scopes as acquired, before foundation supplies default
-        // aliases and scopes that do not themselves select installed providers.
-        let (source, providers) = match &self.source_providers {
+        let (additional, providers) = match &self.source_providers {
             Some(providers) => {
-                let (source, selection) = providers.capture(source, strict, cancel)?;
-                (source, Some(selection))
+                let (additional, selected) =
+                    providers.capture(&source, project.is_some(), cancel)?;
+                (additional, Some(selected))
             }
-            None => (source, None),
+            None => (Vec::new(), None),
         };
-        Ok((with_foundation(source, cancel)?, providers))
+        let mut importers = BTreeSet::new();
+        let installed = providers
+            .as_ref()
+            .and_then(|selection| Some((selection, selection.bundle()?)));
+        if let Some((selection, _)) = installed {
+            let mut add = |package: &PackageId| -> CompileResult<()> {
+                cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+                // Provider contributions and foundation documents are not script inputs.
+                if !selection.contains(package) && !is_foundation_package(package) {
+                    importers.insert(package.clone());
+                }
+                Ok(())
+            };
+            if let Some(project) = project {
+                for package in project
+                    .packages()
+                    .keys()
+                    .filter(|selection| selection.family.host_source().is_none())
+                {
+                    add(&package.family.package_id())?;
+                }
+            } else {
+                for file in source.files() {
+                    add(&file.module_identity().package)?;
+                }
+            }
+        }
+        let defaults = installed.map(|(_, bundle)| ImportDefaults {
+            importers: &importers,
+            aliases: &bundle.aliases,
+            prelude: bundle.prelude.as_ref(),
+        });
+        let source = assemble(source, additional, defaults, cancel).map_err(assembly_error)?;
+        Ok((source, providers))
     }
 
     fn analyze_inputs(
         &self,
         source: SourceSnapshot,
-        strict: bool,
+        project: Option<&ProgramInputs>,
         cancel: &CancellationToken,
     ) -> CompileResult<(AnalysisSnapshot, Option<ProviderSelection>)> {
-        let (source, providers) = self.assemble_source(source, strict, cancel)?;
+        let (source, providers) = self.assemble_source(source, project, cancel)?;
         let snapshot = self
             .analysis
             .borrow_mut()
@@ -400,7 +431,7 @@ impl KagariEngine {
         source: SourceSnapshot,
         cancel: &CancellationToken,
     ) -> CompileResult<AnalysisSnapshot> {
-        self.analyze_inputs(source, false, cancel)
+        self.analyze_inputs(source, None, cancel)
             .map(|(snapshot, _)| snapshot)
     }
 
@@ -410,7 +441,7 @@ impl KagariEngine {
         source: SourceSnapshot,
         cancel: &CancellationToken,
     ) -> CompileResult<DeclarationSnapshot> {
-        let (source, _) = self.assemble_source(source, false, cancel)?;
+        let (source, _) = self.assemble_source(source, None, cancel)?;
         self.analysis
             .borrow_mut()
             .declarations(source, cancel)
@@ -423,7 +454,7 @@ impl KagariEngine {
         source: SourceSnapshot,
         cancel: &CancellationToken,
     ) -> CompileResult<SignatureSnapshot> {
-        let (source, _) = self.assemble_source(source, false, cancel)?;
+        let (source, _) = self.assemble_source(source, None, cancel)?;
         self.analysis
             .borrow_mut()
             .signatures(source, cancel)
@@ -437,7 +468,7 @@ impl KagariEngine {
         function: &DefinitionId,
         cancel: &CancellationToken,
     ) -> CompileResult<Option<Arc<FunctionAnalysis>>> {
-        let (source, _) = self.assemble_source(source, false, cancel)?;
+        let (source, _) = self.assemble_source(source, None, cancel)?;
         self.analysis
             .borrow_mut()
             .body(source, function, cancel)
@@ -450,7 +481,7 @@ impl KagariEngine {
         file: FileId,
         cancel: &CancellationToken,
     ) -> CompileResult<CheckedModule> {
-        let (snapshot, providers) = self.analyze_inputs(source, false, cancel)?;
+        let (snapshot, providers) = self.analyze_inputs(source, None, cancel)?;
         SourceAnalysis::capture(snapshot, file, None, providers)?.check(cancel)
     }
 

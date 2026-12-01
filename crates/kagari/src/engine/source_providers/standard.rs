@@ -1,5 +1,5 @@
 //! Select the optional standard library and bind the implementations to checked source.
-use super::KagariEngineBuilder;
+use super::{InstalledBundle, KagariEngineBuilder};
 use crate::{
     CompileResult,
     declaration_export::ModuleDecl,
@@ -7,12 +7,12 @@ use crate::{
     error::EmbeddingError,
 };
 use kagari_common::{cancellation::CancellationToken, identity::metadata::DefinitionMetadata};
-use kagari_package::library::with_standard_imports;
 use kagari_runtime::{
     error::RuntimeError,
     native::{installation::source::HostRegistrations, storage::NativeStorage},
 };
 use kagari_source::package::PackageEnvironment;
+use kagari_std_source::LIBRARY;
 use kagari_stdlib::{
     io::OutputBindings,
     namespaces,
@@ -77,8 +77,11 @@ impl KagariEngineBuilder {
             }
         }
         let packages = PackageEnvironment::from_projection(scopes).map_err(source_error)?;
-        let packages = with_standard_imports(&packages, packages.scopes().keys().cloned())
-            .map_err(source_error)?;
+        let bundle = InstalledBundle {
+            owners: bundled,
+            aliases: LIBRARY.aliases(),
+            prelude: LIBRARY.offered_preludes().next(),
+        };
         let mut declarations = Vec::with_capacity(modules.len() + authored.len());
         let mut entries = Vec::with_capacity(modules.len());
         for module in modules {
@@ -93,7 +96,14 @@ impl KagariEngineBuilder {
             .map(|(declaration, entries)| native_bindings(declaration, entries))
             .collect::<CompileResult<Vec<_>>>()?;
         combined.extend(bindings);
-        self.install_provider_documents(&declarations, packages, combined, host, bundled, cancel)
+        self.install_provider_documents(
+            &declarations,
+            packages,
+            combined,
+            host,
+            Some(bundle),
+            cancel,
+        )
     }
 }
 

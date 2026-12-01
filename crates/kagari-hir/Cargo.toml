@@ -18,9 +18,10 @@ smallvec.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+kagari-core-source.workspace = true
+kagari-std-source.workspace = true
 kagari-analyzer.workspace = true
-kagari-package.workspace = true
-kagari-stdlib.workspace = true
+kagari-stdlib = { workspace = true, features = ["authored-source"] }
 rstest.workspace = true
 serde_json = "1"
 

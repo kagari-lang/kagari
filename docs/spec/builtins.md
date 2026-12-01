@@ -65,8 +65,9 @@ and `std::string` expose the canonical declarations through checked re-exports.
 The package/module spelling does not change Kagari's GC or shared-object semantics.
 There is no installed `core::language` module or ArrayList declaration.
 
-Explicit SDK installation of the optional standard library selects the authored
-`std::prelude` for ordinary importer packages before analysis. Independent editor
+Selecting the optional authored standard library can add `std::prelude` to
+project and loose client packages. The SDK bundle convenience API makes that
+source selection alongside, but independently of, Rust execution bindings. Independent editor
 analysis selects it from the [declaration export tree](packages.md#editor-declaration-exports)
 only when the official module identity `(std, ["prelude"])` is published. An export
 supplies source, not Runtime bindings.

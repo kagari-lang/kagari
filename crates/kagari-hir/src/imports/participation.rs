@@ -160,7 +160,7 @@ fn collect_references<'a>(
 mod tests {
     use crate::analysis::AnalysisDatabase;
     use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
-    use kagari_package::library::packaged_modules;
+    use kagari_core_source::packaged_modules;
     use kagari_source::{
         diagnostic::DiagnosticKind,
         source_database::{CapturedSource, SourceDatabase},

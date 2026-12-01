@@ -583,8 +583,8 @@ mod tests {
         layout::{EnumLayout, EnumVariantLayout},
         types::{PublicItem, inherent::InherentTable, type_contract},
     };
+    use kagari_core_source::{include_foundation, packaged_modules};
     use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
-    use kagari_package::library::{include_foundation, packaged_modules};
     use kagari_types::{
         callable::CallableImplementation,
         declaration::{

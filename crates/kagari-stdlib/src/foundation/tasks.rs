@@ -12,8 +12,6 @@ use kagari_runtime::{
 };
 
 /// Ordinary Kagari declarations for `core::task`.
-pub const SOURCE: &str = include_str!("tasks/task.kgr");
-
 /// Return the deferred native binding for `TaskScope::spawn`.
 pub fn spawn_binding() -> PendingBinding {
     pending_spawn()

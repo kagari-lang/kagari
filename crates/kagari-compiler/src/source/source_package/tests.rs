@@ -10,8 +10,8 @@ use kagari_common::{
     span::Span,
 };
 use kagari_contract::{source::ExecutableOrigin, updates::BodyClassification};
+use kagari_core_source::include_foundation;
 use kagari_hir::{analysis::AnalysisDatabase, program::CheckedProgram};
-use kagari_package::library::include_foundation;
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase, SourceLayer},

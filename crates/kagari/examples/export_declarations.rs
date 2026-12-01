@@ -25,7 +25,7 @@ use kagari_source::{
     source::SourceFile,
     source_database::SourceSnapshot,
 };
-use kagari_stdlib::{io, namespaces, source};
+use kagari_std_source::{LIBRARY, OUTPUT};
 use std::{env, error::Error, process::ExitCode, slice, sync::Arc};
 
 const PACKAGE: &str = "acme-game";
@@ -101,11 +101,15 @@ fn verify_no_export() -> ExampleResult<()> {
 }
 
 fn standard_declarations(include_io: bool) -> Result<Vec<ModuleDecl>, DeclarationError> {
-    source::modules()
-        .into_iter()
-        .map(|module| (module.identity, module.text))
-        .chain(include_io.then(|| (namespaces::module("std", "io"), io::SOURCE)))
-        .map(|(identity, text)| ModuleDecl::from_source(identity, text))
+    LIBRARY
+        .modules()
+        .chain(
+            include_io
+                .then_some(())
+                .into_iter()
+                .flat_map(|_| OUTPUT.modules()),
+        )
+        .map(|(package, module)| ModuleDecl::from_source(package.identity(module), module.text))
         .collect()
 }
 

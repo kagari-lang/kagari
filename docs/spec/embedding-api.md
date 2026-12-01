@@ -129,12 +129,15 @@ Callers select providers through their own package graph, not a global name
 created by installation. For a manifest-free `compile_snapshot`, the SDK can add
 missing selected documents only from a batch installed by `install_source_providers`.
 Strict `compile_package` never injects or replaces a project-selected source.
-An explicit standard library installation supplies its own authored sources and
-selects the official prelude before analysis; it does not publish editor files. Use `install_standard_and_providers` to seal a manifest-free batch with
-the standard library; other providers still require the caller's package edges.
-Selected provider packages
-must have the same scopes (including selection fingerprints and dependency aliases)
-and the same physical module membership and bytes as the prepared capture. See
+The standard bundle convenience API supplies authored library sources and
+selects defaults for client packages, separately from preparing Rust execution
+bindings. A caller can also supply the source and selected prelude without Rust
+implementations. Neither route publishes editor files. Use
+`install_standard_and_providers` to seal a manifest-free batch with the standard
+library. Other providers use their own authored scopes, including explicit imports
+or any explicitly selected prelude, not the client's implicit defaults. Provider
+matching compares original scopes and exact physical membership and bytes before
+applying library defaults. See
 [package capture rules](packages.md#authored-native-provider-captures).
 
 The builder accepts one authored provider batch, or execution-only `NativeModule`

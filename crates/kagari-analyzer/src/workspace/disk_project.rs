@@ -4,13 +4,16 @@ mod local;
 
 use self::local::LocalGraph;
 use super::{ContextAnalysis, EditorWorkspace};
-use kagari_common::{cancellation::CancellationToken, identity::PackageId};
+use kagari_common::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, PackageId},
+};
+use kagari_core_source::{assemble, packaged_modules};
 use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot};
 use kagari_package::{
     filesystem::{FilesystemSources, read_declaration_project},
     graph::{GraphLimits, resolve_local_sources},
     identity::{PackageSelection, SourceRevision},
-    library::{include_foundation, packaged_modules, standard_prelude, with_standard_imports},
     manifest::MANIFEST_NAME,
     workspace::WorkspaceInputs,
 };
@@ -18,8 +21,9 @@ use kagari_source::{
     declaration_tree::load,
     identity::FileId,
     package::{PackageEnvironment, PackageScope},
-    source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
+    source_database::{CapturedSource, ImportDefaults, SourceDatabase, SourceSnapshot},
 };
+use kagari_std_source::LIBRARY;
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     fmt::Display,
@@ -43,7 +47,7 @@ pub(super) struct DiskProject {
 
 struct ExportInputs {
     packages: BTreeSet<PackageId>,
-    has_published_prelude: bool,
+    prelude: Option<ModuleIdentity>,
 }
 
 impl EditorWorkspace {
@@ -163,14 +167,14 @@ impl EditorWorkspace {
             .check()
             .map_err(|_| "declaration refresh cancelled")?;
         let previous = self.sources.snapshot().revision();
-        let had_prelude = project.has_published_prelude(&self.sources);
+        let had_prelude = project.published_prelude(&self.sources);
         let installed = self
             .sources
             .replace_generated(generated, cancel)
             .map_err(display_error)?;
         // A rescan may change the prelude without changing any effective file bytes.
         Ok(previous != installed.revision()
-            || had_prelude != project.has_published_prelude(&self.sources))
+            || had_prelude != project.published_prelude(&self.sources))
     }
 }
 
@@ -240,7 +244,7 @@ impl DiskProject {
         cancel: &CancellationToken,
     ) -> Result<SourceSnapshot, String> {
         let bindings = self.graph.bindings(&selections)?;
-        let packages = self.project_packages(physical, exports, selections, cancel)?;
+        let packages = self.project_packages(exports, &selections, cancel)?;
         let source = physical
             .project_modules(
                 |file| {
@@ -254,14 +258,38 @@ impl DiskProject {
                 cancel,
             )
             .map_err(display_error)?;
-        include_foundation(source, cancel).map_err(display_error)
+        let mut aliases = LIBRARY.aliases();
+        aliases.retain(|_, target| exports.packages.contains(target));
+        let have_defaults = !aliases.is_empty() || exports.prelude.is_some();
+        let mut importers = BTreeSet::new();
+        if have_defaults {
+            importers.extend(
+                selections
+                    .iter()
+                    .map(|selection| selection.family.package_id()),
+            );
+            // Loose editor documents are consumers. Declaration exports are provider inputs.
+            for file in source.files() {
+                cancel.check().map_err(|_| "project analysis cancelled")?;
+                let owner = &file.module_identity().package;
+                if !self.graph.owners.contains_key(&file.id()) && !exports.packages.contains(owner)
+                {
+                    importers.insert(owner.clone());
+                }
+            }
+        }
+        let defaults = have_defaults.then_some(ImportDefaults {
+            importers: &importers,
+            aliases: &aliases,
+            prelude: exports.prelude.as_ref(),
+        });
+        assemble(source, [], defaults, cancel).map_err(display_error)
     }
 
     fn project_packages(
         &self,
-        physical: &SourceSnapshot,
         exports: &ExportInputs,
-        selections: BTreeSet<&PackageSelection>,
+        selections: &BTreeSet<&PackageSelection>,
         cancel: &CancellationToken,
     ) -> Result<PackageEnvironment, String> {
         let available_exports = |aliases: &BTreeMap<String, PackageId>| {
@@ -306,19 +334,7 @@ impl DiskProject {
                 },
             );
         }
-        let packages = PackageEnvironment::from_projection(scopes).map_err(display_error)?;
-        if !exports.has_published_prelude {
-            return Ok(packages);
-        }
-        // Open files without a manifest owner also participate in this profile.
-        let mut importers: BTreeSet<_> = packages.scopes().keys().cloned().collect();
-        for file in physical.files() {
-            cancel.check().map_err(|_| "project analysis cancelled")?;
-            if !self.graph.owners.contains_key(&file.id()) {
-                importers.insert(file.module_identity().package.clone());
-            }
-        }
-        with_standard_imports(&packages, importers).map_err(display_error)
+        PackageEnvironment::from_projection(scopes).map_err(display_error)
     }
 
     fn load_exports(&self, required: bool) -> Result<Vec<CapturedSource>, String> {
@@ -362,14 +378,15 @@ impl DiskProject {
             .collect();
         ExportInputs {
             packages,
-            has_published_prelude: self.has_published_prelude(sources),
+            prelude: self.published_prelude(sources),
         }
     }
 
-    fn has_published_prelude(&self, sources: &SourceDatabase) -> bool {
-        let prelude = standard_prelude();
-        sources.published_export_files().any(|file| {
-            file.module_identity() == &prelude && !self.graph.owners.contains_key(&file.id())
+    fn published_prelude(&self, sources: &SourceDatabase) -> Option<ModuleIdentity> {
+        LIBRARY.offered_preludes().find(|prelude| {
+            sources.published_export_files().any(|file| {
+                file.module_identity() == prelude && !self.graph.owners.contains_key(&file.id())
+            })
         })
     }
 }

@@ -9,7 +9,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{PackageId, map::DefinitionContext},
 };
-use kagari_package::library::packaged_modules;
+use kagari_core_source::packaged_modules;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     package::{PackageEnvironment, PackageScope},

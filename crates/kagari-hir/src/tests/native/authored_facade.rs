@@ -2,7 +2,7 @@ use crate::{
     analysis::AnalysisDatabase, declarations::DeclarationId, program::exports::TypeExport,
     tests::with_foundation_sources,
 };
-use kagari_package::library::packaged_modules;
+use kagari_core_source::packaged_modules;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_stdlib::{namespaces, source};
 

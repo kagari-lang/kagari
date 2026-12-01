@@ -441,7 +441,7 @@ being interned does not establish a provider. `dependency` records an actual
 module-level requirement, including empty providers; it rejects self-dependencies
 and sealing rejects absent owners. Do not add dependencies merely because a
 facade shares a name with another module. The optional standard prelude is
-[authored source](../crates/kagari-stdlib/declarations/std/prelude.kgr), not a
+[authored source](../library/std/std/prelude.kgr), not a
 Runtime assembly recipe.
 
 Attach prose at the declaration owner: fluent `documentation`, module

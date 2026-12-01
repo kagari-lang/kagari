@@ -1,5 +1,7 @@
 use core::ops::{ControlFlow, FromResidual, Try};
 
+use core::option::Option;
+
 /// An application-owned propagation carrier with traced payloads.
 pub enum Carrier<T> {
     /// Continue with one application item.

@@ -70,22 +70,18 @@ pub fn installation(
         map.providers.remove(&output_owner);
         map.bindings.retain(|(owner, _), _| *owner != output_owner);
     }
-    let modules = source::modules()
-        .into_iter()
-        .chain(output.map(source::output));
+    let adapters = source::bindings()
+        .chain(output.map(|bindings| (output_owner, source::output_bindings(bindings))));
     let (catalog, mut targets) =
         DeclarationCatalog::from_verified_provider_modules(&program, &map.providers, cancel)?;
     let catalog = catalog.with_verified_modules(&program, &map.core)?;
     let mut bindings = Vec::new();
-    for module in modules {
-        if !map.providers.remove(&module.identity) {
-            return Err(conflict(format!(
-                "missing provider owner {}",
-                module.identity
-            )));
+    for (owner, adapters) in adapters {
+        if !map.providers.contains(&owner) {
+            return Err(conflict(format!("missing provider owner {owner}")));
         }
-        for binding in module.bindings {
-            let key = (module.identity.clone(), binding.target);
+        for binding in adapters {
+            let key = (owner.clone(), binding.target);
             let path = map
                 .bindings
                 .remove(&key)
@@ -102,10 +98,8 @@ pub fn installation(
             bindings.push((declaration, binding.pending));
         }
     }
-    if !(map.providers.is_empty() && map.bindings.is_empty() && targets.is_empty()) {
-        return Err(conflict(
-            "unmatched owners, selectors, or checked Native targets",
-        ));
+    if !(map.bindings.is_empty() && targets.is_empty()) {
+        return Err(conflict("unmatched selectors or checked Native targets"));
     }
     let storage = NativeStorageRegistrations {
         types: vec![

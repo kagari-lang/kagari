@@ -3,7 +3,7 @@ use crate::{
     analysis::AnalysisDatabase,
     tests::{edit_source, with_foundation_sources},
 };
-use kagari_package::library::packaged_modules;
+use kagari_core_source::packaged_modules;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::language::Protocol;
 use std::sync::Arc;

@@ -2,10 +2,10 @@
 use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
 use kagari_common::identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata};
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
+use kagari_core_source::include_foundation;
 use kagari_hir::{
     analysis::AnalysisDatabase, compile_input::program::CheckedCompilation, program::CheckedProgram,
 };
-use kagari_package::library::include_foundation;
 use kagari_runtime::native::module::NativeModule;
 use kagari_source::{
     identity::FileId,

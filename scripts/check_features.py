@@ -19,8 +19,31 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "target" / "architecture-features"
 
 
+def check_library_source_boundaries(output: Path) -> None:
+    cases = {
+        "package": ([], set(), {"kagari-core-source", "kagari-std-source"}),
+        "core-source": ([], {"kagari-source"}, {"kagari-package", "kagari-std-source", "kagari-runtime"}),
+        "compiler": (["--features", "source"], {"kagari-core-source"}, {"kagari-package", "kagari-std-source", "kagari-stdlib"}),
+        "analyzer": ([], {"kagari-core-source", "kagari-std-source"}, {"kagari-runtime", "kagari-stdlib"}),
+        "stdlib": ([], {"kagari-runtime"}, {"kagari-source", "kagari-core-source", "kagari-std-source"}),
+        "sdk-source": (["--features", "source"], {"kagari-core-source"}, {"kagari-std-source", "kagari-stdlib"}),
+        "sdk-artifact": ([], {"kagari-runtime"}, {"kagari-source", "kagari-core-source", "kagari-std-source"}),
+    }
+    for name, (features, required, forbidden) in cases.items():
+        package = "kagari" if name.startswith("sdk-") else f"kagari-{name}"
+        graph = subprocess.check_output([
+            "cargo", "tree", "--locked", "--offline", "-p", package,
+            "--no-default-features", "--edges", "normal", "--prefix", "none", *features,
+        ], cwd=ROOT, text=True)
+        (output / f"{name}-library-source-graph.log").write_text(graph)
+        packages = {line.split()[0] for line in graph.splitlines() if line}
+        assert required <= packages and not forbidden & packages, (name, required - packages, forbidden & packages)
+    print("Library source, project acquisition and source-free dependency graphs pass", flush=True)
+
+
 def check_crate_boundaries(output: Path = OUTPUT) -> None:
-    source = {"kagari-core-source", "kagari-source", "kagari-hir", "kagari-syntax", "kagari-package"}
+    check_library_source_boundaries(output)
+    source = {"kagari-core-source", "kagari-std-source", "kagari-source", "kagari-hir", "kagari-syntax", "kagari-package"}
     compiling = {"kagari-mir", "kagari-compiler", "kagari-codegen", "kagari-codegen-cranelift"}
     execution = {"kagari-runtime", "kagari", "kagari-bytecode"}
     constraints = {
@@ -209,7 +232,7 @@ def run(mode: str) -> None:
         assert actual <= external, (label, actual - external)
         (output / f"{label}-graph.log").write_text(graph)
         packages = {line.split()[0] for line in graph.splitlines() if line}
-        forbidden = {"kagari-format", "kagari-lint"}
+        forbidden = {"kagari-format", "kagari-lint", "kagari-std-source"}
         if mode == "core":
             forbidden |= {"kagari-stdlib", "kagari-analyzer"}
             assert {"kagari", "kagari-runtime", "kagari-bytecode"} <= packages, label

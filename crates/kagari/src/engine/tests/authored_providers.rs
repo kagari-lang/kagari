@@ -775,4 +775,51 @@ fn strict_host_package_uses_captured_bytes_and_selection_not_the_export_director
         if message == &format!("script selects a different provider package scope for {}", owner.package.0)),
         "expected a provider scope mismatch, got {error:?}"
     );
+
+    // Adding the optional library must not augment the raw scope used to match
+    // the captured host provider, or apply the client's defaults to that provider.
+    let raw = exact
+        .source_snapshot(&mut SourceDatabase::default(), &cancel)
+        .unwrap();
+    let mut bundled = KagariEngine::builder().unwrap();
+    bundled
+        .install_standard_and_providers(
+            None,
+            slice::from_ref(&declaration),
+            raw.packages().clone(),
+            vec![number_binding(&declaration)],
+            Default::default(),
+            &cancel,
+        )
+        .unwrap();
+    let bundled = bundled.build().unwrap();
+    let checked = bundled.compile_package(&exact, &cancel).unwrap();
+    let scopes = checked.inputs().sources().packages();
+    assert!(
+        scopes
+            .scope(&checked.module_identity().package)
+            .unwrap()
+            .prelude
+            .is_some()
+    );
+    let provider = scopes.scope(&owner.package).unwrap();
+    assert!(provider.prelude.is_none());
+    assert!(!provider.dependency_aliases.contains_key("std"));
+    assert_eq!(
+        provider.selection_fingerprint,
+        raw.packages()
+            .scope(&owner.package)
+            .unwrap()
+            .selection_fingerprint
+    );
+    assert_capture_mismatch(
+        bundled.compile_package(&edited, &cancel).unwrap_err(),
+        &owner,
+    );
+    let error = bundled.compile_package(&reselected, &cancel).unwrap_err();
+    assert!(
+        matches!(&error, EmbeddingError::Source { message }
+        if message == &format!("script selects a different provider package scope for {}", owner.package.0)),
+        "{error:?}"
+    );
 }

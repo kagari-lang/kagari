@@ -3,34 +3,21 @@
 use kagari_common::identity::{
     DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, PackageId,
 };
-use kagari_package::library::{include_foundation, with_standard_imports};
+use kagari_core_source::{assemble, include_foundation};
 use kagari_source::{
     identity::FileId,
     package::{PackageEnvironment, PackageScope},
     source::SourceFile,
-    source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
+    source_database::{ImportDefaults, SourceDatabase, SourceLayer, SourceSnapshot},
 };
-use kagari_stdlib::source as standard;
+use kagari_std_source::LIBRARY;
 use std::{
     collections::BTreeMap,
     sync::{Arc, LazyLock},
 };
 
 pub(crate) fn standard_documents() -> &'static [Arc<SourceFile>] {
-    static DOCUMENTS: LazyLock<Vec<Arc<SourceFile>>> = LazyLock::new(|| {
-        standard::modules()
-            .into_iter()
-            .map(|module| {
-                let identity = module.identity;
-                let name = format!(
-                    "stdlib-test:///{}/{}.kgr",
-                    identity.package.0,
-                    identity.path.join("/")
-                );
-                Arc::new(SourceFile::new_in_module(name, module.text, identity).unwrap())
-            })
-            .collect()
-    });
+    static DOCUMENTS: LazyLock<Vec<Arc<SourceFile>>> = LazyLock::new(|| LIBRARY.documents());
     &DOCUMENTS
 }
 
@@ -39,19 +26,21 @@ pub(crate) fn with_foundation(source: SourceSnapshot) -> SourceSnapshot {
 }
 
 pub(crate) fn with_standard_sources(source: SourceSnapshot) -> SourceSnapshot {
-    let mut scopes = source.packages().scopes().clone();
-    for file in source.files().chain(standard_documents()) {
-        scopes
-            .entry(file.module_identity().package.clone())
-            .or_default();
-    }
-    let packages = PackageEnvironment::new(scopes).unwrap();
-    let packages = with_standard_imports(&packages, packages.scopes().keys().cloned()).unwrap();
-    let source = source
-        .include_files(standard_documents().iter().cloned(), &Default::default())
-        .unwrap()
-        .with_packages(packages);
-    with_foundation(source)
+    let importers = source
+        .files()
+        .map(|file| file.module_identity().package.clone())
+        .collect();
+    assemble(
+        source,
+        standard_documents().iter().cloned(),
+        [ImportDefaults {
+            importers: &importers,
+            aliases: &LIBRARY.aliases(),
+            prelude: LIBRARY.offered_preludes().next().as_ref(),
+        }],
+        &Default::default(),
+    )
+    .unwrap()
 }
 
 pub(crate) fn fixture_module(package: &str, path: &[&str]) -> ModuleIdentity {

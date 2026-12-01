@@ -49,15 +49,9 @@ objects remain implementation-side installation data, not HIR declaration state.
 
 ### Library source input ownership
 
-**Proposed, not implemented.** This replaces the library input assembly in
-[`kagari-package::library`](../crates/kagari-package/src/library.rs), not the authored
-source boundary. That module currently combines three jobs: constructing reusable
-core/alloc documents, defining default imports, and applying those defaults. In the
-SDK, std defaults are applied both when sealing providers and when preparing scripts;
-provider matching then compares already-projected scopes. LSP calculates another
-importer set. Moving the file to core would leave these jobs entangled and make core
-responsible for std. Neither the project resolver, the foundation library nor the
-source database should decide whether std is selected.
+The authored source boundary stays unchanged. Source composition keeps project
+capture, provided library documents and explicitly selected lookup defaults
+separate. An installation's executable evidence never supplies source names.
 
 #### Owners and dependency direction
 
@@ -65,7 +59,7 @@ source database should decide whether std is selected.
 | --- | --- | --- |
 | `kagari-package` | Manifest, exact package selection, locks, module discovery and the unaugmented project capture (`ProgramInputs`). | Concrete library IDs, bundled source resources, library import defaults. |
 | `kagari-core-source` (`library/core`) | Canonical core/alloc package and public alias metadata, their authored files, and a reusable in-process document inventory. | Optional std, export discovery, provider matching, parsing or Runtime. |
-| `kagari-std-source` (new `library/std`) | All authored sources supplied by the optional standard library, including supplements to core/alloc, the offered prelude and the optional I/O module. Owns the official import policy, not its activation. | An Engine, publication or disk reads, Rust callbacks and storage. |
+| `kagari-std-source` (`library/std`) | All authored sources supplied by the optional standard library, including supplements to core/alloc, the offered prelude and the optional I/O module. Owns the offered names, not the recipient policy. | An Engine, publication or disk reads, Rust callbacks and storage. |
 | `kagari-source` | The common library source descriptor, plus validation and composition of physical documents and package lookup defaults into a `SourceSnapshot`. | Concrete library names, acquisition, package-selection policy or Native installation. |
 | SDK / analyzer | Acquire the documents and choose which defaults to supply. SDK owns authoring/evidence matching; analyzer owns editor publication and overlays. | Reimplementing scope merging or maintaining their own copies of the library import rules. |
 | `kagari-compiler` / HIR | The compiler's core bootstrap explicitly supplies foundation inputs. HIR consumes the completed snapshot and applies ordinary resolution and role checks. | Compiler bootstrap does not load a project. HIR does not find, load or select libraries. |
@@ -77,16 +71,15 @@ dependencies only where needed. In particular, compiler bootstrap no longer depe
 on `kagari-package`, and analyzer production does not depend on `kagari-stdlib` or
 Runtime to recognize the prelude.
 
-Move the production authored `.kgr` inventory currently supplied by
-[`kagari-stdlib::source`](../crates/kagari-stdlib/src/source.rs) to `library/std`,
-including the task and I/O declarations now beside Rust code. Move the text
-unchanged; the Rust adapters, portable image and test fixtures stay where they are.
+The production authored `.kgr` inventory, including task and I/O, belongs to
+[`library/std`](../library/std/src/lib.rs). Rust adapters and the portable image
+remain in `kagari-stdlib`.
 Keep I/O a separately selected source contribution, represented by the same type
 as the standard inventory, not an automatically installed module. A module such
 as `core::num` keeps canonical owner `kagari-core` but stays in `library/std`: it
 is supplied by the optional library, not by the always-present foundation.
 
-Gate the Rust crate's authored binding path on an opt-in `authored-source`
+The Rust crate's authored binding path uses its opt-in `authored-source`
 feature. It consumes the source inventory and attaches adapters by canonical
 module identity; it does not maintain a second list of `.kgr` files. SDK std
 installation, export and image authoring use the same authored inventory. SDK
@@ -136,10 +129,11 @@ from `PackageSource.id` and `ModuleSource.path`; it is not a second path constan
 | Optional I/O | `std` with the module `["io"]` | Neither an alias nor an offered prelude; supplied only with explicit I/O selection |
 
 A future library uses the same fields, whether or not it offers a prelude.
-Offering one never turns it on. For SDK, installation is what permits the std
-profile; for LSP, only actual publication of the offered identity does. Then
-frontend composition writes the selected `ModuleIdentity` to the relevant
-`PackageScope.prelude` slots. HIR sees that selection, not a `LibrarySource`,
+Offering one never turns it on. The SDK bundle convenience API supplies explicit
+source defaults separately from its executable installation. Source-only callers
+can supply the same documents and lookup selection without Rust adapters. The
+editor reads the published source. Composition writes the selected
+`ModuleIdentity` to the relevant `PackageScope.prelude` slots. HIR sees that selection, not a `LibrarySource`,
 and LSP uses the published document's text rather than the descriptor's text.
 The existing limit is one selected prelude per importer; different selected
 preludes for the same importer conflict, not silently merge.
@@ -148,9 +142,8 @@ A private one-time cache in the core source crate materializes `Arc<SourceFile>`
 from its descriptor. Reuse the existing stable `FileId`, revision, URI and line index
 across snapshots in the same process. Normalize and check resource URIs, module
 identities and duplicate owners when creating the inventory. A snapshot retains
-its own `Arc`s, so later edits and analyses do not change old locations. This
-replaces the current `FOUNDATION` static at its new owner; it is a document
-cache, not a parse cache, source of package-selection evidence or public allocator.
+its own `Arc`s, so later edits and analyses do not change old locations. This document cache is neither a parse cache, source of package-selection
+evidence nor public allocator.
 The compiler bootstrap picks the existing `(kagari-core, ["cmp"])` document from
 its completed snapshot. SDK replay keeps the shared documents and identifies
 bundled files by their inventory `FileId`, not just by package name or URI. Other
@@ -160,40 +153,44 @@ SDK's separate restrictions on edits and reserved bundled provider owners.
 Keep the existing `SourceSnapshot`, `PackageEnvironment` and `PackageScope`.
 There is no HIR field or input mode for any library. The common resource descriptor
 expresses offerings; composition applies concrete aliases and prelude selections
-to package scopes. Do not fix the merge API around an exclusion list while the
-[recipient policy](#open-which-packages-receive-a-default-prelude) remains open.
+to package scopes. The merge accepts positive [recipient scopes](#which-packages-receive-a-default-prelude),
+not an exclusion list.
 There is no `StandardImports` enum, library/registry trait, or dependency on
 either library source crate in the generic merge.
 
-#### Open: which packages receive a default prelude?
+#### Which packages receive a default prelude?
 
-**Current behavior, not a new contract.** Once the front end enables the standard
-profile, [`with_standard_imports`](../crates/kagari-package/src/library.rs#L120)
-applies both `std → std` and the implicit `std::prelude` to its candidate importers
-except `kagari-core`, `kagari-alloc` and `std`. The rule was already in HIR at
-`028c1a4eb` (`receives_std_prelude`): the prelude's own package and the foundation
-it re-exports must not import it back. `20f941ac6` moved the filter outside HIR.
-It only skips the defaults; it does not remove a caller's explicit binding.
+This section describes the intended selection boundary. The
+[open library selection follow-ups](implementation-roadmap.md#open-library-selection-follow-ups)
+record the SDK and editor paths that do not yet meet it.
 
-For example, [`std::prelude`](../crates/kagari-stdlib/declarations/std/prelude.kgr#L40)
-re-exports `core::option::Option`. A package that selects the prelude gets a
-[dependency on its module](../crates/kagari-hir/src/imports/resolve.rs#L452).
-Selecting it for the application gives `app → std::prelude → core::option`.
-Applying the same default to every package would also make `core::option`
-depend back on `std::prelude` and make the prelude depend on itself. The concern
-is unintended lookup and participation edges, not a claim that every cycle is
-rejected. An authored `use std::prelude::*;` is a separate, ordinary import.
+The frontend selects recipient scopes, not every document owner. The SDK bundle
+convenience route selects project-authored packages (including local dependencies)
+or loose caller documents. Installed provider captures retain their own explicit
+scope, including any prelude their author selected. The disk editor selects
+project and loose editor documents, not the published declaration packages. An
+export overlay alone cannot elect the standard defaults.
 
-**Question for this checkpoint.** A library offering a prelude and a package
-selecting it are separate facts. Consider selecting recipient scopes positively
-rather than selecting all packages in the snapshot and filtering known names.
-Decide which application, local dependency, loose-file, authored provider and
-editor export scopes should receive the default, and whether the default `std`
-alias should have the same recipients. In particular, preserving the application
-experience does not by itself settle what should happen to dependency or export
-scopes that currently receive the default. Do not infer selection from document
-presence or put the denylist in the shared library descriptor or HIR. This note
-does not change the implementation.
+For example, `std::prelude` re-exports
+[`core::option::Option`](../library/std/std/prelude.kgr#L40). Selecting it for the
+application yields `app → std::prelude → core::option`. Collecting every owner
+would make `core::option` depend on the prelude in reverse and add the prelude's
+self-edge. The merge does not discover recipients or reject cycles in package
+lookup scopes. An authored `use std::prelude::*;` remains an ordinary import.
+
+Default aliases and implicit prelude selection are distinct bindings. The
+SDK convenience profile can supply both to its recipients at source input
+preparation, but general analysis honors the resulting scope. The editor can
+expose an alias supplied by the selected contribution even if the prelude is not
+published. The presence of a package document does not by itself offer an alias.
+Ordinary conflicts are rejected rather than overriding explicit bindings.
+
+[Rust 1.96 chooses its standard prelude in the frontend](https://github.com/rust-lang/rust/blob/1.96.0/compiler/rustc_builtin_macros/src/standard_library_imports.rs)
+for each crate from its edition and attributes, then passes the resulting import
+to name resolution. Even explicitly linking std from a `no_std` crate does not
+restore the std prelude. Kagari keeps the same separation between source scope
+and execution availability, without importing Rust's attribute, edition rules
+or synthetic AST.
 
 #### Assembly algorithm
 
@@ -257,8 +254,9 @@ itself or grant access to private declarations. This example works without std.
   project selecting `rules → rules_id`, installing std adds defaults after the
   match; it cannot make a changed `rules_id` scope or provider byte pass.
 - **LSP:** keep [contextual disk/overlay projection](../crates/kagari-analyzer/src/workspace/disk_project.rs)
-  and importer-owned export aliases. Select the std defaults only when the
-  canonical prelude is actually published and not owned by the project. The
+  and importer-owned export aliases. Select the standard alias from the available
+  canonical package. Select the implicit prelude only when it is actually
+  published and not owned by the project. The
   published file's effective overlay text may be used while its base exists;
   a retained overlay with no published base is not a selection. Supply the
   projected editor documents, the bundled core documents and the selected
@@ -281,10 +279,8 @@ Runtime ABI version change is needed.
 
 #### Migration and verification
 
-Remove `kagari-package::library`, the separate std/foundation projection helpers
-and the SDK and LSP caller-side default projections in this change; no forwarding
-module or compatibility route. Keep only the SDK's distinct reserved-owner and
-provider-evidence checks. Verify normal Cargo dependency graphs for package
+There is no `kagari-package::library` forwarding module or independent SDK/LSP
+merge. Keep the SDK's distinct reserved-owner and provider-evidence checks. Verify normal Cargo dependency graphs for package
 acquisition, core bootstrap, the independent editor and the source-free SDK;
 add the new source target to the negative feature-boundary checks in
 [`check_features.py`](../scripts/check_features.py). Sample a core-only bootstrap

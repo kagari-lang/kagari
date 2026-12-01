@@ -8,12 +8,10 @@ use kagari_types::declaration::host::{HostCallPolicy, HostFunctionEffects, HostP
 use std::sync::Arc;
 
 /// Ordinary Kagari declarations for the optional `std::io` module.
-pub const SOURCE: &str = include_str!("io.kgr");
-
 /// Named callbacks and Host policies for the two optional `std::io` declarations.
 pub type OutputBindings = [(&'static str, HostCallPolicy, PendingBinding); 2];
 
-/// Return the named `print` and `println` callbacks and their Host policies for [`SOURCE`].
+/// Return the named `print` and `println` callbacks and their Host policies for the authored I/O module.
 ///
 /// Each invocation calls `write` once with the protected String and `""` for
 /// `print` or `"\n"` for `println`. Write the message followed by the suffix;

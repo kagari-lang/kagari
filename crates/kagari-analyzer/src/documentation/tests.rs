@@ -4,12 +4,12 @@ use crate::query_tests::{
     with_standard_sources,
 };
 use kagari_common::{identity::DefinitionKind, span::Span};
+use kagari_core_source::packaged_modules;
 use kagari_hir::{
     analysis::AnalysisDatabase,
     declarations::{DeclarationId, DeclarationOrigin},
     semantic::signatures::FunctionImplementation,
 };
-use kagari_package::library::packaged_modules;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_syntax::ast::borrow::AstNode;
 use kagari_types::language::{Protocol, identity as protocol_identity};

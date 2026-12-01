@@ -4,7 +4,7 @@ use kagari_common::{
     identity::{DefinitionKind, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity, PackageId},
     span::Span,
 };
-use kagari_package::library::packaged_modules;
+use kagari_core_source::packaged_modules;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},

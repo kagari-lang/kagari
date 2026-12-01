@@ -535,10 +535,9 @@ mod tests {
         },
     };
     use kagari_common::identity::PackageId;
+    use kagari_core_source::packaged_modules;
     use kagari_hir::typeck::const_budget::ConstLimits;
-    use kagari_package::{
-        library::packaged_modules, modules::VirtualSources, project::ProjectInputs,
-    };
+    use kagari_package::{modules::VirtualSources, project::ProjectInputs};
     use kagari_runtime::native::typed::NativeContext;
     use kagari_source::{
         package::{PackageEnvironment, PackageScope},
@@ -708,7 +707,7 @@ mod tests {
         )
         .unwrap();
         let (snapshot, providers) = engine
-            .analyze_inputs(source.with_packages(packages), false, &cancel)
+            .analyze_inputs(source.with_packages(packages), None, &cancel)
             .unwrap();
         let analysis = SourceAnalysis::capture(snapshot, file, None, providers).unwrap();
         let environment = analysis.inputs().environment().clone();

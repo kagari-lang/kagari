@@ -532,6 +532,7 @@ dependencies = [
  "kagari-common",
  "kagari-compiler",
  "kagari-contract",
+ "kagari-core-source",
  "kagari-derive",
  "kagari-gc",
  "kagari-hir",
@@ -539,6 +540,7 @@ dependencies = [
  "kagari-package",
  "kagari-runtime",
  "kagari-source",
+ "kagari-std-source",
  "kagari-stdlib",
  "kagari-syntax",
  "kagari-types",
@@ -562,10 +564,11 @@ name = "kagari-analyzer"
 version = "0.1.0"
 dependencies = [
  "kagari-common",
+ "kagari-core-source",
  "kagari-hir",
  "kagari-package",
  "kagari-source",
- "kagari-stdlib",
+ "kagari-std-source",
  "kagari-syntax",
  "kagari-types",
  "lsp-server",
@@ -668,11 +671,12 @@ dependencies = [
  "kagari-bytecode",
  "kagari-common",
  "kagari-contract",
+ "kagari-core-source",
  "kagari-hir",
  "kagari-mir",
- "kagari-package",
  "kagari-runtime",
  "kagari-source",
+ "kagari-std-source",
  "kagari-stdlib",
  "kagari-syntax",
  "kagari-types",
@@ -695,6 +699,11 @@ dependencies = [
 [[package]]
 name = "kagari-core-source"
 version = "0.1.0"
+dependencies = [
+ "blake3",
+ "kagari-common",
+ "kagari-source",
+]
 
 [[package]]
 name = "kagari-derive"
@@ -732,8 +741,9 @@ dependencies = [
  "kagari-analyzer",
  "kagari-common",
  "kagari-contract",
- "kagari-package",
+ "kagari-core-source",
  "kagari-source",
+ "kagari-std-source",
  "kagari-stdlib",
  "kagari-syntax",
  "kagari-types",
@@ -792,7 +802,6 @@ dependencies = [
  "blake3",
  "glob",
  "kagari-common",
- "kagari-core-source",
  "kagari-hir",
  "kagari-source",
  "kagari-syntax",
@@ -813,11 +822,11 @@ dependencies = [
  "kagari-common",
  "kagari-compiler",
  "kagari-contract",
+ "kagari-core-source",
  "kagari-derive",
  "kagari-gc",
  "kagari-hir",
  "kagari-mir",
- "kagari-package",
  "kagari-source",
  "kagari-syntax",
  "kagari-types",
@@ -839,6 +848,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kagari-std-source"
+version = "0.1.0"
+dependencies = [
+ "kagari-common",
+ "kagari-core-source",
+ "kagari-source",
+]
+
+[[package]]
 name = "kagari-stdlib"
 version = "0.1.0"
 dependencies = [
@@ -848,13 +866,14 @@ dependencies = [
  "kagari-common",
  "kagari-compiler",
  "kagari-contract",
+ "kagari-core-source",
  "kagari-derive",
  "kagari-gc",
  "kagari-hir",
  "kagari-mir",
- "kagari-package",
  "kagari-runtime",
  "kagari-source",
+ "kagari-std-source",
  "kagari-types",
  "rstest",
  "serde",

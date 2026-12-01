@@ -53,7 +53,7 @@ install the Native providers their programs require. A source-enabled engine bui
 exposes verified core contracts in `declarations()` before installation. To request
 stdlib, enable the SDK's `stdlib` feature and call
 `builder.install_standard_library(output, cancel)`. The [authored standard
-sources](../../crates/kagari-stdlib/declarations/) enter ordinary analysis; a
+sources](../../library/std/) enter ordinary analysis; a
 separate registration seals their Rust adapters and storage. A frontend-free host
 uses `kagari_stdlib::portable::installation` to verify and bind the bundled provider
 image independently of the application artifact. A core-only Script program needs

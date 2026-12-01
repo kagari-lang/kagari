@@ -1,7 +1,8 @@
 //! Authored standard library documents and their separately selected Rust implementations.
 use crate::{
     foundation::{arrays, character, comparison, numeric, string, tasks},
-    io, namespaces,
+    io::OutputBindings,
+    namespaces,
 };
 use kagari_common::identity::{ModuleIdentity, metadata::DefinitionMetadata};
 use kagari_runtime::native::{
@@ -11,6 +12,12 @@ use kagari_types::declaration::{
     FnDecl, host::HostCallPolicy, requirement::NativeCallableRequirement,
 };
 
+#[cfg(any(feature = "authored-source", test))]
+use kagari_std_source::{LIBRARY, OUTPUT};
+#[cfg(any(feature = "authored-source", test))]
+use std::collections::BTreeMap;
+
+#[cfg(any(feature = "authored-source", test))]
 pub struct Module {
     pub identity: ModuleIdentity,
     pub text: &'static str,
@@ -79,57 +86,45 @@ impl Binding {
     }
 }
 
-impl Module {
-    fn new(package: &str, name: &str, text: &'static str) -> Self {
-        Self {
-            identity: namespaces::module(package, name),
-            text,
-            bindings: Vec::new(),
-        }
-    }
-
-    fn with_bindings(mut self, populate: impl FnOnce(&mut Vec<Binding>)) -> Self {
-        populate(&mut self.bindings);
-        self
-    }
+/// The runtime owns only adapters. The checked image owns its provider inventory.
+pub(crate) fn bindings() -> impl Iterator<Item = (ModuleIdentity, Vec<Binding>)> {
+    type Populate = fn(&mut Vec<Binding>);
+    let owners: [(_, _, Populate); 7] = [
+        ("alloc", "string_defaults", string::source_default),
+        ("core", "array", arrays::source_bindings),
+        ("core", "char", character::source_bindings),
+        ("core", "num", numeric::source_bindings),
+        ("core", "task", task_bindings),
+        ("std", "collections", comparison::source_bindings),
+        ("std", "string", string::source_bindings),
+    ];
+    owners.into_iter().map(|(package, path, populate)| {
+        let mut bindings = Vec::new();
+        populate(&mut bindings);
+        (namespaces::module(package, path), bindings)
+    })
 }
 
-/// Native standard providers and their ordinary source facades. I/O is separate.
+/// Attach Rust adapters to the canonical authored inventory.
+#[cfg(any(feature = "authored-source", test))]
 pub fn modules() -> Vec<Module> {
-    macro_rules! module {
-        ($package:literal, $name:literal) => {
-            Module::new(
-                $package,
-                $name,
-                include_str!(concat!("../declarations/", $package, "/", $name, ".kgr")),
-            )
-        };
-    }
-    vec![
-        module!("alloc", "string_defaults").with_bindings(string::source_default),
-        module!("core", "array").with_bindings(arrays::source_bindings),
-        module!("core", "char").with_bindings(character::source_bindings),
-        module!("core", "num").with_bindings(numeric::source_bindings),
-        Module::new("core", "task", tasks::SOURCE).with_bindings(task_bindings),
-        module!("std", "array"),
-        module!("std", "char"),
-        module!("std", "cmp"),
-        module!("std", "collections").with_bindings(comparison::source_bindings),
-        module!("std", "convert"),
-        module!("std", "default"),
-        module!("std", "fmt"),
-        module!("std", "future"),
-        module!("std", "hash"),
-        module!("std", "iter"),
-        module!("std", "num"),
-        module!("std", "ops"),
-        module!("std", "option"),
-        module!("std", "prelude"),
-        module!("std", "result"),
-        module!("std", "str"),
-        module!("std", "string").with_bindings(string::source_bindings),
-        module!("std", "task"),
-    ]
+    let mut bindings: BTreeMap<_, _> = bindings().collect();
+    let modules = LIBRARY
+        .modules()
+        .map(|(package, module)| {
+            let identity = package.identity(module);
+            Module {
+                bindings: bindings.remove(&identity).unwrap_or_default(),
+                identity,
+                text: module.text,
+            }
+        })
+        .collect();
+    assert!(
+        bindings.is_empty(),
+        "adapter owner missing from authored inventory"
+    );
+    modules
 }
 
 fn task_bindings(bindings: &mut Vec<Binding>) {
@@ -141,13 +136,24 @@ fn task_bindings(bindings: &mut Vec<Binding>) {
     ]);
 }
 
-/// Attach the optional I/O declarations to their separately supplied sink bindings.
-pub fn output(bindings: [(&'static str, HostCallPolicy, PendingBinding); 2]) -> Module {
-    Module::new("std", "io", io::SOURCE).with_bindings(|registered| {
-        registered.extend(bindings.map(|(name, policy, pending)| {
+pub(crate) fn output_bindings(bindings: OutputBindings) -> Vec<Binding> {
+    bindings
+        .into_iter()
+        .map(|(name, policy, pending)| {
             let mut binding = Binding::function(name, pending);
             binding.host_policy = Some(policy);
             binding
-        }));
-    })
+        })
+        .collect()
+}
+
+/// Attach the optional I/O declarations to their separately supplied sink bindings.
+#[cfg(any(feature = "authored-source", test))]
+pub fn output(bindings: OutputBindings) -> Module {
+    let (package, module) = OUTPUT.modules().next().expect("I/O document");
+    Module {
+        identity: package.identity(module),
+        text: module.text,
+        bindings: output_bindings(bindings),
+    }
 }

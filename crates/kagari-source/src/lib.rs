@@ -2,6 +2,7 @@
 pub mod declaration_tree;
 pub mod diagnostic;
 pub mod identity;
+pub mod library_source;
 pub mod line_index;
 pub mod literal;
 pub mod package;

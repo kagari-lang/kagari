@@ -17,10 +17,10 @@ use kagari_common::{
     },
     span::Span,
 };
-use kagari_package::library::standard_prelude;
 use kagari_source::{
     diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceDatabase,
 };
+use kagari_std_source::LIBRARY;
 use kagari_stdlib::namespaces;
 use kagari_syntax::parser::{ParseOptions, parse};
 use kagari_types::declaration::names::NameNamespace;
@@ -241,7 +241,7 @@ fn authored_prelude_reexport_keeps_its_physical_import_site() {
     let prelude = graph
         .catalog
         .definitions
-        .lookup_module(&standard_prelude())
+        .lookup_module(&LIBRARY.offered_preludes().next().unwrap())
         .unwrap();
     let provider = graph.node(&prelude).unwrap();
     let analysis = snapshot.file(provider.file).unwrap();

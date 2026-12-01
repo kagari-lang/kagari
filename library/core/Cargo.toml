@@ -5,3 +5,8 @@ edition.workspace = true
 license.workspace = true
 description = "Authored Kagari core library sources for embedded frontends"
 include = ["src/lib.rs", "*.kgr"]
+
+[dependencies]
+blake3 = "1"
+kagari-common.workspace = true
+kagari-source.workspace = true

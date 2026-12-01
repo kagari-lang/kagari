@@ -1,7 +1,10 @@
 //! Standard-library inputs for tests and benches below the compiler boundary.
-use kagari_package::library::{include_foundation, with_standard_imports};
-use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
-use kagari_stdlib::source;
+use kagari_core_source::assemble;
+use kagari_source::{
+    source::SourceFile,
+    source_database::{ImportDefaults, SourceSnapshot},
+};
+use kagari_std_source::LIBRARY;
 use std::sync::Arc;
 
 /// Owns immutable authored documents so repeated captures reuse their file IDs and revisions.
@@ -9,20 +12,7 @@ pub(crate) struct StandardSources(Vec<Arc<SourceFile>>);
 
 impl StandardSources {
     pub(crate) fn new() -> Self {
-        Self(
-            source::modules()
-                .into_iter()
-                .map(|module| {
-                    let identity = module.identity;
-                    let name = format!(
-                        "stdlib-test:///{}/{}.kgr",
-                        identity.package.0,
-                        identity.path.join("/")
-                    );
-                    Arc::new(SourceFile::new_in_module(name, module.text, identity).unwrap())
-                })
-                .collect(),
-        )
+        Self(LIBRARY.documents())
     }
 
     /// Adds the authored documents and selects std in one package projection. The
@@ -30,13 +20,18 @@ impl StandardSources {
     pub(crate) fn capture(&self, source: SourceSnapshot) -> SourceSnapshot {
         let importers = source
             .files()
-            .map(|file| file.module_identity().package.clone());
-        let packages = with_standard_imports(source.packages(), importers).unwrap();
-        let cancel = Default::default();
-        let source = source
-            .include_files(self.0.iter().cloned(), &cancel)
-            .unwrap()
-            .with_packages(packages);
-        include_foundation(source, &cancel).unwrap()
+            .map(|file| file.module_identity().package.clone())
+            .collect();
+        assemble(
+            source,
+            self.0.iter().cloned(),
+            [ImportDefaults {
+                importers: &importers,
+                aliases: &LIBRARY.aliases(),
+                prelude: LIBRARY.offered_preludes().next().as_ref(),
+            }],
+            &Default::default(),
+        )
+        .unwrap()
     }
 }

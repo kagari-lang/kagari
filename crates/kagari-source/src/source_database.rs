@@ -1,15 +1,17 @@
+#[cfg(test)]
+mod assembly_tests;
 mod generated;
 #[cfg(test)]
 mod generated_tests;
 
 use crate::{
     identity::{FileId, FileSpan, Revision},
-    package::PackageEnvironment,
+    package::{PackageEnvironment, PackageEnvironmentError},
     source::SourceFile,
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, ModuleIdentityError},
+    identity::{ModuleIdentity, ModuleIdentityError, PackageId},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -103,6 +105,23 @@ pub struct CapturedSource {
     pub text: String,
 }
 
+/// Lookup defaults selected for explicit recipients by the source caller.
+#[derive(Clone, Copy)]
+pub struct ImportDefaults<'a> {
+    pub importers: &'a BTreeSet<PackageId>,
+    pub aliases: &'a BTreeMap<String, PackageId>,
+    pub prelude: Option<&'a ModuleIdentity>,
+}
+
+/// Assembly failed without modifying the input database or retained snapshots.
+#[derive(Debug, Error)]
+pub enum SourceAssemblyError {
+    #[error(transparent)]
+    Documents(#[from] SourceDatabaseError),
+    #[error(transparent)]
+    Packages(#[from] PackageEnvironmentError),
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SourceSnapshot {
     revision: Revision,
@@ -111,6 +130,40 @@ pub struct SourceSnapshot {
 }
 
 impl SourceSnapshot {
+    /// Adds documents and lookup defaults, without selecting packages or acquiring sources.
+    /// Common aliases apply to all available scopes. Scoped defaults apply only to
+    /// the given recipients. Defaults cannot create their own recipient or target scopes.
+    pub fn assemble<'a>(
+        self,
+        additional: impl IntoIterator<Item = Arc<SourceFile>>,
+        common_aliases: &BTreeMap<String, PackageId>,
+        defaults: impl IntoIterator<Item = ImportDefaults<'a>>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, SourceAssemblyError> {
+        let check = || {
+            cancel
+                .check()
+                .map_err(|_| SourceDatabaseError::CaptureCancelled)
+        };
+        check()?;
+        let source = self.include_files(additional, cancel)?;
+        let mut packages = source.packages().clone();
+        for file in source.files() {
+            check()?;
+            packages.include_owner(&file.module_identity().package)?;
+        }
+        if !common_aliases.is_empty() {
+            let importers: Vec<_> = packages.scopes().keys().cloned().collect();
+            packages.add_import_defaults(&importers, common_aliases, None)?;
+        }
+        for defaults in defaults {
+            check()?;
+            packages.add_import_defaults(defaults.importers, defaults.aliases, defaults.prelude)?;
+        }
+        check()?;
+        Ok(source.with_packages(packages))
+    }
+
     /// Analyze an existing file without allocating a new source or module identity.
     pub fn single_file(file: Arc<SourceFile>) -> Self {
         Self {

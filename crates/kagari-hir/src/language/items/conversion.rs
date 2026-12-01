@@ -53,7 +53,7 @@ mod tests {
         types::TypeId,
     };
     use kagari_common::identity::DefinitionKind;
-    use kagari_package::library::packaged_modules;
+    use kagari_core_source::packaged_modules;
     use kagari_source::{
         diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceSnapshot,
     };
