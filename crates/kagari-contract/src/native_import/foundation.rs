@@ -29,15 +29,17 @@ impl FoundationNative {
         let definition = definitions.resolve(id).ok()?;
         let mut segments = definition.segments();
         let segment = segments.next()?;
+        let module = definition.module();
         if segments.next().is_some()
-            || definition.module().package.0 != "kagari-core"
+            || module.package().as_str() != "kagari-core"
+            || module.path_len() != 1
             || segment.kind != DefinitionKind::Function
             || segment.occurrence != 0
         {
             return None;
         }
-        match definition.module().path.as_slice() {
-            [module] if module == "ops" => Some(Self::RangeBound(match segment.name {
+        match module.segment(0)? {
+            "ops" => Some(Self::RangeBound(match segment.name {
                 "range_bound" => RangeKind::Exclusive,
                 "inclusive_bound" => RangeKind::Inclusive,
                 "from_bound" => RangeKind::From,
@@ -46,7 +48,7 @@ impl FoundationNative {
                 "full_bound" => RangeKind::Full,
                 _ => return None,
             })),
-            [module] if module == "result" => match segment.name {
+            "result" => match segment.name {
                 "make_err_residual" => Some(Self::MakeErrResidual),
                 "forward_err_origin" => Some(Self::ForwardErrOrigin),
                 _ => None,

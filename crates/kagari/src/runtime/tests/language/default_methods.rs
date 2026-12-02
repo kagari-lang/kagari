@@ -5,8 +5,7 @@ use kagari_bytecode::{
     program::{ModuleRef, identity, verify_program},
 };
 use kagari_common::identity::{
-    ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
-    table::DefinitionId,
+    ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata, table::DefinitionId,
 };
 use kagari_contract::{
     callable::{construction::evidence::ConstructionSelection, witness::OperationWitness},
@@ -70,13 +69,7 @@ fn imported_defaults_preserve_private_helpers_and_definition_context() {
     ] {
         let path = format!("mem://{name}");
         engine
-            .bind_module(
-                &path,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(&path, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         let id = engine
             .set_source(&path, source.into(), SourceLayer::Base)
@@ -113,11 +106,10 @@ fn imported_defaults_preserve_private_helpers_and_definition_context() {
         })
         .unwrap();
     let origin = default.metadata.debug.source_module.unwrap();
-    assert_eq!(
+    assert!(
         artifact.records().program.modules[origin.index()]
             .identity
-            .path,
-        ["model"]
+            .path_eq(&["model"])
     );
     let context = ExecutionContext::default();
     let mut runtime = engine.runtime(context.clone());
@@ -486,13 +478,7 @@ fn main() -> i32 {
     ] {
         let path = format!("mem://{name}");
         engine
-            .bind_module(
-                &path,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(&path, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         let revision = engine
             .set_source(&path, source.into(), SourceLayer::Base)

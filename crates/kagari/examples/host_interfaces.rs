@@ -142,13 +142,13 @@ fn counter_bindings(declaration: &ModuleDecl) -> NativeBindings<'_> {
 
 fn provider_engine(declarations: &[ModuleDecl; 2], cancel: &CancellationToken) -> KagariEngine {
     let [reader, counter] = declarations;
-    let interfaces = &reader.identity().package;
+    let interfaces = reader.identity().package();
     let demo = counter.identity();
     let packages = PackageEnvironment::new(
         [
             (interfaces.clone(), Default::default()),
             (
-                demo.package.clone(),
+                demo.package().clone(),
                 authored::depends_on([("interfaces", interfaces)]),
             ),
         ]
@@ -179,7 +179,7 @@ fn emit(
 ) -> Vec<u8> {
     let (source, file) = authored::capture(root, text, declarations, packages, cancel).unwrap();
     let source = engine
-        .prepare_snapshot(source, [&root.package], cancel)
+        .prepare_snapshot(source, [root.package()], cancel)
         .unwrap();
     let checked = engine.compile_snapshot(source, file, cancel).unwrap();
     let artifact = engine
@@ -247,21 +247,21 @@ fn main() {
         &reader,
         READER,
         &[],
-        PackageEnvironment::new([(reader.package.clone(), Default::default())].into()).unwrap(),
+        PackageEnvironment::new([(reader.package().clone(), Default::default())].into()).unwrap(),
         &cancel,
     );
     let stdlib = author.native_installation().clone();
     drop(author);
     let packages = PackageEnvironment::new(
         [
-            (reader.package.clone(), Default::default()),
+            (reader.package().clone(), Default::default()),
             (
-                demo.package.clone(),
-                authored::depends_on([("interfaces", &reader.package)]),
+                demo.package().clone(),
+                authored::depends_on([("interfaces", reader.package())]),
             ),
             (
-                client.package.clone(),
-                authored::depends_on([("interfaces", &reader.package), ("demo", &demo.package)]),
+                client.package().clone(),
+                authored::depends_on([("interfaces", reader.package()), ("demo", demo.package())]),
             ),
         ]
         .into(),

@@ -1,7 +1,7 @@
 //! Retained identity prefixes, fixed-ID remapping and analysis-local binding ownership.
 use crate::analysis::*;
 use crate::declarations::DeclarationId;
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 fn snapshot(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
@@ -211,10 +211,7 @@ fn published_cache_scopes_retain_prefixes_and_reject_foreign_queries() {
 #[test]
 fn definitions_are_module_owned_but_bindings_are_analysis_and_body_owned() {
     let text = "fn same(value: i32) -> i32 { val n = value; n } fn use_it() -> i32 { same(1) }";
-    let module = |name: &str| ModuleIdentity {
-        package: PackageId("game".into()),
-        path: vec![name.into()],
-    };
+    let module = |name: &str| ModuleIdentity::new("game", [name]).unwrap();
     let mut sources = SourceDatabase::default();
     let a = sources.bind_module("a.kgr", module("a")).unwrap();
     let _b = sources.bind_module("b.kgr", module("b")).unwrap();

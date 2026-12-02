@@ -167,13 +167,23 @@ impl AnalysisDatabase {
         source: SourceSnapshot,
         cancel: &CancellationToken,
     ) -> Result<DeclarationSnapshot, AnalysisError> {
+        self.prepare_declarations(&source, None, cancel)
+    }
+
+    pub(super) fn prepare_declarations(
+        &mut self,
+        source: &SourceSnapshot,
+        invalid_children: Option<&mut BTreeMap<FileId, Vec<Diagnostic>>>,
+        cancel: &CancellationToken,
+    ) -> Result<DeclarationSnapshot, AnalysisError> {
         cancel.check()?;
         let lowered_files = source_preparation::prepare(
             SourcePreparer {
                 inline_ids: &mut self.inline_ids,
                 limits: self.parse_limits,
+                invalid_children,
             },
-            &source,
+            source,
             cancel,
         )?;
         cancel.check()?;

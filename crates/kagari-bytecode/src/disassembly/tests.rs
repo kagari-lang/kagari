@@ -14,7 +14,7 @@ use crate::{
 };
 use kagari_abi::representation::ValueType;
 use kagari_common::{
-    identity::{DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext},
+    identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext},
     span::Span,
 };
 use kagari_contract::{
@@ -36,10 +36,7 @@ use kagari_types::{
 use std::io::{self, Write};
 
 fn identity(path: &str) -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId("fixture".into()),
-        path: vec![path.into()],
-    }
+    ModuleIdentity::new("fixture", [path]).unwrap()
 }
 
 fn function(name: &str) -> BytecodeFunction {

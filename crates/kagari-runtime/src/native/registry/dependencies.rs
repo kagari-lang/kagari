@@ -575,8 +575,8 @@ mod tests {
     use crate::{Runtime, RuntimeConfig, module::VerifiedProgram};
     use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
     use kagari_common::identity::{
-        DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext,
-        metadata::DefinitionMetadata, table::DefinitionId,
+        DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
+        table::DefinitionId,
     };
     use kagari_compiler::source::lower::module_contract;
     use kagari_contract::{
@@ -854,10 +854,7 @@ mod tests {
     #[test]
     fn uninstalled_external_schema_cannot_publish_a_source_free_module() {
         let context = DefinitionContext::new().unwrap();
-        let mut declaration = ModuleDecl::new(ModuleIdentity {
-            package: PackageId("example".into()),
-            path: vec!["roots".into()],
-        });
+        let mut declaration = ModuleDecl::new(ModuleIdentity::new("example", ["roots"]).unwrap());
         let definition = TypeDef {
             name: "Player".into(),
             kind: TypeDefKind::Host(HostTypePolicy {

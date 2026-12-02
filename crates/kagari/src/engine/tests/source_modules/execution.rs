@@ -270,11 +270,7 @@ fn selected_program_bodies_call_current_dependencies_and_reject_stale_reload() {
     let dependency = _selected_old
         .members()
         .find(|module| {
-            module.bytecode.identity
-                == ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec!["dependency".into()],
-                }
+            module.bytecode.identity == ModuleIdentity::new("pkg", ["dependency"]).unwrap()
         })
         .unwrap();
     let retention = runtime
@@ -401,11 +397,7 @@ fn malformed_programs_are_rejected_before_any_member_is_published() {
             .modules
             .iter()
             .position(|module| {
-                module.identity
-                    == ModuleIdentity {
-                        package: PackageId("pkg".into()),
-                        path: vec!["dependency".into()],
-                    }
+                module.identity == ModuleIdentity::new("pkg", ["dependency"]).unwrap()
             })
             .unwrap(),
     );

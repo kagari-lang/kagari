@@ -18,9 +18,7 @@ use self::{
     filesystem::{directory_exists, entry_kind, exact_path, rebuild, root_path, source_path},
 };
 use crate::source_database::CapturedSource;
-use kagari_common::identity::{
-    MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity, ModuleIdentityError, PackageId,
-};
+use kagari_common::identity::{MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity, ModuleIdentityError};
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     fs, io,
@@ -157,16 +155,12 @@ fn walk(
             decode(stem).ok_or_else(|| invalid(&path, "noncanonical component encoding"))?;
         exact_path(&path)?;
         scope.push(component);
-        let module = ModuleIdentity {
-            package: PackageId(scope[0].clone()),
-            path: scope[1..].to_vec(),
+        let invalid_owner = |source| DeclarationTreeError::InvalidDiskOwner {
+            path: path.clone(),
+            source,
         };
-        module
-            .validate_source()
-            .map_err(|source| DeclarationTreeError::InvalidDiskOwner {
-                path: path.clone(),
-                source,
-            })?;
+        let module = ModuleIdentity::new(scope[0].as_str(), &scope[1..]).map_err(invalid_owner)?;
+        module.validate_source().map_err(invalid_owner)?;
         if kind.is_dir() {
             walk(&path, scope, file, finish_directory)?;
         } else {

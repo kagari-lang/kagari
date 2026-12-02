@@ -27,7 +27,7 @@ fn capture(
     );
     let root = sources
         .files()
-        .find(|file| file.module_identity().package.0 == "app")
+        .find(|file| file.module_identity().package().as_str() == "app")
         .unwrap()
         .id();
     (sources, root)
@@ -122,7 +122,7 @@ fn nested_host_fields_select_the_declared_members_and_enforce_visibility() {
         let (sources, root) = capture(&mut SourceDatabase::default(), host, CLIENT);
         let owner = sources
             .files()
-            .find(|file| file.module_identity().package.0 == "host")
+            .find(|file| file.module_identity().package().as_str() == "host")
             .unwrap()
             .module_identity()
             .clone();

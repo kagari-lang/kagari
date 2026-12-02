@@ -30,10 +30,7 @@ pub fn make()->HashMap<Key,i32> {val m:HashMap<Key,i32> = HashMap::new();m.inser
             engine
                 .bind_module(
                     &path,
-                    ModuleIdentity {
-                        package: PackageId("pkg".into()),
-                        path: vec![name.into()],
-                    },
+                    ModuleIdentity::new("pkg", [name]).unwrap(),
                 )
                 .unwrap();
             let id = engine

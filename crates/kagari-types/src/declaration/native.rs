@@ -4,7 +4,7 @@
 use crate::declaration::TypeDef;
 use crate::range::RangeKind;
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, PackageId,
+    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
     table::{DefinitionId, DefinitionTable, DefinitionView},
 };
 use serde::{Deserialize, Serialize};
@@ -50,8 +50,9 @@ pub fn language_type(
     name: &str,
 ) -> bool {
     definitions.resolve(id).is_ok_and(|view| {
-        view.module().package.0 == package
-            && view.module().path == [module]
+        let owner = view.module();
+        owner.package() == package
+            && owner.path_eq(&[module])
             && view.segments().count() == 1
             && view.last().is_some_and(|part| {
                 part.kind == DefinitionKind::NativeType && part.name == name && part.occurrence == 0
@@ -67,10 +68,7 @@ impl NativeTypeConstructor {
             Self::Range(kind) => ("kagari-core", "ops", kind.name()),
         };
         DefinitionPath {
-            module: ModuleIdentity {
-                package: PackageId(package.into()),
-                path: vec![module.into()],
-            },
+            module: ModuleIdentity::new(package, [module]).expect("fixed native type module path"),
             path: vec![DefinitionPathSegment {
                 kind: self.declaration_kind(),
                 name: name.into(),
@@ -98,10 +96,10 @@ impl NativeTypeConstructor {
     /// The reserved slot for a top-level Native declaration, not proof that the
     /// definition has the required kind, occurrence or shape.
     pub fn reserved_name(owner: &ModuleIdentity, name: &str) -> Option<Self> {
-        let [module] = owner.path.as_slice() else {
+        if owner.path_len() != 1 {
             return None;
-        };
-        match (owner.package.0.as_str(), module.as_str()) {
+        }
+        match (owner.package().as_str(), owner.segment(0)?) {
             ("kagari-alloc", "string") if name == "String" => Some(Self::String),
             ("kagari-core", "ops") => RangeKind::ALL
                 .into_iter()

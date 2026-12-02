@@ -1,14 +1,11 @@
 use crate::aggregates::implementations::*;
 use crate::{tests::common, types::TypeId};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
 use kagari_types::scalar::BuiltinType;
 
 fn definition(context: &DefinitionContext, kind: DefinitionKind, name: &str) -> DefinitionId {
     let root = context
-        .intern_root(&ModuleIdentity {
-            package: PackageId("pkg".into()),
-            path: vec!["module".into()],
-        })
+        .intern_root(&ModuleIdentity::new("pkg", ["module"]).unwrap())
         .unwrap();
     context.intern_child(root, kind, name, 0).unwrap()
 }

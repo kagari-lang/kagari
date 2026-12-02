@@ -5,7 +5,10 @@ use crate::{
     collections::{HashMap, HashSet},
     lower::{LoweredModule, lower_module_controlled, supplied_module_syntax},
 };
-use kagari_common::cancellation::{CancellationToken, Cancelled};
+use kagari_common::{
+    cancellation::{CancellationToken, Cancelled},
+    identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentityError},
+};
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
     identity::FileId,
@@ -28,6 +31,8 @@ use std::{
 pub(super) struct SourcePreparer<'a> {
     pub(super) inline_ids: &'a mut HashMap<(FileId, String), FileId>,
     pub(super) limits: ParseLimits,
+    /// Only the diagnostics query may continue without an unrepresentable child.
+    pub(super) invalid_children: Option<&'a mut BTreeMap<FileId, Vec<Diagnostic>>>,
 }
 
 /// A logical view paired with the exact immutable parse that owns its locator.
@@ -119,8 +124,8 @@ pub(super) fn prepare(
 /// Physical parses are shared; logical sources retain original byte coordinates and
 /// their assigned parser diagnostics. No HIR is constructed.
 ///
-/// Returns an error for cancellation or an invalid supplied inline range, without
-/// returning a partial manifest.
+/// Cancellation and invalid supplied inline ranges always abort. An unrepresentable
+/// child aborts unless the diagnostics-only caller retains its declaration error.
 pub(super) fn prepare_syntax(
     preparer: &mut SourcePreparer<'_>,
     sources: &SourceSnapshot,
@@ -133,7 +138,7 @@ pub(super) fn prepare_syntax(
             limits: preparer.limits,
         };
         let physical = Arc::new(parse(source, options, cancel)?);
-        for logical in discover_modules(source, &physical, preparer.inline_ids, cancel)? {
+        for logical in discover_modules(source, &physical, preparer, cancel)? {
             cancel.check()?;
             let file = logical.source.id();
             let parsed = ParsedModule {
@@ -156,7 +161,7 @@ pub(super) fn prepare_syntax(
 fn discover_modules(
     source: &Arc<SourceFile>,
     parsed: &Parse,
-    inline_ids: &mut HashMap<(FileId, String), FileId>,
+    preparer: &mut SourcePreparer<'_>,
     cancel: &CancellationToken,
 ) -> Result<Vec<LogicalSource>, AnalysisError> {
     let root =
@@ -180,13 +185,26 @@ fn discover_modules(
             if !generated.insert((source.id(), name.clone())) {
                 continue;
             }
-            let id = *inline_ids
+            let id = *preparer
+                .inline_ids
                 .entry((source.id(), name.clone()))
                 .or_insert_with(FileId::fresh);
-            pending.push_back((
-                Arc::new(SourceFile::inline_module(&source, &name, id, range)),
-                child,
-            ));
+            match SourceFile::inline_module(&source, &name, id, range) {
+                Ok(file) => pending.push_back((Arc::new(file), child)),
+                Err(ModuleIdentityError::PathByteLimit)
+                    if let Some(errors) = &mut preparer.invalid_children =>
+                {
+                    let span = module.name().expect("named inline module").body_span();
+                    errors.entry(source.origin_id()).or_default().push(
+                        Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
+                            resource: "module identity path bytes",
+                            limit: MAX_IDENTITY_PATH_BYTES,
+                        })
+                        .with_span(span),
+                    );
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         logical.push(LogicalSource {
             source,

@@ -6,8 +6,7 @@ use crate::declaration_export::ModuleDecl;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext,
-        metadata::DefinitionMetadata,
+        DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
     },
 };
 use kagari_hir::analysis::AnalysisDatabase;
@@ -34,10 +33,7 @@ const OVERRIDE: NativeTarget<'_> = NativeTarget::ImplMethod {
 };
 
 fn owner() -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId("bindings".into()),
-        path: vec!["api".into()],
-    }
+    ModuleIdentity::new("bindings", ["api"]).unwrap()
 }
 
 fn declaration(text: &str) -> ModuleDecl {

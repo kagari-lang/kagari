@@ -10,7 +10,7 @@ use kagari_bytecode::{
     },
 };
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
+    DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
 };
 use kagari_contract::{
     native_import::NativeImport,
@@ -48,10 +48,7 @@ use std::{collections::BTreeMap, error::Error};
 
 fn cold_declarations() -> Result<DefinitionMetadata<ModuleDecl>, Box<dyn Error>> {
     let context = DefinitionContext::new()?;
-    let identity = ModuleIdentity {
-        package: PackageId("demo".into()),
-        path: vec![],
-    };
+    let identity = ModuleIdentity::root("demo");
     let root = context.intern_root(&identity)?;
     let limit = context.intern_child(root, DefinitionKind::Function, "limit", 0)?;
     let mut declarations = ModuleDecl::new(identity);

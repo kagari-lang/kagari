@@ -3,7 +3,7 @@ use crate::tests::support::bytecode::load_bytecode;
 use crate::{authored_standard, test_library};
 use kagari_bytecode::{artifact::KbcArtifact, program::BytecodeProgram};
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
+    DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
 };
 use kagari_runtime::{
     Runtime,
@@ -69,10 +69,7 @@ fn add_score_policy() -> HostCallPolicy {
 
 fn declarations() -> DefinitionMetadata<ModuleDecl> {
     let context = DefinitionContext::new().unwrap();
-    let mut module = ModuleDecl::new(ModuleIdentity {
-        package: PackageId("model".into()),
-        path: vec![],
-    });
+    let mut module = ModuleDecl::new(ModuleIdentity::root("model"));
     let root = context.intern_root(&module.identity).unwrap();
     let player = context
         .intern_child(root, DefinitionKind::HostType, "Player", 0)

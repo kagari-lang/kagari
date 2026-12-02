@@ -58,12 +58,9 @@ use kagari_source::package::{PackageEnvironment, PackageScope};
 use std::{error::Error, slice};
 
 fn engine_with_numbers() -> Result<KagariEngine, Box<dyn Error>> {
-    let package = PackageId("acme-numbers".into());
+    let package = PackageId::new("acme-numbers");
     let document = ModuleDecl::from_source(
-        ModuleIdentity {
-            package: package.clone(),
-            path: vec![],
-        },
+        ModuleIdentity::root(package.clone()),
         "pub native fn number(value: i32) -> i32;\n",
     )?;
     let packages = PackageEnvironment::new([(package, PackageScope::default())].into())?;
@@ -203,7 +200,7 @@ never captures an engine, bundle, heap root or runtime-specific enum layout.
 
 ```rust
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, PackageId,
+    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
 };
 use kagari_runtime::native::{
     assembly::{
@@ -221,7 +218,7 @@ use kagari_runtime::native::{
 use kagari_types::{declaration::{TypeDefKind, VariantDef}, scalar::BuiltinType};
 
 fn owner(module: &str) -> ModuleIdentity {
-    ModuleIdentity { package: PackageId("demo".into()), path: vec![module.into()] }
+    ModuleIdentity::new("demo", [module]).expect("fixed example module name")
 }
 
 fn path(module: &str, kind: DefinitionKind, name: &str) -> DefinitionPath {

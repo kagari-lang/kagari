@@ -160,7 +160,7 @@ fn index_modules<'a>(
         if units.is_empty() {
             order.push(unit.module);
             members
-                .entry(module.source.module_identity().package.clone())
+                .entry(module.source.module_identity().package().clone())
                 .or_default()
                 .push(unit.module);
         }
@@ -211,7 +211,7 @@ fn finish_graph(
         participation::add_references(module, &mut facts, &catalog, &members, cancel)?;
         // A package hub avoids a quadratic clique. Rootless packages use their
         // first logical module rather than requiring a physical root source.
-        let package = &members[&catalog.identity(unit.module).package];
+        let package = &members[catalog.identity(unit.module).package()];
         let hub = package[0];
         if unit.module == hub {
             facts.dependencies.extend_from_slice(&package[1..]);
@@ -553,11 +553,11 @@ fn add_package_prefixes(
     for module in sources {
         let unit = SourceUnit::of(module, &catalog.definitions);
         let portable = module.source.module_identity();
-        for len in 0..portable.path.len() {
+        for (len, component) in portable.segments().enumerate() {
             cancel.check()?;
             let identity = catalog
                 .definitions
-                .lookup_module_path(&portable.package, &portable.path[..len])
+                .lookup_module_path(portable.package(), portable.segments().take(len))
                 .expect("registered prefix");
             let namespace = match catalog.modules.get(&identity).map(Vec::as_slice) {
                 Some([parent]) => NamespaceId::Module(*parent),
@@ -566,7 +566,7 @@ fn add_package_prefixes(
             };
             let child = catalog
                 .definitions
-                .module_child(identity, &portable.path[len])
+                .module_child(identity, component)
                 .expect("registered child");
             let target = catalog
                 .modules
@@ -585,18 +585,15 @@ fn add_package_prefixes(
                     glob_allowed: true,
                 });
             let names = Arc::make_mut(&mut table.names);
-            let name = LocalName::new(&portable.path[len]).expect("installed module component");
-            if names
-                .candidates(&portable.path[len], NameNamespace::Type)
-                .is_none()
-            {
+            let name = LocalName::new(component).expect("installed module component");
+            if names.candidates(component, NameNamespace::Type).is_none() {
                 names.add(
                     NameNamespace::Type,
                     name,
                     candidate(
                         &unit,
                         Some(ResolvedTarget::Namespace(target)),
-                        BindingOrigin::Package(portable.package.clone()),
+                        BindingOrigin::Package(portable.package().clone()),
                         Visibility::Public,
                         None,
                     ),

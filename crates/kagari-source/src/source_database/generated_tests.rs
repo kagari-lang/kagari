@@ -21,8 +21,7 @@ fn generated_refresh_preserves_editor_layers_and_retained_locations() {
     let mut db = SourceDatabase::new("/project").unwrap();
     let cancel = CancellationToken::default();
     let packages =
-        PackageEnvironment::new([(PackageId("app".into()), PackageScope::default())].into())
-            .unwrap();
+        PackageEnvironment::new([(PackageId::new("app"), PackageScope::default())].into()).unwrap();
     db.replace_captured(
         vec![capture("user.kgr", "user.kgr", "app", "disk")],
         packages.clone(),

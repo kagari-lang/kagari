@@ -15,7 +15,7 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, PackageId,
+        DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
         map::DefinitionContext, metadata::DefinitionMetadata,
     },
 };
@@ -174,8 +174,8 @@ fn captured_packages_share_the_sdk_pipeline_and_select_current_calls() {
     let engine = standard_session();
     let disk_checked = engine.compile_package(disk_inputs, &cancel).unwrap();
     assert_eq!(
-        disk_checked.module_identity().package,
-        disk_inputs.root().family.package_id()
+        disk_checked.module_identity().package(),
+        &disk_inputs.root().family.package_id()
     );
     let initial = PackageBuildSet::capture(&engine, &project, &cancel).unwrap();
     let original = engine.compile_package(inputs, &cancel).unwrap();
@@ -185,7 +185,7 @@ fn captured_packages_share_the_sdk_pipeline_and_select_current_calls() {
         original.package_fingerprint(),
         disk_checked.package_fingerprint()
     );
-    assert!(original.module_identity().path.is_empty());
+    assert!(original.module_identity().is_root());
     assert_eq!(
         original.package_inputs().unwrap().fingerprint(),
         inputs.fingerprint()
@@ -403,20 +403,17 @@ fn detached_provider_dependency_and_independent_runtime_pin_require_the_exact_tr
     const CALLER: &str =
         include_str!("../../../tests/fixtures/embedding/installation/trait-pin-caller.kgr");
     let cancel = CancellationToken::default();
-    let [app, importer, owner] = ["app", "host", "contracts"].map(|name| ModuleIdentity {
-        package: PackageId(name.into()),
-        path: vec![],
-    });
-    let alias = |name: &str, target: &ModuleIdentity| (name.into(), target.package.clone());
+    let [app, importer, owner] = ["app", "host", "contracts"].map(ModuleIdentity::root);
+    let alias = |name: &str, target: &ModuleIdentity| (name.into(), target.package().clone());
     let scopes = [
         (
-            importer.package.clone(),
+            importer.package().clone(),
             PackageScope {
                 dependency_aliases: [alias("contracts", &owner)].into(),
                 ..Default::default()
             },
         ),
-        (owner.package.clone(), PackageScope::default()),
+        (owner.package().clone(), PackageScope::default()),
     ];
     let configuration = |contract| {
         let declarations = [
@@ -445,7 +442,7 @@ fn detached_provider_dependency_and_independent_runtime_pin_require_the_exact_tr
                 .clone()
                 .into_iter()
                 .chain([(
-                    app.package.clone(),
+                    app.package().clone(),
                     PackageScope {
                         dependency_aliases: [alias("host", &importer), alias("contracts", &owner)]
                             .into(),
@@ -714,10 +711,7 @@ fn host_script_packages_do_not_receive_implicit_standard_defaults_across_entries
         .source_snapshot(&mut SourceDatabase::default(), &cancel)
         .unwrap();
     let root_file = raw
-        .module(&ModuleIdentity {
-            package: app_id.clone(),
-            path: vec![],
-        })
+        .module(&ModuleIdentity::root(app_id.clone()))
         .unwrap()
         .id();
     let raw_analysis = engine.analyze(raw.clone(), &cancel).unwrap();

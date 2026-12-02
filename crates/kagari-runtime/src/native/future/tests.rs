@@ -23,7 +23,7 @@ use crate::{
     },
     value::{carriers::ScopedValue, host_values::HostRootObject, strings::StringObject},
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_gc::{error::GcError, object::GcObject, root::Root};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{
@@ -68,10 +68,7 @@ fn cold_claim_and_capture_handoff_keep_their_distinct_lifetimes() {
     let owner = allocation_owner(&mut runtime);
     let definitions = owner.definitions();
     let module = definitions
-        .lookup_root(&ModuleIdentity {
-            package: PackageId("fixtures".into()),
-            path: vec![],
-        })
+        .lookup_root(&ModuleIdentity::root("fixtures"))
         .unwrap();
     let player = definitions
         .lookup_child(module, DefinitionKind::HostType, "Player", 0)

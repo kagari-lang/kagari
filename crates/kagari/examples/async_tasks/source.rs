@@ -27,7 +27,7 @@ pub fn compile(io: &FakeIo) -> Result<(KagariEngine, CheckedModule), Box<dyn Err
             include_str!("request.kgr"),
         )?,
     ];
-    let demo = &declarations[0].identity().package;
+    let demo = declarations[0].identity().package();
     let bindings = declarations
         .iter()
         .zip(["demo::rpc", "demo::database"])
@@ -57,7 +57,7 @@ pub fn compile(io: &FakeIo) -> Result<(KagariEngine, CheckedModule), Box<dyn Err
         [
             (demo.clone(), Default::default()),
             (
-                client.package.clone(),
+                client.package().clone(),
                 authored::depends_on([("demo", demo)]),
             ),
         ]
@@ -71,7 +71,7 @@ pub fn compile(io: &FakeIo) -> Result<(KagariEngine, CheckedModule), Box<dyn Err
         &cancel,
     )?;
     let source = engine
-        .prepare_snapshot(source, [&client.package], &cancel)
+        .prepare_snapshot(source, [client.package()], &cancel)
         .map_err(|error| format!("{error:?}"))?;
     let checked = engine
         .compile_snapshot(source, file, &cancel)

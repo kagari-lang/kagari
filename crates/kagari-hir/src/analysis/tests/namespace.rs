@@ -1,6 +1,6 @@
 use crate::analysis::*;
 use crate::types::TypeId;
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_source::diagnostic::DiagnosticKind;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{declaration::names::NameNamespace, scalar::BuiltinType};
@@ -10,10 +10,7 @@ fn setup(text: &str) -> (SourceDatabase, AnalysisDatabase, FileId) {
     sources
         .bind_module(
             "library.kgr",
-            ModuleIdentity {
-                package: PackageId("pkg".into()),
-                path: vec!["library".into()],
-            },
+            ModuleIdentity::new("pkg", ["library"]).unwrap(),
         )
         .unwrap();
     sources
@@ -24,13 +21,7 @@ fn setup(text: &str) -> (SourceDatabase, AnalysisDatabase, FileId) {
         )
         .unwrap();
     sources
-        .bind_module(
-            "root.kgr",
-            ModuleIdentity {
-                package: PackageId("pkg".into()),
-                path: vec!["root".into()],
-            },
-        )
+        .bind_module("root.kgr", ModuleIdentity::new("pkg", ["root"]).unwrap())
         .unwrap();
     let file = sources
         .set("root.kgr", text.into(), SourceLayer::Base)

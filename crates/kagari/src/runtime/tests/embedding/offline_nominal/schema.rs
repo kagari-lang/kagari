@@ -185,14 +185,14 @@ impl NominalSchema {
         PackageEnvironment::new(
             [
                 (
-                    PackageId("left".into()),
+                    PackageId::new("left"),
                     PackageScope {
-                        dependency_aliases: [("right".into(), PackageId("right".into()))].into(),
+                        dependency_aliases: [("right".into(), PackageId::new("right"))].into(),
                         ..Default::default()
                     },
                 ),
-                (PackageId("right".into()), PackageScope::default()),
-                (PackageId("unused".into()), PackageScope::default()),
+                (PackageId::new("right"), PackageScope::default()),
+                (PackageId::new("unused"), PackageScope::default()),
             ]
             .into(),
         )
@@ -223,13 +223,18 @@ impl NominalSchema {
 
     pub fn source(&self, engine: &KagariEngine, file: FileId) -> SourceSnapshot {
         let source = engine.source_snapshot();
-        let caller = source.file(file).unwrap().module_identity().package.clone();
+        let caller = source
+            .file(file)
+            .unwrap()
+            .module_identity()
+            .package()
+            .clone();
         let packages = self.packages();
         let mut scopes = packages.scopes().clone();
         scopes.insert(
             caller,
             PackageScope {
-                dependency_aliases: [("left".into(), PackageId("left".into()))].into(),
+                dependency_aliases: [("left".into(), PackageId::new("left"))].into(),
                 ..Default::default()
             },
         );

@@ -3,7 +3,7 @@
 use crate::disassembly::presentation::{DisplayContext, effects, physical, quoted};
 use kagari_abi::representation::ValueType;
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId,
+    DefinitionKind, ModuleIdentity,
     table::{DefinitionId, DefinitionTableBuilder},
 };
 use kagari_contract::effects::EffectSet;
@@ -15,10 +15,7 @@ use kagari_types::{
 use std::collections::BTreeMap;
 
 fn module() -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId("game".into()),
-        path: vec!["model".into()],
-    }
+    ModuleIdentity::new("game", ["model"]).unwrap()
 }
 
 fn child(

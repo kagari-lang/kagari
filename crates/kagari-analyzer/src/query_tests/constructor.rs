@@ -1,6 +1,6 @@
 use crate::query_tests::{with_foundation, with_standard_sources};
 use crate::{AnalyzerQueries, query_tests::common::assert_source_spelling};
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_hir::{analysis::*, types::*};
 use kagari_hir::{declarations::DeclarationId, hir::expr::ExprKind};
 use kagari_source::{
@@ -105,8 +105,8 @@ fn core_and_local_variants_share_checked_constructor_and_pattern_facts() {
                 .resolve(variant.owner)
                 .unwrap()
                 .module()
-                .package
-                .0,
+                .package()
+                .as_str(),
             "kagari-core"
         );
     }
@@ -405,13 +405,7 @@ fn source_facades_and_value_parameters_preserve_constructor_owners() {
     let mut insert = |name: &str, text: &str| {
         let path = format!("memory://{name}");
         sources
-            .bind_module(
-                &path,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(&path, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         sources.set(&path, text.into(), SourceLayer::Base).unwrap()
     };

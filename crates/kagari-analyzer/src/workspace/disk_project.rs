@@ -3,7 +3,7 @@
 mod local;
 
 use self::local::LocalGraph;
-use super::{ContextAnalysis, EditorWorkspace};
+use super::EditorWorkspace;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
@@ -105,9 +105,9 @@ impl EditorWorkspace {
             .map(|(importer, aliases)| {
                 let aliases = aliases
                     .into_iter()
-                    .map(|(alias, target)| (alias, PackageId(target)))
+                    .map(|(alias, target)| (alias, PackageId::from(target)))
                     .collect();
-                (PackageId(importer), aliases)
+                (PackageId::from(importer), aliases)
             })
             .collect();
 
@@ -169,16 +169,16 @@ impl EditorWorkspace {
             .check()
             .map_err(|_| "declaration refresh cancelled")?;
         let previous = self.sources.snapshot().revision();
-        let had_aliases = project.published_aliases(&self.sources);
-        let had_prelude = project.published_prelude(&self.sources);
+        let had_aliases = project.published_aliases(&self.sources)?;
+        let had_prelude = project.published_prelude(&self.sources)?;
         let installed = self
             .sources
             .replace_generated(generated, cancel)
             .map_err(display_error)?;
         // A rescan may change default aliases or prelude without changing effective bytes.
         Ok(previous != installed.revision()
-            || had_aliases != project.published_aliases(&self.sources)
-            || had_prelude != project.published_prelude(&self.sources))
+            || had_aliases != project.published_aliases(&self.sources)?
+            || had_prelude != project.published_prelude(&self.sources)?)
     }
 }
 
@@ -201,19 +201,25 @@ impl DiskProject {
     ) -> Result<AnalysisSnapshot, String> {
         let source = self.project_inputs(
             &sources.snapshot(),
-            &self.export_inputs(sources),
+            &self.export_inputs(sources)?,
             self.graph.nodes.keys().collect(),
             cancel,
         )?;
         analysis.snapshot(source, cancel).map_err(display_error)
     }
 
-    pub(super) fn analyze_files(
+    pub(super) fn query_files<T>(
         &mut self,
         sources: &SourceDatabase,
         files: impl IntoIterator<Item = FileId>,
         cancel: &CancellationToken,
-    ) -> Result<Vec<ContextAnalysis>, String> {
+        mut query: impl FnMut(
+            Option<PackageSelection>,
+            BTreeSet<FileId>,
+            &mut AnalysisDatabase,
+            SourceSnapshot,
+        ) -> Result<T, String>,
+    ) -> Result<Vec<T>, String> {
         let mut groups = BTreeMap::<Option<PackageSelection>, BTreeSet<FileId>>::new();
         for file in files {
             if let Some(owners) = self.graph.owners.get(&file) {
@@ -225,7 +231,7 @@ impl DiskProject {
             }
         }
         let physical = sources.snapshot();
-        let exports = self.export_inputs(sources);
+        let exports = self.export_inputs(sources)?;
         groups
             .into_iter()
             .map(|(owner, files)| {
@@ -240,12 +246,7 @@ impl DiskProject {
                         entry.insert(AnalysisDatabase::new(sources.root()).map_err(display_error)?)
                     }
                 };
-                let snapshot = analysis.snapshot(source, cancel).map_err(display_error)?;
-                Ok(ContextAnalysis {
-                    selection: owner,
-                    files,
-                    snapshot,
-                })
+                query(owner, files, analysis, source)
             })
             .collect()
     }
@@ -283,7 +284,7 @@ impl DiskProject {
             // Loose editor documents are consumers. Declaration exports are provider inputs.
             for file in source.files() {
                 cancel.check().map_err(|_| "project analysis cancelled")?;
-                let owner = &file.module_identity().package;
+                let owner = file.module_identity().package();
                 if !self.graph.owners.contains_key(&file.id()) && !exports.packages.contains(owner)
                 {
                     importers.insert(owner.clone());
@@ -310,7 +311,7 @@ impl DiskProject {
         let available_exports = |aliases: &BTreeMap<String, PackageId>| {
             aliases
                 .iter()
-                .filter(|(_, target)| exports.packages.contains(target))
+                .filter(|(_, target)| exports.packages.contains(*target))
                 .map(|(alias, target)| (alias.clone(), target.clone()))
                 .collect::<BTreeMap<_, _>>()
         };
@@ -366,12 +367,13 @@ impl DiskProject {
             .map(|s| s.family.package_id())
             .collect();
         for source in &generated {
-            let package = &source.module.package;
+            let package = source.module.package();
 
             if local_packages.contains(package) {
                 return Err(format!(
                     "{}: export shares package identity {} with project sources",
-                    source.display_name, package.0
+                    source.display_name,
+                    package.as_str()
                 ));
             }
             if core_modules.contains(&source.module) {
@@ -384,33 +386,45 @@ impl DiskProject {
         Ok(generated)
     }
 
-    fn export_inputs(&self, sources: &SourceDatabase) -> ExportInputs {
+    fn export_inputs(&self, sources: &SourceDatabase) -> Result<ExportInputs, String> {
         // The local graph owns the projected module identity at a shared path.
         let packages = sources
             .export_files()
             .filter(|file| !self.graph.owners.contains_key(&file.id()))
-            .map(|file| file.module_identity().package.clone())
+            .map(|file| file.module_identity().package().clone())
             .collect();
-        ExportInputs {
+        Ok(ExportInputs {
             packages,
-            aliases: self.published_aliases(sources),
-            prelude: self.published_prelude(sources),
-        }
-    }
-
-    fn published_aliases(&self, sources: &SourceDatabase) -> BTreeMap<String, PackageId> {
-        LIBRARY.offered_aliases_for(|module| {
-            sources.published_export_files().any(|file| {
-                file.module_identity() == module && !self.graph.owners.contains_key(&file.id())
-            })
+            aliases: self.published_aliases(sources)?,
+            prelude: self.published_prelude(sources)?,
         })
     }
 
-    fn published_prelude(&self, sources: &SourceDatabase) -> Option<ModuleIdentity> {
-        LIBRARY.offered_preludes().find(|prelude| {
-            sources.published_export_files().any(|file| {
-                file.module_identity() == prelude && !self.graph.owners.contains_key(&file.id())
-            })
+    fn published_aliases(
+        &self,
+        sources: &SourceDatabase,
+    ) -> Result<BTreeMap<String, PackageId>, String> {
+        LIBRARY
+            .offered_aliases_for(|module| self.is_published(sources, module))
+            .map_err(display_error)
+    }
+
+    fn published_prelude(
+        &self,
+        sources: &SourceDatabase,
+    ) -> Result<Option<ModuleIdentity>, String> {
+        for prelude in LIBRARY.offered_preludes() {
+            let prelude = prelude.map_err(display_error)?;
+            if self.is_published(sources, &prelude) {
+                return Ok(Some(prelude));
+            }
+        }
+        Ok(None)
+    }
+
+    fn is_published(&self, sources: &SourceDatabase, module: &ModuleIdentity) -> bool {
+        sources.published_export_files().any(|file| {
+            file.module_identity() == module && !self.graph.owners.contains_key(&file.id())
         })
     }
 }

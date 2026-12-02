@@ -5,7 +5,10 @@ use crate::{
     filesystem::FilesystemSources,
     modules::{ModuleDiscovery, ModuleLimits, ModuleTree, VirtualSources},
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_common::{
+    cancellation::CancellationToken,
+    identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentityError},
+};
 use rstest::rstest;
 use std::{fs, sync::Arc};
 use support::{link_directory, scratch};
@@ -114,6 +117,34 @@ fn input_paths_limits_and_cancellation_are_enforced_before_publication() {
         ModuleTree::load(&input, "lib.kgr", ModuleLimits::default(), &cancel),
         Err(PackageError::Cancelled)
     ));
+}
+
+#[test]
+fn inline_owner_byte_overflow_fails_discovery_before_child_file_lookup() {
+    let parent = "x".repeat(MAX_IDENTITY_PATH_BYTES);
+    let text = format!("mod {parent} {{ mod y; }}");
+    let root = scratch();
+    fs::write(root.join("lib.kgr"), &text).unwrap();
+    let input = FilesystemSources::new(&root).unwrap();
+    let expected_origin = input.canonical_path("lib.kgr").unwrap().unwrap();
+    let error = ModuleTree::load(
+        &input,
+        "lib.kgr",
+        ModuleLimits::default(),
+        &CancellationToken::default(),
+    )
+    .unwrap_err();
+    let PackageError::Input {
+        origin,
+        range,
+        message,
+    } = error
+    else {
+        panic!("expected a package input error");
+    };
+    assert_eq!(origin, expected_origin.to_str().unwrap());
+    assert_eq!(&text[range.unwrap()], "y");
+    assert_eq!(message, ModuleIdentityError::PathByteLimit.to_string());
 }
 
 #[test]

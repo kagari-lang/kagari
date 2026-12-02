@@ -1,6 +1,7 @@
 //! Registration contracts need no source compiler or standard-library fixtures.
 use crate::{
     Runtime,
+    error::reason::ErrorReason,
     native::{
         binding::{Codec, NativeBinding, NativeResult},
         builder::ModuleBuilder,
@@ -15,7 +16,10 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
+use kagari_common::identity::{
+    MAX_IDENTITY_PATH_BYTES, ModuleIdentityError, map::DefinitionContext,
+    metadata::DefinitionMetadata,
+};
 use kagari_types::{declaration::module::ModuleDecl, scalar::BuiltinType};
 
 fn count(_cx: &mut NativeCall<'_>) -> NativeResult<u64> {
@@ -34,6 +38,18 @@ struct EmptyPayload;
 
 // SAFETY: This zero-sized registration fixture contains no fields or graph edges.
 unsafe impl NativeData for EmptyPayload {}
+
+#[test]
+fn oversized_host_module_path_is_a_registration_error() {
+    let identity = format!("example::{}::b", "a".repeat(MAX_IDENTITY_PATH_BYTES));
+    let Err(error) = ModuleBuilder::new(&identity, &DeclarationCatalog::default()) else {
+        panic!("oversized module path accepted")
+    };
+    assert_eq!(
+        error.reason(),
+        &ErrorReason::MetadataConflict(ModuleIdentityError::PathByteLimit.to_string())
+    );
+}
 
 #[test]
 fn inferred_binding_preserves_signedness() {

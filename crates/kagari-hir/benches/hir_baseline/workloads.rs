@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 use blake3::Hasher;
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_source::{
     identity::FileId,
     source_database::{SourceDatabase, SourceLayer},
@@ -107,10 +107,8 @@ impl Workload {
                 sources
                     .bind_module(
                         input.name,
-                        ModuleIdentity {
-                            package: PackageId("bench".into()),
-                            path: vec![input.name.trim_end_matches(".kgr").into()],
-                        },
+                        ModuleIdentity::new("bench", [input.name.trim_end_matches(".kgr")])
+                            .unwrap(),
                     )
                     .unwrap();
                 sources

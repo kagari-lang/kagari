@@ -95,7 +95,7 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
     let owner = candidate
         .modules()
         .iter()
-        .find(|module| module.identity.path == ["provider"])
+        .find(|module| module.identity.path_eq(&["provider"]))
         .unwrap();
     let kept = owner
         .functions

@@ -19,10 +19,7 @@ mod rejection;
 
 fn engine() -> KagariEngine {
     let declaration = ModuleDecl::from_source(
-        ModuleIdentity {
-            package: PackageId("external".into()),
-            path: vec!["enums".into()],
-        },
+        ModuleIdentity::new("external", ["enums"]).unwrap(),
         include_str!("../../../../tests/fixtures/language/native_enums/provider.kgr"),
     )
     .unwrap();
@@ -34,7 +31,7 @@ fn engine() -> KagariEngine {
 fn artifact(engine: &KagariEngine, body: &str) -> DefinitionMetadata<BytecodeArtifact> {
     let checked = check_with_provider(
         engine,
-        &PackageId("external".into()),
+        &PackageId::new("external"),
         "memory://native-enums.kgr",
         format!("use external::enums;\n{body}"),
     )

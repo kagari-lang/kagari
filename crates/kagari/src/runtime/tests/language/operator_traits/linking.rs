@@ -1,6 +1,6 @@
 use crate::runtime::tests::language::library_namespaces::standard_engine;
 use crate::{BytecodeArtifact, context::ExecutionContext, program::Program};
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_source::source_database::SourceLayer;
 
@@ -20,13 +20,7 @@ pub fn add(a:Box<i32>,b:i32)->Box<i32> {plus(a,b)}
     for (name, source) in [("model", model), ("root", root_source)] {
         let path = format!("mem://{name}");
         engine
-            .bind_module(
-                &path,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(&path, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         let id = engine
             .set_source(&path, source.into(), SourceLayer::Base)

@@ -1,5 +1,5 @@
 use crate::analysis::AnalysisDatabase;
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -7,10 +7,7 @@ use kagari_source::{
 
 #[test]
 fn authored_header_predicates_check_the_applied_type_at_the_use_site() {
-    let identity = |name: &str| ModuleIdentity {
-        package: PackageId("headers".into()),
-        path: vec![name.into()],
-    };
+    let identity = |name: &str| ModuleIdentity::new("headers", [name]).unwrap();
     let mut sources = SourceDatabase::default();
     sources.bind_module("api.kgr", identity("api")).unwrap();
     let api = sources

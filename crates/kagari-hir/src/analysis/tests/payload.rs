@@ -5,7 +5,7 @@ use crate::{
     aggregates::{AggregateCatalog, EnumSignature, VariantSignature},
     tests::common::import_facts,
 };
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{language::binding, scalar::BuiltinType};
 use std::collections::BTreeMap;
@@ -151,13 +151,7 @@ fn imported_payload_changes_invalidate_consumers_and_keep_nominal_owners() {
     let mut insert = |name: &str, text: &str| {
         let path = format!("mem://{name}");
         sources
-            .bind_module(
-                &path,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(&path, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         sources.set(&path, text.into(), SourceLayer::Base).unwrap()
     };
@@ -177,10 +171,7 @@ fn imported_payload_changes_invalidate_consumers_and_keep_nominal_owners() {
     sources
         .bind_module(
             "mem://unrelated",
-            ModuleIdentity {
-                package: PackageId("independent".into()),
-                path: vec!["unrelated".into()],
-            },
+            ModuleIdentity::new("independent", ["unrelated"]).unwrap(),
         )
         .unwrap();
     let mut db = AnalysisDatabase::default();
@@ -201,8 +192,8 @@ fn imported_payload_changes_invalidate_consumers_and_keep_nominal_owners() {
                 .resolve(item.id)
                 .unwrap()
                 .module()
-                .package
-                .0
+                .package()
+                .as_str()
                 == "pkg")
             .count(),
         3
@@ -223,10 +214,7 @@ fn imported_payload_changes_invalidate_consumers_and_keep_nominal_owners() {
         .enumerations()
         .find(|item| {
             *old.definitions().resolve(item.id).unwrap().module()
-                == ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec!["left".into()],
-                }
+                == ModuleIdentity::new("pkg", ["left"]).unwrap()
         })
         .unwrap();
     let authoring_b = old
@@ -241,10 +229,7 @@ fn imported_payload_changes_invalidate_consumers_and_keep_nominal_owners() {
         .enumerations()
         .find(|item| {
             *old.definitions().resolve(item.id).unwrap().module()
-                == ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec!["right".into()],
-                }
+                == ModuleIdentity::new("pkg", ["right"]).unwrap()
         })
         .unwrap();
     assert_ne!(a.variants[0].payload[0], b.variants[0].payload[0]);
@@ -268,10 +253,7 @@ fn imported_payload_changes_invalidate_consumers_and_keep_nominal_owners() {
         .enumerations()
         .find(|item| {
             *old.definitions().resolve(item.id).unwrap().module()
-                == ModuleIdentity {
-                    package: PackageId("independent".into()),
-                    path: vec!["unrelated".into()],
-                }
+                == ModuleIdentity::new("independent", ["unrelated"]).unwrap()
         })
         .unwrap();
     assert!(catalog.enumeration(&hidden.id).is_none());

@@ -4,7 +4,7 @@ use crate::{
     tests::{common, provider, standard::capture},
 };
 use kagari_bytecode::program::BytecodeProgram;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
 use kagari_contract::types::{PublicItem, named::NamedContract};
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::native::checked_native_signature};
 use kagari_runtime::{
@@ -36,16 +36,11 @@ use kagari_types::{
 const I32: Ty = Ty::Builtin(BuiltinType::I32);
 
 pub(super) fn root_owner() -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId("pkg".into()),
-        path: vec!["root".into()],
-    }
+    ModuleIdentity::new("pkg", ["root"]).unwrap()
 }
 
 pub(super) fn provider_owner() -> ModuleIdentity {
-    let mut owner = root_owner();
-    owner.path.push("provider".into());
-    owner
+    root_owner().child("provider").unwrap()
 }
 
 pub(super) fn readable_program(source: &str, context: &DefinitionContext) -> BytecodeProgram {
@@ -77,10 +72,7 @@ pub(super) fn readable_sources_with(
     let mut files = vec![api];
     let mut root = None;
     for (name, source) in inputs {
-        let identity = ModuleIdentity {
-            package: owner.package.clone(),
-            path: vec![(*name).into()],
-        };
+        let identity = ModuleIdentity::new(owner.package().clone(), [*name]).unwrap();
         let text = if *name == "root" {
             format!("use pkg::root::provider::Counter;\n{source}")
         } else {

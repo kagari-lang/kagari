@@ -52,6 +52,9 @@ pub(super) fn analysis_error(error: AnalysisError) -> EmbeddingError {
         AnalysisError::Identity(error) => EmbeddingError::Source {
             message: format!("invalid analysis definition metadata: {error}"),
         },
+        AnalysisError::ModuleIdentity(error) => EmbeddingError::Source {
+            message: error.to_string(),
+        },
         AnalysisError::Imports(error) => EmbeddingError::Source {
             message: error.to_string(),
         },
@@ -81,7 +84,7 @@ pub(super) fn is_foundation_file(file: &SourceFile) -> bool {
 fn is_foundation_package(package: &PackageId) -> bool {
     packaged_modules()
         .iter()
-        .any(|builtin| builtin.module_identity().package == *package)
+        .any(|builtin| builtin.module_identity().package() == package)
 }
 
 #[derive(Debug)]
@@ -294,10 +297,7 @@ impl KagariEngine {
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
         let source = inputs.source_snapshot(&mut self.sources.borrow_mut(), cancel)?;
-        let root = ModuleIdentity {
-            package: inputs.root().family.package_id(),
-            path: Vec::new(),
-        };
+        let root = ModuleIdentity::root(inputs.root().family.package_id());
         let file = source
             .module(&root)
             .ok_or_else(|| EmbeddingError::Source {

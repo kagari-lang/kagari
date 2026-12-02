@@ -92,7 +92,7 @@ mod tests {
         let sources = authored_sources(&mut docs, files, &[("app", "host", "left")]);
         let root = sources
             .files()
-            .find(|file| file.module_identity().package.0 == "app")
+            .find(|file| file.module_identity().package().as_str() == "app")
             .unwrap()
             .id();
         let check_target = |snapshot: &crate::analysis::AnalysisSnapshot, selected: &str| {
@@ -110,7 +110,7 @@ mod tests {
                 panic!("expected a source Native declaration")
             };
             let owner = file.definitions().resolve(id).unwrap();
-            assert_eq!(owner.module().package.0, selected);
+            assert_eq!(owner.module().package().as_str(), selected);
             let item = owner.last().unwrap();
             assert_eq!((item.kind, item.name), (DefinitionKind::Function, "number"));
             id

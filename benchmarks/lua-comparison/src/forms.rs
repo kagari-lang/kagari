@@ -120,12 +120,9 @@ fn lua_source(name: &str) -> String {
 
 pub(super) fn run(options: &Options) {
     let cancel = Default::default();
-    let bench = PackageId("bench".into());
+    let bench = PackageId::new("bench");
     let native = ModuleDecl::from_source(
-        ModuleIdentity {
-            package: bench.clone(),
-            path: vec!["numeric".into()],
-        },
+        ModuleIdentity::new(bench.clone(), ["numeric"]).unwrap(),
         include_str!("../workloads/source_forms_numeric.kgr"),
     )
     .unwrap();
@@ -151,14 +148,11 @@ pub(super) fn run(options: &Options) {
         .unwrap();
     let engine = builder.build().unwrap();
     let start = Instant::now();
-    let root = ModuleIdentity {
-        package: PackageId("source-forms".into()),
-        path: vec![],
-    };
+    let root = ModuleIdentity::root("source-forms");
     let packages = PackageEnvironment::new(
         [
             (
-                root.package.clone(),
+                root.package().clone(),
                 PackageScope {
                     dependency_aliases: [("bench".into(), bench.clone())].into(),
                     ..Default::default()

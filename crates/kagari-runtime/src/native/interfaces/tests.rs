@@ -11,8 +11,7 @@ use crate::{
 };
 use kagari_bytecode::{artifact::KbcArtifact, program::verified::VerifiedBytecodeProgram};
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, PackageId,
-    table::DefinitionId,
+    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, table::DefinitionId,
 };
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_contract::types::PublicItem;
@@ -47,13 +46,7 @@ fn fixture() -> (Runtime, VerifiedProgram, DefinitionId, DefinitionId) {
     let mut analysis = AnalysisDatabase::default();
     let mut sources = SourceDatabase::default();
     sources
-        .bind_module(
-            "interface-authority.kgr",
-            ModuleIdentity {
-                package: PackageId("authority".into()),
-                path: vec![],
-            },
-        )
+        .bind_module("interface-authority.kgr", ModuleIdentity::root("authority"))
         .unwrap();
     let baseline = compile_owner(
         &mut analysis,
@@ -135,8 +128,8 @@ fn fixture() -> (Runtime, VerifiedProgram, DefinitionId, DefinitionId) {
     assert!(catalog.contains_module(definitions.resolve(shared).unwrap().module()));
     // An empty native provider cannot replace the independently selected source owner.
     let identity = &script.identity;
-    let name = iter::once(identity.package.0.as_str())
-        .chain(identity.path.iter().map(String::as_str))
+    let name = iter::once(identity.package().as_str())
+        .chain(identity.segments())
         .collect::<Vec<_>>()
         .join("::");
     let collision = ModuleBuilder::new(&name, &Default::default())

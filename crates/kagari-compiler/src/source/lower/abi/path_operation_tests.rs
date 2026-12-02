@@ -4,7 +4,7 @@ use crate::{
     tests::{common, provider},
 };
 use kagari_bytecode::instruction::{BytecodeInstruction, CallTarget};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::native::checked_native_signature};
 use kagari_mir::codec::{decode_program, encode_program};
 use kagari_runtime::native::{
@@ -32,14 +32,8 @@ use kagari_types::{
 #[test]
 fn native_path_calls_require_only_the_selected_path_and_its_schema_closure() {
     let cancel = Default::default();
-    let owner = ModuleIdentity {
-        package: PackageId("example".into()),
-        path: vec!["roots".into()],
-    };
-    let caller = ModuleIdentity {
-        package: PackageId("caller".into()),
-        path: vec![],
-    };
+    let owner = ModuleIdentity::new("example", ["roots"]).unwrap();
+    let caller = ModuleIdentity::root("caller");
     let mut sources = SourceDatabase::default();
     let root = provider::document(
         &mut sources,

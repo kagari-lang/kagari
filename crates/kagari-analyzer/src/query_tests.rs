@@ -30,10 +30,7 @@ pub(crate) fn with_standard_sources(source: SourceSnapshot) -> SourceSnapshot {
 }
 
 pub(crate) fn fixture_module(package: &str, path: &[&str]) -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId(package.into()),
-        path: path.iter().map(|segment| (*segment).into()).collect(),
-    }
+    ModuleIdentity::new(package, path).unwrap()
 }
 
 pub(crate) fn set_fixture(
@@ -55,17 +52,17 @@ pub(crate) fn project_packages(
         .files()
         .map(|file| {
             (
-                file.module_identity().package.clone(),
+                file.module_identity().package().clone(),
                 PackageScope::default(),
             )
         })
         .collect();
     for &(importer, alias, target) in dependencies {
         scopes
-            .get_mut(&PackageId(importer.into()))
+            .get_mut(importer)
             .unwrap()
             .dependency_aliases
-            .insert(alias.into(), PackageId(target.into()));
+            .insert(alias.into(), PackageId::new(target));
     }
     with_foundation(source.with_packages(PackageEnvironment::from_projection(scopes).unwrap()))
 }

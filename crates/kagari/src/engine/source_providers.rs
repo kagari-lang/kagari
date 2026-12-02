@@ -99,7 +99,7 @@ impl KagariEngineBuilder {
             .enumerate()
             .map(|(index, declaration)| {
                 let identity = declaration.identity();
-                if packages.scope(&identity.package).is_none() {
+                if packages.scope(identity.package()).is_none() {
                     return Err(EmbeddingError::Source {
                         message: format!("missing provider package scope for {identity}"),
                     });
@@ -115,7 +115,7 @@ impl KagariEngineBuilder {
         let source = database.replace_captured(documents, packages, cancel)?;
         let roots = source
             .files()
-            .map(|file| file.module_identity().package.clone())
+            .map(|file| file.module_identity().package().clone())
             .collect();
         self.seal_source_providers(
             database.root(),
@@ -148,7 +148,7 @@ impl KagariEngineBuilder {
         let source = inputs.source_snapshot(&mut database, cancel)?;
         let roots = bindings
             .iter()
-            .map(|binding| binding.declaration().identity().package.clone())
+            .map(|binding| binding.declaration().identity().package().clone())
             .chain(iter::once(inputs.root().family.package_id()))
             .collect();
         self.seal_source_providers(
@@ -330,7 +330,7 @@ impl SourceProviders {
         roots.extend(
             evidence
                 .iter()
-                .map(|module| module.records().identity.package.clone()),
+                .map(|module| module.records().identity.package().clone()),
         );
         let mut provider_packages = BTreeSet::new();
         let mut pending: Vec<&PackageId> = roots.iter().collect();
@@ -344,7 +344,7 @@ impl SourceProviders {
             }
             if let Some(scope) = source.packages().scope(package) {
                 pending.extend(scope.dependency_aliases.values());
-                pending.extend(scope.prelude.iter().map(|target| &target.package));
+                pending.extend(scope.prelude.iter().map(|target| target.package()));
             }
         }
         let mut providers = Self {
@@ -390,7 +390,7 @@ impl SourceProviders {
                 return Err(EmbeddingError::Source {
                     message: format!(
                         "script selects a different provider package scope for {}",
-                        package.0
+                        package.as_str()
                     ),
                 });
             }
@@ -434,7 +434,7 @@ impl SourceProviders {
     ) -> CompileResult<BTreeSet<PackageId>> {
         let present = source
             .files()
-            .map(|file| &file.module_identity().package)
+            .map(|file| file.module_identity().package())
             .collect::<BTreeSet<_>>();
         let mut pending = self
             .roots
@@ -457,12 +457,12 @@ impl SourceProviders {
                     return Err(EmbeddingError::Source {
                         message: format!(
                             "script selects a different provider package scope for {}",
-                            package.0
+                            package.as_str()
                         ),
                     });
                 }
                 pending.extend(scope.dependency_aliases.values());
-                pending.extend(scope.prelude.iter().map(|target| &target.package));
+                pending.extend(scope.prelude.iter().map(|target| target.package()));
             }
         }
         Ok(selected)
@@ -477,7 +477,7 @@ impl SourceProviders {
     ) -> CompileResult<Vec<Arc<SourceFile>>> {
         let mut matched = BTreeSet::new();
         for file in source.files().filter(|file| {
-            selected.contains(&file.module_identity().package) && !is_foundation_file(file)
+            selected.contains(file.module_identity().package()) && !is_foundation_file(file)
         }) {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
             let identity = file.module_identity();
@@ -495,8 +495,8 @@ impl SourceProviders {
         let mut additional = Vec::new();
         for (owner, file) in &self.files {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-            if selected.contains(&owner.package) && !matched.contains(owner) {
-                if !allow_additions(&owner.package) {
+            if selected.contains(owner.package()) && !matched.contains(owner) {
+                if !allow_additions(owner.package()) {
                     return Err(binding_error(BindingError::CaptureMismatch(owner.clone())));
                 }
                 additional.push(file.clone());

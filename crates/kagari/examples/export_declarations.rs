@@ -8,16 +8,13 @@
 
 use kagari::{
     context::ExecutionContext,
-    declaration_export::{DeclarationError, ModuleDecl, export_project_declarations},
+    declaration_export::{ModuleDecl, export_project_declarations},
     engine::{
         KagariEngine,
         source_bindings::{NativeBindings, NativeTarget},
     },
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{ModuleIdentity, PackageId},
-};
+use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_package::manifest::MANIFEST_NAME;
 use kagari_runtime::{module::entry::ProgramEntry, native::typed::NativeContext};
 use kagari_source::{
@@ -36,16 +33,13 @@ const RETAINED_SOURCE: &str = "pub native fn retained() -> i32;\n";
 type ExampleResult<T> = Result<T, Box<dyn Error>>;
 
 fn identity(path: &[&str]) -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId(PACKAGE.into()),
-        path: path.iter().map(|part| (*part).into()).collect(),
-    }
+    ModuleIdentity::new(PACKAGE, path).unwrap()
 }
 
 fn verify_no_export() -> ExampleResult<()> {
     let cancel = CancellationToken::default();
     let declaration = ModuleDecl::from_source(identity(&["api"]), NUMBER_SOURCE)?;
-    let provider = declaration.identity().package.clone();
+    let provider = declaration.identity().package().clone();
     let mut bindings = NativeBindings::new(&declaration);
     bindings.bind(
         NativeTarget::Function { name: "number" },
@@ -64,17 +58,14 @@ fn verify_no_export() -> ExampleResult<()> {
     let client = Arc::new(SourceFile::new_in_module(
         "mem://declaration-export/client.kgr",
         include_str!("../tests/fixtures/declaration_export/number.kgr"),
-        ModuleIdentity {
-            package: PackageId("declaration-client".into()),
-            path: Vec::new(),
-        },
+        ModuleIdentity::root("declaration-client"),
     )?);
     let id = client.id();
     let packages = PackageEnvironment::new(
         [
             (provider.clone(), PackageScope::default()),
             (
-                client.module_identity().package.clone(),
+                client.module_identity().package().clone(),
                 PackageScope {
                     dependency_aliases: [("game".into(), provider)].into(),
                     ..Default::default()
@@ -100,7 +91,7 @@ fn verify_no_export() -> ExampleResult<()> {
     Ok(())
 }
 
-fn standard_declarations(include_io: bool) -> Result<Vec<ModuleDecl>, DeclarationError> {
+fn standard_declarations(include_io: bool) -> ExampleResult<Vec<ModuleDecl>> {
     LIBRARY
         .modules()
         .chain(
@@ -109,7 +100,12 @@ fn standard_declarations(include_io: bool) -> Result<Vec<ModuleDecl>, Declaratio
                 .into_iter()
                 .flat_map(|_| OUTPUT.modules()),
         )
-        .map(|(package, module)| ModuleDecl::from_source(package.identity(module), module.text))
+        .map(|(package, module)| {
+            Ok(ModuleDecl::from_source(
+                package.identity(module)?,
+                module.text,
+            )?)
+        })
         .collect()
 }
 

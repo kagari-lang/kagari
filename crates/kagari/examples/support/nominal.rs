@@ -1,6 +1,6 @@
 //! Adapt derived codecs to ordinary authored records instead of generating declarations.
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, PackageId,
+    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
 };
 use kagari_runtime::{
     error::RuntimeError,
@@ -22,10 +22,7 @@ pub trait AuthoredNominal {
 
     fn path() -> DefinitionPath {
         DefinitionPath {
-            module: ModuleIdentity {
-                package: PackageId("game".into()),
-                path: vec![Self::MODULE.into()],
-            },
+            module: ModuleIdentity::new("game", [Self::MODULE]).unwrap(),
             path: vec![DefinitionPathSegment {
                 kind: Self::KIND,
                 name: Self::NAME.into(),

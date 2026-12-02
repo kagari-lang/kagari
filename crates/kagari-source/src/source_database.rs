@@ -188,7 +188,7 @@ impl SourceAssembly {
         let mut packages = source.packages().clone();
         for file in source.files() {
             check()?;
-            packages.include_owner(&file.module_identity().package)?;
+            packages.include_owner(file.module_identity().package())?;
         }
         if !self.common_aliases.is_empty() {
             let importers: Vec<_> = packages.scopes().keys().cloned().collect();
@@ -236,7 +236,7 @@ impl SourceSnapshot {
     pub fn package_ids(&self) -> BTreeSet<PackageId> {
         self.files
             .values()
-            .map(|file| file.module_identity().package.clone())
+            .map(|file| file.module_identity().package().clone())
             .collect()
     }
 
@@ -793,7 +793,7 @@ mod tests {
         line_index::{Position, PositionEncoding},
         package::PackageScope,
     };
-    use kagari_common::{identity::PackageId, span::Span};
+    use kagari_common::span::Span;
     use std::error::Error as _;
 
     #[test]
@@ -889,12 +889,9 @@ mod tests {
             .set("excluded.kgr", String::new(), SourceLayer::Base)
             .unwrap();
         let physical = db.snapshot();
-        let module = ModuleIdentity {
-            package: PackageId("rootless".into()),
-            path: vec!["module".into()],
-        };
+        let module = ModuleIdentity::new("rootless", ["module"]).unwrap();
         let packages = PackageEnvironment::from_projection(
-            [(module.package.clone(), PackageScope::default())].into(),
+            [(module.package().clone(), PackageScope::default())].into(),
         )
         .unwrap();
         let cancel = CancellationToken::default();
@@ -915,18 +912,15 @@ mod tests {
         assert_eq!(file.revision(), physical.file(id).unwrap().revision());
         assert_eq!(projected.revision(), physical.revision());
         assert!(projected.file(excluded).is_none());
-        assert!(projected.packages().scope(&module.package).is_some());
-        assert!(physical.packages().scope(&module.package).is_none());
+        assert!(projected.packages().scope(module.package()).is_some());
+        assert!(physical.packages().scope(module.package()).is_none());
         assert!(physical.module(&module).is_none());
     }
 
     #[test]
     fn logical_module_bindings_survive_overlays_and_invalidate_old_revisions() {
         let mut db = SourceDatabase::new("C:/project").unwrap();
-        let identity = ModuleIdentity {
-            package: PackageId("game".into()),
-            path: vec!["combat".into()],
-        };
+        let identity = ModuleIdentity::new("game", ["combat"]).unwrap();
         let id = db.bind_module("src/combat.kgr", identity.clone()).unwrap();
         assert_eq!(
             db.set("src/combat.kgr", "base".into(), SourceLayer::Base)
@@ -941,10 +935,7 @@ mod tests {
             db.bind_module("different.kgr", identity.clone()),
             Err(SourceDatabaseError::ModuleAlreadyBound { module }) if module == identity
         ));
-        let renamed = ModuleIdentity {
-            package: PackageId("game".into()),
-            path: vec!["battle".into()],
-        };
+        let renamed = ModuleIdentity::new("game", ["battle"]).unwrap();
         db.bind_module("src/combat.kgr", renamed.clone()).unwrap();
         assert_eq!(old.module(&identity).unwrap().id(), id);
         assert!(db.snapshot().module(&identity).is_none());

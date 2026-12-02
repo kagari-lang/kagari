@@ -15,7 +15,7 @@ use kagari_runtime::reload::ReloadValidationError;
 
 use {
     kagari_common::identity::{
-        ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
+        ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
     },
     kagari_source::{source::SourceFile, source_database::SourceLayer},
 };
@@ -35,16 +35,10 @@ fn exact_compatibility(
 #[test]
 fn embedding_conformance_preserves_module_identity_through_artifact_loading() {
     let engine = standard_session(Default::default());
-    let identity = ModuleIdentity {
-        package: PackageId("gameplay".into()),
-        path: vec!["combat".into(), "main".into()],
-    };
+    let identity = ModuleIdentity::new("gameplay", ["combat", "main"]).unwrap();
     let source_name = "pkg://gameplay/combat/main.kgr";
     engine.bind_module(source_name, identity.clone()).unwrap();
-    let dependency_identity = ModuleIdentity {
-        package: PackageId("gameplay".into()),
-        path: vec!["math".into()],
-    };
+    let dependency_identity = ModuleIdentity::new("gameplay", ["math"]).unwrap();
     engine
         .bind_module("pkg://gameplay/math.kgr", dependency_identity.clone())
         .unwrap();

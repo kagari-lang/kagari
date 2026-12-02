@@ -254,8 +254,7 @@ fn same_named_declarations_and_inline_modules_keep_their_own_documentation() {
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();
     let physical = snapshot.file(file).unwrap().source();
-    let mut nested = physical.module_identity().clone();
-    nested.path.push("nested".into());
+    let nested = physical.module_identity().child("nested").unwrap();
     let module_docs = snapshot.queries().module_documentation(&nested).unwrap();
     assert_eq!(module_docs.documentation, "Nested module.");
     let start = text.find("\n//! Nested module.").unwrap();

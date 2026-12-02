@@ -56,11 +56,8 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
     fs::write(&caller_path, caller).unwrap();
     fs::write(&manifest_path, manifest).unwrap();
     let exports = root.join("editor-api");
-    let prelude = LIBRARY.offered_preludes().next().unwrap();
-    let unrelated = ModuleIdentity {
-        package: PackageId("other-api".into()),
-        path: prelude.path.clone(),
-    };
+    let prelude = LIBRARY.offered_preludes().next().unwrap().unwrap();
+    let unrelated = ModuleIdentity::new("other-api", prelude.segments()).unwrap();
     let unrelated_text = include_str!("../../../tests/fixtures/native-number.kgr");
     let updated_text = include_str!("../../../tests/fixtures/native-number-updated.kgr");
     let prelude_text = standard_documents()
@@ -82,11 +79,11 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
     let file = workspace.open(caller_path, draft.clone()).unwrap();
     let without_std = workspace.analyze(&cancel).unwrap();
     let physical = without_std.physical_sources();
-    let client = &physical.file(file).unwrap().module_identity().package;
+    let client = physical.file(file).unwrap().module_identity().package();
     let client_scope = physical.packages().scope(client).unwrap();
     let fingerprint = client_scope.selection_fingerprint.unwrap();
     assert!(client_scope.prelude.is_none());
-    assert_eq!(client_scope.dependency_aliases["std"], prelude.package);
+    assert_eq!(&client_scope.dependency_aliases["std"], prelude.package());
     assert!(physical.module(&prelude).is_none());
     assert_eq!(physical.module(&unrelated).unwrap().text(), unrelated_text);
     assert!(without_std.check_program(file, &cancel).is_err());
@@ -105,9 +102,9 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
     assert_eq!(selected_scope.prelude.as_ref(), Some(&prelude));
     assert_eq!(selected_scope.selection_fingerprint, Some(fingerprint));
     for owner in [
-        &prelude.package,
-        &unrelated.package,
-        &packaged_modules()[0].module_identity().package,
+        prelude.package(),
+        unrelated.package(),
+        packaged_modules()[0].module_identity().package(),
     ] {
         let scope = snapshot.physical_sources().packages().scope(owner).unwrap();
         assert!(scope.prelude.is_none(), "{owner:?}");
@@ -240,7 +237,7 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
 fn a_project_owned_export_path_does_not_select_the_standard_prelude() {
     let project = TestProject::new();
     let directory = project.0.join("editor-api");
-    let prelude = LIBRARY.offered_preludes().next().unwrap();
+    let prelude = LIBRARY.offered_preludes().next().unwrap().unwrap();
     let text = include_str!("../../../tests/fixtures/native-number.kgr");
     publish(&directory, vec![(prelude.clone(), text.into())]).unwrap();
     let root = "editor-api/kagari-std/prelude.kgr";
@@ -262,7 +259,7 @@ fn a_project_owned_export_path_does_not_select_the_standard_prelude() {
     let source = context.snapshot.physical_sources();
     let local = source.file(file).unwrap();
     assert_eq!(local.text(), text);
-    assert_eq!(local.module_identity().package, package);
+    assert_eq!(local.module_identity().package(), &package);
     assert!(source.module(&prelude).is_none());
     assert!(source.packages().scope(&package).unwrap().prelude.is_none());
 }
@@ -390,7 +387,7 @@ fn disjoint_members_navigate_to_their_selected_rules() {
             .unwrap();
         for snapshot in [&entry.snapshot, &direct.snapshot] {
             let rules = snapshot.source(id).unwrap();
-            assert_eq!(rules.module_identity().package, rules_package);
+            assert_eq!(rules.module_identity().package(), &rules_package);
             let scope = snapshot
                 .physical_sources()
                 .packages()
@@ -406,7 +403,7 @@ fn disjoint_members_navigate_to_their_selected_rules() {
                     edited.find("verify()").unwrap(),
                 ))
                 .unwrap();
-            assert_eq!(backend.module_identity().package, backend_package);
+            assert_eq!(backend.module_identity().package(), &backend_package);
             assert_eq!(
                 Path::new(backend.name()),
                 project.0.join(format!("v{version}/backend/lib.kgr"))
@@ -440,20 +437,15 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
     let project = TestProject::new();
     let directory = project.0.join("declarations");
     let manifest_path = project.0.join("Kagari.toml");
-    let player = ModuleIdentity {
-        package: PackageId("acme/game%api".into()),
-        path: vec!["player".into()],
-    };
-    let health = ModuleIdentity {
-        package: PackageId("health_api".into()),
-        path: vec!["traits".into()],
-    };
-    let alias = &health.package.0;
+    let player = ModuleIdentity::new("acme/game%api", ["player"]).unwrap();
+    let health = ModuleIdentity::new("health_api", ["traits"]).unwrap();
+    let alias = health.package().as_str();
     let manifest = format!(
         "declarations_dir = 'declarations'\n\
          [package]\nname = 'project'\nversion = '1.0.0'\nroot = 'main.kgr'\n\
          [dependencies]\ngame = {{ host = '{}' }}\nrules = {{ host = '{}' }}\n",
-        player.package.0, health.package.0,
+        player.package().as_str(),
+        health.package().as_str(),
     );
     let player_export = format!(
         "pub native host type Player;\n\
@@ -492,11 +484,11 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
         format!(
             "{manifest}[declaration_imports.'{}']\n{alias} = '{}'\nauthored_only = '{}'\n\
              [declaration_imports.'{}']\ngame = '{}'\n",
-            player.package.0,
-            health.package.0,
-            authored.package.0,
-            health.package.0,
-            player.package.0,
+            player.package().as_str(),
+            health.package().as_str(),
+            authored.package().as_str(),
+            health.package().as_str(),
+            player.package().as_str(),
         ),
     )
     .unwrap();
@@ -506,29 +498,26 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
     let physical = checked.physical_sources();
     let scopes = physical.packages();
     assert_eq!(
-        scopes.scope(&authored.package),
+        scopes.scope(authored.package()),
         denied
             .physical_sources()
             .packages()
-            .scope(&authored.package)
+            .scope(authored.package())
     );
-    let generated_aliases = &scopes.scope(&player.package).unwrap().dependency_aliases;
-    assert_eq!(generated_aliases.get(alias), Some(&health.package));
+    let generated_aliases = &scopes.scope(player.package()).unwrap().dependency_aliases;
+    assert_eq!(generated_aliases.get(alias), Some(health.package()));
     assert!(!generated_aliases.contains_key("authored_only"));
     // Reciprocal export imports are valid lookup bindings, not acquisition edges.
     assert_eq!(
-        scopes.scope(&health.package).unwrap().dependency_aliases["game"],
-        player.package
+        &scopes.scope(health.package()).unwrap().dependency_aliases["game"],
+        player.package()
     );
     let player_file = physical.module(&player).unwrap().id();
     let health_file = physical.module(&health).unwrap();
-    for package in [&player.package, &health.package] {
+    for package in [player.package(), health.package()] {
         assert!(
             physical
-                .module(&ModuleIdentity {
-                    package: package.clone(),
-                    path: vec![]
-                })
+                .module(&ModuleIdentity::root(package.clone()))
                 .is_none()
         );
     }
@@ -578,11 +567,11 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
     );
     let authored_aliases = &partial_sources
         .packages()
-        .scope(&authored.package)
+        .scope(authored.package())
         .unwrap()
         .dependency_aliases;
     assert!(!authored_aliases.contains_key("game"));
-    assert_eq!(authored_aliases.get("rules"), Some(&health.package));
+    assert_eq!(authored_aliases.get("rules"), Some(health.package()));
 
     publish(&directory, vec![(player.clone(), player_export)]).unwrap();
     assert!(workspace.refresh_watched_declarations(&cancel).unwrap());
@@ -600,27 +589,27 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
     let refreshed = workspace.analyze(&cancel).unwrap();
     assert_denied(&refreshed);
     let refreshed_scopes = refreshed.physical_sources().packages();
-    assert!(refreshed_scopes.scope(&health.package).is_none());
+    assert!(refreshed_scopes.scope(health.package()).is_none());
     assert!(
         !refreshed_scopes
-            .scope(&player.package)
+            .scope(player.package())
             .unwrap()
             .dependency_aliases
             .contains_key(alias)
     );
     let authored_aliases = &refreshed_scopes
-        .scope(&authored.package)
+        .scope(authored.package())
         .unwrap()
         .dependency_aliases;
-    assert_eq!(authored_aliases.get("game"), Some(&player.package));
+    assert_eq!(authored_aliases.get("game"), Some(player.package()));
     assert!(!authored_aliases.contains_key("rules"));
     assert_eq!(
         scopes
-            .scope(&player.package)
+            .scope(player.package())
             .unwrap()
             .dependency_aliases
             .get(alias),
-        Some(&health.package)
+        Some(health.package())
     );
 }
 
@@ -666,7 +655,7 @@ fn io_only_export_preserves_explicit_std_binding_while_standard_contribution_off
         .file(app_id)
         .unwrap()
         .module_identity()
-        .package
+        .package()
         .clone();
     let local_std_pkg = before
         .physical_sources()
@@ -675,11 +664,11 @@ fn io_only_export_preserves_explicit_std_binding_while_standard_contribution_off
         .unwrap()
         .dependency_aliases["std"]
         .clone();
-    assert_ne!(local_std_pkg, PackageId(STD_PACKAGE_ID.into()));
+    assert_ne!(local_std_pkg, PackageId::new(STD_PACKAGE_ID));
 
     let io_docs: Vec<_> = OUTPUT
         .modules()
-        .map(|(package, module)| (package.identity(module), module.text.to_owned()))
+        .map(|(package, module)| (package.identity(module).unwrap(), module.text.to_owned()))
         .collect();
     publish(&exports, io_docs).unwrap();
     assert!(workspace.refresh_watched_declarations(&cancel).unwrap());
@@ -712,7 +701,7 @@ fn io_only_export_preserves_explicit_std_binding_while_standard_contribution_off
     let option_module = LIBRARY
         .modules()
         .find(|(package, module)| package.id == STD_PACKAGE_ID && module.path == ["option"])
-        .map(|(package, module)| (package.identity(module), module.text.to_owned()))
+        .map(|(package, module)| (package.identity(module).unwrap(), module.text.to_owned()))
         .unwrap();
     publish(&plain_exports, vec![option_module]).unwrap();
     let mut plain_workspace = EditorWorkspace::from_disk(plain_root, &cancel).unwrap();
@@ -727,7 +716,7 @@ fn io_only_export_preserves_explicit_std_binding_while_standard_contribution_off
         .file(plain_id)
         .unwrap()
         .module_identity()
-        .package
+        .package()
         .clone();
     let plain_scope = plain_analysis
         .physical_sources()
@@ -736,7 +725,7 @@ fn io_only_export_preserves_explicit_std_binding_while_standard_contribution_off
         .unwrap();
     assert_eq!(
         plain_scope.dependency_aliases["std"],
-        PackageId(STD_PACKAGE_ID.into())
+        PackageId::new(STD_PACKAGE_ID)
     );
     assert!(plain_scope.prelude.is_none());
 }

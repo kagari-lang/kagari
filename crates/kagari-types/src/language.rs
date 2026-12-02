@@ -1,9 +1,8 @@
 //! Portable identities of language protocols. Complete declarations live in the shared catalog.
 //! Recognition uses nominal identity; an application trait with the same name
 //! never acquires syntax or implicit-value semantics.
-use kagari_common::identity::{DefinitionKind, DefinitionPath, DefinitionPathSegment};
 use kagari_common::identity::{
-    ModuleIdentity, PackageId,
+    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
     table::{DefinitionId, DefinitionTable},
 };
 
@@ -60,22 +59,15 @@ pub fn identity(protocol: Protocol) -> DefinitionPath {
 impl Protocol {
     /// Canonical owning module, independent of the scope that supplies its identity.
     pub fn module(self) -> ModuleIdentity {
-        ModuleIdentity {
-            package: PackageId("kagari-core".into()),
-            path: vec![
-                match self {
-                    Protocol::Iterator | Protocol::Iterable => "iter",
-                    Protocol::PartialEq | Protocol::Eq | Protocol::PartialOrd | Protocol::Ord => {
-                        "cmp"
-                    }
-                    Protocol::Hash => "hash",
-                    Protocol::Debug | Protocol::Display => "fmt",
-                    Protocol::From => "convert",
-                    _ => "ops",
-                }
-                .into(),
-            ],
-        }
+        let segment = match self {
+            Protocol::Iterator | Protocol::Iterable => "iter",
+            Protocol::PartialEq | Protocol::Eq | Protocol::PartialOrd | Protocol::Ord => "cmp",
+            Protocol::Hash => "hash",
+            Protocol::Debug | Protocol::Display => "fmt",
+            Protocol::From => "convert",
+            _ => "ops",
+        };
+        ModuleIdentity::new("kagari-core", [segment]).expect("fixed protocol module path")
     }
 
     /// Looks up an existing exact protocol identity without registering a declaration.

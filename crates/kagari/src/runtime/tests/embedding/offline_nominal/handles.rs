@@ -17,7 +17,7 @@ use kagari_analyzer::AnalyzerQueries;
 use kagari_bytecode::{artifact::KbcArtifact, program::verify_program};
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_common::identity::{
-    DefinitionKind, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
+    DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata,
 };
 use kagari_contract::{representation::semantic_representation, types::PublicItem};
 use kagari_hir::declarations::DeclarationId;
@@ -66,7 +66,7 @@ fn offline_host_type_navigation_is_available_from_signature_query() {
         };
         let target = signature.declarations().definitions().resolve(id).unwrap();
         assert_eq!(target.last().unwrap().name, "Item");
-        assert_eq!(target.module().package, PackageId("left".into()));
+        assert_eq!(target.module().package(), "left");
         assert!(signature.queries().definition_at(annotation - 1).is_none());
         if type_start != annotation {
             assert!(signature.queries().definition_at(type_start).is_none());
@@ -182,7 +182,7 @@ fn declared_methods_link_by_identity_and_evaluate_receiver_then_arguments_once()
         .flat_map(|module| &module.native_declarations)
         .find(|entry| {
             let path = artifact.definitions().resolve(entry.declaration).unwrap();
-            path.module().package.0 == "left"
+            path.module().package() == "left"
                 && path
                     .last()
                     .is_some_and(|part| part.kind == DefinitionKind::Method && part.name == "add")

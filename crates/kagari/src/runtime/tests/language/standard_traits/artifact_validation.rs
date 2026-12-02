@@ -2,7 +2,7 @@
 use crate::BytecodeArtifact;
 use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_bytecode::program::{identity, verify_program};
-use kagari_common::identity::map::DefinitionContext;
+use kagari_common::identity::{ModuleIdentity, map::DefinitionContext};
 use kagari_contract::types::PublicItem;
 use kagari_source::source::SourceFile;
 use kagari_types::{language as standard_traits, language::Protocol, scalar::BuiltinType, ty::Ty};
@@ -29,7 +29,8 @@ fn malformed_standard_implementations_and_reserved_modules_are_rejected() {
         let mut program = artifact.records().program.clone();
         let module = &mut program.modules[program.root.index()];
         if mutation == 0 {
-            module.identity.package.0 = "kagari-core".into();
+            module.identity =
+                ModuleIdentity::new("kagari-core", module.identity.segments()).unwrap();
         } else {
             let table = module
                 .public_items

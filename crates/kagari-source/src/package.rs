@@ -66,7 +66,7 @@ pub enum PackageEnvironmentError {
     EdgeLimitExceeded,
     #[error("invalid package dependency alias {alias:?}")]
     InvalidAlias { alias: String },
-    #[error("missing package scope for import defaults in {}", .package.0)]
+    #[error("missing package scope for import defaults in {package}")]
     MissingImporter { package: PackageId },
     #[error("missing package for dependency {alias}")]
     MissingDependency { alias: String, target: PackageId },
@@ -74,20 +74,20 @@ pub enum PackageEnvironmentError {
     InvalidPreludeIdentity { module: ModuleIdentity },
     #[error("missing package for prelude `{module}`")]
     MissingPreludePackage { module: ModuleIdentity },
-    #[error("package {} binds alias {alias:?} to {}, not {}", .importer.0, .existing.0, .requested.0)]
+    #[error("package {importer} binds alias {alias:?} to {existing}, not {requested}")]
     ConflictingAlias {
         importer: PackageId,
         alias: String,
         existing: PackageId,
         requested: PackageId,
     },
-    #[error("package {} already selects prelude `{existing}`, not `{requested}`", .importer.0)]
+    #[error("package {importer} already selects prelude `{existing}`, not `{requested}`")]
     ConflictingPrelude {
         importer: PackageId,
         existing: ModuleIdentity,
         requested: ModuleIdentity,
     },
-    #[error("package dependency cycle at {}", .package.0)]
+    #[error("package dependency cycle at {package}")]
     DependencyCycle { package: PackageId },
 }
 
@@ -113,7 +113,7 @@ impl PackageEnvironment {
         let environment = Self { scopes };
         let mut edge_count = 0;
         for (package, scope) in &environment.scopes {
-            if package.0.is_empty() {
+            if package.is_empty() {
                 return Err(PackageEnvironmentError::EmptyPackageIdentity);
             }
             edge_count += scope.dependency_aliases.len();
@@ -155,7 +155,7 @@ impl PackageEnvironment {
                 module: module.clone(),
             });
         }
-        if !self.scopes.contains_key(&module.package) {
+        if !self.scopes.contains_key(module.package()) {
             return Err(PackageEnvironmentError::MissingPreludePackage {
                 module: module.clone(),
             });
@@ -199,7 +199,7 @@ impl PackageEnvironment {
         &mut self,
         owner: &PackageId,
     ) -> Result<(), PackageEnvironmentError> {
-        if owner.0.is_empty() {
+        if owner.is_empty() {
             return Err(PackageEnvironmentError::EmptyPackageIdentity);
         }
         if self.scopes.len() == MAX_PACKAGES && !self.scopes.contains_key(owner) {
@@ -306,14 +306,14 @@ mod tests {
 
     #[test]
     fn dependency_binding_needs_a_name_even_when_the_target_exists() {
-        let target = PackageId("Self".into());
+        let target = PackageId::new("Self");
         for alias in ["Self", "_"] {
             let importer = PackageScope {
                 dependency_aliases: [(alias.into(), target.clone())].into(),
                 ..Default::default()
             };
             let scopes = [
-                (PackageId("app".into()), importer),
+                (PackageId::new("app"), importer),
                 (target.clone(), PackageScope::default()),
             ]
             .into();
@@ -328,8 +328,8 @@ mod tests {
 
     #[test]
     fn lookup_requires_closed_endpoints_but_strict_selection_also_rejects_cycles() {
-        let app = PackageId("app".into());
-        let dep = PackageId("dep".into());
+        let app = PackageId::new("app");
+        let dep = PackageId::new("dep");
         let scope = PackageScope {
             dependency_aliases: [("dep".into(), dep.clone())].into(),
             ..Default::default()
@@ -381,12 +381,9 @@ mod tests {
 
     #[test]
     fn prelude_requires_a_valid_identity_and_package_but_is_not_an_acquisition_edge() {
-        let app = PackageId("app".into());
-        let library = PackageId("library".into());
-        let mut module = ModuleIdentity {
-            package: library.clone(),
-            path: vec!["Self".into()],
-        };
+        let app = PackageId::new("app");
+        let library = PackageId::new("library");
+        let mut module = ModuleIdentity::new(library.clone(), ["Self"]).unwrap();
         let scope = |module: &ModuleIdentity| PackageScope {
             prelude: Some(module.clone()),
             ..Default::default()
@@ -407,7 +404,7 @@ mod tests {
                 module: module.clone(),
             })
         );
-        module.path = vec!["exports".into(), "defaults".into()];
+        module = ModuleIdentity::new(library.clone(), ["exports", "defaults"]).unwrap();
         assert_eq!(
             PackageEnvironment::from_projection([(app.clone(), scope(&module))].into()),
             Err(PackageEnvironmentError::MissingPreludePackage {
@@ -426,13 +423,10 @@ mod tests {
 
     #[test]
     fn import_defaults_extend_only_listed_scopes_without_reselecting_packages() {
-        let app = PackageId("app".into());
-        let standalone = PackageId("standalone".into());
-        let library = PackageId("library".into());
-        let module = ModuleIdentity {
-            package: library.clone(),
-            path: Vec::new(),
-        };
+        let app = PackageId::new("app");
+        let standalone = PackageId::new("standalone");
+        let library = PackageId::new("library");
+        let module = ModuleIdentity::root(library.clone());
         let app_scope = PackageScope {
             dependency_aliases: [("existing".into(), library.clone())].into(),
             selection_fingerprint: Some([7; 32].into()),
@@ -493,17 +487,11 @@ mod tests {
 
     #[test]
     fn import_defaults_reject_conflicting_aliases_and_preludes() {
-        let app = PackageId("app".into());
-        let library = PackageId("library".into());
-        let alternative = PackageId("alternative".into());
-        let existing = ModuleIdentity {
-            package: library.clone(),
-            path: vec!["first".into()],
-        };
-        let requested = ModuleIdentity {
-            package: library.clone(),
-            path: vec!["second".into()],
-        };
+        let app = PackageId::new("app");
+        let library = PackageId::new("library");
+        let alternative = PackageId::new("alternative");
+        let existing = ModuleIdentity::new(library.clone(), ["first"]).unwrap();
+        let requested = ModuleIdentity::new(library.clone(), ["second"]).unwrap();
         let selection = PackageEnvironment::new(
             [
                 (
@@ -552,11 +540,8 @@ mod tests {
     #[test]
     fn import_defaults_do_not_synthesize_target_scopes() {
         let selection = PackageEnvironment::default();
-        let target = PackageId("library".into());
-        let module = ModuleIdentity {
-            package: target.clone(),
-            path: Vec::new(),
-        };
+        let target = PackageId::new("library");
+        let module = ModuleIdentity::root(target.clone());
         assert_eq!(
             with_defaults(
                 &selection,
@@ -577,15 +562,20 @@ mod tests {
 
     #[test]
     fn lookup_projection_enforces_identity_and_size_limits() {
-        let empty = [(PackageId(String::new()), PackageScope::default())].into();
+        let empty = [(PackageId::new(""), PackageScope::default())].into();
         assert_eq!(
             PackageEnvironment::from_projection(empty),
             Err(PackageEnvironmentError::EmptyPackageIdentity)
         );
         let mut packages: BTreeMap<_, _> = (0..4096)
-            .map(|index| (PackageId(format!("pkg{index}")), PackageScope::default()))
+            .map(|index| {
+                (
+                    PackageId::from(format!("pkg{index}")),
+                    PackageScope::default(),
+                )
+            })
             .collect();
-        let app = PackageId("app".into());
+        let app = PackageId::new("app");
         let mut projection = PackageEnvironment::from_projection(packages.clone()).unwrap();
         assert_eq!(
             projection.include_owner(&app),

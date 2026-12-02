@@ -1,7 +1,7 @@
 //! Authored library contributions, independent of selection or runtime installation.
 
 use crate::{source::SourceFile, source_database::normalize_source_name};
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::{ModuleIdentity, ModuleIdentityError, PackageId};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -28,12 +28,9 @@ pub struct ModuleSource {
 }
 
 impl PackageSource {
-    /// Returns the canonical identity of a module in this contribution.
-    pub fn identity(&self, module: &ModuleSource) -> ModuleIdentity {
-        ModuleIdentity {
-            package: PackageId(self.id.into()),
-            path: module.path.iter().map(|part| (*part).into()).collect(),
-        }
+    /// Returns the canonical owner, or an error if the path exceeds the byte limit.
+    pub fn identity(&self, module: &ModuleSource) -> Result<ModuleIdentity, ModuleIdentityError> {
+        ModuleIdentity::new(self.id, module.path)
     }
 }
 
@@ -52,7 +49,9 @@ impl LibrarySource {
     }
 
     /// Visits the offered prelude identities without selecting any recipients.
-    pub fn offered_preludes(&self) -> impl Iterator<Item = ModuleIdentity> + use<> {
+    pub fn offered_preludes(
+        &self,
+    ) -> impl Iterator<Item = Result<ModuleIdentity, ModuleIdentityError>> + use<> {
         self.packages.iter().filter_map(|package| {
             package
                 .offered_prelude
@@ -68,40 +67,47 @@ impl LibrarySource {
             .filter_map(|package| {
                 package
                     .alias
-                    .map(|alias| (alias.into(), PackageId(package.id.into())))
+                    .map(|alias| (alias.into(), PackageId::new(package.id)))
             })
             .collect()
     }
 
     /// Returns the offered package aliases whose contributing modules match `has_module`,
-    /// independently of whether any prelude is selected.
+    /// independently of whether any prelude is selected. An unrepresentable owner in
+    /// an aliased package fails selection, even if another module matched first.
     pub fn offered_aliases_for(
         &self,
         mut has_module: impl FnMut(&ModuleIdentity) -> bool,
-    ) -> BTreeMap<String, PackageId> {
-        self.packages
-            .iter()
-            .filter_map(|package| {
-                let alias = package.alias?;
-                let offered = package
-                    .ordinary_modules
-                    .iter()
-                    .chain(&package.offered_prelude)
-                    .any(|module| has_module(&package.identity(module)));
-                offered.then(|| (alias.into(), PackageId(package.id.into())))
-            })
-            .collect()
+    ) -> Result<BTreeMap<String, PackageId>, ModuleIdentityError> {
+        let mut aliases = BTreeMap::new();
+        for package in self.packages {
+            let Some(alias) = package.alias else { continue };
+            let mut offered = false;
+            for module in package
+                .ordinary_modules
+                .iter()
+                .chain(&package.offered_prelude)
+            {
+                let identity = package.identity(module)?;
+                offered = offered || has_module(&identity);
+            }
+            if offered {
+                aliases.insert(alias.to_owned(), PackageId::new(package.id));
+            }
+        }
+        Ok(aliases)
     }
 
     /// Materializes the immutable authored inventory for in-process reuse.
     ///
-    /// Panics for invalid or duplicate static resource entries.
-    pub fn documents(&self) -> Vec<Arc<SourceFile>> {
+    /// Returns an error for an unrepresentable or invalid module owner.
+    /// Panics for invalid origins or duplicate static resource entries.
+    pub fn documents(&self) -> Result<Vec<Arc<SourceFile>>, ModuleIdentityError> {
         let mut origins = BTreeSet::new();
         let mut owners = BTreeSet::new();
         self.modules()
             .map(|(package, module)| {
-                let owner = package.identity(module);
+                let owner = package.identity(module)?;
                 let name = normalize_source_name(module.uri).expect("valid packaged source origin");
                 assert!(
                     origins.insert(name.clone()),
@@ -111,11 +117,50 @@ impl LibrarySource {
                     owners.insert(owner.clone()),
                     "duplicate module owner {owner}"
                 );
-                Arc::new(
-                    SourceFile::new_in_module(name, module.text, owner)
-                        .expect("valid packaged source module"),
-                )
+                SourceFile::new_in_module(name, module.text, owner).map(Arc::new)
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kagari_common::identity::MAX_IDENTITY_PATH_BYTES;
+
+    #[test]
+    fn matching_alias_does_not_hide_an_unrepresentable_prelude() {
+        const FULL: &str = match str::from_utf8(&[b'x'; MAX_IDENTITY_PATH_BYTES]) {
+            Ok(text) => text,
+            Err(_) => unreachable!(),
+        };
+        let library = LibrarySource {
+            packages: &[PackageSource {
+                id: "test",
+                alias: Some("test"),
+                ordinary_modules: &[ModuleSource {
+                    path: &[],
+                    uri: "mem://root",
+                    text: "",
+                }],
+                offered_prelude: Some(ModuleSource {
+                    path: &[FULL, "x"],
+                    uri: "mem://prelude",
+                    text: "",
+                }),
+            }],
+        };
+        assert_eq!(
+            library.offered_aliases_for(|_| true),
+            Err(ModuleIdentityError::PathByteLimit)
+        );
+        assert_eq!(
+            library.offered_preludes().next(),
+            Some(Err(ModuleIdentityError::PathByteLimit))
+        );
+        assert!(matches!(
+            library.documents(),
+            Err(ModuleIdentityError::PathByteLimit)
+        ));
     }
 }

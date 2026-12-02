@@ -1,5 +1,5 @@
 use crate::AnalyzerQueries;
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::{
     analysis::eligibility::BodyEligibility, resolver::resolved::ResolvedName, types::TypeId,
@@ -13,13 +13,7 @@ use kagari_types::scalar::BuiltinType;
 fn insert(sources: &mut SourceDatabase, name: &str, text: &str) -> FileId {
     let path = format!("mem://{name}");
     sources
-        .bind_module(
-            &path,
-            ModuleIdentity {
-                package: PackageId("pkg".into()),
-                path: name.split("::").map(str::to_owned).collect(),
-            },
-        )
+        .bind_module(&path, ModuleIdentity::new("pkg", name.split("::")).unwrap())
         .unwrap();
     sources.set(&path, text.into(), SourceLayer::Base).unwrap()
 }

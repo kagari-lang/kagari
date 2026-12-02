@@ -1,6 +1,6 @@
 use crate::identity::{
     DefinitionKind, DefinitionPath, DefinitionPathSegment, MAX_IDENTITY_PATH_SEGMENTS,
-    ModuleIdentity, PackageId,
+    ModuleIdentity,
     table::{
         DefinitionId, DefinitionIndex, DefinitionTableBuilder, DefinitionTableError, TableData,
         module::ModuleHandle,
@@ -16,10 +16,7 @@ use std::{
 
 #[test]
 fn module_roots_preserve_scope_prefixes_and_explicit_import() {
-    let identity = ModuleIdentity {
-        package: PackageId("game".into()),
-        path: vec!["combat".into(), "damage".into()],
-    };
+    let identity = ModuleIdentity::new("game", ["combat", "damage"]).unwrap();
     let mut builder = DefinitionTableBuilder::new().unwrap();
     let empty = builder.freeze();
     let module = builder.intern_module(&identity).unwrap();
@@ -27,7 +24,10 @@ fn module_roots_preserve_scope_prefixes_and_explicit_import() {
         .intern_child(module.definition(), DefinitionKind::Function, "run", 0)
         .unwrap();
     let table = builder.freeze();
-    assert_eq!(table.module_identity(module).unwrap(), &identity);
+    assert!(Arc::ptr_eq(
+        &table.module_identity(module).unwrap().0,
+        &identity.0
+    ));
     assert_eq!(table.lookup_module(&identity), Some(module));
     assert_eq!(table.module_of(function), Ok(module));
     assert_eq!(
@@ -39,11 +39,21 @@ fn module_roots_preserve_scope_prefixes_and_explicit_import() {
         Err(DefinitionTableError::InvalidIndex)
     );
     let parent = table.module_parent(module).unwrap().unwrap();
-    assert_eq!(table.module_identity(parent).unwrap().path, ["combat"]);
+    assert!(table.module_identity(parent).unwrap().path_eq(&["combat"]));
     assert_eq!(table.module_child(parent, "damage"), Some(module));
     assert_eq!(table.parent(module.definition()).unwrap(), None);
     let package = table.module_parent(parent).unwrap().unwrap();
     assert_eq!(table.module_parent(package).unwrap(), None);
+    let sibling = ModuleIdentity::new("game", ["combat", "armor"]).unwrap();
+    let armor = builder.intern_module(&sibling).unwrap();
+    let extended = builder.freeze();
+    assert_eq!(extended.len(), table.len() + 1);
+    assert_eq!(extended.module_parent(armor), Ok(Some(parent)));
+    assert_eq!(
+        extended.lookup_module_path(identity.package(), ["combat", "armor"]),
+        Some(armor)
+    );
+    assert_eq!(table.lookup_module(&sibling), None);
     let mut other = DefinitionTableBuilder::new().unwrap();
     assert_eq!(
         other.freeze().module_identity(module),
@@ -367,10 +377,7 @@ fn rl03_probe_snapshot_capacity(cycles: usize, distinct: bool, retain: bool) {
     // A two-component module exercises both module lookup maps. The seed makes
     // the repeated-identity control mutation-free, including the first cycle.
     let seed = DefinitionPath {
-        module: ModuleIdentity {
-            package: PackageId("probe".into()),
-            path: vec!["nested".into()],
-        },
+        module: ModuleIdentity::new("probe", ["nested"]).unwrap(),
         path: vec![DefinitionPathSegment {
             kind: DefinitionKind::Struct,
             name: "Type0".into(),
@@ -448,8 +455,8 @@ fn rl03_probe_snapshot_capacity(cycles: usize, distinct: bool, retain: bool) {
             // COW duplicates the containers, not the shared identity/string
             // payload allocations already present in their immutable prefix.
             assert!(Arc::ptr_eq(
-                &snapshot.data.modules[0],
-                &current.data.modules[0]
+                &snapshot.data.modules[0].0,
+                &current.data.modules[0].0
             ));
             assert!(Arc::ptr_eq(
                 &snapshot.data.symbols[0],
@@ -602,6 +609,16 @@ fn deep_paths_are_rejected_before_inserting_additional_nodes() {
         MAX_IDENTITY_PATH_SEGMENTS
     );
     let before = builder.freeze();
+    let deep = ModuleIdentity::new(
+        "other",
+        std::iter::repeat_n("part", MAX_IDENTITY_PATH_SEGMENTS + 1),
+    )
+    .unwrap();
+    assert_eq!(
+        builder.intern_module(&deep),
+        Err(DefinitionTableError::PathLimit)
+    );
+    assert_eq!(builder.freeze().symbol_count(), before.symbol_count());
     assert_eq!(
         builder.intern_child(id, DefinitionKind::Field, "too_deep", 0),
         Err(DefinitionTableError::PathLimit)

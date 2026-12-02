@@ -435,8 +435,8 @@ fn top_level(
 ) -> bool {
     definitions.resolve(id).is_ok_and(|view| {
         view.segments().count() == 1
-            && !view.module().package.0.is_empty()
-            && !view.module().path.iter().any(String::is_empty)
+            && !view.module().package().as_str().is_empty()
+            && !view.module().segments().any(str::is_empty)
             && view.last().is_some_and(|part| {
                 part.kind == kind
                     && occurrence.is_none_or(|value| part.occurrence == value)

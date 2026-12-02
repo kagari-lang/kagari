@@ -3,16 +3,13 @@ use crate::{
     analysis::AnalysisDatabase, tests::with_foundation_sources, typeck::table::CallTarget,
     types::TypeId,
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{language::binding, scalar::BuiltinType};
 
 #[test]
 fn source_conversion_keeps_the_sibling_impl_and_selected_result() {
-    let module = |name: &str| ModuleIdentity {
-        package: PackageId("game".into()),
-        path: vec![name.into()],
-    };
+    let module = |name: &str| ModuleIdentity::new("game", [name]).unwrap();
     let api = module("api");
     let cancel = Default::default();
     let mut sources = SourceDatabase::default();

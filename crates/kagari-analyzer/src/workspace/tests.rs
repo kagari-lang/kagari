@@ -1,9 +1,6 @@
 use super::*;
 use crate::AnalyzerQueries;
-use kagari_common::{
-    identity::{ModuleIdentity, PackageId},
-    span::Span,
-};
+use kagari_common::{identity::ModuleIdentity, span::Span};
 use kagari_source::{
     declaration_tree::{DEFAULT_DIRECTORY, publish},
     source_database::normalize_source_name,
@@ -22,10 +19,7 @@ const UPDATED: &str = include_str!("../../tests/fixtures/native-number-updated.k
 const PROJECT_MANIFEST: &str = "[package]\nname = 'project'\nversion = '1.0.0'\nroot = 'main.kgr'\n[dependencies]\ngame = { package = 'simulation', host = 'simulation' }\n";
 
 fn provider_module() -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId("simulation".into()),
-        path: vec!["api".into()],
-    }
+    ModuleIdentity::new("simulation", ["api"]).unwrap()
 }
 
 #[test]
@@ -92,9 +86,12 @@ fn unsaved_buffer_navigates_to_each_snapshots_own_export_then_close_restores_dis
     for (snapshot, expected) in [(&old, NUMBER), (&new, UPDATED)] {
         let client = snapshot.source(user).unwrap().module_identity();
         let packages = snapshot.physical_sources().packages();
-        let scope = &packages.scopes()[&client.package];
+        let scope = &packages.scopes()[client.package()];
         assert!(scope.selection_fingerprint.is_some());
-        assert_eq!(scope.dependency_aliases["game"], provider_module().package);
+        assert_eq!(
+            &scope.dependency_aliases["game"],
+            provider_module().package()
+        );
         assert_eq!(snapshot.source(user).unwrap().text(), edited);
         snapshot.check_program(user, &cancel).unwrap();
         let target = snapshot

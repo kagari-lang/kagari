@@ -43,13 +43,7 @@ fn compile_snapshot(
 fn insert(engine: &KagariEngine, name: &str, text: &str) -> FileId {
     let source = format!("mem://{name}");
     engine
-        .bind_module(
-            &source,
-            ModuleIdentity {
-                package: PackageId("pkg".into()),
-                path: vec![name.into()],
-            },
-        )
+        .bind_module(&source, ModuleIdentity::new("pkg", [name]).unwrap())
         .unwrap();
     engine
         .set_source(&source, text.into(), SourceLayer::Base)
@@ -60,10 +54,7 @@ fn host_fixture() -> (KagariEngine, FileId, ExecutionContext, Arc<Mutex<Vec<i32>
     let calls = Arc::new(Mutex::new(Vec::new()));
     let recorded = calls.clone();
     let declaration = ModuleDecl::from_source(
-        ModuleIdentity {
-            package: PackageId("trace".into()),
-            path: vec![],
-        },
+        ModuleIdentity::root("trace"),
         include_str!("../../../tests/fixtures/embedding/source-modules/trace.kgr"),
     )
     .unwrap();
@@ -126,9 +117,9 @@ fn host_fixture() -> (KagariEngine, FileId, ExecutionContext, Arc<Mutex<Vec<i32>
 fn compile_with_trace(engine: &KagariEngine, root: FileId) -> DefinitionMetadata<BytecodeArtifact> {
     let source = select_provider(
         engine.source_snapshot(),
-        &PackageId("pkg".into()),
+        &PackageId::new("pkg"),
         "trace",
-        &PackageId("trace".into()),
+        &PackageId::new("trace"),
     );
     compile_snapshot(engine, source, root)
 }

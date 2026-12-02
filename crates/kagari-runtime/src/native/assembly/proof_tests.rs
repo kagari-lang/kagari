@@ -11,7 +11,7 @@ use crate::native::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, PackageId},
+    identity::{DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity},
 };
 use kagari_types::{
     declaration::{TypeDefKind, VariantDef},
@@ -19,10 +19,7 @@ use kagari_types::{
 };
 
 fn owner(name: &str) -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId("proof-test".into()),
-        path: vec![name.into()],
-    }
+    ModuleIdentity::new("proof-test", [name]).unwrap()
 }
 
 fn path(module: &str, kind: DefinitionKind, name: &str) -> DefinitionPath {

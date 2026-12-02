@@ -201,7 +201,7 @@ fn generic_value_handles_forward_selected_results_without_erasing_type_access_or
 #[test]
 fn selected_associated_tuple_results_keep_their_supplying_scope() {
     let (installation, program) = checked_provider::compile(
-        namespaces::module("example", "associated_values"),
+        namespaces::module("example", "associated_values").unwrap(),
         include_str!(
             "../../../../../tests/fixtures/native/function-associated-selected-provider.kgr"
         ),

@@ -91,13 +91,6 @@ const ADVANCED_CALLER: &str =
 const PLAYER: HostObjectId = HostObjectId(7);
 const PLAYER_SCHEMA_EPOCH: u16 = 27;
 
-fn root(package: PackageId) -> ModuleIdentity {
-    ModuleIdentity {
-        package,
-        path: vec![],
-    }
-}
-
 fn install_source(
     bindings: NativeBindings<'_>,
     host: HostRegistrations,
@@ -106,7 +99,7 @@ fn install_source(
     let declaration = bindings.declaration();
     let packages = PackageEnvironment::new(
         [(
-            declaration.identity().package.clone(),
+            declaration.identity().package().clone(),
             PackageScope::default(),
         )]
         .into(),
@@ -132,8 +125,8 @@ fn compile_caller(
     text: &str,
     cancel: &CancellationToken,
 ) -> CheckedModule {
-    let caller = PackageId(name.into());
-    let provider = provider.identity().package.clone();
+    let caller = PackageId::new(name);
+    let provider = provider.identity().package().clone();
     let packages = PackageEnvironment::new(
         [
             (provider.clone(), PackageScope::default()),
@@ -153,14 +146,14 @@ fn compile_caller(
             vec![CapturedSource {
                 key: format!("memory://{name}.kgr"),
                 display_name: format!("{name}.kgr"),
-                module: root(caller.clone()),
+                module: ModuleIdentity::root(caller.clone()),
                 text: text.into(),
             }],
             packages,
             cancel,
         )
         .unwrap();
-    let file = source.module(&root(caller)).unwrap().id();
+    let file = source.module(&ModuleIdentity::root(caller)).unwrap().id();
     engine
         .compile_snapshot(source, file, cancel)
         .unwrap_or_else(|error| panic!("check caller {name}: {error:?}"))
@@ -222,7 +215,7 @@ fn number_binding(declaration: &ModuleDecl) -> NativeBindings<'_> {
 #[test]
 fn attributed_native_function_links_only_against_the_matching_installation() {
     let cancel = CancellationToken::default();
-    let owner = root(PackageId("sdk-number".into()));
+    let owner = ModuleIdentity::root("sdk-number");
     let declaration = ModuleDecl::from_source(owner.clone(), NUMBER).unwrap();
     let engine = install_source(number_binding(&declaration), Default::default(), &cancel);
     let unbound = engine.compile_source(SourceFile::new("memory://unbound.kgr", NUMBER_CALLER));
@@ -277,7 +270,7 @@ fn attributed_native_function_links_only_against_the_matching_installation() {
 fn sessions_share_native_preparation_but_select_default_override_and_inherent_bodies() {
     let cancel = CancellationToken::default();
     let declaration =
-        ModuleDecl::from_source(root(PackageId("sdk-methods".into())), METHODS).unwrap();
+        ModuleDecl::from_source(ModuleIdentity::root("sdk-methods"), METHODS).unwrap();
     let mut bindings = NativeBindings::new(&declaration);
     let preparations = Rc::new(Cell::new(0));
     let prepared = preparations.clone();
@@ -570,7 +563,7 @@ fn bind_produce(bindings: &mut NativeBindings<'_>) {
 #[test]
 fn host_path_and_generic_callable_contracts_execute_from_source_free_artifact() {
     let cancel = CancellationToken::default();
-    let owner = root(PackageId("sdk-advanced".into()));
+    let owner = ModuleIdentity::root("sdk-advanced");
     let declaration = ModuleDecl::from_source(owner.clone(), ADVANCED).unwrap();
     let hp = Arc::new(AtomicI32::new(17));
     let definitions = DefinitionContext::new().unwrap();
@@ -701,7 +694,7 @@ fn strict_host_package_uses_captured_bytes_and_selection_not_the_export_director
     assert!(declaration_tree::load(&directory.join("src/lib.kgr"), false).is_err());
     let input = FilesystemSources::new(&directory).unwrap();
     let family = PackageFamily::host("tests/sdk/authored-providers/host", "number").unwrap();
-    let owner = root(family.package_id());
+    let owner = ModuleIdentity::root(family.package_id());
     let declaration = ModuleDecl::from_source(owner.clone(), NUMBER).unwrap();
     let exact = package_inputs(&input, &family, "rev1", NUMBER, &cancel);
     // A trivia-only edit keeps the signature and selection, but not the exact bytes.
@@ -772,7 +765,7 @@ fn strict_host_package_uses_captured_bytes_and_selection_not_the_export_director
     let error = engine.compile_package(&reselected, &cancel).unwrap_err();
     assert!(
         matches!(&error, EmbeddingError::Source { message }
-        if message == &format!("script selects a different provider package scope for {}", owner.package.0)),
+        if message == &format!("script selects a different provider package scope for {}", owner.package().as_str())),
         "expected a provider scope mismatch, got {error:?}"
     );
 
@@ -797,18 +790,18 @@ fn strict_host_package_uses_captured_bytes_and_selection_not_the_export_director
     let scopes = checked.inputs().sources().packages();
     assert!(
         scopes
-            .scope(&checked.module_identity().package)
+            .scope(checked.module_identity().package())
             .unwrap()
             .prelude
             .is_some()
     );
-    let provider = scopes.scope(&owner.package).unwrap();
+    let provider = scopes.scope(owner.package()).unwrap();
     assert!(provider.prelude.is_none());
     assert!(!provider.dependency_aliases.contains_key("std"));
     assert_eq!(
         provider.selection_fingerprint,
         raw.packages()
-            .scope(&owner.package)
+            .scope(owner.package())
             .unwrap()
             .selection_fingerprint
     );
@@ -819,7 +812,7 @@ fn strict_host_package_uses_captured_bytes_and_selection_not_the_export_director
     let error = bundled.compile_package(&reselected, &cancel).unwrap_err();
     assert!(
         matches!(&error, EmbeddingError::Source { message }
-        if message == &format!("script selects a different provider package scope for {}", owner.package.0)),
+        if message == &format!("script selects a different provider package scope for {}", owner.package().as_str())),
         "{error:?}"
     );
 }

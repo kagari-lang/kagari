@@ -417,12 +417,29 @@ impl NamespaceCatalog {
     pub fn resolve_path(
         &self,
         ctx: &LookupContext<'_>,
-        mut root: LookupResult,
+        root: LookupResult,
         suffix: &[String],
         namespace: NameNamespace,
         cancel: &CancellationToken,
     ) -> Result<LookupResult, Cancelled> {
-        let mut components = suffix.iter().filter(|c| !c.is_empty()).peekable();
+        self.resolve_components(
+            ctx,
+            root,
+            suffix.iter().map(String::as_str),
+            namespace,
+            cancel,
+        )
+    }
+
+    fn resolve_components<'a>(
+        &self,
+        ctx: &LookupContext<'_>,
+        mut root: LookupResult,
+        suffix: impl Iterator<Item = &'a str>,
+        namespace: NameNamespace,
+        cancel: &CancellationToken,
+    ) -> Result<LookupResult, Cancelled> {
+        let mut components = suffix.filter(|c| !c.is_empty()).peekable();
         while let Some(component) = components.next() {
             let category = if components.peek().is_some() {
                 NameNamespace::Type
@@ -487,7 +504,13 @@ impl NamespaceCatalog {
                     target: ResolvedTarget::Namespace(NamespaceId::Module(units[0])),
                     via: vec![],
                 });
-                let result = self.resolve_path(ctx, root, &components[end..], namespace, cancel)?;
+                let result = self.resolve_components(
+                    ctx,
+                    root,
+                    components[end..].iter().copied(),
+                    namespace,
+                    cancel,
+                )?;
                 let terminal = self.definitions.lookup_module_path(package, &components);
                 let physical_collision = namespace == NameNamespace::Type && terminal.and_then(|id| self.modules.get(&id)).is_some_and(|units| {
                     matches!(&result, LookupResult::Found(hit) if !matches!(&hit.target, ResolvedTarget::Namespace(NamespaceId::Module(unit)) if units.as_slice() == [*unit]))
@@ -499,7 +522,7 @@ impl NamespaceCatalog {
                 });
             }
         }
-        let Some(root) = self.definitions.lookup_module_path(package, &[]) else {
+        let Some(root) = self.definitions.lookup_module_path::<&str>(package, []) else {
             return Ok(LookupResult::Missing);
         };
         let prefix = NamespaceId::InstalledPrefix(root);
@@ -507,7 +530,7 @@ impl NamespaceCatalog {
             if components.is_empty() && namespace == NameNamespace::Value {
                 return Ok(LookupResult::Missing);
             }
-            return self.resolve_path(
+            return self.resolve_components(
                 ctx,
                 LookupResult::Found(LookupHit {
                     support: HashSet::default(),
@@ -515,7 +538,7 @@ impl NamespaceCatalog {
                     target: ResolvedTarget::Namespace(prefix),
                     via: vec![],
                 }),
-                &components,
+                components.into_iter(),
                 namespace,
                 cancel,
             );
@@ -536,7 +559,7 @@ impl NamespaceCatalog {
             .expect("catalog root")
         {
             cancel.check()?;
-            let name = self.identity(current).path.last().expect("child");
+            let name = self.identity(current).last_segment().expect("child");
             current = parent;
             if let Some(units) = self.modules.get(&parent) {
                 for unit in units {
@@ -675,11 +698,11 @@ impl NamespaceCatalog {
         for (identity, units) in &self.modules {
             cancel.check()?;
             let portable = self.identity(*identity);
-            let own = portable.package == importer.package;
+            let own = portable.package() == importer.package();
             let direct = dependency_aliases
                 .clone()
-                .any(|(_, package)| package == &portable.package);
-            if (own || (direct && portable.path.is_empty()))
+                .any(|(_, package)| package == portable.package());
+            if (own || (direct && portable.is_root()))
                 && units.len() == 1
                 && self.module_accessible(ctx, identity, cancel)?
             {
@@ -691,11 +714,11 @@ impl NamespaceCatalog {
 }
 
 impl NamespaceCatalog {
-    fn package_path(
-        &self,
+    fn package_path<'a>(
+        &'a self,
         importer: ModuleHandle,
-        path: &[String],
-    ) -> Option<(&PackageId, Vec<String>)> {
+        path: &'a [String],
+    ) -> Option<(&'a PackageId, Vec<&'a str>)> {
         let identity = self.identity(importer);
         let mut segments = path
             .iter()
@@ -703,29 +726,30 @@ impl NamespaceCatalog {
             .filter(|segment| !segment.is_empty())
             .peekable();
         let (package, mut components) = match segments.next()? {
-            "crate" => (&identity.package, vec![]),
-            "self" => (&identity.package, identity.path.clone()),
+            "crate" => (identity.package(), vec![]),
+            "self" => (identity.package(), identity.segments().collect()),
             "super" => {
-                let mut base = identity.path.clone();
-                base.pop()?;
+                let mut base = identity.segments();
+                base.next_back()?;
                 while segments.peek() == Some(&"super") {
                     segments.next();
-                    base.pop()?;
+                    base.next_back()?;
                 }
-                (&identity.package, base)
+                (identity.package(), base.collect())
             }
             name => (
-                self.package_alias(importer, name)
-                    .or_else(|| (name == identity.package.0).then_some(&identity.package))?,
+                self.package_alias(importer, name).or_else(|| {
+                    (name == identity.package().as_str()).then_some(identity.package())
+                })?,
                 vec![],
             ),
         };
-        components.extend(segments.map(str::to_owned));
+        components.extend(segments);
         Some((package, components))
     }
 
     fn declared_aliases(&self, importer: ModuleHandle) -> Option<&BTreeMap<String, PackageId>> {
-        let scope = self.packages.scope(&self.identity(importer).package)?;
+        let scope = self.packages.scope(self.identity(importer).package())?;
         Some(&scope.dependency_aliases)
     }
 
@@ -747,7 +771,7 @@ impl NamespaceCatalog {
         &self,
         importer: ModuleHandle,
     ) -> Result<Option<SourceUnit>, ImportSolveError> {
-        let package = &self.identity(importer).package;
+        let package = self.identity(importer).package();
         let Some(prelude) = self
             .packages
             .scope(package)
@@ -765,8 +789,7 @@ impl NamespaceCatalog {
             None => "missing",
         };
         Err(ImportSolveError::Packages(format!(
-            "selected prelude {prelude} for {} is {problem}",
-            package.0,
+            "selected prelude {prelude} for {package} is {problem}"
         )))
     }
 
@@ -819,7 +842,7 @@ impl NamespaceCatalog {
     }
 
     fn package_namespace(&self, package: &PackageId) -> Option<NamespaceId> {
-        let root = self.definitions.lookup_module_path(package, &[])?;
+        let root = self.definitions.lookup_module_path::<&str>(package, [])?;
         let prefix = NamespaceId::InstalledPrefix(root);
         match self.modules.get(&root).map(Vec::as_slice) {
             Some([unit]) => Some(NamespaceId::Module(*unit)),
@@ -865,8 +888,11 @@ impl NamespaceCatalog {
             return;
         };
         for identity in self.modules.keys() {
-            if &self.identity(*identity).package == package
-                && components.starts_with(&self.identity(*identity).path)
+            let owner = self.identity(*identity);
+            if owner.package() == package
+                && owner
+                    .segments()
+                    .eq(components.iter().copied().take(owner.path_len()))
             {
                 dependencies.insert(*identity);
             }

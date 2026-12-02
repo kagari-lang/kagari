@@ -356,20 +356,20 @@ impl KbcArtifact {
             && &self.header.module_identity != expected_module
         {
             return Err(ArtifactValidationError::ModuleIdentityMismatch {
-                expected: Box::new(expected_module.clone()),
-                found: Box::new(self.header.module_identity.clone()),
+                expected: expected_module.clone(),
+                found: self.header.module_identity.clone(),
             });
         }
         if self.verification.loader.module_identity != self.header.module_identity {
             return Err(ArtifactValidationError::ModuleIdentityMismatch {
-                expected: Box::new(self.header.module_identity.clone()),
-                found: Box::new(self.verification.loader.module_identity.clone()),
+                expected: self.header.module_identity.clone(),
+                found: self.verification.loader.module_identity.clone(),
             });
         }
         if module.identity != self.header.module_identity {
             return Err(ArtifactValidationError::ModuleIdentityMismatch {
-                expected: Box::new(self.header.module_identity.clone()),
-                found: Box::new(module.identity.clone()),
+                expected: self.header.module_identity.clone(),
+                found: module.identity.clone(),
             });
         }
         if self.verification.loader.runtime_abi_version != self.header.runtime_abi_version {
@@ -1076,8 +1076,8 @@ pub enum ArtifactValidationError {
     RuntimeHelperAbiMismatch { expected: String, found: String },
     #[error("artifact module identity mismatch: expected `{expected}`, found `{found}`")]
     ModuleIdentityMismatch {
-        expected: Box<ModuleIdentity>,
-        found: Box<ModuleIdentity>,
+        expected: ModuleIdentity,
+        found: ModuleIdentity,
     },
     #[error("artifact content hash mismatch")]
     ContentHashMismatch,

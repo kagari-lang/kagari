@@ -7,7 +7,7 @@ use kagari_bytecode::{
     module::CallableTarget,
     program::verify_program,
 };
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_contract::ids::FunctionRef;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_mir::instruction::ConstructionTarget as MirConstruction;
@@ -473,13 +473,7 @@ fn source_interface_coercion_links_an_imported_implementation_table() {
     ] {
         let uri = format!("mem://{name}");
         sources
-            .bind_module(
-                &uri,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(&uri, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         let revision = sources.set(&uri, source.into(), SourceLayer::Base).unwrap();
         if name == "root" {
@@ -497,7 +491,7 @@ fn source_interface_coercion_links_an_imported_implementation_table() {
     let root_ir = forged
         .modules
         .iter_mut()
-        .find(|module| module.identity.path == ["root"])
+        .find(|module| module.identity.path_eq(&["root"]))
         .unwrap();
     let implementation = root_ir
         .functions
@@ -526,7 +520,7 @@ fn source_interface_coercion_links_an_imported_implementation_table() {
     let method_slot = forged_call
         .modules
         .iter_mut()
-        .find(|module| module.identity.path == ["root"])
+        .find(|module| module.identity.path_eq(&["root"]))
         .unwrap()
         .functions
         .iter_mut()

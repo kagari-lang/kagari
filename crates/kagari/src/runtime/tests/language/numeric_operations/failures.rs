@@ -7,7 +7,7 @@ use crate::{
         check_with_provider, install_provider, standard_engine,
     },
 };
-use kagari_common::identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata};
+use kagari_common::identity::{ModuleIdentity, metadata::DefinitionMetadata};
 use kagari_runtime::{
     host::HostError,
     module::entry::ProgramEntry,
@@ -48,10 +48,7 @@ fn shifts_reject_negative_and_width_counts() {
 #[test]
 fn failed_shift_keeps_target_and_completed_rhs_effects() {
     let declaration = ModuleDecl::from_source(
-        ModuleIdentity {
-            package: PackageId("demo".into()),
-            path: vec![],
-        },
+        ModuleIdentity::root("demo"),
         include_str!("../../../../../tests/fixtures/language/numeric_operations/shift_memory.kgr"),
     )
     .unwrap();
@@ -92,7 +89,7 @@ fn failed_shift_keeps_target_and_completed_rhs_effects() {
     let engine = install_provider(Default::default(), bindings);
     let checked = check_with_provider(
         &engine,
-        &declaration.identity().package,
+        declaration.identity().package(),
         "commit.kgr",
         include_str!("../../../../../tests/fixtures/language/numeric_operations/shift_commit.kgr"),
     )

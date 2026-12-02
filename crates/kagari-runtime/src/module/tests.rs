@@ -405,8 +405,7 @@ fn staged_programs_keep_instances_alive_without_activating_them() {
     let mut store = ModuleStore::default();
     let resources = &ResourceState::default();
     let mut memory = ManagedMemory::new(Default::default());
-    let mut root_identity = BytecodeModule::default().identity;
-    root_identity.path.push("root".into());
+    let root_identity = BytecodeModule::default().identity.child("root").unwrap();
     let installation = store
         .reserve_installation(HostRegistryId::default(), root_identity)
         .unwrap();
@@ -421,7 +420,7 @@ fn staged_programs_keep_instances_alive_without_activating_them() {
             Visibility::Private,
         );
         let mut root = BytecodeModule::default();
-        root.identity.path.push("root".into());
+        root.identity = root.identity.child("root").unwrap();
         root.dependencies.push(ModuleRef::new(0));
         add_static(
             &context,

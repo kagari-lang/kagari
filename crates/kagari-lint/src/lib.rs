@@ -10,14 +10,45 @@ mod usage;
 use crate::{policy::Policy, registry::LintId};
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::ModuleIdentity,
+    identity::{ModuleIdentity, ModuleIdentityError},
 };
 use kagari_hir::analysis::AnalysisSnapshot;
 use kagari_source::{
     identity::{FileId, FileSpan},
     presentation::DiagnosticRecord,
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, error::Error, fmt};
+
+/// Failure to finish a lint pass. No partial findings are returned.
+#[derive(Debug)]
+pub enum LintError {
+    Cancelled,
+    ModuleIdentity(ModuleIdentityError),
+}
+
+impl From<Cancelled> for LintError {
+    fn from(_: Cancelled) -> Self {
+        Self::Cancelled
+    }
+}
+
+impl fmt::Display for LintError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("lint cancelled"),
+            Self::ModuleIdentity(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl Error for LintError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Cancelled => None,
+            Self::ModuleIdentity(error) => Some(error),
+        }
+    }
+}
 
 pub(crate) struct Finding {
     id: LintId,
@@ -35,24 +66,24 @@ pub fn lint(
     root: FileId,
     policy: &Policy,
     cancel: &CancellationToken,
-) -> Result<Vec<DiagnosticRecord>, Cancelled> {
+) -> Result<Vec<DiagnosticRecord>, LintError> {
     let Some(root) = snapshot.source(root) else {
         return Ok(Vec::new());
     };
-    let package = &root.module_identity().package;
+    let package = root.module_identity().package();
     let mut seen = HashSet::new();
     let mut findings = Vec::new();
     let mut scopes = Vec::new();
     let mut diagnostics = Vec::new();
     for (identity, node) in snapshot.module_graph().modules() {
         cancel.check()?;
-        if &snapshot
+        if snapshot
             .module_graph()
             .catalog
             .definitions()
             .module_identity(*identity)
             .expect("graph module")
-            .package
+            .package()
             != package
             || !seen.insert(node.file)
         {

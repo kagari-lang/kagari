@@ -6,7 +6,7 @@ use crate::{
 };
 use kagari_bytecode::artifact::{ArtifactCompatibility, KbcArtifact};
 use kagari_common::{
-    identity::{ModuleIdentity, PackageId, map::DefinitionContext},
+    identity::{ModuleIdentity, map::DefinitionContext},
     span::Span,
 };
 use kagari_contract::{source::ExecutableOrigin, updates::BodyClassification};
@@ -151,10 +151,7 @@ fn executable_source_anchors_reject_same_document_definition_swaps() {
 #[test]
 fn equal_display_and_text_keep_distinct_module_origins_and_inline_coordinates() {
     let cancel = CancellationToken::default();
-    let module = |name: &str| ModuleIdentity {
-        package: PackageId(name.into()),
-        path: vec![],
-    };
+    let module = |name: &str| ModuleIdentity::root(name);
     let a = module("a");
     let b = module("b");
     let root = module("app");
@@ -163,18 +160,18 @@ fn equal_display_and_text_keep_distinct_module_origins_and_inline_coordinates() 
     let packages = PackageEnvironment::new(
         [
             (
-                root.package.clone(),
+                root.package().clone(),
                 PackageScope {
                     dependency_aliases: [
-                        ("a".into(), a.package.clone()),
-                        ("b".into(), b.package.clone()),
+                        ("a".into(), a.package().clone()),
+                        ("b".into(), b.package().clone()),
                     ]
                     .into(),
                     ..Default::default()
                 },
             ),
-            (a.package.clone(), PackageScope::default()),
-            (b.package.clone(), PackageScope::default()),
+            (a.package().clone(), PackageScope::default()),
+            (b.package().clone(), PackageScope::default()),
         ]
         .into(),
     )
@@ -486,13 +483,7 @@ fn foreign_defaults_and_materialized_generic_applications_keep_authored_owner() 
     let mut sources = SourceDatabase::default();
     let mut insert = |name: &str, text: &str| {
         sources
-            .bind_module(
-                name,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(name, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         sources.set(name, text.into(), SourceLayer::Base).unwrap()
     };
@@ -525,8 +516,7 @@ fn foreign_defaults_and_materialized_generic_applications_keep_authored_owner() 
                 .resolve(record.target.declaration)
                 .unwrap()
                 .module()
-                .path
-                == ["root"]
+                .path_eq(&["root"])
     }));
     assert!(
         package
@@ -597,14 +587,13 @@ fn exact_definitions_keep_private_unused_generic_local_inline_unicode_and_crlf()
         named(&package, "hidden").range.start,
         source.find("fn hidden").unwrap()
     );
-    assert_eq!(
+    assert!(
         package
             .definitions()
             .resolve(named(&package, "hidden").declaration)
             .unwrap()
             .module()
-            .path,
-        ["inner"]
+            .path_eq(&["inner"])
     );
 }
 

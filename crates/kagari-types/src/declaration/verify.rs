@@ -586,8 +586,9 @@ pub fn type_valid<S: BuildHasher>(
     };
     let nominal_valid = |id, kind| {
         nominal_view(table, id, kind).is_some_and(|view| {
-            !view.module().package.0.is_empty()
-                && !view.module().path.iter().any(String::is_empty)
+            let module = view.module();
+            !module.package().is_empty()
+                && !module.segments().any(str::is_empty)
                 && view.last().is_some_and(|part| !part.name.is_empty())
                 && (kind != DefinitionKind::HostType
                     || !view.segments().any(|part| part.name.is_empty()))
@@ -736,8 +737,9 @@ pub fn type_definition_valid(
 
 fn callable_identity_valid(id: DefinitionId, table: &DefinitionTable) -> bool {
     table.resolve(id).is_ok_and(|view| {
-        !view.module().package.0.is_empty()
-            && !view.module().path.iter().any(String::is_empty)
+        let module = view.module();
+        !module.package().is_empty()
+            && !module.segments().any(str::is_empty)
             && view.last().is_some_and(|part| {
                 matches!(part.kind, DefinitionKind::Function | DefinitionKind::Method)
                     && !part.name.is_empty()

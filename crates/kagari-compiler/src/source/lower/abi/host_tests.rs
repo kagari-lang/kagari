@@ -16,7 +16,7 @@ use kagari_bytecode::{
     program::verified::VerifiedBytecodeProgram,
 };
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, table::DefinitionId,
+    DefinitionKind, ModuleIdentity, map::DefinitionContext, table::DefinitionId,
 };
 use kagari_contract::types::{PublicItem, verify};
 use kagari_hir::{
@@ -62,7 +62,7 @@ fn sealed_host_type_does_not_authorize_a_new_native_entry() {
     let game = signatures
         .declaration_snapshot()
         .files()
-        .find(|file| file.source().module_identity().path == ["game"])
+        .find(|file| file.source().module_identity().path_eq(&["game"]))
         .unwrap()
         .source();
     let catalog = provider::catalog(&signatures, [game.id()]);
@@ -150,14 +150,8 @@ fn relay_instructions(function: &MirFunction, stop: bool) -> Vec<&Instruction> {
 #[test]
 fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
     let cancel = Default::default();
-    let caller_owner = ModuleIdentity {
-        package: PackageId("relay".into()),
-        path: vec![],
-    };
-    let provider_owner = ModuleIdentity {
-        package: PackageId("example".into()),
-        path: vec!["roots".into()],
-    };
+    let caller_owner = ModuleIdentity::root("relay");
+    let provider_owner = ModuleIdentity::new("example", ["roots"]).unwrap();
     let mut sources = SourceDatabase::default();
     let root = provider::document(
         &mut sources,

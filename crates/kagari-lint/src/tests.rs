@@ -1,7 +1,7 @@
 use super::*;
 use crate::{policy::Level, usage::binding_usage};
 
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentity};
 use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot};
 use kagari_source::{
     diagnostic::Severity,
@@ -24,13 +24,7 @@ fn analyze(
         };
         let name = format!("{path}.kgr");
         sources
-            .bind_module(
-                &name,
-                ModuleIdentity {
-                    package: PackageId("test".into()),
-                    path: parts,
-                },
-            )
+            .bind_module(&name, ModuleIdentity::new("test", parts).unwrap())
             .unwrap();
         let id = sources
             .set(&name, (*text).into(), SourceLayer::Base)
@@ -217,7 +211,34 @@ fn pre_cancelled_lint_returns_no_findings() {
     snapshot.check_program(root, &Default::default()).unwrap();
     let cancel = CancellationToken::default();
     cancel.cancel();
-    assert!(lint(&snapshot, root, &Policy::default(), &cancel).is_err());
+    assert!(matches!(
+        lint(&snapshot, root, &Policy::default(), &cancel),
+        Err(LintError::Cancelled)
+    ));
+}
+
+#[rstest]
+#[case::unknown("tool::unknown", false)]
+#[case::policy("tool::allow", true)]
+fn external_module_policy_reports_unrepresentable_child(#[case] name: &str, #[case] policy: bool) {
+    let path = "x".repeat(MAX_IDENTITY_PATH_BYTES);
+    let source = format!(r#"#[{name}("non_upper_camel_case")] mod child; struct bad_type {{}}"#);
+    let (_, _, snapshot, root) = analyze(&[(&path, &source)], 100);
+    let result = lint(&snapshot, root, &Policy::default(), &Default::default());
+    if policy {
+        assert!(matches!(
+            result,
+            Err(LintError::ModuleIdentity(
+                ModuleIdentityError::PathByteLimit
+            ))
+        ));
+    } else {
+        let records = result.unwrap();
+        let [finding] = records.as_slice() else {
+            panic!("expected only the independent naming finding: {records:?}");
+        };
+        assert_eq!(finding.code, "non_upper_camel_case");
+    }
 }
 
 #[test]

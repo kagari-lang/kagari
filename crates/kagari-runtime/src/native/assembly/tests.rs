@@ -12,7 +12,7 @@ use crate::native::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, DefinitionPath, DefinitionPathSegment, PackageId},
+    identity::{DefinitionKind, DefinitionPath, DefinitionPathSegment},
 };
 use kagari_types::{
     declaration::{
@@ -28,17 +28,11 @@ use std::{
 };
 
 fn owner(name: &str) -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId("assembly-test".into()),
-        path: vec![name.into()],
-    }
+    ModuleIdentity::new("assembly-test", [name]).unwrap()
 }
 
 fn string_module() -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId("kagari-std".into()),
-        path: vec!["string".into()],
-    }
+    ModuleIdentity::new("kagari-std", ["string"]).unwrap()
 }
 
 fn path(module: &str, kind: DefinitionKind, name: &str) -> DefinitionPath {

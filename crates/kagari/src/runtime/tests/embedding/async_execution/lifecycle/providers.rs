@@ -38,14 +38,7 @@ pub(in crate::runtime::tests::embedding::async_execution) fn declaration(
     path: &[&str],
     text: &str,
 ) -> ModuleDecl {
-    ModuleDecl::from_source(
-        ModuleIdentity {
-            package: PackageId(package.into()),
-            path: path.iter().map(|segment| (*segment).into()).collect(),
-        },
-        text,
-    )
-    .unwrap()
+    ModuleDecl::from_source(ModuleIdentity::new(package, path).unwrap(), text).unwrap()
 }
 
 impl Fixture {
@@ -113,7 +106,7 @@ impl Fixture {
             .collect::<Vec<_>>();
         let owners = declarations
             .iter()
-            .map(|decl| decl.identity().package.0.as_str());
+            .map(|decl| decl.identity().package().as_str());
         let providers = package_scopes(owners);
         let mut builder = KagariEngine::builder().unwrap();
         builder.config(config);
@@ -151,17 +144,17 @@ fn package_scopes<'a>(
 ) -> BTreeMap<PackageId, PackageScope> {
     owners
         .into_iter()
-        .map(|name| (PackageId(name.into()), PackageScope::default()))
+        .map(|name| (PackageId::new(name), PackageScope::default()))
         .collect()
 }
 
 fn caller_packages(mut providers: BTreeMap<PackageId, PackageScope>) -> PackageEnvironment {
     let dependency_aliases = providers
         .keys()
-        .map(|owner| (owner.0.clone(), owner.clone()))
+        .map(|owner| (owner.as_str().to_owned(), owner.clone()))
         .collect();
     providers.insert(
-        PackageId(CALLER.into()),
+        PackageId::new(CALLER),
         PackageScope {
             dependency_aliases,
             ..Default::default()
@@ -176,10 +169,7 @@ pub(in crate::runtime::tests::embedding::async_execution) fn check(
     text: &str,
     packages: PackageEnvironment,
 ) -> CheckedModule {
-    let module = ModuleIdentity {
-        package: PackageId(CALLER.into()),
-        path: vec![],
-    };
+    let module = ModuleIdentity::root(CALLER);
     let cancel = Default::default();
     let source = SourceDatabase::default()
         .replace_captured(

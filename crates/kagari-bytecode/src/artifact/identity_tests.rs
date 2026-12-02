@@ -18,8 +18,7 @@ use kagari_abi::representation::ValueType;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext,
-        mapping::DefinitionMappingError,
+        DefinitionKind, ModuleIdentity, map::DefinitionContext, mapping::DefinitionMappingError,
     },
 };
 use kagari_contract::{
@@ -546,10 +545,7 @@ fn artifact_preserves_portable_virtual_path_declarations() {
         },
         scalar::BuiltinType,
     };
-    let identity = ModuleIdentity {
-        package: PackageId("game".into()),
-        path: vec!["state".into()],
-    };
+    let identity = ModuleIdentity::new("game", ["state"]).unwrap();
     let owner = context.intern_root(&identity).unwrap();
     let root = context
         .intern_child(owner, DefinitionKind::HostType, "Player", 0)

@@ -7,10 +7,16 @@ use kagari_core_source::include_foundation;
 use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot};
 use kagari_package::identity::PackageSelection;
 use kagari_source::{
+    diagnostic::Diagnostic,
     identity::{FileId, FileSpan},
-    source_database::{SourceDatabase, SourceDatabaseError, SourceLayer},
+    source_database::{SourceDatabase, SourceDatabaseError, SourceLayer, SourceSnapshot},
 };
-use std::{collections::BTreeSet, fs, io::ErrorKind, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::ErrorKind,
+    path::Path,
+};
 
 mod disk_project;
 
@@ -206,13 +212,63 @@ impl EditorWorkspace {
         files: impl IntoIterator<Item = FileId>,
         cancel: &CancellationToken,
     ) -> Result<Vec<ContextAnalysis>, String> {
+        self.query_files(files, cancel, |selection, files, db, source| {
+            Ok(ContextAnalysis {
+                selection,
+                files,
+                snapshot: db.snapshot(source, cancel).map_err(|e| e.to_string())?,
+            })
+        })
+    }
+
+    /// Collects physical diagnostics for the requested files in all their importing contexts.
+    /// A source error in one context must not prevent publication for another.
+    pub fn file_diagnostics(
+        &mut self,
+        files: impl IntoIterator<Item = FileId>,
+        cancel: &CancellationToken,
+    ) -> Result<BTreeMap<FileId, Vec<Diagnostic>>, String> {
+        let mut diagnostics = BTreeMap::<_, Vec<_>>::new();
+        self.query_files(files, cancel, |_, files, db, source| {
+            let mut context = db.diagnostics(&source, cancel).map_err(|e| e.to_string())?;
+            for file in files {
+                cancel
+                    .check()
+                    .map_err(|_| "project diagnostics cancelled")?;
+                diagnostics
+                    .entry(file)
+                    .or_default()
+                    .extend(context.remove(&file).unwrap_or_default());
+            }
+            Ok(())
+        })?;
+        cancel
+            .check()
+            .map_err(|_| "project diagnostics cancelled")?;
+        Ok(diagnostics)
+    }
+
+    fn query_files<T>(
+        &mut self,
+        files: impl IntoIterator<Item = FileId>,
+        cancel: &CancellationToken,
+        mut query: impl FnMut(
+            Option<PackageSelection>,
+            BTreeSet<FileId>,
+            &mut AnalysisDatabase,
+            SourceSnapshot,
+        ) -> Result<T, String>,
+    ) -> Result<Vec<T>, String> {
         if let Some(project) = &mut self.disk_project {
-            return project.analyze_files(&self.sources, files, cancel);
+            return project.query_files(&self.sources, files, cancel, query);
         }
-        Ok(vec![ContextAnalysis {
-            selection: None,
-            files: files.into_iter().collect(),
-            snapshot: self.analyze(cancel)?,
-        }])
+        let source =
+            include_foundation(self.sources.snapshot(), cancel).map_err(|e| e.to_string())?;
+        Ok(vec![query(
+            None,
+            files.into_iter().collect(),
+            &mut self.analysis,
+            source,
+        )?])
     }
 }

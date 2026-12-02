@@ -12,7 +12,7 @@ use kagari_bytecode::{
     module::{BytecodeFunction, BytecodeModule, FunctionMetadata, SafeDebugPointKind},
     verifier::{BytecodeVerificationError, verify_module},
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
 use kagari_contract::{ids::FunctionRef, types::PublicItem};
 use kagari_types::declaration::TypeDefKind;
 

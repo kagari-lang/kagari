@@ -205,7 +205,7 @@ disk text, `set_source` supplies host text or an editor overlay, and
 against the database's captured absolute root. File URIs and local paths share
 identity; virtual source URIs retain their scheme.
 
-Use `engine.bind_module(source_name, ModuleIdentity { package, path })` to bind a
+Use `engine.bind_module(source_name, ModuleIdentity::new(package, path)?)` to bind a
 logical module before compilation. A second source cannot claim the same module.
 Rebinding creates a new revision even when text is unchanged. Subsequent analysis
 of the new source snapshot uses the new binding. Without an explicit binding,

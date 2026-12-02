@@ -52,7 +52,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
     let api = checked
         .modules()
         .iter()
-        .find(|module| module.lowered.source.module_identity().path == ["api"])
+        .find(|module| module.lowered.source.module_identity().path_eq(&["api"]))
         .unwrap();
     let file = signatures.file(api.lowered.source.id()).unwrap();
     let identity = file.source().module_identity();

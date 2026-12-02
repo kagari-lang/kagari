@@ -17,12 +17,9 @@ use kagari_source::{
 use std::{slice, sync::Arc};
 
 fn main() {
-    let application = PackageId("application".into());
+    let application = PackageId::new("application");
     let text = ModuleDecl::from_source(
-        ModuleIdentity {
-            package: application.clone(),
-            path: vec!["text".into()],
-        },
+        ModuleIdentity::new(application.clone(), ["text"]).unwrap(),
         include_str!("typed_native/text.kgr"),
     )
     .unwrap();
@@ -54,15 +51,12 @@ fn main() {
         .unwrap();
     let engine = builder.build().unwrap();
 
-    let client = PackageId("typed-native-client".into());
+    let client = PackageId::new("typed-native-client");
     let script = Arc::new(
         SourceFile::new_in_module(
             "memory://typed.kgr",
             include_str!("typed_native/script.kgr"),
-            ModuleIdentity {
-                package: client.clone(),
-                path: vec![],
-            },
+            ModuleIdentity::root(client.clone()),
         )
         .unwrap(),
     );

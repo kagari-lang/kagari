@@ -304,7 +304,7 @@ mod tests {
             .unwrap();
         let captured = runtime.capture_module(&child).unwrap();
         let old_target = captured.function_target("selected").unwrap();
-        assert_eq!(old_target.0.bytecode.identity.path, ["hidden"]);
+        assert!(old_target.0.bytecode.identity.path_eq(&["hidden"]));
         assert!(runtime.module(&root, "hidden").is_err());
         assert!(runtime.module(&child, "selected").is_err());
         let replacement = FUNCTION_PATHS
@@ -406,14 +406,8 @@ mod tests {
 
     fn navigation_program(updated: bool) -> DefinitionMetadata<BytecodeProgram> {
         let root = ModuleIdentity::single_file("navigation");
-        let prefix = ModuleIdentity {
-            package: root.package.clone(),
-            path: vec!["internal".into()],
-        };
-        let users = ModuleIdentity {
-            package: root.package.clone(),
-            path: vec!["internal".into(), "users".into()],
-        };
+        let prefix = root.child("internal").unwrap();
+        let users = prefix.child("users").unwrap();
         let mut exports = ProgramExports {
             namespaces: [
                 (

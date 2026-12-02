@@ -64,7 +64,7 @@ fn conditional_blanket_methods_execute_for_concrete_and_open_callers() {
     let provider = program
         .modules
         .iter()
-        .find(|m| m.identity.path == ["provider"])
+        .find(|m| m.identity.path_eq(&["provider"]))
         .unwrap();
     let provider_root = definitions.lookup_root(&provider.identity).unwrap();
     let method = |trait_name, name| {

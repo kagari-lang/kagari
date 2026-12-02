@@ -184,7 +184,7 @@ impl<'a> Case<'a> {
 
 fn compile(case: &Case<'_>, publication: bool) -> Option<RoutePrograms> {
     let mut sources = SourceDatabase::default();
-    let package = PackageId("contract".into());
+    let package = PackageId::new("contract");
     let mut root = None;
     for (name, text) in case
         .modules
@@ -194,13 +194,7 @@ fn compile(case: &Case<'_>, publication: bool) -> Option<RoutePrograms> {
     {
         let uri = format!("mem://{name}");
         sources
-            .bind_module(
-                &uri,
-                ModuleIdentity {
-                    package: package.clone(),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(&uri, ModuleIdentity::new(package.clone(), [name]).unwrap())
             .unwrap();
         root = Some(sources.set(&uri, text.into(), SourceLayer::Base).unwrap());
     }

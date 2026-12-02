@@ -244,7 +244,7 @@ where each package came from:
   package's source ID or immutable revision.
 
 `PackageFamily` is the package's name and origin. A domain-separated BLAKE3 hash
-of those fields becomes the common `PackageId("source-package:<hex>")`. Editing a
+of those fields becomes the common package ID `source-package:<hex>`. Editing a
 local package at the same path retains its family. Moving the checkout changes
 filesystem families: rebuild and load fresh artifacts rather than assuming the new
 artifacts can replace or link against the old local identities.
@@ -260,7 +260,7 @@ Runtime generations belong to individual installations, not package
 versions. Matching logical identities never authorizes mixing exact selections
 or bypassing runtime compatibility and ownership checks.
 
-Modules use `ModuleIdentity { package, path }`; the root path is empty. Declaration
+Modules use `ModuleIdentity`; `ModuleIdentity::root(package)` has no path segments. Declaration
 identity extends the owning module with its declaration path and kind. Physical
 source origins and spans support diagnostics, independently of portable identity.
 Source families use a separate identity domain from installed provider spellings;

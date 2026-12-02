@@ -239,8 +239,11 @@ fn oversized_memory_identity_paths_reject_before_fingerprinting() {
         root: ModuleRef::new(0),
         modules: vec![BytecodeModule::default()],
     };
-    let mut oversized_identity = valid.modules[0].identity.clone();
-    oversized_identity.path = vec!["part".into(); MAX_IDENTITY_PATH_SEGMENTS + 1];
+    let oversized_identity = ModuleIdentity::new(
+        valid.modules[0].identity.package().clone(),
+        std::iter::repeat_n("part", MAX_IDENTITY_PATH_SEGMENTS + 1),
+    )
+    .unwrap();
     assert_eq!(
         context.intern_root(&oversized_identity),
         Err(DefinitionTableError::PathLimit)
@@ -255,7 +258,7 @@ fn oversized_memory_identity_paths_reject_before_fingerprinting() {
     };
     assert_eq!(context.intern(&host), Err(DefinitionTableError::PathLimit));
     let mut program = valid.clone();
-    program.modules[0].identity = oversized_identity;
+    program.modules[0].identity = oversized_identity.clone();
     assert!(matches!(
         KbcArtifact::from_program(
             program.clone(),
@@ -285,7 +288,7 @@ fn oversized_memory_identity_paths_reject_before_fingerprinting() {
     let mut artifact =
         KbcArtifact::from_program(valid, Default::default(), &context, &Default::default())
             .unwrap();
-    artifact.header.module_identity.path = vec!["part".into(); MAX_IDENTITY_PATH_SEGMENTS + 1];
+    artifact.header.module_identity = oversized_identity;
     assert!(matches!(
         artifact.validate_for_loader(&Default::default(), &context, &Default::default()),
         Err(ArtifactValidationError::ResourceLimit(
@@ -440,7 +443,7 @@ fn decoder_rejects_forged_header_identity_path_length() {
             &header.runtime_abi_version,
             &header.runtime_helper_abi_version,
             &header.encoding,
-            &header.module_identity.package,
+            header.module_identity.package(),
         ))
         .unwrap() as usize;
     bytes[offset..offset + 8].copy_from_slice(&u64::MAX.to_le_bytes());
@@ -939,12 +942,13 @@ fn bytecode_cannot_claim_a_different_identity_from_its_header() {
         &Default::default(),
     )
     .unwrap();
-    artifact.program.modules[artifact.program.root.index()].identity =
-        ModuleIdentity::single_file("forged.kgr");
+    let forged = ModuleIdentity::single_file("forged.kgr");
+    artifact.program.modules[artifact.program.root.index()].identity = forged.clone();
     artifact.header.content_hash = artifact.compute_content_hash(&context.snapshot()).unwrap();
     assert!(matches!(
         artifact.validate_for_loader(&Default::default(), &context, &Default::default()),
-        Err(ArtifactValidationError::ModuleIdentityMismatch { .. })
+        Err(ArtifactValidationError::ModuleIdentityMismatch { expected, found })
+            if expected == artifact.header.module_identity && found == forged
     ));
 }
 
@@ -1007,12 +1011,7 @@ fn header_metadata_is_covered_and_old_format_cannot_be_opted_into() {
         &Default::default(),
     )
     .unwrap();
-    artifact
-        .header
-        .module_identity
-        .package
-        .0
-        .push_str("changed");
+    artifact.header.module_identity = ModuleIdentity::root("changed");
     assert!(matches!(
         artifact.validate_for_loader(
             &ArtifactCompatibility::default(),

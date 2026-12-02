@@ -80,14 +80,20 @@ pub const OUTPUT: LibrarySource = LibrarySource {
     }],
 };
 
-static STANDARD: LazyLock<Vec<Arc<SourceFile>>> = LazyLock::new(|| LIBRARY.documents());
-static OUTPUT_DOCUMENTS: LazyLock<Vec<Arc<SourceFile>>> = LazyLock::new(|| OUTPUT.documents());
+static STANDARD: LazyLock<Vec<Arc<SourceFile>>> = LazyLock::new(|| {
+    LIBRARY
+        .documents()
+        .expect("valid bundled library documents")
+});
+static OUTPUT_DOCUMENTS: LazyLock<Vec<Arc<SourceFile>>> =
+    LazyLock::new(|| OUTPUT.documents().expect("valid bundled I/O document"));
 static ALIASES: LazyLock<BTreeMap<String, PackageId>> = LazyLock::new(|| LIBRARY.aliases());
 static PRELUDE: LazyLock<ModuleIdentity> = LazyLock::new(|| {
     LIBRARY
         .offered_preludes()
         .next()
         .expect("standard library offers one prelude")
+        .expect("valid bundled prelude path")
 });
 
 /// Shared standard library documents with stable process-local source identities.

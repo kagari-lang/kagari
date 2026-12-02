@@ -113,10 +113,7 @@ fn source_trait_reference_uses_explicit_binding_and_portable_abi() {
         include_str!("../../../../../tests/fixtures/embedding/host/trait-pin-provider.kgr"),
     );
     let trait_path = trait_path(contract(original).identity(), "Readable");
-    let importer = ModuleIdentity {
-        package: PackageId("client".into()),
-        path: vec![],
-    };
+    let importer = ModuleIdentity::root("client");
     let author = KagariEngine::default();
     let file = author
         .bind_module("mem://readable", contract(original).identity().clone())
@@ -329,10 +326,7 @@ fn source_trait_reference_uses_explicit_binding_and_portable_abi() {
 fn host_trait_table_is_checked_against_script_trait_signatures() {
     let source =
         "use std::hash::Hash; pub trait Readable<T: Eq + Hash> { fn get(self, amount: T) -> T; }";
-    let identity = ModuleIdentity {
-        package: PackageId("pkg".into()),
-        path: vec!["contract".into()],
-    };
+    let identity = ModuleIdentity::new("pkg", ["contract"]).unwrap();
     let trait_path = trait_path(&identity, "Readable");
     let author = standard_session(Default::default());
     let file = author
@@ -582,19 +576,19 @@ fn trait_packages(client: bool) -> PackageEnvironment {
     let scope = |edges: &[(&str, &str)]| PackageScope {
         dependency_aliases: edges
             .iter()
-            .map(|(alias, package)| ((*alias).into(), PackageId((*package).into())))
+            .map(|(alias, package)| ((*alias).into(), PackageId::new(*package)))
             .collect(),
         ..Default::default()
     };
     let mut packages = [
-        (PackageId("demo".into()), scope(&[("rules", "pkg")])),
-        (PackageId("pkg".into()), PackageScope::default()),
+        (PackageId::new("demo"), scope(&[("rules", "pkg")])),
+        (PackageId::new("pkg"), PackageScope::default()),
     ]
     .into_iter()
     .collect::<std::collections::BTreeMap<_, _>>();
     if client {
         packages.insert(
-            PackageId("client".into()),
+            PackageId::new("client"),
             scope(&[("pkg", "pkg"), ("demo", "demo")]),
         );
     }
@@ -604,13 +598,7 @@ fn trait_packages(client: bool) -> PackageEnvironment {
 fn trait_client(engine: &KagariEngine, text: &str) -> (FileId, SourceSnapshot) {
     let uri = "mem://trait-client";
     engine
-        .bind_module(
-            uri,
-            ModuleIdentity {
-                package: PackageId("client".into()),
-                path: vec![],
-            },
-        )
+        .bind_module(uri, ModuleIdentity::root("client"))
         .unwrap();
     let file = engine
         .set_source(uri, text.into(), SourceLayer::Base)

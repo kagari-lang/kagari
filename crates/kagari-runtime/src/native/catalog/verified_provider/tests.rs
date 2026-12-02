@@ -40,9 +40,9 @@ fn verified_provider_projection_seals_only_selected_authored_targets() {
     let cancel = CancellationToken::default();
     let program = compile(&cancel);
     let root = &program.program().modules[program.program().root.index()].identity;
-    let owner = child_module(root, "provider");
-    let foreign = child_module(root, "unrelated");
-    let missing = child_module(root, "missing");
+    let owner = root.child("provider").unwrap();
+    let foreign = root.child("unrelated").unwrap();
+    let missing = root.child("missing").unwrap();
     for (owners, reason) in [
         ([&owner, &missing], "missing verified provider module"),
         ([&owner, &owner], "repeated verified provider module"),
@@ -204,8 +204,8 @@ fn compile(cancel: &CancellationToken) -> VerifiedBytecodeProgram {
         .modules()
         .iter()
         .filter(|module| {
-            let path = module.lowered.source.module_identity().path.as_slice();
-            path == ["provider"] || path == ["unrelated"]
+            let owner = module.lowered.source.module_identity();
+            owner.path_eq(&["provider"]) || owner.path_eq(&["unrelated"])
         })
         .map(|module| module.lowered.source.id());
     let providers = project_provider_modules(&signatures, files, cancel).unwrap();
@@ -273,12 +273,6 @@ fn compile(cancel: &CancellationToken) -> VerifiedBytecodeProgram {
     let program = lower_program_to_bytecode(&mir, cancel).unwrap();
     VerifiedBytecodeProgram::from_metadata(round_trip_bytecode(program.into_unverified()), cancel)
         .unwrap()
-}
-
-fn child_module(parent: &ModuleIdentity, child: &str) -> ModuleIdentity {
-    let mut module = parent.clone();
-    module.path.push(child.into());
-    module
 }
 
 fn path(owner: &ModuleIdentity, segments: &[(DefinitionKind, &str, u32)]) -> DefinitionPath {

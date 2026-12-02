@@ -215,10 +215,7 @@ impl LocalGraph {
                 owners.entry(id).or_default().push(selection.clone());
                 files.insert(
                     id,
-                    ModuleIdentity {
-                        package: family.clone(),
-                        path: path.clone(),
-                    },
+                    ModuleIdentity::new(family.clone(), path).map_err(display_error)?,
                 );
             }
             let exported = package
@@ -226,7 +223,9 @@ impl LocalGraph {
                 .dependencies
                 .iter()
                 .filter_map(|(alias, req)| match &req.source {
-                    DependencySource::Host(key) => Some((alias.clone(), PackageId(key.clone()))),
+                    DependencySource::Host(key) => {
+                        Some((alias.clone(), PackageId::new(key.as_str())))
+                    }
                     DependencySource::Path(_) => None,
                 })
                 .collect();
@@ -312,14 +311,6 @@ impl LocalGraph {
                 continue;
             };
             cancel.check().map_err(|_| "project refresh cancelled")?;
-            for old_file in node.files.keys() {
-                if let Some(list) = self.owners.get_mut(old_file) {
-                    list.retain(|owner| owner != selection);
-                    if list.is_empty() {
-                        self.owners.remove(old_file);
-                    }
-                }
-            }
             let mut files = BTreeMap::new();
             let family = selection.family.package_id();
             for (name, path) in &tree.modules {
@@ -344,14 +335,21 @@ impl LocalGraph {
                             .map_err(display_error)?,
                     },
                 };
-                self.owners.entry(id).or_default().push(selection.clone());
                 files.insert(
                     id,
-                    ModuleIdentity {
-                        package: family.clone(),
-                        path: path.clone(),
-                    },
+                    ModuleIdentity::new(family.clone(), path).map_err(display_error)?,
                 );
+            }
+            for old_file in node.files.keys() {
+                if let Some(list) = self.owners.get_mut(old_file) {
+                    list.retain(|owner| owner != selection);
+                    if list.is_empty() {
+                        self.owners.remove(old_file);
+                    }
+                }
+            }
+            for &id in files.keys() {
+                self.owners.entry(id).or_default().push(selection.clone());
             }
             node.logical_count = tree.logical_count;
             node.files = files;

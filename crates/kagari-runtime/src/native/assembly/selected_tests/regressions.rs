@@ -22,7 +22,7 @@ use kagari_bytecode::{
     },
 };
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
+    DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
 };
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_contract::types::PublicItem;
@@ -80,10 +80,7 @@ fn parameter(name: &str, ty: Ty) -> Param {
 fn module() -> (DeclarationCatalog, ModuleDecl) {
     (
         DeclarationCatalog::default(),
-        ModuleDecl::new(ModuleIdentity {
-            package: PackageId("api".into()),
-            path: vec![],
-        }),
+        ModuleDecl::new(ModuleIdentity::root("api")),
     )
 }
 
@@ -119,13 +116,9 @@ fn execute(runtime: &mut Runtime, bytecode: DefinitionMetadata<BytecodeProgram>)
 #[test]
 fn authored_default_and_override_keep_distinct_argument_order() {
     let mut sources = SourceDatabase::default();
-    let owner = ModuleIdentity {
-        package: PackageId("digits".into()),
-        path: vec![],
-    };
+    let owner = ModuleIdentity::root("digits");
     sources.bind_module("digits.kgr", owner.clone()).unwrap();
-    let mut api = owner;
-    api.path.push("api".into());
+    let api = owner.child("api").unwrap();
     sources.bind_module("pair.kgr", api).unwrap();
     sources
         .set(

@@ -264,15 +264,14 @@ fn returned_closures_retain_bodies_while_bound_functions_select_current() {
     let answer = vm
         .bind_function::<(), i32>(&_old_program.root(), "again::answer")
         .unwrap();
-    assert_eq!(
+    assert!(
         answer
             .prepare_call(&mut vm)
             .unwrap()
             .owner()
             .bytecode
             .identity
-            .path,
-        ["implementation"]
+            .path_eq(&["implementation"])
     );
     for inaccessible in [
         "main",

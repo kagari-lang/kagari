@@ -2,7 +2,7 @@ use crate::analysis::*;
 use crate::declarations::DeclarationId;
 use crate::types::*;
 use kagari_common::{
-    identity::{DefinitionKind, ModuleIdentity, PackageId},
+    identity::{DefinitionKind, ModuleIdentity},
     span::Span,
 };
 use kagari_source::{
@@ -102,13 +102,7 @@ fn generic_binders_and_explicit_traits_use_ordinary_constraint_names() {
 fn imported_supertraits_resolve_authored_associated_members_from_source_facts() {
     let mut sources = SourceDatabase::default();
     sources
-        .bind_module(
-            "library",
-            ModuleIdentity {
-                package: PackageId("pkg".into()),
-                path: vec!["library".into()],
-            },
-        )
+        .bind_module("library", ModuleIdentity::new("pkg", ["library"]).unwrap())
         .unwrap();
     sources
         .set(
@@ -119,13 +113,7 @@ fn imported_supertraits_resolve_authored_associated_members_from_source_facts() 
         .unwrap();
     let text = "use pkg::library::Stream; fn identity<S: Stream>(source: S, item: S::Item) -> S::Item { item }";
     sources
-        .bind_module(
-            "root",
-            ModuleIdentity {
-                package: PackageId("pkg".into()),
-                path: vec!["consumer".into()],
-            },
-        )
+        .bind_module("root", ModuleIdentity::new("pkg", ["consumer"]).unwrap())
         .unwrap();
     let root = sources.set("root", text.into(), SourceLayer::Base).unwrap();
     let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
@@ -190,13 +178,7 @@ fn imported_applied_trait_methods_validate_and_resolve_bound_calls() {
         ("root", valid_root),
     ] {
         sources
-            .bind_module(
-                name,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(name, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         let file = sources.set(name, text.into(), SourceLayer::Base).unwrap();
         if name == "root" {
@@ -294,13 +276,7 @@ fn imported_trait_parameter_bounds_reject_invalid_implementations() {
         ),
     ] {
         sources
-            .bind_module(
-                name,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(name, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         let file = sources.set(name, text.into(), SourceLayer::Base).unwrap();
         if name == "root" {
@@ -335,13 +311,7 @@ fn imported_generic_method_accepts_interface_calls() {
         ),
     ] {
         sources
-            .bind_module(
-                name,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(name, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         let file = sources.set(name, text.into(), SourceLayer::Base).unwrap();
         if name == "root" {
@@ -442,13 +412,7 @@ fn imported_interface_eligibility_checks_method_bounds() {
             ),
         ] {
             sources
-                .bind_module(
-                    name,
-                    ModuleIdentity {
-                        package: PackageId("pkg".into()),
-                        path: vec![name.into()],
-                    },
-                )
+                .bind_module(name, ModuleIdentity::new("pkg", [name]).unwrap())
                 .unwrap();
             let file = sources.set(name, text, SourceLayer::Base).unwrap();
             if name == "root" {

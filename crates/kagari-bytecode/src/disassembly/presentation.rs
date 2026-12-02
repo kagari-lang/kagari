@@ -47,12 +47,19 @@ impl DisplayContext<'_> {
 
     /// Displays the package and module path without any process-local table ID.
     pub(crate) fn module(&self, module: &ModuleIdentity) -> String {
-        let ModuleIdentity { package, path } = module;
-        let mut output = name(&package.0);
-        for component in path {
+        let mut output = name(module.package().as_str());
+        for component in module.segments() {
             output.push_str("::");
             output.push_str(&name(component));
         }
+        output
+    }
+
+    /// Displays a function without a definition ID, escaping its name as one component.
+    pub(super) fn generated_function(&self, module: &ModuleIdentity, function: &str) -> String {
+        let mut output = self.module(module);
+        output.push_str("::");
+        output.push_str(&name(function));
         output
     }
 }

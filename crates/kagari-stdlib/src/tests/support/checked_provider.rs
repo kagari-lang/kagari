@@ -152,12 +152,15 @@ fn capture(
     let client = ModuleIdentity::single_file("main.kgr");
     let scopes = PackageEnvironment::new(
         [
-            (provider.package.clone(), PackageScope::default()),
+            (provider.package().clone(), PackageScope::default()),
             (
-                client.package.clone(),
+                client.package().clone(),
                 PackageScope {
-                    dependency_aliases: [(provider.package.0.clone(), provider.package.clone())]
-                        .into(),
+                    dependency_aliases: [(
+                        provider.package().as_str().to_owned(),
+                        provider.package().clone(),
+                    )]
+                    .into(),
                     ..Default::default()
                 },
             ),

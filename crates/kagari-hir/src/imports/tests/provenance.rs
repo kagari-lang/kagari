@@ -241,7 +241,7 @@ fn authored_prelude_reexport_keeps_its_physical_import_site() {
     let prelude = graph
         .catalog
         .definitions
-        .lookup_module(&LIBRARY.offered_preludes().next().unwrap())
+        .lookup_module(&LIBRARY.offered_preludes().next().unwrap().unwrap())
         .unwrap();
     let provider = graph.node(&prelude).unwrap();
     let analysis = snapshot.file(provider.file).unwrap();
@@ -315,16 +315,19 @@ fn unused_leaf_imports_keep_facade_and_implementation_dependencies() {
             imports.directives[0]
                 .direct_dependencies
                 .iter()
-                .any(|module| snapshot.module_graph().catalog.identity(*module).path == [name])
+                .any(|module| snapshot
+                    .module_graph()
+                    .catalog
+                    .identity(*module)
+                    .path_eq(&[name]))
         );
-        assert!(
-            imports.dependencies.iter().any(|module| snapshot
+        assert!(imports.dependencies.iter().any(|module| {
+            snapshot
                 .module_graph()
                 .catalog
                 .identity(*module)
-                .path
-                == [name])
-        );
+                .path_eq(&[name])
+        }));
     }
     assert!(snapshot.check_program(root, &Default::default()).is_ok());
 }
@@ -376,7 +379,7 @@ fn duplicate_logical_modules_keep_source_units_and_reject_absolute_lookup() {
         .unwrap();
     let ctx = LookupContext::new(&importer);
     let path = [
-        left.source.module_identity().package.0.clone(),
+        left.source.module_identity().package().as_str().to_owned(),
         "left".into(),
     ];
     assert!(matches!(

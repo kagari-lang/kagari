@@ -52,7 +52,7 @@ fn standard_default_inventory_has_owned_bindings_and_unbounded_elements() {
     ]
     .map(|(package, name)| {
         input
-            .module(&namespaces::module(package, name))
+            .module(&namespaces::module(package, name).unwrap())
             .unwrap()
             .id()
     });
@@ -81,9 +81,9 @@ fn standard_default_inventory_has_owned_bindings_and_unbounded_elements() {
             };
             let name = format!("{kind:?}");
             let expected = match name.as_str() {
-                "String" => namespaces::module("alloc", "string_defaults"),
-                "Char" => namespaces::module("core", "char"),
-                _ => namespaces::module("core", "num"),
+                "String" => namespaces::module("alloc", "string_defaults").unwrap(),
+                "Char" => namespaces::module("core", "char").unwrap(),
+                _ => namespaces::module("core", "num").unwrap(),
             };
             assert_eq!(provider.identity, expected);
             let [method] = implementation.methods.as_slice() else {

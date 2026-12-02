@@ -13,7 +13,7 @@ use crate::{
 };
 use kagari_abi::representation::ValueType;
 use kagari_common::{
-    identity::{ModuleIdentity, PackageId, map::DefinitionContext},
+    identity::{ModuleIdentity, map::DefinitionContext},
     span::Span,
 };
 use kagari_contract::ids::{DebugPointId, FunctionRef};
@@ -78,10 +78,7 @@ fn function() -> BytecodeFunction {
 fn prepare(function: BytecodeFunction) -> PreparedDisassembly {
     let context = DefinitionContext::new().unwrap();
     let module = BytecodeModule {
-        identity: ModuleIdentity {
-            package: PackageId("fixture".into()),
-            path: vec!["body".into()],
-        },
+        identity: ModuleIdentity::new("fixture", ["body"]).unwrap(),
         source_name: "missing/disassembly/source.kgr".into(),
         types: vec![
             ValueType::I32,

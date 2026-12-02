@@ -6,7 +6,7 @@ use crate::source::{
 };
 use crate::tests::common::compilation;
 use crate::tests::standard::capture;
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_contract::updates::DemandRequests;
 use kagari_hir::{analysis::AnalysisDatabase, program::CheckedProgram};
 use kagari_source::{
@@ -22,13 +22,7 @@ use kagari_types::{
 fn insert(sources: &mut SourceDatabase, name: &str, text: &str) -> FileId {
     let path = format!("mem://{name}");
     sources
-        .bind_module(
-            &path,
-            ModuleIdentity {
-                package: PackageId("pkg".into()),
-                path: vec![name.into()],
-            },
-        )
+        .bind_module(&path, ModuleIdentity::new("pkg", [name]).unwrap())
         .unwrap();
     sources.set(&path, text.into(), SourceLayer::Base).unwrap()
 }
@@ -95,7 +89,7 @@ fn closed_tuple_bridge_does_not_root_caller_private_layout_in_provider() {
         .unwrap();
     let provider_index = modules
         .iter()
-        .position(|module| module.source().module_identity().path == ["provider"])
+        .position(|module| module.source().module_identity().path_eq(&["provider"]))
         .unwrap();
     let options = MirLoweringOptions::default();
     let mut scheduler = Scheduler::new(

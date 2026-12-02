@@ -56,10 +56,10 @@ impl KagariEngineBuilder {
             .collect::<Vec<_>>();
         let bundled: BTreeSet<_> = modules
             .iter()
-            .map(|module| module.identity.package.clone())
+            .map(|module| module.identity.package().clone())
             .collect();
         for module in authored {
-            if bundled.contains(&module.identity().package) {
+            if bundled.contains(module.identity().package()) {
                 return Err(source_error(format!(
                     "provider shares a standard library owner: {}",
                     module.identity()
@@ -71,8 +71,7 @@ impl KagariEngineBuilder {
             let scope = scopes.entry(owner.clone()).or_default();
             if *scope != Default::default() {
                 return Err(source_error(format!(
-                    "provider shadows standard library package: {}",
-                    owner.0
+                    "provider shadows standard library package: {owner}"
                 )));
             }
         }
@@ -80,7 +79,11 @@ impl KagariEngineBuilder {
         let bundle = InstalledBundle {
             owners: bundled,
             aliases: LIBRARY.aliases(),
-            prelude: LIBRARY.offered_preludes().next(),
+            prelude: LIBRARY
+                .offered_preludes()
+                .next()
+                .transpose()
+                .map_err(source_error)?,
         };
         let mut declarations = Vec::with_capacity(modules.len() + authored.len());
         let mut entries = Vec::with_capacity(modules.len());

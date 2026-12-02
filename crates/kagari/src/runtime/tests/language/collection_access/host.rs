@@ -23,16 +23,10 @@ use kagari_types::{
 
 #[test]
 fn host_results_preserve_builtin_array_shape_through_artifacts_and_binding_checks() {
-    let package = PackageId("demo".into());
+    let package = PackageId::new("demo");
     let module = |source| {
-        let declaration = ModuleDecl::from_source(
-            ModuleIdentity {
-                package: package.clone(),
-                path: vec![],
-            },
-            source,
-        )
-        .unwrap();
+        let declaration =
+            ModuleDecl::from_source(ModuleIdentity::root(package.clone()), source).unwrap();
         let mut bindings = NativeBindings::new(&declaration);
         let values_policy = HostCallPolicy {
             passing: vec![],

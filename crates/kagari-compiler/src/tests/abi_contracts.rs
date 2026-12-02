@@ -96,7 +96,7 @@ fn interface_tables_require_distinct_local_impl_identities() {
             unreachable!()
         };
         common::edit_definition(&context, &mut table.declaration, |path| match corruption {
-            0 => path.module.package.0 = "foreign".into(),
+            0 => path.module = ModuleIdentity::new("foreign", path.module.segments()).unwrap(),
             1 => path.path[0].kind = DefinitionKind::Trait,
             _ => path.path[0].name = "fabricated".into(),
         });
@@ -192,7 +192,9 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
             0 => common::edit_definition(
                 &context,
                 &mut interface.methods[0].generic_params[0].owner,
-                |path| path.module.package.0 = "foreign".into(),
+                |path| {
+                    path.module = ModuleIdentity::new("foreign", path.module.segments()).unwrap()
+                },
             ),
             1 => {
                 if let Ty::Parameter { position, .. } = &mut interface.methods[0].params[1].ty {

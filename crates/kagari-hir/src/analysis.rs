@@ -205,8 +205,50 @@ impl AnalysisDatabase {
     ) -> Result<AnalysisSnapshot, AnalysisError> {
         cancel.check()?;
         let signature_snapshot = self.signatures(source.clone(), cancel)?;
+        let files = self.analyze_bodies(&signature_snapshot, cancel)?;
+        #[cfg(test)]
+        checkpoint(Checkpoint::Publish);
+        cancel.check()?;
+        Ok(AnalysisSnapshot {
+            inputs: self.inputs(),
+            source: source.clone(),
+            definitions: self.definitions.snapshot(),
+            graph: signature_snapshot.declarations.graph.clone(),
+            signatures: signature_snapshot,
+            revision: source.revision(),
+            files: Arc::new(files),
+        })
+    }
+
+    /// Returns diagnostics keyed by physical origin, with byte spans in the supplied revision.
+    /// An unrepresentable inline module is diagnosed at its declaration; its body has no
+    /// logical identity. Unlike `snapshot`, this query exposes no partial semantic facts.
+    /// Cancellation and other preparation errors return no diagnostics batch.
+    pub fn diagnostics(
+        &mut self,
+        source: &SourceSnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<BTreeMap<FileId, Vec<Diagnostic>>, AnalysisError> {
+        let mut diagnostics = BTreeMap::new();
+        let declarations = self.prepare_declarations(source, Some(&mut diagnostics), cancel)?;
+        let signatures = self.prepare_signatures(declarations, cancel)?;
+        for file in self.analyze_bodies(&signatures, cancel)?.into_values() {
+            cancel.check()?;
+            diagnostics
+                .entry(file.source().origin_id())
+                .or_default()
+                .extend_from_slice(file.result().diagnostics());
+        }
+        cancel.check()?;
+        Ok(diagnostics)
+    }
+
+    fn analyze_bodies(
+        &self,
+        signature_snapshot: &SignatureSnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<HashMap<FileId, Arc<FileAnalysis>>, AnalysisError> {
         let shared_valid = signature_snapshot.shared_inputs_valid();
-        let graph = signature_snapshot.declarations.graph.clone();
         let signatures = signature_snapshot
             .files
             .iter()
@@ -254,18 +296,7 @@ impl AnalysisDatabase {
             });
             files.insert(id, analysis);
         }
-        #[cfg(test)]
-        checkpoint(Checkpoint::Publish);
-        cancel.check()?;
-        Ok(AnalysisSnapshot {
-            inputs: self.inputs(),
-            source: source.clone(),
-            definitions: self.definitions.snapshot(),
-            signatures: signature_snapshot,
-            revision: source.revision(),
-            graph,
-            files: Arc::new(files),
-        })
+        Ok(files)
     }
 }
 

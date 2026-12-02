@@ -55,7 +55,9 @@ pub(crate) fn capture_authored(
     let mut packages = BTreeMap::new();
     let mut documents: Vec<_> = modules
         .map(|module| {
-            packages.entry(module.identity.package.clone()).or_default();
+            packages
+                .entry(module.identity.package().clone())
+                .or_default();
             let name = format!(
                 "{}.kgr",
                 namespaces::source_module(&module.identity).replace("::", "/")
@@ -73,19 +75,19 @@ pub(crate) fn capture_authored(
     // a package participates only once the client or provider references it.
     let custom: BTreeSet<_> = providers
         .iter()
-        .map(|(module, _)| &module.declaration().identity.package)
+        .map(|(module, _)| module.declaration().identity.package())
         .collect();
-    let importers = custom.iter().copied().chain([&client.package]);
+    let importers = custom.iter().copied().chain([client.package()]);
     for package in importers.clone() {
         let scope: &mut PackageScope = packages.entry(package.clone()).or_default();
         for &dependency in &custom {
             if dependency != package
-                && dependency.0 != "kagari-core"
-                && dependency.0 != "kagari-alloc"
+                && dependency.as_str() != "kagari-core"
+                && dependency.as_str() != "kagari-alloc"
             {
                 scope
                     .dependency_aliases
-                    .insert(dependency.0.clone(), dependency.clone());
+                    .insert(dependency.as_str().to_owned(), dependency.clone());
             }
         }
     }

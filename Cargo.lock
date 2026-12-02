@@ -659,6 +659,8 @@ dependencies = [
  "bincode",
  "rstest",
  "serde",
+ "serde_json",
+ "smallvec",
  "thiserror",
 ]
 

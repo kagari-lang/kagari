@@ -3,7 +3,7 @@ use crate::{
     declarations::DeclarationId, tests::with_foundation_sources, typeck::table::CallTarget,
     types::TypeId,
 };
-use kagari_common::identity::{DefinitionKind, DefinitionPath, ModuleIdentity, PackageId};
+use kagari_common::identity::{DefinitionKind, DefinitionPath, ModuleIdentity};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     identity::FileId,
@@ -86,13 +86,7 @@ fn selected_body_eligibility_uses_the_current_shared_signatures() {
     let mut sources = SourceDatabase::default();
     for package in ["root", "other"] {
         sources
-            .bind_module(
-                &format!("mem://{package}"),
-                ModuleIdentity {
-                    package: PackageId(package.into()),
-                    path: vec![],
-                },
-            )
+            .bind_module(&format!("mem://{package}"), ModuleIdentity::root(package))
             .unwrap();
     }
     let root_text = "fn good() -> i32 { 42 }";
@@ -341,10 +335,7 @@ fn selected_call_uses_current_imported_signature() {
         sources
             .bind_module(
                 &format!("mem://{name}"),
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
+                ModuleIdentity::new("pkg", [name]).unwrap(),
             )
             .unwrap();
     }

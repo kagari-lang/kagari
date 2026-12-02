@@ -132,7 +132,7 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
     let mut seen_char_error = false;
     for declared in snapshot.declaration_snapshot().files() {
         if !matches!(
-            declared.source().module_identity().package.0.as_str(),
+            declared.source().module_identity().package().as_str(),
             "kagari-core" | "kagari-alloc" | "kagari-std"
         ) {
             continue;
@@ -231,8 +231,8 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
                 }
                 TypeDefKind::Enum if ty.name == "CharTryFromError" => {
                     let owner = declared.source().module_identity();
-                    assert_eq!(owner.package.0, "kagari-core");
-                    assert_eq!(owner.path, ["char"]);
+                    assert_eq!(owner.package().as_str(), "kagari-core");
+                    assert!(owner.path_eq(&["char"]));
                     assert!(ty.generic_params.is_empty());
                     assert_eq!(ty.variants.len(), 1);
                     assert_eq!(ty.variants[0].name, "InvalidScalar");
@@ -266,7 +266,7 @@ fn installed_trait_contracts_and_defaults_lower_from_checked_source() {
         .unwrap();
     let mut contracts = BTreeMap::new();
     for declared in snapshot.declaration_snapshot().files() {
-        if declared.source().module_identity().package.0 != "kagari-core" {
+        if declared.source().module_identity().package().as_str() != "kagari-core" {
             continue;
         }
         let analyzed = snapshot.file(declared.source().id()).unwrap();

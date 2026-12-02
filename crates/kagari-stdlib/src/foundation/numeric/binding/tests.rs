@@ -83,7 +83,7 @@ fn import(
             if path.last().is_some_and(|segment| segment.name == method)
                 && import.signature.params.first() == Some(&Ty::Builtin(parameter))
             {
-                assert_eq!(path.module(), &namespaces::module("core", "num"));
+                assert_eq!(path.module(), &namespaces::module("core", "num").unwrap());
                 assert_eq!(import.binding, import.instance.declaration);
                 matches.push((owner.clone(), slot));
             }

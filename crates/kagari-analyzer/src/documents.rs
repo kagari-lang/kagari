@@ -176,15 +176,17 @@ impl Documents {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kagari_common::identity::ModuleIdentity;
+    use crate::protocol::source_uri;
+    use kagari_common::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentity};
     use kagari_source::{
         line_index::PositionEncoding,
         source_database::{CapturedSource, SourceDatabase, SourceLayer},
     };
     use lsp_types::{
-        Position, Range, TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
-        VersionedTextDocumentIdentifier,
+        DiagnosticSeverity, NumberOrString, Position, Range, TextDocumentContentChangeEvent,
+        TextDocumentIdentifier, TextDocumentItem, VersionedTextDocumentIdentifier,
     };
+    use std::{env, fs, process};
 
     fn documents() -> Documents {
         Documents::new(EditorWorkspace::new(SourceDatabase::new("c:/project").unwrap()).unwrap())
@@ -224,6 +226,56 @@ mod tests {
         DidCloseTextDocumentParams {
             text_document: TextDocumentIdentifier::new(uri.parse().unwrap()),
         }
+    }
+
+    #[test]
+    fn publishes_oversized_inline_declaration_and_independent_file_diagnostic() {
+        let root = env::temp_dir().join(format!("kagari-publish-inline-{}", process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::write(
+            root.join("Kagari.toml"),
+            "[package]\nname = 'app'\nversion = '1.0.0'\nroot = 'main.kgr'\n",
+        )
+        .unwrap();
+        let main = root.join("main.kgr");
+        let other = "fn run() { missing; }";
+        fs::write(&main, other).unwrap();
+        let mut docs = Documents::from_disk(&root).unwrap();
+        let main_uri = source_uri(main.to_str().unwrap()).unwrap();
+        docs.open(open(main_uri.as_str(), 1, other)).unwrap();
+        let loose = "untitled:wide.kgr";
+        let parent = "x".repeat(MAX_IDENTITY_PATH_BYTES);
+        docs.open(open(
+            loose,
+            2,
+            &format!("mod {parent} {{\n    mod child {{}}\n}}"),
+        ))
+        .unwrap();
+
+        let notifications = docs.diagnostics().unwrap();
+        fs::remove_dir_all(root).unwrap();
+        let published: BTreeMap<_, _> = notifications
+            .into_iter()
+            .map(|notification| {
+                assert_eq!(notification.method, PublishDiagnostics::METHOD);
+                let params: PublishDiagnosticsParams =
+                    serde_json::from_value(notification.params).unwrap();
+                (params.uri.as_str().to_owned(), params.diagnostics)
+            })
+            .collect();
+        let limit = published[loose]
+            .iter()
+            .find(|d| d.code == Some(NumberOrString::String("KG_COMPILE_LIMIT_EXCEEDED".into())))
+            .unwrap();
+        assert_eq!(
+            limit.range,
+            Range::new(Position::new(1, 8), Position::new(1, 13))
+        );
+        assert_eq!(limit.severity, Some(DiagnosticSeverity::ERROR));
+        assert!(limit.message.contains("module identity path bytes"));
+        assert!(published[main_uri.as_str()].iter().any(|d| d.code
+            == Some(NumberOrString::String("KG_RESOLVE_UNKNOWN_NAME".into()))
+            && d.message.contains("missing")));
     }
 
     #[test]

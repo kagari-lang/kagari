@@ -95,7 +95,7 @@ fn prepared_interface_members_call_inherited_and_default_methods_on_multiple_rec
 
 #[test]
 fn interface_method_results_use_existing_native_and_inherited_adapters() {
-    let provider = namespaces::module("example", "interface_adapter");
+    let provider = namespaces::module("example", "interface_adapter").unwrap();
     let iter_calls = Arc::new(AtomicUsize::new(0));
     let (installation, program) = checked_provider::compile(
         provider.clone(),

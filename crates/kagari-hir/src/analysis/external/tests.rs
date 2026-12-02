@@ -33,12 +33,12 @@ fn analyze(library: &str, text: &str) -> (AnalysisDatabase, AnalysisSnapshot, Fi
     );
     let lib = sources
         .files()
-        .find(|file| file.module_identity().package.0 == "api")
+        .find(|file| file.module_identity().package().as_str() == "api")
         .unwrap()
         .id();
     let root = sources
         .files()
-        .find(|file| file.module_identity().package.0 == "app")
+        .find(|file| file.module_identity().package().as_str() == "app")
         .unwrap()
         .id();
     let mut db = AnalysisDatabase::default();
@@ -262,7 +262,7 @@ fn authored_signatures_recognize_reserved_constructors_by_owner() {
     assert_clean(&nominal);
     let nominal = nominal
         .files()
-        .find(|file| file.source().module_identity().package.0 == "api")
+        .find(|file| file.source().module_identity().package().as_str() == "api")
         .unwrap();
     let text = nominal
         .signatures()
@@ -319,7 +319,7 @@ fn reserved_constructors_require_the_declared_shape() {
         ),
     ] {
         let mut shapes = AnalysisDatabase::new("/constructor-shapes").unwrap();
-        let owner = kagari_stdlib::namespaces::module(package, module);
+        let owner = kagari_stdlib::namespaces::module(package, module).unwrap();
         let bundled = packaged_modules()
             .iter()
             .find(|input| input.module_identity() == &owner)
@@ -362,7 +362,7 @@ fn former_reference_owner_admits_ordinary_natives_from_authored_source() {
     );
     let root = captured
         .files()
-        .find(|file| file.module_identity().package.0 == "app")
+        .find(|file| file.module_identity().package().as_str() == "app")
         .unwrap()
         .id();
     let snapshot = AnalysisDatabase::default()

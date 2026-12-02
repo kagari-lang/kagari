@@ -226,8 +226,7 @@ fn source_host_evidence_rejects_wrong_owner_and_mismatched_contracts() {
         .lookup_module(identity)
         .unwrap();
     let (provider, context, player) = host_provider(identity);
-    let mut other_identity = identity.clone();
-    other_identity.path.push("other".into());
+    let other_identity = identity.child("other").unwrap();
     let (wrong_owner, other_context, _) = host_provider(&other_identity);
     let mut generic = provider.clone();
     generic.host_schemas[0]

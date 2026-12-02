@@ -3,7 +3,7 @@
 use kagari_bytecode::artifact::KbcArtifact;
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata},
+    identity::{ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata},
 };
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_contract::types::PublicItem;
@@ -115,17 +115,14 @@ fn compile_example(
     demo: &ModuleIdentity,
 ) -> Result<(Vec<u8>, NativeInstallation, TypeRef), Box<dyn Error>> {
     let cancel = CancellationToken::default();
-    let client = ModuleIdentity {
-        package: PackageId("trait-table".into()),
-        path: vec![],
-    };
+    let client = ModuleIdentity::root("trait-table");
     let packages = PackageEnvironment::new(
         [
-            (demo.package.clone(), PackageScope::default()),
+            (demo.package().clone(), PackageScope::default()),
             (
-                client.package.clone(),
+                client.package().clone(),
                 PackageScope {
-                    dependency_aliases: [("demo".into(), demo.package.clone())].into(),
+                    dependency_aliases: [("demo".into(), demo.package().clone())].into(),
                     ..Default::default()
                 },
             ),
@@ -189,10 +186,7 @@ fn compile_example(
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let demo = ModuleIdentity {
-        package: PackageId("demo".into()),
-        path: vec![],
-    };
+    let demo = ModuleIdentity::root("demo");
     let (bytes, installation, counter) = compile_example(&demo)?;
     let decoded = KbcArtifact::from_bytes(&bytes)?;
     let definitions = DefinitionContext::new()?;

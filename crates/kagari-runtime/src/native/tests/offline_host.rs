@@ -16,8 +16,8 @@ use kagari_bytecode::{
     program::BytecodeProgram,
 };
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext,
-    metadata::DefinitionMetadata, scoped::DefinitionReferences, table::DefinitionTable,
+    DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
+    scoped::DefinitionReferences, table::DefinitionTable,
 };
 use kagari_types::{
     callable::{CallableImplementation, MethodPolicy},
@@ -50,10 +50,7 @@ where
 }
 
 fn declaration(context: &DefinitionContext, package: &str) -> DefinitionMetadata<ModuleDecl> {
-    let identity = ModuleIdentity {
-        package: PackageId(package.into()),
-        path: vec![],
-    };
+    let identity = ModuleIdentity::root(package);
     let root = context.intern_root(&identity).unwrap();
     let echo = context
         .intern_child(root, DefinitionKind::Function, "echo", 0)

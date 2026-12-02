@@ -49,13 +49,13 @@ fn trait_package_and_ordered_inputs_control_orphans() {
         );
         let root = inputs
             .files()
-            .find(|f| f.module_identity().path == ["compat"])
+            .find(|f| f.module_identity().path_eq(&["compat"]))
             .unwrap();
         let importer = root.module_identity().clone();
         let root = root.id();
         let api = inputs
             .files()
-            .find(|f| f.module_identity().path == ["api"])
+            .find(|f| f.module_identity().path_eq(&["api"]))
             .unwrap()
             .module_identity()
             .clone();

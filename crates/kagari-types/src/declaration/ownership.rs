@@ -8,7 +8,7 @@ use crate::{
     ty::Ty,
 };
 use kagari_common::identity::{
-    ModuleIdentity, PackageId,
+    ModuleIdentity,
     table::{DefinitionId, DefinitionTable},
 };
 use std::{collections::BTreeMap, iter};
@@ -24,9 +24,9 @@ pub fn owns_inherent_methods(
     if matches!(receiver, Ty::Builtin(BuiltinType::String))
         && defining
             .as_ref()
-            .is_none_or(|m| m.package.0 == "kagari-alloc" && m.path == ["string"])
+            .is_none_or(|m| m.package() == "kagari-alloc" && m.path_eq(&["string"]))
     {
-        return module.package.0 == "kagari-std" && module.path == ["string"];
+        return module.package() == "kagari-std" && module.path_eq(&["string"]);
     }
     defining.as_ref() == Some(module)
 }
@@ -44,7 +44,7 @@ pub fn trait_impl_orphan_error(
 ) -> Option<&'static str> {
     if definitions
         .resolve(interface)
-        .is_ok_and(|view| view.module().package == module.package)
+        .is_ok_and(|view| view.module().package() == module.package())
     {
         return None;
     }
@@ -55,7 +55,7 @@ pub fn trait_impl_orphan_error(
             return Some("uncovered impl parameter before the first local type");
         }
         if receiver_owner(input, definitions, |kind| Some(kind.declaration().module))
-            .is_some_and(|owner| owner.package == module.package)
+            .is_some_and(|owner| owner.package() == module.package())
         {
             return None;
         }
@@ -124,27 +124,15 @@ fn receiver_owner(
     if let Some((id, kind)) = ty.nominal_identity() {
         return nominal_view(definitions, id, kind).map(|view| view.module().clone());
     }
+    let core = |segment| {
+        Some(ModuleIdentity::new("kagari-core", [segment]).expect("fixed builtin module path"))
+    };
     let constructor = match ty {
-        Ty::Builtin(BuiltinType::Char) => {
-            return Some(ModuleIdentity {
-                package: PackageId("kagari-core".into()),
-                path: vec!["char".into()],
-            });
-        }
+        Ty::Builtin(BuiltinType::Char) => return core("char"),
         // Primitive scalar identity is part of language semantics, not a library recipe.
-        Ty::Builtin(kind) if *kind != BuiltinType::String => {
-            return Some(ModuleIdentity {
-                package: PackageId("kagari-core".into()),
-                path: vec!["num".into()],
-            });
-        }
+        Ty::Builtin(kind) if *kind != BuiltinType::String => return core("num"),
         Ty::Builtin(BuiltinType::String) => NativeTypeConstructor::String,
-        Ty::Array(..) => {
-            return Some(ModuleIdentity {
-                package: PackageId("kagari-core".into()),
-                path: vec!["array".into()],
-            });
-        }
+        Ty::Array(..) => return core("array"),
 
         Ty::Range(_, kind) => NativeTypeConstructor::Range(*kind),
 

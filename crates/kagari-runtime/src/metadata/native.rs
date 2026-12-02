@@ -92,8 +92,8 @@ impl MetadataSnapshot {
             }
             let view = definitions.resolve(record.declaration).map_err(conflict)?;
             let owner = view.module();
-            let name = if owner.path.is_empty() {
-                format!("{}::{}", owner.package.0, record.definition.name)
+            let name = if owner.is_root() {
+                format!("{}::{}", owner.package().as_str(), record.definition.name)
             } else {
                 format!("{owner}::{}", record.definition.name)
             };

@@ -25,10 +25,7 @@ fn document(package: &str, name: &str, text: &str) -> CapturedSource {
     CapturedSource {
         display_name: key.clone(),
         key,
-        module: ModuleIdentity {
-            package: PackageId(package.into()),
-            path: vec![name.into()],
-        },
+        module: ModuleIdentity::new(package, [name]).unwrap(),
         text: text.into(),
     }
 }
@@ -67,14 +64,14 @@ fn selected_source_prelude_tracks_late_exports_and_stays_weak() {
         PackageEnvironment::from_projection(
             [
                 (
-                    PackageId("app".into()),
+                    PackageId::new("app"),
                     PackageScope {
-                        dependency_aliases: [("names".into(), target.package.clone())].into(),
+                        dependency_aliases: [("names".into(), target.package().clone())].into(),
                         prelude: selected.then_some(target.clone()),
                         ..PackageScope::default()
                     },
                 ),
-                (target.package, PackageScope::default()),
+                (target.package().clone(), PackageScope::default()),
             ]
             .into(),
         )
@@ -97,7 +94,7 @@ fn selected_source_prelude_tracks_late_exports_and_stays_weak() {
         let module = |package: &str, name: &str| {
             catalog
                 .definitions()
-                .lookup_module_path(&PackageId(package.into()), &[name.into()])
+                .lookup_module_path(&PackageId::new(package), [name])
                 .unwrap()
         };
         let app = module("app", "a");
@@ -187,7 +184,7 @@ fn selected_source_prelude_tracks_late_exports_and_stays_weak() {
 
 #[test]
 fn selected_prelude_does_not_activate_unreferenced_rootless_dependencies() {
-    let extension = PackageId("extension".into());
+    let extension = PackageId::new("extension");
     let prelude = document("defaults", "implicit", "");
     let scope = PackageScope {
         dependency_aliases: [("extension".into(), extension.clone())].into(),
@@ -196,10 +193,10 @@ fn selected_prelude_does_not_activate_unreferenced_rootless_dependencies() {
     };
     let packages = PackageEnvironment::new(
         [
-            (PackageId("app".into()), scope.clone()),
-            (PackageId("activate".into()), scope),
+            (PackageId::new("app"), scope.clone()),
+            (PackageId::new("activate"), scope),
             (extension, PackageScope::default()),
-            (prelude.module.package.clone(), PackageScope::default()),
+            (prelude.module.package().clone(), PackageScope::default()),
         ]
         .into(),
     )
@@ -225,7 +222,7 @@ fn selected_prelude_does_not_activate_unreferenced_rootless_dependencies() {
     let module = |package: &str, path: &[String]| {
         catalog
             .definitions()
-            .lookup_module_path(&PackageId(package.into()), path)
+            .lookup_module_path(&PackageId::new(package), path)
             .unwrap()
     };
     let app = module("app", &["main".into()]);
@@ -275,19 +272,19 @@ fn selected_prelude_requires_one_exact_source_unit() {
     let packages = PackageEnvironment::from_projection(
         [
             (
-                app().module.package,
+                app().module.package().clone(),
                 PackageScope {
                     prelude: Some(target.clone()),
                     ..PackageScope::default()
                 },
             ),
-            (target.package.clone(), PackageScope::default()),
+            (target.package().clone(), PackageScope::default()),
         ]
         .into(),
     )
     .unwrap();
     let mut nested = document("defaults", "nested", "");
-    nested.module.path.insert(0, "implicit".into());
+    nested.module = ModuleIdentity::new("defaults", ["implicit", "nested"]).unwrap();
     let mut duplicate = document("defaults", "duplicate", "");
     duplicate.module = target.clone();
     let cancel = CancellationToken::default();
@@ -329,16 +326,15 @@ fn selected_prelude_checks_module_access_and_imports_only_public_members() {
     );
     let app_identity = app.module.clone();
     let owner_identity = owner.module.clone();
-    let mut target = owner_identity.clone();
-    target.path.push("implicit".into());
+    let target = owner_identity.child("implicit").unwrap();
     let scope = PackageScope {
         prelude: Some(target.clone()),
         ..PackageScope::default()
     };
     let packages = PackageEnvironment::from_projection(
         [
-            (app_identity.package.clone(), scope.clone()),
-            (owner_identity.package.clone(), scope),
+            (app_identity.package().clone(), scope.clone()),
+            (owner_identity.package().clone(), scope),
         ]
         .into(),
     )

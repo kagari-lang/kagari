@@ -101,7 +101,10 @@ pub(crate) fn bindings() -> impl Iterator<Item = (ModuleIdentity, Vec<Binding>)>
     owners.into_iter().map(|(package, path, populate)| {
         let mut bindings = Vec::new();
         populate(&mut bindings);
-        (namespaces::module(package, path), bindings)
+        (
+            namespaces::module(package, path).expect("bundled adapter module path fits"),
+            bindings,
+        )
     })
 }
 
@@ -112,7 +115,7 @@ pub fn modules() -> Vec<Module> {
     let modules = LIBRARY
         .modules()
         .map(|(package, module)| {
-            let identity = package.identity(module);
+            let identity = package.identity(module).expect("bundled module path fits");
             Module {
                 bindings: bindings.remove(&identity).unwrap_or_default(),
                 identity,
@@ -152,7 +155,7 @@ pub(crate) fn output_bindings(bindings: OutputBindings) -> Vec<Binding> {
 pub fn output(bindings: OutputBindings) -> Module {
     let (package, module) = OUTPUT.modules().next().expect("I/O document");
     Module {
-        identity: package.identity(module),
+        identity: package.identity(module).expect("bundled module path fits"),
         text: module.text,
         bindings: output_bindings(bindings),
     }

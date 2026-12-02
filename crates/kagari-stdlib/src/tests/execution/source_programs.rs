@@ -14,7 +14,7 @@ use crate::tests::execution::{
 };
 
 use kagari_bytecode::program::BytecodeProgram;
-use kagari_common::identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata};
+use kagari_common::identity::{ModuleIdentity, metadata::DefinitionMetadata};
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -31,13 +31,7 @@ fn fixture(dependency_source: &str) -> DefinitionMetadata<BytecodeProgram> {
     ] {
         let uri = format!("mem://{name}");
         sources
-            .bind_module(
-                &uri,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(&uri, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         root = Some(sources.set(&uri, text.into(), SourceLayer::Base).unwrap());
     }
@@ -121,7 +115,7 @@ fn cross_module_debug_frames_keep_their_member_identity() {
     let loaded = runtime.select_program(&_loaded_program).unwrap();
     let dependency = loaded
         .members()
-        .find(|member| member.bytecode.identity.path == ["dependency"])
+        .find(|member| member.bytecode.identity.path_eq(&["dependency"]))
         .unwrap();
     let mut session = DebugSession::new(&runtime).unwrap();
     session

@@ -155,9 +155,9 @@ impl SourcePackage {
                 }
                 bytes = bytes
                     .checked_add(64)
-                    .and_then(|n| n.checked_add(module.package.0.len()))
+                    .and_then(|n| n.checked_add(module.package().as_str().len()))
                     .ok_or(DefinitionMappingError::LimitExceeded)?;
-                for part in &module.path {
+                for part in module.segments() {
                     bytes = bytes
                         .checked_add(8)
                         .and_then(|n| n.checked_add(part.len()))

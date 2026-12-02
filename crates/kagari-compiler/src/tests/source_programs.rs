@@ -21,7 +21,7 @@ use kagari_bytecode::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, PackageId, map::DefinitionContext},
+    identity::{ModuleIdentity, map::DefinitionContext},
 };
 use kagari_contract::types::{ConcreteFunctionIdentity, PublicItem};
 use kagari_hir::{
@@ -45,14 +45,8 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 fn insert(db: &mut SourceDatabase, name: &str, text: &str) -> FileId {
     let path = format!("mem://{name}");
-    db.bind_module(
-        &path,
-        ModuleIdentity {
-            package: PackageId("pkg".into()),
-            path: vec![name.into()],
-        },
-    )
-    .unwrap();
+    db.bind_module(&path, ModuleIdentity::new("pkg", [name]).unwrap())
+        .unwrap();
     db.set(&path, text.into(), SourceLayer::Base).unwrap()
 }
 
@@ -191,7 +185,7 @@ fn public_generic_dependency_functions_specialize_through_source_aliases() {
     let generic = mir
         .modules()
         .iter()
-        .find(|module| module.identity.path == ["generic"])
+        .find(|module| module.identity.path_eq(&["generic"]))
         .unwrap();
     let instances = generic
         .functions
@@ -273,7 +267,7 @@ fn imported_generic_methods_have_distinct_program_instances_and_share_the_limit(
     let model = ir
         .modules()
         .iter()
-        .find(|module| module.identity.path == ["model"])
+        .find(|module| module.identity.path_eq(&["model"]))
         .unwrap();
     let methods = model
         .functions
@@ -422,7 +416,7 @@ fn public_abi_distinguishes_same_named_imported_types_and_constraints() {
     let bound = &interface.methods[0].bounds[0].constraints[0];
     let definitions = context.snapshot();
     let declaration = definitions.resolve(bound.declaration).unwrap();
-    assert_eq!(declaration.module().path, ["root"]);
+    assert!(declaration.module().path_eq(&["root"]));
     assert_eq!(declaration.last().unwrap().name, "LeftMarker");
 }
 
@@ -509,7 +503,7 @@ fn generic_layouts_keep_arguments_across_facades_and_share_program_limits() {
     let layouts = &ir
         .modules()
         .iter()
-        .find(|module| module.identity.path == ["root"])
+        .find(|module| module.identity.path_eq(&["root"]))
         .unwrap()
         .structures;
     assert_eq!(layouts.len(), 2);
@@ -521,7 +515,7 @@ fn generic_layouts_keep_arguments_across_facades_and_share_program_limits() {
     let owner = program
         .modules
         .iter_mut()
-        .find(|module| module.identity.path == ["types"])
+        .find(|module| module.identity.path_eq(&["types"]))
         .unwrap();
     let PublicItem::Type(template) = owner
         .public_items
@@ -577,10 +571,8 @@ fn source_program_keeps_module_identity_and_resolves_transitive_call_contracts()
         checked
             .modules()
             .iter()
-            .filter(
-                |module| module.lowered.source.module_identity().package == PackageId("pkg".into())
-            )
-            .map(|module| module.lowered.source.module_identity().path[0].as_str())
+            .filter(|module| module.lowered.source.module_identity().package().as_str() == "pkg")
+            .map(|module| module.lowered.source.module_identity().segment(0).unwrap())
             .collect::<Vec<_>>(),
         ["left", "right", "root", "shared"]
     );
@@ -588,7 +580,7 @@ fn source_program_keeps_module_identity_and_resolves_transitive_call_contracts()
     let root = program
         .modules()
         .iter()
-        .find(|module| module.identity.path == ["root"])
+        .find(|module| module.identity.path_eq(&["root"]))
         .unwrap();
     let calls = root
         .functions
@@ -609,14 +601,13 @@ fn source_program_keeps_module_identity_and_resolves_transitive_call_contracts()
         .collect::<Vec<_>>();
     assert_eq!(calls.len(), 2);
     for call in calls {
-        assert_eq!(
+        assert!(
             program
                 .definitions()
                 .resolve(call.declaration)
                 .unwrap()
                 .module()
-                .path,
-            ["shared"]
+                .path_eq(&["shared"])
         );
         let binding = program
             .function(&ConcreteFunctionIdentity {
@@ -632,7 +623,7 @@ fn source_program_keeps_module_identity_and_resolves_transitive_call_contracts()
         program
             .modules()
             .iter()
-            .find(|module| module.identity.path == ["shared"])
+            .find(|module| module.identity.path_eq(&["shared"]))
             .unwrap()
             .functions
             .iter()
@@ -646,7 +637,7 @@ fn source_program_keeps_module_identity_and_resolves_transitive_call_contracts()
     let shared = program
         .modules()
         .iter()
-        .find(|module| module.identity.path == ["shared"])
+        .find(|module| module.identity.path_eq(&["shared"]))
         .unwrap();
     assert!(matches!(
         lower_to_bytecode(shared),
@@ -664,7 +655,7 @@ fn missing_dependencies_and_mismatched_link_signatures_are_rejected() {
     schema
         .modules
         .iter_mut()
-        .find(|module| module.identity.path == ["shared"])
+        .find(|module| module.identity.path_eq(&["shared"]))
         .unwrap()
         .structures[0]
         .fields[0]
@@ -682,7 +673,7 @@ fn missing_dependencies_and_mismatched_link_signatures_are_rejected() {
     for instruction in unresolved
         .modules
         .iter_mut()
-        .find(|module| module.identity.path == ["root"])
+        .find(|module| module.identity.path_eq(&["root"]))
         .unwrap()
         .functions
         .iter_mut()
@@ -721,7 +712,7 @@ fn missing_dependencies_and_mismatched_link_signatures_are_rejected() {
     cycle
         .modules
         .iter_mut()
-        .find(|module| module.identity.path == ["shared"])
+        .find(|module| module.identity.path_eq(&["shared"]))
         .unwrap()
         .dependencies
         .push(root.clone());
@@ -730,7 +721,7 @@ fn missing_dependencies_and_mismatched_link_signatures_are_rejected() {
     let other = wrong
         .modules
         .iter()
-        .find(|module| module.identity.path == ["shared"])
+        .find(|module| module.identity.path_eq(&["shared"]))
         .unwrap()
         .functions
         .iter()
@@ -741,7 +732,7 @@ fn missing_dependencies_and_mismatched_link_signatures_are_rejected() {
     for instruction in wrong
         .modules
         .iter_mut()
-        .find(|module| module.identity.path == ["root"])
+        .find(|module| module.identity.path_eq(&["root"]))
         .unwrap()
         .functions
         .iter_mut()
@@ -878,7 +869,7 @@ fn portable_default_method_origins_remain_with_the_definition_module() {
     let root_module = ir
         .modules()
         .iter()
-        .find(|module| module.identity.path == ["root"])
+        .find(|module| module.identity.path_eq(&["root"]))
         .unwrap();
     let inherited = root_module
         .functions
@@ -894,17 +885,20 @@ fn portable_default_method_origins_remain_with_the_definition_module() {
                 == "again"
         })
         .unwrap();
-    assert_eq!(
+    assert!(
         ir.definitions()
             .resolve(inherited.instance.declaration)
             .unwrap()
             .module()
-            .path,
-        ["root"]
+            .path_eq(&["root"])
     );
-    assert_eq!(
-        inherited.debug.source_module.as_ref().unwrap().path,
-        ["model"]
+    assert!(
+        inherited
+            .debug
+            .source_module
+            .as_ref()
+            .unwrap()
+            .path_eq(&["model"])
     );
     assert_eq!(inherited.debug.source.as_ref().unwrap().uri, "mem://model");
     drop(checked);
@@ -913,14 +907,13 @@ fn portable_default_method_origins_remain_with_the_definition_module() {
     let root_module = bytecode
         .modules
         .iter()
-        .find(|module| module.identity.path == ["root"])
+        .find(|module| module.identity.path_eq(&["root"]))
         .unwrap();
     let debug = &root_module.functions[inherited.id.index()].metadata.debug;
-    assert_eq!(
+    assert!(
         bytecode.modules[debug.source_module.unwrap().index()]
             .identity
-            .path,
-        ["model"]
+            .path_eq(&["model"])
     );
     assert_eq!(debug.source_uri.as_deref(), Some("mem://model"));
     let source = SourceFile::new("mem://model", model);
@@ -949,14 +942,18 @@ fn portable_inline_module_origins_keep_physical_offsets() {
     let child = ir
         .modules()
         .iter()
-        .find(|module| module.identity.path == ["root", "child"])
+        .find(|module| module.identity.path_eq(&["root", "child"]))
         .unwrap();
     let function = &child.functions[0];
     let origin = function.debug.source.as_ref().unwrap();
     assert_eq!(origin.uri, "mem://root");
-    assert_eq!(
-        function.debug.source_module.as_ref().unwrap().path,
-        ["root", "child"]
+    assert!(
+        function
+            .debug
+            .source_module
+            .as_ref()
+            .unwrap()
+            .path_eq(&["root", "child"])
     );
     let source = SourceFile::new("mem://root", text);
     for span in function.source_spans() {
@@ -984,7 +981,7 @@ fn portable_inline_module_origins_keep_physical_offsets() {
     let child = bytecode
         .modules
         .iter()
-        .find(|module| module.identity.path == ["root", "child"])
+        .find(|module| module.identity.path_eq(&["root", "child"]))
         .unwrap();
     assert_eq!(
         child.functions[0].metadata.debug.source_uri.as_deref(),
@@ -1040,23 +1037,21 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
     assert_eq!(origins.len(), 1);
     let origin = origins[0];
     assert_ne!(origin.placement, origin.authored);
-    assert_eq!(
+    assert!(
         context
             .snapshot()
             .resolve(origin.placement)
             .unwrap()
             .module()
-            .path,
-        ["root"]
+            .path_eq(&["root"])
     );
-    assert_eq!(
+    assert!(
         context
             .snapshot()
             .resolve(origin.authored)
             .unwrap()
             .module()
-            .path,
-        ["api"]
+            .path_eq(&["api"])
     );
     assert!(
         restored

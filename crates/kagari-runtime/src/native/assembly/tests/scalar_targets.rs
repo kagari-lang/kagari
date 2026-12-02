@@ -21,7 +21,7 @@ use crate::{
     },
 };
 use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget};
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_types::callable::CallableImplementation;
 
 // One Rust function, not two per-scalar implementations or a spelling dispatcher.
@@ -33,10 +33,7 @@ fn identity<'call>(cx: &mut NativeCall<'call>) -> NativeResult<ValueView<'call>>
 fn assembly(invalid_second_codec: bool) -> ModuleAssembly {
     let mut set = ModuleSetBuilder::new(&DeclarationCatalog::default()).unwrap();
     set.add(ModuleDefinition::new(
-        ModuleIdentity {
-            package: PackageId("kagari-core".into()),
-            path: vec!["num".into()],
-        },
+        ModuleIdentity::new("kagari-core", ["num"]).unwrap(),
         move |module| {
             for (index, scalar) in [Type::i32(), Type::i64()].into_iter().enumerate() {
                 let codec = if invalid_second_codec && index == 1 {

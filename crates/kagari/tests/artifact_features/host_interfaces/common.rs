@@ -228,7 +228,7 @@ impl Provider {
             .collect();
         let cancel = Default::default();
         let snapshot = SourceDatabase::default()
-            .replace_captured(documents, self.packages(Some(&root.package)), &cancel)
+            .replace_captured(documents, self.packages(Some(root.package())), &cancel)
             .unwrap();
         let file = snapshot.module(&root).unwrap().id();
         let checked = engine.compile_snapshot(snapshot, file, &cancel).unwrap();
@@ -237,8 +237,8 @@ impl Provider {
 
     fn packages(&self, client: Option<&PackageId>) -> PackageEnvironment {
         let [interfaces, demo] = &self.declarations;
-        let interfaces = &interfaces.identity().package;
-        let demo = &demo.identity().package;
+        let interfaces = interfaces.identity().package();
+        let demo = demo.identity().package();
         let mut scopes = [
             (interfaces.clone(), PackageScope::default()),
             (demo.clone(), depends_on([("interfaces", interfaces)])),
@@ -256,10 +256,7 @@ impl Provider {
 }
 
 fn module(package: &str, path: &[&str]) -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId(package.into()),
-        path: path.iter().map(|&name| name.into()).collect(),
-    }
+    ModuleIdentity::new(package, path).unwrap()
 }
 
 fn depends_on<const N: usize>(dependencies: [(&str, &PackageId); N]) -> PackageScope {

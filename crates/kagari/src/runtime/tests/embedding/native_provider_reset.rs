@@ -19,7 +19,8 @@ use crate::{
 use contracts::alter_bindings;
 use kagari_bytecode::{artifact::KbcArtifact, program::updates};
 use kagari_common::identity::{
-    DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata, table::DefinitionId,
+    DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
+    table::DefinitionId,
 };
 use kagari_contract::types::{PublicItem, named::NamedContract};
 use kagari_gc::heap::HeapStats;
@@ -204,7 +205,7 @@ fn structural_agreement_does_not_authorize_an_unknown_or_wrong_native_entry() {
         alter_bindings(&mut original, &context, |id| {
             let definitions = context.snapshot();
             let owner = definitions.resolve(*id).unwrap();
-            if owner.module().package.0 == "external" {
+            if owner.module().package() == "external" {
                 *id = altered_binding(&context, *id, change);
             }
         });
@@ -463,9 +464,10 @@ fn cancellation_boundaries_unwind_nested_provider_callbacks() {
 fn altered_binding(context: &DefinitionContext, id: DefinitionId, change: usize) -> DefinitionId {
     let definitions = context.snapshot();
     let view = definitions.resolve(id).unwrap();
-    let mut owner = view.module().clone();
+    let owner = view.module();
     if change == 0 {
-        owner.package.0.push_str("-unknown");
+        let owner =
+            ModuleIdentity::new(format!("{}-unknown", owner.package()), owner.segments()).unwrap();
         let root = context.intern_root(&owner).unwrap();
         let name = view
             .segments()
@@ -481,7 +483,7 @@ fn altered_binding(context: &DefinitionContext, id: DefinitionId, change: usize)
             )
             .unwrap();
     }
-    let mut parent = context.intern_root(&owner).unwrap();
+    let mut parent = context.intern_root(owner).unwrap();
     let segments: Vec<_> = view.segments().collect();
     for (index, segment) in segments.iter().enumerate() {
         let name = if index + 1 == segments.len() && change != 0 {

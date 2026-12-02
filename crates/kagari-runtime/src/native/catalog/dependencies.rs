@@ -598,8 +598,7 @@ impl DeclarationCatalog {
 mod tests {
     use super::DeclarationCatalog;
     use kagari_common::identity::{
-        DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext,
-        metadata::DefinitionMetadata,
+        DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
     };
     use kagari_types::{
         callable::{CallableImplementation, MethodPolicy},
@@ -620,10 +619,7 @@ mod tests {
     #[test]
     fn external_dependencies_close_recursive_schemas_and_reject_dto_identities() {
         let context = DefinitionContext::new().unwrap();
-        let mut module = ModuleDecl::new(ModuleIdentity {
-            package: PackageId("example".into()),
-            path: vec!["roots".into()],
-        });
+        let mut module = ModuleDecl::new(ModuleIdentity::new("example", ["roots"]).unwrap());
         let root_kind = TypeDefKind::Host(HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
             reflection: HostReflectionPolicy::Metadata,

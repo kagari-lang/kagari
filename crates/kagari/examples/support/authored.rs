@@ -11,10 +11,7 @@ use kagari_source::{
 };
 
 pub fn module(package: &str, path: &[&str]) -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId(package.into()),
-        path: path.iter().map(|&name| name.into()).collect(),
-    }
+    ModuleIdentity::new(package, path).unwrap()
 }
 
 pub fn depends_on<const N: usize>(imports: [(&str, &PackageId); N]) -> PackageScope {

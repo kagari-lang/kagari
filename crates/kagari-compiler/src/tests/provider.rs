@@ -35,11 +35,11 @@ pub(crate) fn with_dependency(
 ) -> SourceSnapshot {
     let packages = PackageEnvironment::new(
         [
-            (provider.package.clone(), PackageScope::default()),
+            (provider.package().clone(), PackageScope::default()),
             (
-                importer.package.clone(),
+                importer.package().clone(),
                 PackageScope {
-                    dependency_aliases: [(alias.into(), provider.package.clone())].into(),
+                    dependency_aliases: [(alias.into(), provider.package().clone())].into(),
                     ..Default::default()
                 },
             ),

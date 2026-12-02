@@ -219,21 +219,21 @@ impl CheckedInputs {
                     )));
                 }
                 (SourceEdit::Add { module, text, .. }, None) => {
-                    if is_foundation_package(&module.package) {
+                    if is_foundation_package(module.package()) {
                         return Err(source_error(format!(
                             "cannot add a document to foundation package: {}",
-                            module.package.0
+                            module.package().as_str()
                         )));
                     }
-                    let captured = self.sources.packages().scope(&module.package).is_some()
+                    let captured = self.sources.packages().scope(module.package()).is_some()
                         || self
                             .sources
                             .files()
-                            .any(|file| file.module_identity().package == module.package);
+                            .any(|file| file.module_identity().package() == module.package());
                     if !captured {
                         return Err(source_error(format!(
                             "cannot acquire package in source edit: {}",
-                            module.package.0
+                            module.package().as_str()
                         )));
                     }
                     documents.push(DocumentInput {
@@ -534,7 +534,7 @@ mod tests {
             source_bindings::{NativeBindings, NativeTarget},
         },
     };
-    use kagari_common::identity::PackageId;
+
     use kagari_core_source::packaged_modules;
     use kagari_hir::typeck::const_budget::ConstLimits;
     use kagari_package::{modules::VirtualSources, project::ProjectInputs};
@@ -641,10 +641,7 @@ mod tests {
         let mut builder = KagariEngine::builder().unwrap();
         builder.source_root("/capsule").unwrap();
         let declaration = ModuleDecl::from_source(
-            ModuleIdentity {
-                package: PackageId("host".into()),
-                path: vec![],
-            },
+            ModuleIdentity::root("host"),
             include_str!("../../../tests/fixtures/embedding/installation/capsule-provider.kgr"),
         )
         .unwrap();
@@ -658,7 +655,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let host = declaration.identity().package.clone();
+        let host = declaration.identity().package().clone();
         let provider_packages =
             PackageEnvironment::new([(host.clone(), PackageScope::default())].into()).unwrap();
         builder
@@ -691,7 +688,12 @@ mod tests {
             )
             .unwrap();
         let source = engine.source_snapshot();
-        let caller = source.file(file).unwrap().module_identity().package.clone();
+        let caller = source
+            .file(file)
+            .unwrap()
+            .module_identity()
+            .package()
+            .clone();
         let packages = PackageEnvironment::new(
             [
                 (host.clone(), PackageScope::default()),
@@ -821,8 +823,7 @@ mod tests {
         let builtin = &packaged_modules()[0];
         let captured = changed.inputs().sources().file(builtin.id()).unwrap();
         assert!(Arc::ptr_eq(captured, builtin));
-        let mut new_module = builtin.module_identity().clone();
-        new_module.path.push("extension".into());
+        let new_module = builtin.module_identity().child("extension").unwrap();
         for (edit, expected) in [
             (
                 SourceEdit::Document {
@@ -909,10 +910,7 @@ mod tests {
                 );
             }
         }
-        let foreign = ModuleIdentity {
-            package: PackageId("not-captured".into()),
-            path: vec![],
-        };
+        let foreign = ModuleIdentity::root("not-captured");
         for edits in [
             vec![SourceEdit::Replace {
                 name: "absent.kgr".into(),
@@ -957,7 +955,7 @@ mod tests {
         let capture = checked.inputs();
         let packages = capture.sources().packages();
         let rules = &packages
-            .scope(&capture.root().package)
+            .scope(capture.root().package())
             .unwrap()
             .dependency_aliases["rules"];
         assert_eq!(
@@ -965,26 +963,25 @@ mod tests {
                 .sources()
                 .files()
                 .filter(|file| {
-                    let owner = &file.module_identity().package;
-                    owner == &capture.root().package || owner == rules
+                    let owner = file.module_identity().package();
+                    owner == capture.root().package() || owner == rules
                 })
                 .count(),
             2
         );
         let prelude = packages
-            .scope(&capture.root().package)
+            .scope(capture.root().package())
             .unwrap()
             .prelude
             .as_ref()
             .unwrap();
-        assert_eq!(prelude.package.0, "kagari-std");
-        assert_eq!(prelude.path, ["prelude"]);
+        assert_eq!(prelude.package().as_str(), "kagari-std");
+        assert!(prelude.path_eq(&["prelude"]));
         let rebuilt = capture.recheck(&cancel).unwrap();
         assert_eq!(execute(&engine, &checked), execute(&engine, &rebuilt));
         assert_eq!(checked.package_fingerprint(), rebuilt.package_fingerprint());
         let root = capture.sources().module(capture.root()).unwrap();
-        let mut added = capture.root().clone();
-        added.path.push("extra".into());
+        let added = capture.root().child("extra").unwrap();
         let candidate = capture
             .with_edits(
                 &[
@@ -1022,26 +1019,20 @@ mod tests {
     fn explicit_snapshot_replay_does_not_collapse_equal_display_origins() {
         let engine = standard_engine();
         let cancel = CancellationToken::default();
-        let root = ModuleIdentity {
-            package: PackageId("app".into()),
-            path: vec![],
-        };
-        let dep = ModuleIdentity {
-            package: PackageId("rules".into()),
-            path: vec![],
-        };
+        let root = ModuleIdentity::root("app");
+        let dep = ModuleIdentity::root("rules");
         let packages = PackageEnvironment::new(
             [
                 (
-                    root.package.clone(),
+                    root.package().clone(),
                     PackageScope {
-                        dependency_aliases: [("rules".into(), dep.package.clone())].into(),
+                        dependency_aliases: [("rules".into(), dep.package().clone())].into(),
                         selection_fingerprint: Some([1; 32].into()),
                         prelude: None,
                     },
                 ),
                 (
-                    dep.package.clone(),
+                    dep.package().clone(),
                     PackageScope {
                         dependency_aliases: Default::default(),
                         selection_fingerprint: Some([2; 32].into()),

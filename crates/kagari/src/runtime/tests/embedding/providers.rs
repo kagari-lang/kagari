@@ -24,14 +24,7 @@ use kagari_types::declaration::{
 };
 
 pub(super) fn declaration(package: &str, path: &[&str], text: &str) -> ModuleDecl {
-    ModuleDecl::from_source(
-        ModuleIdentity {
-            package: PackageId(package.into()),
-            path: path.iter().map(|segment| (*segment).into()).collect(),
-        },
-        text,
-    )
-    .unwrap()
+    ModuleDecl::from_source(ModuleIdentity::new(package, path).unwrap(), text).unwrap()
 }
 
 pub(super) fn provider_engine(
@@ -56,7 +49,7 @@ pub(super) fn try_provider_engine(
     let packages = PackageEnvironment::new(
         declarations
             .iter()
-            .map(|decl| (decl.identity().package.clone(), PackageScope::default()))
+            .map(|decl| (decl.identity().package().clone(), PackageScope::default()))
             .collect(),
     )
     .unwrap();
@@ -86,7 +79,12 @@ pub(super) fn check(
 ) -> CompileResult<CheckedModule> {
     let root = engine.set_source(filename, text.into(), SourceLayer::Base)?;
     let source = engine.source_snapshot();
-    let owner = source.file(root).unwrap().module_identity().package.clone();
+    let owner = source
+        .file(root)
+        .unwrap()
+        .module_identity()
+        .package()
+        .clone();
     engine.compile_snapshot(
         source.with_packages(dependency(&owner, package)),
         root,
@@ -95,7 +93,7 @@ pub(super) fn check(
 }
 
 pub(super) fn dependency(caller: &PackageId, package: &str) -> PackageEnvironment {
-    let provider = PackageId(package.into());
+    let provider = PackageId::new(package);
     PackageEnvironment::new(
         [
             (provider.clone(), PackageScope::default()),

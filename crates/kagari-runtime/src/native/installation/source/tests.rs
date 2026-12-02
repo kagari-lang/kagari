@@ -386,7 +386,7 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
     let source = &checked
         .modules()
         .iter()
-        .find(|module| module.lowered.source.module_identity().path == ["api"])
+        .find(|module| module.lowered.source.module_identity().path_eq(&["api"]))
         .unwrap()
         .lowered
         .source;

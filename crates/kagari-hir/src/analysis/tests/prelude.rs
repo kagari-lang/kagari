@@ -2,7 +2,7 @@ use crate::analysis::*;
 use crate::tests::{authored_sources, with_standard_sources};
 use crate::types::*;
 use crate::{declarations::DeclarationId, hir::expr::ExprKind, typeck::table::CallTarget};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -132,13 +132,7 @@ fn selected_ordinary_calls_follow_edited_source_and_signatures() {
 fn range_projection_helpers_are_private_to_the_core_ops_owner() {
     let mut sources = SourceDatabase::default();
     sources
-        .bind_module(
-            "ops.kgr",
-            ModuleIdentity {
-                package: PackageId("client".into()),
-                path: vec!["ops".into()],
-            },
-        )
+        .bind_module("ops.kgr", ModuleIdentity::new("client", ["ops"]).unwrap())
         .unwrap();
     let name = "range_bound";
     let file = sources
@@ -185,12 +179,12 @@ fn imported_native_function_with_a_former_helper_name_keeps_its_declaration() {
     );
     let file = sources
         .files()
-        .find(|file| file.module_identity().package.0 == "app")
+        .find(|file| file.module_identity().package().as_str() == "app")
         .unwrap()
         .id();
     let owner = sources
         .files()
-        .find(|file| file.module_identity().package.0 == "demo")
+        .find(|file| file.module_identity().package().as_str() == "demo")
         .unwrap()
         .module_identity()
         .clone();

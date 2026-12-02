@@ -1,6 +1,6 @@
 //! Optional findings receive levels here; language diagnostics never enter this policy.
 
-use crate::{Finding, attributes, registry::LintId};
+use crate::{Finding, LintError, attributes, registry::LintId};
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
     identity::ModuleIdentity,
@@ -46,18 +46,19 @@ pub(crate) fn scopes(
     file: &FileAnalysis,
     errors: &mut Vec<DiagnosticRecord>,
     cancel: &CancellationToken,
-) -> Result<Vec<Scope>, Cancelled> {
+) -> Result<Vec<Scope>, LintError> {
     // Policy scopes are projected from HIR's typed attribute attachments.
     let mut scopes = Vec::new();
-    for scoped in attributes::scoped_attributes(file) {
+    for attribute in &file.result().facts().lowered.module.attributes {
         cancel.check()?;
-        let attribute = scoped.attribute;
         let level = match attribute.name.as_str() {
             "tool::allow" => Level::Allow,
             "tool::warn" => Level::Warn,
             "tool::deny" => Level::Deny,
             _ => continue,
         };
+        let site =
+            attributes::policy_site(file, attribute.target).map_err(LintError::ModuleIdentity)?;
         let rules = match attribute.target {
             AttributeTarget::Item(_)
             | AttributeTarget::Use(_)
@@ -74,10 +75,10 @@ pub(crate) fn scopes(
                 continue;
             }
         };
-        if let Some(location) = file.source().span(scoped.declaration) {
+        if let Some(location) = file.source().span(site.declaration) {
             scopes.push(Scope {
                 module: file.source().module_identity().clone(),
-                inherited: scoped.module,
+                inherited: site.module,
                 location,
                 order: attribute.span.start,
                 level,
@@ -126,7 +127,7 @@ pub(crate) fn apply(
             scope
                 .inherited
                 .as_ref()
-                .map_or(scope.module.path.len(), |module| module.path.len()),
+                .map_or(scope.module.path_len(), ModuleIdentity::path_len),
             scope.inherited.is_none(),
             Reverse(scope.location.range.end - scope.location.range.start),
             scope.order,
@@ -145,10 +146,10 @@ pub(crate) fn apply(
             .filter(|scope| scope.rules.contains(&finding.id))
         {
             cancel.check()?;
-            let inherited = scope.inherited.as_ref().is_some_and(|module| {
-                module.package == finding.module.package
-                    && finding.module.path.starts_with(&module.path)
-            });
+            let inherited = scope
+                .inherited
+                .as_ref()
+                .is_some_and(|module| finding.module.is_within(module));
             let local = scope.location.file == finding.span.file
                 && scope.location.revision == finding.span.revision
                 && contains(scope.location.range, finding.span.range);

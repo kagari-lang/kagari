@@ -136,23 +136,17 @@ impl AnalysisSnapshot {
     /// # Example: follow an imported alias to its source function
     ///
     /// ```
-    /// use kagari_common::identity::{ModuleIdentity, PackageId};
+    /// use kagari_common::identity::ModuleIdentity;
     /// use kagari_hir::{analysis::AnalysisDatabase, imports::ResolvedTarget};
     /// use kagari_source::source_database::{SourceDatabase, SourceLayer};
     ///
     /// let mut sources = SourceDatabase::default();
-    /// sources.bind_module("math.kgr", ModuleIdentity {
-    ///     package: PackageId("pkg".into()), path: vec!["math".into()],
-    /// }).unwrap();
+    /// sources.bind_module("math.kgr", ModuleIdentity::new("pkg", ["math"]).unwrap()).unwrap();
     /// let math = sources.set("math.kgr",
     ///     "pub fn sum(x: i32) -> i32 { x + 1 }".into(), SourceLayer::Base).unwrap();
-    /// sources.bind_module("api.kgr", ModuleIdentity {
-    ///     package: PackageId("pkg".into()), path: vec!["api".into()],
-    /// }).unwrap();
+    /// sources.bind_module("api.kgr", ModuleIdentity::new("pkg", ["api"]).unwrap()).unwrap();
     /// sources.set("api.kgr", "pub use pkg::math::*;".into(), SourceLayer::Base).unwrap();
-    /// sources.bind_module("app.kgr", ModuleIdentity {
-    ///     package: PackageId("pkg".into()), path: vec!["app".into()],
-    /// }).unwrap();
+    /// sources.bind_module("app.kgr", ModuleIdentity::new("pkg", ["app"]).unwrap()).unwrap();
     /// let app = sources.set("app.kgr",
     ///     "use pkg::api::sum as add; fn main() -> i32 { add(41) }".into(),
     ///     SourceLayer::Base).unwrap();

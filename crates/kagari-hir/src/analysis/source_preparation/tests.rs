@@ -12,6 +12,7 @@ fn source_preparer(db: &mut AnalysisDatabase) -> SourcePreparer<'_> {
     SourcePreparer {
         inline_ids: &mut db.inline_ids,
         limits: db.parse_limits,
+        invalid_children: None,
     }
 }
 
@@ -39,23 +40,11 @@ fn inline_views_share_each_requests_parse_and_retain_original_offsets() {
     let first_declarations = first.declaration_snapshot();
     let physical = first_declarations.file(root).unwrap();
     let child = user_files(&first, root)
-        .find(|file| {
-            file.source()
-                .module_identity()
-                .path
-                .last()
-                .is_some_and(|name| name == "a")
-        })
+        .find(|file| file.source().module_identity().last_segment() == Some("a"))
         .unwrap();
     let child_id = child.source().id();
     let nested = user_files(&first, root)
-        .find(|file| {
-            file.source()
-                .module_identity()
-                .path
-                .last()
-                .is_some_and(|name| name == "b")
-        })
+        .find(|file| file.source().module_identity().last_segment() == Some("b"))
         .unwrap();
     let nested_source = nested.source();
     let nested_body = " fn inner() {} ";
@@ -95,7 +84,8 @@ fn inline_views_share_each_requests_parse_and_retain_original_offsets() {
         2
     );
     let invalid_id = FileId::fresh();
-    let invalid = SourceFile::inline_module(child.source(), "invalid", invalid_id, Span::new(1, 2));
+    let invalid =
+        SourceFile::inline_module(child.source(), "invalid", invalid_id, Span::new(1, 2)).unwrap();
     assert!(matches!(
         db.declarations(
             SourceSnapshot::single_file(Arc::new(invalid)),
@@ -307,6 +297,10 @@ fn cancelled_source_preparation_returns_no_partial_result() {
     ));
     assert!(matches!(
         prepare(source_preparer(&mut db), &sources, &cancel),
+        Err(AnalysisError::Cancelled)
+    ));
+    assert!(matches!(
+        db.diagnostics(&sources, &cancel),
         Err(AnalysisError::Cancelled)
     ));
     let completed = prepare(source_preparer(&mut db), &sources, &Default::default()).unwrap();

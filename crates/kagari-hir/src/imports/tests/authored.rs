@@ -54,7 +54,7 @@ fn authored_facades_preserve_independent_type_and_value_namespace_slots() {
     ] {
         let file = snapshot
             .files()
-            .find(|f| f.source().module_identity().path == [name])
+            .find(|f| f.source().module_identity().path_eq(&[name]))
             .unwrap();
         assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
         let mut selected = BTreeMap::new();
@@ -76,7 +76,7 @@ fn authored_facades_preserve_independent_type_and_value_namespace_slots() {
         }
         let ty = selected.remove(&NameNamespace::Type);
         assert_eq!(
-            ty.as_ref().map(|ty| ty.module.package.0.as_str()),
+            ty.as_ref().map(|ty| ty.module.package().as_str()),
             type_owner
         );
         if let Some(ty) = ty {
@@ -87,7 +87,7 @@ fn authored_facades_preserve_independent_type_and_value_namespace_slots() {
             );
         }
         let value = selected.remove(&NameNamespace::Value).unwrap();
-        assert_eq!(value.module.package.0, "left");
+        assert_eq!(value.module.package().as_str(), "left");
         let [enumeration, variant] = value.path.as_slice() else {
             panic!("expected enum variant owner")
         };
@@ -123,7 +123,7 @@ fn authored_native_signature_can_use_a_public_reexport_but_not_a_private_sibling
     );
     let root = sources
         .files()
-        .find(|f| f.module_identity().package.0 == "app")
+        .find(|f| f.module_identity().package().as_str() == "app")
         .unwrap()
         .id();
     let snapshot = AnalysisDatabase::default()
@@ -142,6 +142,6 @@ fn authored_native_signature_can_use_a_public_reexport_but_not_a_private_sibling
         panic!("Exposed must resolve to its original struct")
     };
     let target = file.definitions().resolve(ty.declaration).unwrap();
-    assert_eq!(target.module().path, ["api", "hidden"]);
+    assert!(target.module().path_eq(&["api", "hidden"]));
     assert_eq!(target.last().unwrap().name, "Secret");
 }

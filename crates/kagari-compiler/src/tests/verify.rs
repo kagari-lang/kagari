@@ -102,7 +102,7 @@ fn unused_public_enum_templates_validate_parameter_ownership_and_position() {
         };
         if foreign_owner {
             common::edit_definition(&context, owner, |path| {
-                path.module.path.push("foreign".into())
+                path.module = path.module.child("foreign").unwrap()
             });
         } else {
             *position = 1;
@@ -452,7 +452,7 @@ fn layouts_reject_duplicate_owners_and_foreign_declarations() {
     common::edit_definition(
         &context,
         &mut module.structures[0].fields[0].declaration,
-        |path| path.module.path.push("other".into()),
+        |path| path.module = path.module.child("other").unwrap(),
     );
     assert_eq!(reject(&context, module), Error::InvalidStructLayout);
     let mut module = raw(&context, source);
@@ -536,7 +536,7 @@ fn field_operands_require_an_existing_owner_slot_type_and_write_permission() {
     {
         if let Instruction::ReadAggregateField { field, .. } = instruction {
             common::edit_definition(&context, &mut field.owner.declaration, |path| {
-                path.module.path.push("different".into())
+                path.module = path.module.child("different").unwrap()
             });
         }
     }

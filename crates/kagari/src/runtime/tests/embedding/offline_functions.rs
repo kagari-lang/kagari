@@ -64,12 +64,7 @@ fn echo_engine(returns_bool: bool, calls: Arc<Mutex<Vec<i32>>>) -> KagariEngine 
 }
 
 fn echo_declaration(context: &DefinitionContext) -> DefinitionId {
-    let owner = context
-        .intern_root(&ModuleIdentity {
-            package: PackageId("demo".into()),
-            path: vec![],
-        })
-        .unwrap();
+    let owner = context.intern_root(&ModuleIdentity::root("demo")).unwrap();
     context
         .intern_child(owner, DefinitionKind::Function, "echo", 0)
         .unwrap()
@@ -93,13 +88,7 @@ fn offline_host_facades_preserve_linking_and_backend_call_traces() {
     ] {
         let path = format!("mem://{name}");
         engine
-            .bind_module(
-                &path,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(&path, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         root = Some(
             engine
@@ -112,7 +101,7 @@ fn offline_host_facades_preserve_linking_and_backend_call_traces() {
         .compile_snapshot(
             engine
                 .source_snapshot()
-                .with_packages(dependency(&PackageId("pkg".into()), "demo")),
+                .with_packages(dependency(&PackageId::new("pkg"), "demo")),
             root.unwrap(),
             &Default::default(),
         )
@@ -131,18 +120,18 @@ fn offline_host_facades_preserve_linking_and_backend_call_traces() {
             .program
             .modules
             .iter()
-            .filter(|module| module.identity.package.0 == "pkg")
-            .map(|m| m.identity.path[0].as_str())
+            .filter(|module| module.identity.package() == "pkg")
+            .map(|m| m.identity.segment(0).unwrap())
             .collect::<Vec<_>>(),
         ["facade", "relay", "root"]
     );
     for module in &artifact.records().program.modules {
-        if module.identity.path == ["root"] {
+        if module.identity.path_eq(&["root"]) {
             assert_eq!(module.native_imports.len(), 1);
             assert_eq!(module.native_imports[0].instance.declaration, expected);
-        } else if module.identity.package.0 == "pkg" {
+        } else if module.identity.package() == "pkg" {
             assert!(module.native_imports.is_empty());
-        } else if module.identity.package.0 == "demo" {
+        } else if module.identity.package() == "demo" {
             assert_eq!(module.native_declarations.len(), 1);
             let entry = &module.native_declarations[0];
             assert_eq!(entry.declaration, expected);

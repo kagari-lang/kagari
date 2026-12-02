@@ -239,10 +239,7 @@ fn authored_document<'a>(
     let mut found = None;
     for file in captured.sources().files() {
         let physical = file.module_identity();
-        if physical.package == module.package
-            && module.path.starts_with(&physical.path)
-            && file.name() == document.uri
-            && file.text() == document.text
+        if module.is_within(physical) && file.name() == document.uri && file.text() == document.text
         {
             if found.is_some() {
                 return Err(source_error("ambiguous physical function document"));

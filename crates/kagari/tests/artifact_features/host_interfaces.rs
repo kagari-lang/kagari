@@ -414,7 +414,7 @@ fn host_associated_outputs_are_checked_against_trait_bounds_without_calls() {
     let module = program
         .modules
         .iter_mut()
-        .find(|module| module.identity.package.0 == "demo")
+        .find(|module| module.identity.package() == "demo")
         .unwrap();
     let removed = module
         .public_items

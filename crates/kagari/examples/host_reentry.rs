@@ -71,7 +71,7 @@ impl ExecutionObserver for StackDepth {
 
 fn prepare(declaration: &ModuleDecl, bindings: NativeBindings<'_>) -> (KagariEngine, Program) {
     let cancel = Default::default();
-    let provider = declaration.identity().package.clone();
+    let provider = declaration.identity().package().clone();
     let mut builder = KagariEngine::builder().unwrap();
     builder
         .install_source_providers(
@@ -83,15 +83,12 @@ fn prepare(declaration: &ModuleDecl, bindings: NativeBindings<'_>) -> (KagariEng
         )
         .unwrap();
     let engine = builder.build().unwrap();
-    let client = PackageId("reentry-client".into());
+    let client = PackageId::new("reentry-client");
     let script = Arc::new(
         SourceFile::new_in_module(
             "memory://reentry.kgr",
             include_str!("../../../examples/host-reentry.kgr"),
-            ModuleIdentity {
-                package: client.clone(),
-                path: vec![],
-            },
+            ModuleIdentity::root(client.clone()),
         )
         .unwrap(),
     );
@@ -124,10 +121,7 @@ fn prepare(declaration: &ModuleDecl, bindings: NativeBindings<'_>) -> (KagariEng
 
 fn main() {
     let declaration = ModuleDecl::from_source(
-        ModuleIdentity {
-            package: PackageId("example".into()),
-            path: vec!["reentry".into()],
-        },
+        ModuleIdentity::new("example", ["reentry"]).unwrap(),
         include_str!("host_reentry/reentry.kgr"),
     )
     .unwrap();

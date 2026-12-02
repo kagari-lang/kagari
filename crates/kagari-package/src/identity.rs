@@ -148,7 +148,7 @@ impl PackageFamily {
                 hash_field(&mut hasher, source_id.as_bytes());
             }
         }
-        PackageId(format!("source-package:{}", hasher.finalize().to_hex()))
+        PackageId::from(format!("source-package:{}", hasher.finalize().to_hex()))
     }
 }
 
@@ -179,7 +179,7 @@ impl PackageSelection {
     }
 
     pub(crate) fn hash_into(&self, hash: &mut Hasher) {
-        hash_field(hash, self.family.package_id().0.as_bytes());
+        hash_field(hash, self.family.package_id().as_str().as_bytes());
         hash_field(hash, self.version.to_string().as_bytes());
         match &self.revision {
             SourceRevision::Local => hash_field(hash, b"local"),

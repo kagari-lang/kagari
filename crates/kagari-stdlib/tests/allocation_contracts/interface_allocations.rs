@@ -215,7 +215,7 @@ fn inherited_closed_dispatch_cost_does_not_scale_with_unused_methods() {
 
 #[test]
 fn cached_native_receiver_defaults_release_their_program_and_gc_values() {
-    let provider = namespaces::module("example", "snapshots");
+    let provider = namespaces::module("example", "snapshots").unwrap();
     let (installation, program) = checked_provider::compile(
         provider.clone(),
         include_str!("../fixtures/native/allocation-receiver-provider.kgr"),

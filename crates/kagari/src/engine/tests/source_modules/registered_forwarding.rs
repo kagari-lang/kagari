@@ -1,6 +1,6 @@
 use super::{compile, insert};
 use crate::{BytecodeArtifact, context::ExecutionContext, engine::KagariEngine, program::Program};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_runtime::{
     Runtime,
     error::RuntimeError,
@@ -79,10 +79,7 @@ fn forwarding(module: &mut ModuleDraft<'_>, callee: &str) -> NativeResult<()> {
 fn installed_runtime(callee: &'static str) -> Runtime {
     let mut set = ModuleSetBuilder::new(&Default::default()).unwrap();
     set.add(ModuleDefinition::new(
-        ModuleIdentity {
-            package: PackageId("pkg".into()),
-            path: vec!["forwarding".into()],
-        },
+        ModuleIdentity::new("pkg", ["forwarding"]).unwrap(),
         move |module| forwarding(module, callee),
     ))
     .unwrap();

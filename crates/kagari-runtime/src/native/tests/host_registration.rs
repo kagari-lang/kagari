@@ -190,7 +190,7 @@ fn registers_host_function_metadata_and_invokes_handler() {
         .definitions()
         .resolve(registered.declaration)
         .unwrap();
-    assert_eq!(identity.module().package.0, "game");
+    assert_eq!(identity.module().package().as_str(), "game");
     assert_eq!(identity.last().unwrap().name, "heal");
     let baseline = runtime.collected_gc_stats().root_registrations;
     assert_eq!(

@@ -46,9 +46,9 @@ pub fn companions(module: &ModuleIdentity) -> &'static [&'static str] {
         &["FromIterator", "Sum", "Product"]
     } else if *module == Protocol::Try.module() {
         &["RangeBounds"]
-    } else if module.package.0 == "kagari-core" && module.path == ["str"] {
+    } else if module.package() == "kagari-core" && module.path_eq(&["str"]) {
         &["FromStr"]
-    } else if module.package.0 == "kagari-core" && module.path == ["default"] {
+    } else if module.package() == "kagari-core" && module.path_eq(&["default"]) {
         &["Default"]
     } else {
         &[]

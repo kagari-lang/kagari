@@ -1,6 +1,6 @@
 use crate::tests::{bytecode::*, standard};
 use kagari_bytecode::program::{ModuleRef, verify_program};
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_contract::types::{named::NamedContract, verify};
 use kagari_types::{
     declaration::{
@@ -21,10 +21,7 @@ fn host_imports_are_interned_and_checked_before_execution() {
         &context,
         common::bytecode_ok_with_io(include_str!("../../../tests/fixtures/native-print.kgr")),
     );
-    let owner = ModuleIdentity {
-        package: PackageId("kagari-std".into()),
-        path: vec!["io".into()],
-    };
+    let owner = ModuleIdentity::new("kagari-std", ["io"]).unwrap();
     let declaration = common::adopt(
         &context,
         standard::evidence()
@@ -222,10 +219,7 @@ fn public_host_trait_tables_are_rechecked_after_artifact_decode() {
 
     let owner = &valid.program.modules[provider];
     let mut importer = BytecodeModule {
-        identity: ModuleIdentity {
-            package: PackageId("pkg".into()),
-            path: vec!["consumer".into()],
-        },
+        identity: ModuleIdentity::new("pkg", ["consumer"]).unwrap(),
         dependencies: vec![ModuleRef::new(provider)],
         trait_references: owner.trait_references.clone(),
         ..Default::default()
@@ -363,12 +357,7 @@ fn private_host_trait_contracts_survive_encoding_and_reject_tampering() {
     common::edit_definition(
         &context,
         &mut member.trait_contracts[0].declaration,
-        |path| {
-            path.module = ModuleIdentity {
-                package: PackageId("foreign".into()),
-                path: vec!["api".into()],
-            }
-        },
+        |path| path.module = ModuleIdentity::new("foreign", ["api"]).unwrap(),
     );
     assert!(
         verify::validate_trait_contracts(

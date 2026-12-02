@@ -15,7 +15,7 @@ use crate::{
     program::{BytecodeProgram, ModuleRef},
 };
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId,
+    DefinitionKind, ModuleIdentity,
     table::{DefinitionId, DefinitionTable, DefinitionTableBuilder},
 };
 use kagari_contract::{
@@ -43,10 +43,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let mut definitions = DefinitionTableBuilder::new().unwrap();
-        let identity = ModuleIdentity {
-            package: PackageId("fixture".into()),
-            path: vec!["app".into()],
-        };
+        let identity = ModuleIdentity::new("fixture", ["app"]).unwrap();
         let root = definitions.intern_root(&identity).unwrap();
         let declaration = definitions
             .intern_child(root, DefinitionKind::Function, "entry", 0)
@@ -88,10 +85,7 @@ impl Fixture {
             root: ModuleRef::new(1),
             modules: vec![
                 BytecodeModule {
-                    identity: ModuleIdentity {
-                        package: PackageId("fixture".into()),
-                        path: vec!["dependency".into()],
-                    },
+                    identity: ModuleIdentity::new("fixture", ["dependency"]).unwrap(),
                     functions: vec![BytecodeFunction {
                         name: "foreign".into(),
                         ..Default::default()

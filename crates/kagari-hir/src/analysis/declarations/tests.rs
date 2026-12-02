@@ -5,7 +5,7 @@ use crate::{
     resolver::resolved::ResolvedName,
     tests::{authored_sources, with_foundation_sources, with_standard_sources},
 };
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_source::{
     diagnostic::{DiagnosticKind, Severity},
     source_database::{SourceDatabase, SourceLayer},
@@ -43,7 +43,7 @@ fn core_alias_uses_only_the_supplied_projection() {
     );
     let client = sources
         .files()
-        .find(|file| file.module_identity().package.0 == "app")
+        .find(|file| file.module_identity().package().as_str() == "app")
         .unwrap()
         .id();
     let cancel = CancellationToken::default();
@@ -182,13 +182,7 @@ fn declarations_follow_import_visibility_edits_and_keep_old_locations() {
     let mut insert = |name: &str, text: &str| {
         let path = format!("mem://{name}");
         sources
-            .bind_module(
-                &path,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(&path, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         sources.set(&path, text.into(), SourceLayer::Base).unwrap()
     };

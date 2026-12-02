@@ -90,7 +90,7 @@ fn executable_function_identities_survive_lowering_and_reject_mismatched_records
             .as_mut()
             .unwrap()
             .declaration,
-        |path| path.module.package.0 = "foreign".into(),
+        |path| path.module = ModuleIdentity::new("foreign", path.module.segments()).unwrap(),
     );
     foreign.modules[foreign.root.index()].function_table[generic].identity =
         foreign.modules[foreign.root.index()].functions[generic]
@@ -186,7 +186,7 @@ fn artifact_loader_rejects_invalid_struct_layouts_slots_and_initializers() {
             1 => common::edit_definition(
                 &context,
                 &mut module.modules[module.root.index()].structures[0].fields[0].declaration,
-                |path| path.module.path.push("foreign".into()),
+                |path| path.module = path.module.child("foreign").unwrap(),
             ),
             2 => module.modules[module.root.index()].structures[0].fields[0].mutable = false,
             _ => {

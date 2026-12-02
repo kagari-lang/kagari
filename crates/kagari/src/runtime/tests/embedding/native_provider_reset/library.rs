@@ -82,7 +82,7 @@ fn explicit_library_composition_keeps_collection_algorithms() {
 
 #[test]
 fn application_installation_rejects_duplicate_explicit_providers() {
-    let owner = namespaces::module("std", "collections");
+    let owner = namespaces::module("std", "collections").unwrap();
     let module = source::modules()
         .into_iter()
         .find(|module| module.identity == owner)

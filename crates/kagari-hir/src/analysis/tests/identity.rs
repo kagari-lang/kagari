@@ -1,7 +1,10 @@
 use crate::analysis::*;
 use crate::{collections::HashSet, declarations::DeclarationId, tests::analyze_with_foundation};
 use kagari_common::{
-    identity::{DefinitionKind, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity, PackageId},
+    identity::{
+        DefinitionKind, MAX_IDENTITY_PATH_BYTES, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity,
+        ModuleIdentityError,
+    },
     span::Span,
 };
 use kagari_core_source::packaged_modules;
@@ -26,7 +29,8 @@ fn oversized_source_module_identities_are_rejected_without_panicking() {
             "nested",
             SourceFile::new("child.kgr", "").id(),
             Span::new(0, text.len()),
-        );
+        )
+        .unwrap();
     }
     assert!(
         crate::analyze_source(&source)
@@ -39,7 +43,8 @@ fn oversized_source_module_identities_are_rejected_without_panicking() {
         "overflow",
         SourceFile::new("child.kgr", "").id(),
         Span::new(0, text.len()),
-    );
+    )
+    .unwrap();
     let analyzed = crate::analyze_source(&source).expect("installed declaration analysis");
     assert!(analyzed.diagnostics().iter().any(|diagnostic| matches!(
         diagnostic.kind,
@@ -58,12 +63,21 @@ fn oversized_source_module_identities_are_rejected_without_panicking() {
 }
 
 #[test]
+fn inline_discovery_reports_path_byte_overflow() {
+    let owner = ModuleIdentity::new("pkg", ["x".repeat(MAX_IDENTITY_PATH_BYTES)]).unwrap();
+    let source = SourceFile::new_in_module("wide.kgr", "mod child {}", owner).unwrap();
+    assert!(matches!(
+        crate::analyze_source(&source),
+        Err(AnalysisError::ModuleIdentity(
+            ModuleIdentityError::PathByteLimit
+        ))
+    ));
+}
+
+#[test]
 fn supplied_foundation_resolves_without_replacing_client_source_identity() {
     let mut sources = SourceDatabase::default();
-    let module = ModuleIdentity {
-        package: PackageId("application".into()),
-        path: vec!["logic".into()],
-    };
+    let module = ModuleIdentity::new("application", ["logic"]).unwrap();
     let id = sources.bind_module("source.kgr", module.clone()).unwrap();
     sources
         .set("source.kgr", "fn previous() {}".into(), SourceLayer::Base)

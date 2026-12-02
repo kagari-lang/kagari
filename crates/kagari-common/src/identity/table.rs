@@ -93,8 +93,8 @@ pub enum DefinitionTableError {
 
 #[derive(Debug, Clone, Default)]
 struct TableData {
-    modules: Vec<Arc<ModuleIdentity>>,
-    module_indices: HashMap<Arc<ModuleIdentity>, u32>,
+    modules: Vec<ModuleIdentity>,
+    module_indices: HashMap<ModuleIdentity, u32>,
     package_roots: HashMap<Symbol, DefinitionIndex>,
     module_children: HashMap<(DefinitionIndex, Symbol), DefinitionIndex>,
     symbols: Vec<Arc<str>>,
@@ -284,9 +284,8 @@ impl DefinitionTableBuilder {
         } else {
             let index = checked_index(self.data.modules.len())?;
             let data = Arc::make_mut(&mut self.data);
-            let module = Arc::new(module.clone());
             data.modules.push(module.clone());
-            data.module_indices.insert(module, index);
+            data.module_indices.insert(module.clone(), index);
             index
         };
         self.intern_node(Node::Root(module_index), 0)

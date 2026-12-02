@@ -13,7 +13,7 @@ use crate::native::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, PackageId},
+    identity::{DefinitionKind, ModuleIdentity},
 };
 use kagari_types::{
     declaration::{TypeDefKind, native::NativeStorageLayout},
@@ -38,10 +38,7 @@ fn contracts() -> (NativeModule, TraitRef, TraitRef) {
 }
 
 fn identity() -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId("generic_inherent".into()),
-        path: vec!["vector".into()],
-    }
+    ModuleIdentity::new("generic_inherent", ["vector"]).unwrap()
 }
 
 fn project_binding() -> NativeBinding {
@@ -389,10 +386,7 @@ fn failed_groups_are_atomic_and_parameters_cannot_escape_to_another_group() {
 fn structural_receiver_keeps_generic_binder_through_seal_and_preparation() {
     let mut set = ModuleSetBuilder::new(&DeclarationCatalog::default()).unwrap();
     set.add(ModuleDefinition::new(
-        ModuleIdentity {
-            package: PackageId("kagari-core".into()),
-            path: vec!["array".into()],
-        },
+        ModuleIdentity::new("kagari-core", ["array"]).unwrap(),
         |module| {
             module.inherent_with(
                 1,

@@ -3,7 +3,7 @@ use crate::{
     analysis::{AnalysisDatabase, FileAnalysis},
     resolver::resolved::ResolvedName,
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId, table::DefinitionId};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, table::DefinitionId};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -33,10 +33,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let identity = ModuleIdentity {
-            package: PackageId("contracts".into()),
-            path: vec![],
-        };
+        let identity = ModuleIdentity::root("contracts");
         let mut sources = SourceDatabase::default();
         sources
             .bind_module("contracts.kgr", identity.clone())

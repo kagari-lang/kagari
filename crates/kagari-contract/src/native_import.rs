@@ -83,8 +83,8 @@ impl NativeImport {
                     )
             })
             && definitions.resolve(self.binding).is_ok_and(|view| {
-                !view.module().package.0.is_empty()
-                    && !view.module().path.iter().any(String::is_empty)
+                !view.module().package().as_str().is_empty()
+                    && !view.module().segments().any(str::is_empty)
                     && view.last().is_some_and(|part| {
                         !part.name.is_empty()
                             && matches!(

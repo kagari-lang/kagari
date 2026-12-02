@@ -35,7 +35,7 @@ use std::sync::{
 fn generic_native_default_uses_the_interface_callers_type_arguments() {
     let calls = Arc::new(AtomicUsize::new(0));
     let (installation, program) = checked_provider::compile(
-        namespaces::module("example", "generic_defaults"),
+        namespaces::module("example", "generic_defaults").unwrap(),
         include_str!("../../../../tests/fixtures/native/interface-default-generic-provider.kgr"),
         include_str!("../../../../tests/fixtures/native/generic-native-default.kgr"),
         |definitions, target, _| {
@@ -119,7 +119,7 @@ fn generic_native_default_uses_the_interface_callers_type_arguments() {
 #[test]
 fn registered_default_calls_the_selected_receiver_operation() {
     let (installation, program) = checked_provider::compile(
-        namespaces::module("example", "defaults"),
+        namespaces::module("example", "defaults").unwrap(),
         include_str!("../../../../tests/fixtures/native/interface-receiver-provider.kgr"),
         include_str!("../../../../tests/fixtures/native/interface-selected-default.kgr"),
         |definitions, _, signature| {
@@ -331,7 +331,7 @@ fn default_map_and_set_iterate_through_readonly_parent_views() {
 #[test]
 fn generic_native_default_uses_the_callers_ordering_operation() {
     let (installation, program) = checked_provider::compile(
-        namespaces::module("example", "comparison"),
+        namespaces::module("example", "comparison").unwrap(),
         include_str!("../../../../tests/fixtures/native/interface-ordering-provider.kgr"),
         include_str!("../../../../tests/fixtures/native/interface-ordering.kgr"),
         |definitions, _, signature| {
@@ -552,7 +552,7 @@ fn shared_native_returns_preserve_the_callers_layout_generation() {
 #[test]
 fn generic_native_default_calls_the_selected_receiver_operation() {
     let (installation, program) = checked_provider::compile(
-        namespaces::module("example", "receiver"),
+        namespaces::module("example", "receiver").unwrap(),
         include_str!("../../../../tests/fixtures/native/interface-generic-receiver-provider.kgr"),
         include_str!("../../../../tests/fixtures/native/interface-selected-receiver.kgr"),
         |definitions, _, signature| {

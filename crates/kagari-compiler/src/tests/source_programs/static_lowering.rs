@@ -56,7 +56,7 @@ fn module<'a>(program: &'a VerifiedMirProgram, path: &[&str]) -> &'a MirModule {
     program
         .modules()
         .iter()
-        .find(|module| module.identity.path == path)
+        .find(|module| module.identity.path_eq(path))
         .unwrap()
 }
 
@@ -247,13 +247,13 @@ fn static_descriptors_preserve_suppliers_hidden_initializers_and_source_free_pro
             .program()
             .modules
             .iter()
-            .find(|module| module.identity.path == ["dep"])
+            .find(|module| module.identity.path_eq(&["dep"]))
             .unwrap();
         let consumer = bytecode
             .program()
             .modules
             .iter()
-            .find(|module| module.identity.path == ["root"])
+            .find(|module| module.identity.path_eq(&["root"]))
             .unwrap();
         assert_eq!(consumer.module_slots[0], supplier.module_slots[1]);
         for slot in &supplier.module_slots {

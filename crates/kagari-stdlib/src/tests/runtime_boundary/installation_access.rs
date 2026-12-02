@@ -328,7 +328,7 @@ fn reserved_core_roles_require_exact_installed_declarations_without_calls() {
     // public/private contracts pass portable verification and reach installation.
     let format_module = modules
         .iter()
-        .find(|module| module.identity == namespaces::module("core", "fmt"))
+        .find(|module| module.identity == namespaces::module("core", "fmt").unwrap())
         .unwrap();
     let program = |module| {
         ProgramFixture {

@@ -14,10 +14,7 @@ use kagari::{
     program::Program,
 };
 use kagari_bytecode::artifact::KbcArtifact;
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{ModuleIdentity, PackageId},
-};
+use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
 
 use kagari_source::source_database::SourceLayer;
 
@@ -168,8 +165,5 @@ fn main() {
 }
 
 fn identity(name: &str) -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId("demo".into()),
-        path: vec![name.into()],
-    }
+    ModuleIdentity::new("demo", [name]).unwrap()
 }

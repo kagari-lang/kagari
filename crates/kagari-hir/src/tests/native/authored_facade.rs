@@ -11,11 +11,11 @@ fn std_facades_export_the_authored_core_owner() {
     let standard = source::modules();
     let cancel = Default::default();
     for (module, name) in [("cmp", "PartialEq"), ("future", "Future")] {
-        let identity = namespaces::module("std", module);
+        let identity = namespaces::module("std", module).unwrap();
         let facade = standard.iter().find(|m| m.identity == identity).unwrap();
         let authored = packaged_modules()
             .iter()
-            .find(|m| m.module_identity() == &namespaces::module("core", module))
+            .find(|m| m.module_identity() == &namespaces::module("core", module).unwrap())
             .unwrap();
         let mut documents = SourceDatabase::default();
         let path = format!("std/{module}.kgr");

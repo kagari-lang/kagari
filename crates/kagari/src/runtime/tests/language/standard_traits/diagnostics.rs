@@ -66,7 +66,10 @@ fn invalid_standard_trait_uses_report_semantic_diagnostics() {
     let name = "primitive-debug-override.kgr";
     // Use the trait's package so the orphan rule does not mask the formatting rule.
     engine
-        .bind_module(name, namespaces::module("core", "primitive_format_checks"))
+        .bind_module(
+            name,
+            namespaces::module("core", "primitive_format_checks").unwrap(),
+        )
         .unwrap();
     let source = include_str!(
         "../../../../../tests/fixtures/language/standard_traits/diagnostics/primitive-debug-override.kgr"

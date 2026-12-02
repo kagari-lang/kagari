@@ -84,7 +84,8 @@ fn main() {
         .install_standard_and_providers(
             None,
             &declarations,
-            PackageEnvironment::new([(owner.package.clone(), Default::default())].into()).unwrap(),
+            PackageEnvironment::new([(owner.package().clone(), Default::default())].into())
+                .unwrap(),
             vec![bindings],
             Default::default(),
             &cancel,
@@ -94,10 +95,10 @@ fn main() {
     let client = authored::module("value-client", &[]);
     let packages = PackageEnvironment::new(
         [
-            (owner.package.clone(), Default::default()),
+            (owner.package().clone(), Default::default()),
             (
-                client.package.clone(),
-                authored::depends_on([("game", &owner.package)]),
+                client.package().clone(),
+                authored::depends_on([("game", owner.package())]),
             ),
         ]
         .into(),
@@ -112,7 +113,7 @@ fn main() {
     )
     .unwrap();
     let source = engine
-        .prepare_snapshot(source, [&client.package], &cancel)
+        .prepare_snapshot(source, [client.package()], &cancel)
         .unwrap();
     let checked = engine.compile_snapshot(source, file, &cancel).unwrap();
     let program = engine.prepare(&checked, Default::default()).unwrap();

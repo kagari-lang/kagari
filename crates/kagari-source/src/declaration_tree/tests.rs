@@ -5,7 +5,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, ModuleIdentityError, PackageId},
+    identity::{ModuleIdentity, ModuleIdentityError},
 };
 use std::{
     env, fs, io,
@@ -43,10 +43,7 @@ impl Drop for TestDir {
 }
 
 pub(super) fn owner(package: &str, path: &[&str]) -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId(package.into()),
-        path: path.iter().map(|segment| (*segment).into()).collect(),
-    }
+    ModuleIdentity::new(package, path).unwrap()
 }
 
 #[test]

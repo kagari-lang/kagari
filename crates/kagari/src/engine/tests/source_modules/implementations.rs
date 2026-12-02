@@ -34,18 +34,18 @@ fn source_and_encoded_programs_execute_transitive_calls_and_shared_struct_layout
         .program
         .modules
         .iter()
-        .filter(|module| module.identity.package == PackageId("pkg".into()))
-        .map(|module| module.identity.path.join("::"))
+        .filter(|module| module.identity.package() == "pkg")
+        .map(|module| module.identity.segments().collect::<Vec<_>>())
         .collect();
     user_modules.sort();
-    assert_eq!(user_modules, ["left", "right", "root", "shared"]);
+    assert_eq!(user_modules, [["left"], ["right"], ["root"], ["shared"]]);
     assert!(
         artifact
             .records()
             .program
             .modules
             .iter()
-            .any(|module| module.identity.package == PackageId("kagari-core".into()))
+            .any(|module| module.identity.package() == "kagari-core")
     );
     assert_eq!(
         artifact
@@ -163,7 +163,7 @@ fn imported_applied_trait_impl_runs_through_source_artifact_and_jit() {
     let api = wrong_contract
         .modules
         .iter_mut()
-        .find(|module| module.identity.path == ["api"])
+        .find(|module| module.identity.path_eq(&["api"]))
         .unwrap();
     let method = api.public_items.iter_mut().find_map(|item| match item {
         PublicItem::Trait(interface) => interface.methods.first_mut(),

@@ -19,10 +19,7 @@ use kagari_types::declaration::names::NameNamespace;
 use std::slice;
 
 fn identity(name: &str) -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId("pkg".into()),
-        path: name.split("::").map(str::to_owned).collect(),
-    }
+    ModuleIdentity::new("pkg", name.split("::")).unwrap()
 }
 
 pub(super) fn insert(db: &mut SourceDatabase, name: &str, text: &str) -> FileId {
@@ -246,14 +243,8 @@ fn package_visibility_covers_siblings_but_not_other_packages_or_public_reexports
         .unwrap();
     let leak = insert(&mut db, "leak", "pub use pkg::root::shared as leaked;");
     let foreign_path = "mem://foreign";
-    db.bind_module(
-        foreign_path,
-        ModuleIdentity {
-            package: PackageId("other".into()),
-            path: vec![],
-        },
-    )
-    .unwrap();
+    db.bind_module(foreign_path, ModuleIdentity::root("other"))
+        .unwrap();
     let foreign = db
         .set(
             foreign_path,
@@ -261,23 +252,17 @@ fn package_visibility_covers_siblings_but_not_other_packages_or_public_reexports
             SourceLayer::Base,
         )
         .unwrap();
-    db.bind_module(
-        "mem://package",
-        ModuleIdentity {
-            package: PackageId("pkg".into()),
-            path: vec![],
-        },
-    )
-    .unwrap();
+    db.bind_module("mem://package", ModuleIdentity::root("pkg"))
+        .unwrap();
     db.set("mem://package", "pub mod root;".into(), SourceLayer::Base)
         .unwrap();
     let packages = PackageEnvironment::new(
         [
-            (PackageId("pkg".into()), PackageScope::default()),
+            (PackageId::new("pkg"), PackageScope::default()),
             (
-                PackageId("other".into()),
+                PackageId::new("other"),
                 PackageScope {
-                    dependency_aliases: [("pkg".into(), PackageId("pkg".into()))].into(),
+                    dependency_aliases: [("pkg".into(), PackageId::new("pkg"))].into(),
                     ..Default::default()
                 },
             ),
@@ -472,11 +457,11 @@ fn inline_and_physical_child_module_collision_is_ambiguous() {
 
 #[test]
 fn package_projection_resolves_rootless_imports_and_only_links_used_packages() {
-    let app = PackageId("app".into());
-    let inventory = PackageId("inventory".into());
-    let extension = PackageId("extension".into());
-    let spare = PackageId("spare".into());
-    let absent = PackageId("absent".into());
+    let app = PackageId::new("app");
+    let inventory = PackageId::new("inventory");
+    let extension = PackageId::new("extension");
+    let spare = PackageId::new("spare");
+    let absent = PackageId::new("absent");
     let packages = PackageEnvironment::from_projection(BTreeMap::from([
         (
             app.clone(),
@@ -514,12 +499,9 @@ fn package_projection_resolves_rootless_imports_and_only_links_used_packages() {
         (&spare, "api", ""),
     ]
     .map(|(package, name, text)| CapturedSource {
-        key: format!("mem://{}/{name}", package.0),
+        key: format!("mem://{package}/{name}"),
         display_name: name.into(),
-        module: ModuleIdentity {
-            package: package.clone(),
-            path: vec![name.into()],
-        },
+        module: ModuleIdentity::new(package.clone(), [name]).unwrap(),
         text: text.into(),
     });
     let cancel = CancellationToken::default();
@@ -542,12 +524,12 @@ fn package_projection_resolves_rootless_imports_and_only_links_used_packages() {
     let module = |package: &PackageId, name: &str| {
         catalog
             .definitions()
-            .lookup_module_path(package, &[name.into()])
+            .lookup_module_path(package, [name])
             .unwrap()
     };
     let inventory_root = catalog
         .definitions()
-        .lookup_module_path(&inventory, &[])
+        .lookup_module_path::<&str>(&inventory, [])
         .unwrap();
     assert!(graph.node(&inventory_root).is_none());
     assert!(
@@ -649,7 +631,7 @@ fn explicit_package_alias_selects_calls_in_imports_and_qualified_paths() {
     );
     let root = inputs
         .files()
-        .find(|file| file.module_identity().package.0 == "app")
+        .find(|file| file.module_identity().package().as_str() == "app")
         .unwrap()
         .id();
     let snapshot = AnalysisDatabase::default()
@@ -675,8 +657,8 @@ fn explicit_package_alias_selects_calls_in_imports_and_qualified_paths() {
                 .resolve(target)
                 .unwrap()
                 .module()
-                .package
-                .0,
+                .package()
+                .as_str(),
             "right"
         );
     }

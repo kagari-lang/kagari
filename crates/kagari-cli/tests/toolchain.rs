@@ -9,6 +9,7 @@ use kagari::{
     runtime::LoadOptions,
 };
 use kagari_bytecode::artifact::ArtifactCompatibility;
+use kagari_common::identity::MAX_IDENTITY_PATH_BYTES;
 use kagari_package::{
     filesystem::FilesystemSources,
     project::{ProjectInputs, ProjectOptions},
@@ -209,6 +210,31 @@ fn lint_cli_policy_required_errors_and_rule_help() {
             ])
             .status
             .success()
+    );
+}
+
+#[test]
+fn lint_identity_overflow_is_reported_as_a_source_error() {
+    let project = Project::new();
+    let child = "x".repeat(MAX_IDENTITY_PATH_BYTES + 1);
+    project.write(
+        "script.kgr",
+        &format!(r#"#[tool::allow("unused_parameter")] mod {child};"#),
+    );
+    let output = project.run(&["lint", "script.kgr", "--message-format", "json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let diagnostics = records(&output);
+    assert!(diagnostics.iter().any(|record| {
+        record["code"] == "KG_SOURCE_INPUT"
+            && record["message"]
+                .as_str()
+                .unwrap()
+                .contains("module identity path byte length limit exceeded")
+    }));
+    assert!(
+        !diagnostics
+            .iter()
+            .any(|record| record["code"] == "KG_ANALYSIS_CANCELLED")
     );
 }
 

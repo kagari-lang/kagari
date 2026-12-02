@@ -10,7 +10,7 @@ use kagari_bytecode::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, ModuleIdentity, PackageId,
+        DefinitionKind, ModuleIdentity,
         map::DefinitionContext,
         table::{DefinitionId, DefinitionTable},
     },
@@ -45,14 +45,8 @@ use kagari_types::{
 fn compiled() -> VerifiedMirProgram {
     let cancel = CancellationToken::default();
     let mut sources = SourceDatabase::default();
-    let application = ModuleIdentity {
-        package: PackageId("app".into()),
-        path: vec![],
-    };
-    let owner = ModuleIdentity {
-        package: PackageId("host".into()),
-        path: vec!["api".into()],
-    };
+    let application = ModuleIdentity::root("app");
+    let owner = ModuleIdentity::new("host", ["api"]).unwrap();
     let root = provider::document(
         &mut sources,
         "exports.kgr",
@@ -127,7 +121,7 @@ fn function(program: &MirProgram, module: &[&str], name: &str) -> DefinitionId {
         .modules
         .iter()
         .find(|owner| {
-            owner.identity.package == program.root.package && owner.identity.path == module
+            owner.identity.package() == program.root.package() && owner.identity.path_eq(module)
         })
         .unwrap()
         .functions
@@ -148,14 +142,14 @@ fn assert_type_exports(namespace: &ExportNamespace, definitions: &DefinitionTabl
     assert_eq!(*model, alias.declaration);
     assert!(alias.arguments.is_empty());
     let model = definitions.resolve(*model).unwrap();
-    assert_eq!(model.module().path, ["hidden"]);
+    assert!(model.module().path_eq(&["hidden"]));
     assert_eq!(model.last().unwrap().name, "User");
     let TypeExport::Closed(Ty::Struct(cell)) = &namespace.types["IntCell"] else {
         panic!("unused closed generic struct alias")
     };
     assert_eq!(cell.arguments, [Ty::Builtin(BuiltinType::I32)]);
     let declaration = definitions.resolve(cell.declaration).unwrap();
-    assert_eq!(declaration.module().path, ["hidden"]);
+    assert!(declaration.module().path_eq(&["hidden"]));
     assert_eq!(declaration.last().unwrap().name, "Cell");
     let TypeExport::Declaration(packet) = &namespace.types["Packet"] else {
         panic!("unused public enum")
@@ -192,8 +186,8 @@ fn assert_type_exports(namespace: &ExportNamespace, definitions: &DefinitionTabl
         (*payload, "Payload", DefinitionKind::NativeType),
     ] {
         let view = definitions.resolve(id).unwrap();
-        assert_eq!(view.module().package.0, "host");
-        assert_eq!(view.module().path, ["api"]);
+        assert_eq!(view.module().package().as_str(), "host");
+        assert!(view.module().path_eq(&["api"]));
         assert_eq!(view.segments().count(), 1);
         let part = view.last().unwrap();
         assert_eq!((part.kind, part.name, part.occurrence), (kind, name, 0));
@@ -236,7 +230,7 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
     let hidden = editable
         .modules
         .iter()
-        .find(|module| module.identity.path == ["hidden"])
+        .find(|module| module.identity.path_eq(&["hidden"]))
         .unwrap();
     for name in ["User", "Packet", "Marker"] {
         assert!(
@@ -312,7 +306,7 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
     let hidden = program
         .modules
         .iter()
-        .find(|module| module.identity.path == ["hidden"])
+        .find(|module| module.identity.path_eq(&["hidden"]))
         .unwrap();
     for name in ["User", "Packet", "Marker"] {
         assert!(hidden.public_items.iter().any(|item| item.name() == name));
@@ -321,7 +315,7 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
     let opaque = program
         .modules
         .iter()
-        .find(|module| module.identity.package.0 == "host")
+        .find(|module| module.identity.package().as_str() == "host")
         .unwrap();
     assert!(opaque.public_items.iter().any(|item| matches!(item, PublicItem::Type(ty) if ty.name == "Token" && matches!(ty.kind, TypeDefKind::Host(_)))));
     for (path, name) in [
@@ -450,7 +444,7 @@ fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
                 let module = forged
                     .modules
                     .iter_mut()
-                    .find(|module| module.identity.path == ["hidden"])
+                    .find(|module| module.identity.path_eq(&["hidden"]))
                     .unwrap();
                 let item = module
                     .abi
@@ -507,7 +501,7 @@ fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
             let module = forged_bytecode
                 .modules
                 .iter_mut()
-                .find(|module| module.identity.path == ["hidden"])
+                .find(|module| module.identity.path_eq(&["hidden"]))
                 .unwrap();
             let item = module
                 .public_items

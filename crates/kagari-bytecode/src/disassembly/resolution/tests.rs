@@ -15,7 +15,7 @@ use crate::{
     program::{BytecodeProgram, ModuleRef, verified::VerifiedBytecodeProgram},
 };
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
 use kagari_contract::{
     callable::interface::InterfaceCallContract,
     effects::EffectSet,
@@ -38,10 +38,7 @@ use kagari_types::{
 
 fn module(name: &str) -> BytecodeModule {
     BytecodeModule {
-        identity: ModuleIdentity {
-            package: PackageId(name.into()),
-            path: vec![],
-        },
+        identity: ModuleIdentity::root(name),
         ..Default::default()
     }
 }

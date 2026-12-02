@@ -825,7 +825,7 @@ lifetimes or symbol interning, or establish a measured performance improvement.
 ## An alias through a public glob
 
 Bind these source units using `SourceDatabase::bind_module` with package
-`PackageId("pkg")` and paths `["math"]`, `["api"]` and `["app"]`, then supply their
+`PackageId::new("pkg")` and paths `["math"]`, `["api"]` and `["app"]`, then supply their
 text using `SourceDatabase::set`. Filenames alone do not establish this layout.
 The runnable example on `AnalysisSnapshot::check_program` in
 [program.rs](../../crates/kagari-hir/src/program.rs) includes this setup.

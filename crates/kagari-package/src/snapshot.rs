@@ -104,15 +104,13 @@ impl ProgramInputs {
                 if location.inline_range.is_some() {
                     continue;
                 }
-                let name = format!("package://{}/{}", id.0, module.join("/"));
+                let name = format!("package://{}/{}", id, module.join("/"));
                 let name = format!("{name}/source.kgr");
                 let file = &package.tree.files[&location.file];
                 captured.push(CapturedSource {
                     key: name,
-                    module: ModuleIdentity {
-                        package: id.clone(),
-                        path: module.clone(),
-                    },
+                    module: ModuleIdentity::new(id.clone(), module)
+                        .map_err(|error| PackageError::input(&file.origin, error.to_string()))?,
                     text: file.text.to_string(),
                     display_name: file.origin.clone(),
                 });

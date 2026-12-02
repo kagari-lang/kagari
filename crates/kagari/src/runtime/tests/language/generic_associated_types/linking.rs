@@ -1,6 +1,6 @@
 use crate::runtime::tests::language::library_namespaces::standard_engine;
 use crate::{BytecodeArtifact, context::ExecutionContext, program::Program};
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_source::source_database::SourceLayer;
 
@@ -20,13 +20,7 @@ fn imported_families_and_defaults_keep_declaration_owned_binders() {
     ] {
         let path = format!("mem://{name}");
         engine
-            .bind_module(
-                &path,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(&path, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         let id = engine
             .set_source(&path, source.into(), SourceLayer::Base)

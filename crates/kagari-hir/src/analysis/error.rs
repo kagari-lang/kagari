@@ -1,7 +1,10 @@
 //! Failures of query preparation and conversion, separate from script diagnostics.
 
 use crate::imports::solver::ImportSolveError;
-use kagari_common::{cancellation::Cancelled, identity::mapping::DefinitionMappingError};
+use kagari_common::{
+    cancellation::Cancelled,
+    identity::{ModuleIdentityError, mapping::DefinitionMappingError},
+};
 use kagari_source::identity::FileId;
 use kagari_types::declaration::module::DeclarationError;
 
@@ -11,6 +14,9 @@ pub enum AnalysisError {
     /// An independently supplied inline source no longer identifies a module body.
     #[error("invalid inline source extent for {0:?}")]
     InvalidSourceRange(FileId),
+    /// An inline source owner exceeds the path representation limit.
+    #[error("invalid module identity: {0}")]
+    ModuleIdentity(#[from] ModuleIdentityError),
     /// Cooperative cancellation interrupted preparation or identity mapping.
     #[error("analysis cancelled")]
     Cancelled,

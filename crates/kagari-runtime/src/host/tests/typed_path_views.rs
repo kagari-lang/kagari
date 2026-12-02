@@ -14,8 +14,8 @@ use crate::{
 };
 use kagari_bytecode::{instruction::BinaryOp, module::BytecodeModule, program::ModuleRef};
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext,
-    metadata::DefinitionMetadata, table::DefinitionId,
+    DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
+    table::DefinitionId,
 };
 
 use kagari_types::{
@@ -123,12 +123,7 @@ fn register_host_root_type(runtime: &mut Runtime, name: &str, access: PathAccess
 
 fn nominal(context: &DefinitionContext, name: &str) -> DefinitionId {
     let (package, name) = name.split_once("::").unwrap();
-    let root = context
-        .intern_root(&ModuleIdentity {
-            package: PackageId(package.into()),
-            path: vec![],
-        })
-        .unwrap();
+    let root = context.intern_root(&ModuleIdentity::root(package)).unwrap();
     context
         .intern_child(root, DefinitionKind::HostType, name, 0)
         .unwrap()
@@ -139,10 +134,7 @@ fn host_declaration(runtime: &Runtime, ty: TypeId) -> DefinitionId {
     let (package, name) = name.split_once("::").unwrap();
     let definitions = runtime.host().definitions();
     let root = definitions
-        .lookup_root(&ModuleIdentity {
-            package: PackageId(package.into()),
-            path: vec![],
-        })
+        .lookup_root(&ModuleIdentity::root(package))
         .unwrap();
     definitions
         .lookup_child(root, DefinitionKind::HostType, name, 0)

@@ -26,7 +26,7 @@ const ENTRY: &str = "memory://feature-artifact.kgr";
 
 pub fn emit(script: &str) -> DefinitionMetadata<BytecodeArtifact> {
     let cancel = Default::default();
-    let external = PackageId("external".into());
+    let external = PackageId::new("external");
     let declarations = [
         (
             "fixture",
@@ -42,14 +42,8 @@ pub fn emit(script: &str) -> DefinitionMetadata<BytecodeArtifact> {
         ),
     ]
     .map(|(name, text)| {
-        ModuleDecl::from_source(
-            ModuleIdentity {
-                package: external.clone(),
-                path: vec![name.into()],
-            },
-            text,
-        )
-        .unwrap()
+        ModuleDecl::from_source(ModuleIdentity::new(external.clone(), [name]).unwrap(), text)
+            .unwrap()
     });
     let bindings = vec![
         handler(&declarations[0]),
@@ -69,14 +63,11 @@ pub fn emit(script: &str) -> DefinitionMetadata<BytecodeArtifact> {
         .unwrap();
     let engine = builder.build().unwrap();
 
-    let root = ModuleIdentity {
-        package: PackageId("feature-artifact".into()),
-        path: vec![],
-    };
+    let root = ModuleIdentity::root("feature-artifact");
     let packages = PackageEnvironment::new(
         [
             (
-                root.package.clone(),
+                root.package().clone(),
                 PackageScope {
                     dependency_aliases: [("external".into(), external.clone())].into(),
                     ..Default::default()
@@ -104,7 +95,7 @@ pub fn emit(script: &str) -> DefinitionMetadata<BytecodeArtifact> {
         .unwrap();
     let file = sources.module(&root).unwrap().id();
     let sources = engine
-        .prepare_snapshot(sources, [&root.package], &cancel)
+        .prepare_snapshot(sources, [root.package()], &cancel)
         .unwrap();
     let checked = engine.compile_snapshot(sources, file, &cancel).unwrap();
     engine.emit_artifact(&checked, Default::default()).unwrap()

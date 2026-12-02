@@ -160,7 +160,7 @@ fn same_batch_override_executes_its_compiler_selected_requirement_in_both_orders
         let providers: Vec<_> = modules
             .iter()
             .map(|provider| {
-                let signature = match provider.declaration().identity.path[0].as_str() {
+                let signature = match provider.declaration().identity.segment(0).unwrap() {
                     "calls" => include_str!(
                         "../../../../../../tests/fixtures/providers/selected-forward-traits.kgr"
                     ),

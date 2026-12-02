@@ -62,13 +62,13 @@ fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
         let offset = text.rfind(path).unwrap();
         let root_hit = queries.source_target_at(root, offset).unwrap();
         assert!(
-            matches!(root_hit.target, ResolvedTarget::Namespace(NamespaceId::Module(ref unit)) if snapshot.module_graph().catalog.definitions().module_identity(unit.module).unwrap().path == ["m"])
+            matches!(root_hit.target, ResolvedTarget::Namespace(NamespaceId::Module(ref unit)) if snapshot.module_graph().catalog.definitions().module_identity(unit.module).unwrap().path_eq(&["m"]))
         );
         let child = queries
             .source_target_at(root, offset + "m::".len())
             .unwrap();
         assert!(
-            matches!(child.target, ResolvedTarget::Namespace(NamespaceId::Module(ref unit)) if snapshot.module_graph().catalog.definitions().module_identity(unit.module).unwrap().path == ["m", "nested"])
+            matches!(child.target, ResolvedTarget::Namespace(NamespaceId::Module(ref unit)) if snapshot.module_graph().catalog.definitions().module_identity(unit.module).unwrap().path_eq(&["m", "nested"]))
         );
         let target = queries
             .source_target_at(root, offset + "m::nested::".len())
@@ -114,14 +114,14 @@ fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
                         .definitions()
                         .module_identity(module)
                         .unwrap();
-                    assert_eq!(identity.package.0, "pkg");
-                    assert!(identity.path.is_empty());
+                    assert_eq!(identity.package().as_str(), "pkg");
+                    assert!(identity.is_root());
                     assert_eq!(hit.namespace, NameNamespace::Type);
                     assert!(queries.module_documentation_at(root, span.start).is_none());
                 }
                 "m" | "nested" => assert!(matches!(hit.target,
                     ResolvedTarget::Namespace(NamespaceId::Module(ref unit))
-                        if snapshot.module_graph().catalog.definitions().module_identity(unit.module).unwrap().path == if token == "m" { vec!["m"] } else { vec!["m", "nested"] })),
+                        if snapshot.module_graph().catalog.definitions().module_identity(unit.module).unwrap().path_eq(if token == "m" { &["m"] } else { &["m", "nested"] }))),
                 _ => assert!(matches!(hit.target,
                     ResolvedTarget::Source(ref source) if source.unit.file == leaf)),
             }
@@ -206,8 +206,8 @@ fn repeated_super_prefixes_keep_physical_sites_when_root_underflows() {
                     .definitions()
                     .module_identity(module)
                     .unwrap();
-                assert_eq!(identity.package.0, "pkg");
-                assert!(identity.path.is_empty());
+                assert_eq!(identity.package().as_str(), "pkg");
+                assert!(identity.is_root());
             } else if slot == 0 && index == 2 {
                 assert!(matches!(hit.target,
                     ResolvedTarget::Source(ref source) if source.unit.file == tree));
@@ -220,7 +220,7 @@ fn repeated_super_prefixes_keep_physical_sites_when_root_underflows() {
                 };
                 assert!(matches!(hit.target,
                     ResolvedTarget::Namespace(NamespaceId::Module(ref unit))
-                        if snapshot.module_graph().catalog.definitions().module_identity(unit.module).unwrap().path == expected_path));
+                        if snapshot.module_graph().catalog.definitions().module_identity(unit.module).unwrap().path_eq(&expected_path)));
             }
         }
     }
@@ -341,8 +341,7 @@ fn equal_glob_targets_keep_origins_and_absent_categories_release_fallback() {
             .definitions()
             .module_identity(*module)
             .unwrap()
-            .path
-            == ["left"]
+            .path_eq(&["left"])
     }));
     assert!(
         snapshot

@@ -8,7 +8,7 @@ use crate::{
     typeck::table::ResolvedTypeTarget,
     types::TypeId,
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_core_source::packaged_modules;
 use kagari_source::{
     diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceSnapshot,
@@ -26,10 +26,7 @@ fn identity(name: &str) -> ModuleIdentity {
     } else {
         "kagari-core"
     };
-    ModuleIdentity {
-        package: PackageId(package.into()),
-        path: vec![name.into()],
-    }
+    ModuleIdentity::new(package, [name]).unwrap()
 }
 
 #[test]
@@ -253,7 +250,7 @@ fn packaged_core_checks_point_and_navigates_to_authored_trait() {
         let id = member.lowered.source.id();
         let replayed = snapshot.file(id).unwrap();
         assert_eq!(replayed.source().module_identity(), &owner);
-        let dir = owner.package.0.strip_prefix("kagari-").unwrap();
+        let dir = owner.package().as_str().strip_prefix("kagari-").unwrap();
         assert_eq!(
             replayed.source().name(),
             format!("kagari-core:///{dir}/{name}.kgr")

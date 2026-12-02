@@ -21,7 +21,7 @@ fn nested_breakpoints_and_traps_include_the_suspended_host_caller() {
     for encoded in [false, true] {
         for jit in [false, true] {
             let source = include_str!("../../../tests/fixtures/execution/debug-reentry.kgr");
-            let output = namespaces::module("std", "io");
+            let output = namespaces::module("std", "io").unwrap();
             let module = compile_print_test_bytecode(source);
             let nested = module.records().modules[module.records().root.index()]
                 .functions

@@ -27,7 +27,7 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, DefinitionPath, ModuleIdentity, PackageId,
+        DefinitionKind, DefinitionPath, ModuleIdentity,
         map::DefinitionContext,
         mapping::DefinitionMapper,
         metadata::DefinitionMetadata,
@@ -103,10 +103,8 @@ impl ModuleBuilder {
 
     pub fn new(identity: &str, providers: &DeclarationCatalog) -> NativeResult<Self> {
         let mut path = identity.split("::");
-        let identity = ModuleIdentity {
-            package: PackageId(path.next().unwrap_or_default().into()),
-            path: path.map(str::to_owned).collect(),
-        };
+        let identity =
+            ModuleIdentity::new(path.next().unwrap_or_default(), path).map_err(conflict)?;
         let providers = construction_catalog(providers)?;
         let declaration = ModuleDecl::new(identity);
         declaration

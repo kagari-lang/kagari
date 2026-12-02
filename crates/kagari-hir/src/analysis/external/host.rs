@@ -29,7 +29,7 @@ fn analyze(text: &str, standard: bool) -> (AnalysisSnapshot, FileId) {
     );
     let root = inputs
         .files()
-        .find(|file| file.module_identity().package.0 == "app")
+        .find(|file| file.module_identity().package().as_str() == "app")
         .unwrap()
         .id();
     let inputs = if standard {
@@ -66,7 +66,7 @@ fn host_and_opaque_receivers_keep_distinct_protocol_and_identity_rules() {
         );
         let root = sources
             .files()
-            .find(|file| file.module_identity().path == ["compat"])
+            .find(|file| file.module_identity().path_eq(&["compat"]))
             .unwrap()
             .id();
         let snapshot = AnalysisDatabase::default()

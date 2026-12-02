@@ -148,10 +148,16 @@ impl SourceFile {
     /// Creates a logical child sharing immutable physical text and line indexing.
     /// Byte ranges retain physical coordinates; no source text is rewritten or parsed.
     /// A supplied range is checked against the syntax when preparing analysis input.
-    pub fn inline_module(parent: &Self, name: &str, id: FileId, range: Span) -> Self {
-        let mut module = parent.module.clone();
-        module.path.push(name.to_owned());
-        Self {
+    /// Returns an error if the child path exceeds the byte representation limit;
+    /// source segment-count validation remains the responsibility of analysis.
+    pub fn inline_module(
+        parent: &Self,
+        name: &str,
+        id: FileId,
+        range: Span,
+    ) -> Result<Self, ModuleIdentityError> {
+        let module = parent.module.child(name)?;
+        Ok(Self {
             id,
             extent: SourceExtent::Inline {
                 origin: parent.origin_id(),
@@ -162,7 +168,7 @@ impl SourceFile {
             name: parent.name.clone(),
             content: parent.content.clone(),
             copies: parent.copies.clone(),
-        }
+        })
     }
 
     /// The body range for an inline module, in physical byte coordinates.
@@ -281,8 +287,9 @@ mod tests {
 
     #[test]
     fn explicitly_owned_source_rejects_an_invalid_module_path() {
-        let mut module = ModuleIdentity::single_file("owner");
-        module.path.push("bad/name".to_owned());
+        let module = ModuleIdentity::single_file("owner")
+            .child("bad/name")
+            .unwrap();
         assert!(matches!(
             SourceFile::new_in_module("memory://api", "", module),
             Err(ModuleIdentityError::InvalidSegment(segment)) if segment == "bad/name"
@@ -318,12 +325,9 @@ mod tests {
             ),
             Err(SourceCopyError::InvalidLocalRange)
         );
-        let inline = Arc::new(SourceFile::inline_module(
-            &original,
-            "nested",
-            FileId::fresh(),
-            authored,
-        ));
+        let inline = Arc::new(
+            SourceFile::inline_module(&original, "nested", FileId::fresh(), authored).unwrap(),
+        );
         assert!(Arc::ptr_eq(&inline.content, &original.content));
         assert_eq!(inline.span(authored), original.span(authored));
         for encoding in [PositionEncoding::Utf8, PositionEncoding::Utf16] {

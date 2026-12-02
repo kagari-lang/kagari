@@ -5,7 +5,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, PackageId, table::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, table::DefinitionId},
 };
 use kagari_source::{
     identity::FileId,
@@ -26,10 +26,7 @@ const SUPPORT: &str =
     include_str!("../../../tests/fixtures/analysis/external/equivalent_support.kgr");
 
 fn identity(package: &str) -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId(package.into()),
-        path: vec![],
-    }
+    ModuleIdentity::root(package)
 }
 
 fn local(module: &ProviderModule<'_>, kind: DefinitionKind, name: &str) -> DefinitionId {
@@ -56,13 +53,13 @@ fn projects_dependency_types_and_explicit_methods_at_their_owners() {
     let packages = PackageEnvironment::new(
         [
             (
-                api.package.clone(),
+                api.package().clone(),
                 PackageScope {
-                    dependency_aliases: [("support".into(), support.package.clone())].into(),
+                    dependency_aliases: [("support".into(), support.package().clone())].into(),
                     ..Default::default()
                 },
             ),
-            (support.package.clone(), PackageScope::default()),
+            (support.package().clone(), PackageScope::default()),
         ]
         .into(),
     )

@@ -82,7 +82,8 @@ fn main() {
         .install_standard_and_providers(
             None,
             &declarations,
-            PackageEnvironment::new([(actors.package.clone(), Default::default())].into()).unwrap(),
+            PackageEnvironment::new([(actors.package().clone(), Default::default())].into())
+                .unwrap(),
             vec![bind_actors(&declarations[0])],
             Default::default(),
             &cancel,
@@ -92,10 +93,10 @@ fn main() {
     let client = authored::module("scoped-host-client", &[]);
     let packages = PackageEnvironment::new(
         [
-            (actors.package.clone(), Default::default()),
+            (actors.package().clone(), Default::default()),
             (
-                client.package.clone(),
-                authored::depends_on([("game", &actors.package)]),
+                client.package().clone(),
+                authored::depends_on([("game", actors.package())]),
             ),
         ]
         .into(),
@@ -110,7 +111,7 @@ fn main() {
     )
     .unwrap();
     let source = engine
-        .prepare_snapshot(source, [&client.package], &cancel)
+        .prepare_snapshot(source, [client.package()], &cancel)
         .unwrap();
     let checked = engine.compile_snapshot(source, file, &cancel).unwrap();
     let program = engine.prepare(&checked, Default::default()).unwrap();

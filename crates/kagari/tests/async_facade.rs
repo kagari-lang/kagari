@@ -87,12 +87,9 @@ impl Fixture {
         let touches = Arc::new(AtomicUsize::new(0));
         let cancels = Arc::new(AtomicUsize::new(0));
         let sent = Arc::new(Mutex::new(Vec::new()));
-        let package = PackageId("test".into());
+        let package = PackageId::new("test");
         let decl = ModuleDecl::from_source(
-            ModuleIdentity {
-                package: package.clone(),
-                path: vec!["typed".into()],
-            },
+            ModuleIdentity::new(package.clone(), ["typed"]).unwrap(),
             include_str!("fixtures/embedding/async/public-facade-provider.kgr"),
         )
         .unwrap();
@@ -148,7 +145,7 @@ impl Fixture {
             .file(entry)
             .unwrap()
             .module_identity()
-            .package
+            .package()
             .clone();
         let packages = PackageEnvironment::new(
             [

@@ -23,6 +23,12 @@ snapshots and generation-pinned execution remain separate contracts. See
 [definition identity ownership](architecture.md#definition-identity-ownership).
 These capabilities are foundations to reuse, not migrations to replay.
 
+## Compact module identities: pending CI
+
+The [representation plan](module-identity-representation-design.md#local-outcome-and-remaining-acceptance)
+records the migrated callers, local validation, and three outstanding package-test
+failures. Full workspace and platform tests remain pending CI.
+
 ## Source-defined language core: pending CI
 
 Local acceptance exercised a zero-provider script collection and an independent

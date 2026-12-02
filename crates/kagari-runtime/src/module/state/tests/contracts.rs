@@ -9,6 +9,7 @@ use kagari_bytecode::{
     instruction::{CallTarget, EnumId},
     program::verified::VerifiedBytecodeProgram,
 };
+use kagari_common::identity::ModuleIdentity;
 use kagari_contract::{
     effects::EffectSet,
     layout::{EnumLayout, EnumVariantLayout},
@@ -17,7 +18,7 @@ use kagari_types::ty::NominalTy;
 
 fn imported_program(context: &DefinitionContext) -> BytecodeProgram {
     let mut supplier = BytecodeModule::default();
-    supplier.identity.path.push("supplier".into());
+    supplier.identity = supplier.identity.child("supplier").unwrap();
     add_static(
         context,
         &mut supplier,
@@ -62,9 +63,9 @@ fn imported_program(context: &DefinitionContext) -> BytecodeProgram {
         functions: vec![reader],
         ..Default::default()
     };
-    consumer.identity.path.push("consumer".into());
+    consumer.identity = consumer.identity.child("consumer").unwrap();
     let mut alias = consumer.clone();
-    alias.identity.path = vec!["alias".into()];
+    alias.identity = ModuleIdentity::new(consumer.identity.package().clone(), ["alias"]).unwrap();
     consumer.dependencies.push(ModuleRef::new(2));
     ProgramFixture {
         exports: Default::default(),

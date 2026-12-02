@@ -9,7 +9,7 @@ use kagari_bytecode::{artifact::KbcArtifact, program::verified::VerifiedBytecode
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, PackageId,
+        DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
         map::DefinitionContext,
     },
 };
@@ -48,7 +48,8 @@ pub fn core_catalog(cancel: &CancellationToken) -> NativeResult<DeclarationCatal
 /// callbacks, storage or the optional `std::io` provider.
 pub fn catalog(cancel: &CancellationToken) -> NativeResult<DeclarationCatalog> {
     let (program, mut map) = load_image(cancel)?;
-    map.providers.remove(&namespaces::module("std", "io"));
+    map.providers
+        .remove(&namespaces::module("std", "io").map_err(conflict)?);
     let (catalog, _) =
         DeclarationCatalog::from_verified_provider_modules(&program, &map.providers, cancel)?;
     catalog.with_verified_modules(&program, &map.core)
@@ -65,7 +66,7 @@ pub fn installation(
     cancel: &CancellationToken,
 ) -> NativeResult<NativeInstallation> {
     let (program, mut map) = load_image(cancel)?;
-    let output_owner = namespaces::module("std", "io");
+    let output_owner = namespaces::module("std", "io").map_err(conflict)?;
     if output.is_none() {
         map.providers.remove(&output_owner);
         map.bindings.retain(|(owner, _), _| *owner != output_owner);
@@ -181,10 +182,8 @@ impl ImageMap {
             let [kind, package, module, rest @ ..] = fields.as_slice() else {
                 return Err(invalid());
             };
-            let owner = ModuleIdentity {
-                package: PackageId((*package).into()),
-                path: module.split("::").map(str::to_owned).collect(),
-            };
+            let owner = ModuleIdentity::new(*package, module.split("::"))
+                .map_err(|error| conflict(format!("map entry at line {}: {error}", index + 1)))?;
             owner.validate_source().map_err(|_| invalid())?;
             let inserted = match (*kind, rest) {
                 ("core", []) => !map.providers.contains(&owner) && map.core.insert(owner),

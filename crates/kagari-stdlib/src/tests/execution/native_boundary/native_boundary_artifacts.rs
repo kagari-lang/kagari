@@ -29,8 +29,7 @@ use kagari_bytecode::{
     verifier::BytecodeVerificationError,
 };
 use kagari_common::identity::{
-    ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
-    table::DefinitionId,
+    ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata, table::DefinitionId,
 };
 use kagari_core_source::add_foundation;
 use kagari_source::{package::PackageEnvironment, source::SourceFile};
@@ -135,23 +134,20 @@ fn fixture(
         SourceFile::new_in_module(
             "dependency.kgr",
             dependency_source,
-            ModuleIdentity {
-                package: PackageId("pkg".into()),
-                path: vec!["dependency".into()],
-            },
+            ModuleIdentity::new("pkg", ["dependency"]).unwrap(),
         )
         .unwrap(),
     );
-    let package = dependency.module_identity().package.clone();
+    let package = dependency.module_identity().package().clone();
     let mut scopes = input.packages().scopes().clone();
     let scope = scopes.entry(package.clone()).or_default();
     for (module, _) in providers {
-        let provider = &module.declaration().identity.package;
+        let provider = module.declaration().identity.package();
         scope
             .dependency_aliases
-            .insert(provider.0.clone(), provider.clone());
+            .insert(provider.as_str().to_owned(), provider.clone());
     }
-    let client = &input.file(root).unwrap().module_identity().package;
+    let client = input.file(root).unwrap().module_identity().package();
     scopes
         .get_mut(client)
         .unwrap()
@@ -207,7 +203,7 @@ fn direct_native_imports_run_from_source_and_decoded_artifacts() {
     let imports = &program
         .modules
         .iter()
-        .find(|module| module.identity.path == ["dependency"])
+        .find(|module| module.identity.path_eq(&["dependency"]))
         .unwrap()
         .native_imports;
     for expected in ["is_empty", "len"] {
@@ -453,7 +449,7 @@ fn native_storage_writes_reject_element_type_forgery() {
     let dependency = program
         .modules
         .iter_mut()
-        .find(|module| module.identity.path == ["dependency"])
+        .find(|module| module.identity.path_eq(&["dependency"]))
         .unwrap();
     let answer = dependency
         .functions

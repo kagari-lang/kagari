@@ -54,7 +54,11 @@ pub const LIBRARY: LibrarySource = LibrarySource {
     ],
 };
 
-static FOUNDATION: LazyLock<Vec<Arc<SourceFile>>> = LazyLock::new(|| LIBRARY.documents());
+static FOUNDATION: LazyLock<Vec<Arc<SourceFile>>> = LazyLock::new(|| {
+    LIBRARY
+        .documents()
+        .expect("valid bundled library documents")
+});
 static ALIASES: LazyLock<BTreeMap<String, PackageId>> = LazyLock::new(|| LIBRARY.aliases());
 
 /// Shared foundation documents with stable process-local source identities.
@@ -91,13 +95,21 @@ pub fn foundation_fingerprint() -> &'static str {
         for (alias, package) in ALIASES.iter() {
             field("alias");
             field(alias);
-            field(&package.0);
+            field(package.as_str());
         }
+        let mut path = String::new();
         for source in packaged_modules() {
             let module = source.module_identity();
             field("module");
-            field(&module.package.0);
-            field(&module.path.join("::"));
+            field(module.package().as_str());
+            path.clear();
+            for (index, segment) in module.segments().enumerate() {
+                if index != 0 {
+                    path.push_str("::");
+                }
+                path.push_str(segment);
+            }
+            field(&path);
             field(source.text());
         }
         hash.finalize().to_hex().to_string()

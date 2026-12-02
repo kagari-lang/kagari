@@ -187,8 +187,8 @@ impl ProgramExports {
                 .filter(|count| *count <= MAX_EXPORT_RECORDS)
                 .ok_or(DefinitionMappingError::LimitExceeded)?;
             if !identity.within_path_limit()
-                || identity.package.0.is_empty()
-                || identity.path.iter().any(|name| !valid_name(name))
+                || identity.package().as_str().is_empty()
+                || identity.segments().any(|name| !valid_name(name))
                 || namespace
                     .modules
                     .keys()

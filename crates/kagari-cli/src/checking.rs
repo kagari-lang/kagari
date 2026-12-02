@@ -15,7 +15,7 @@ use kagari::{
 };
 use kagari_common::cancellation::CancellationToken;
 use kagari_lint::{
-    lint,
+    LintError, lint,
     policy::Policy,
     registry::{LintId, RULES},
 };
@@ -118,10 +118,18 @@ fn analyze(
                             report.diagnostic(context, diagnostic, &sources);
                         }
                     }
-                    Err(_) => {
+                    Err(error) => {
                         failed = true;
-                        cancelled = true;
-                        semantic_error(report, context, engine, EmbeddingError::Cancelled);
+                        let error = match error {
+                            LintError::Cancelled => {
+                                cancelled = true;
+                                EmbeddingError::Cancelled
+                            }
+                            LintError::ModuleIdentity(error) => EmbeddingError::Source {
+                                message: error.to_string(),
+                            },
+                        };
+                        semantic_error(report, context, engine, error);
                     }
                 }
             }

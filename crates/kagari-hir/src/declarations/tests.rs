@@ -23,7 +23,7 @@ fn portable_type_lookup_requires_a_source_visible_declaration() {
     );
     let client = sources
         .files()
-        .find(|file| file.module_identity().package.0 == "app")
+        .find(|file| file.module_identity().package().as_str() == "app")
         .unwrap()
         .id();
     let cancel = Default::default();
@@ -43,7 +43,7 @@ fn portable_type_lookup_requires_a_source_visible_declaration() {
         .files()
         .find(|file| {
             let module = file.source().module_identity();
-            module.package.0 == "provider" && module.path == ["hidden"]
+            module.package().as_str() == "provider" && module.path_eq(&["hidden"])
         })
         .unwrap();
     let root = definitions

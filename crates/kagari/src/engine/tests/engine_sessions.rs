@@ -73,7 +73,7 @@ pub(super) fn single_provider(bindings: NativeBindings<'_>) -> KagariEngine {
     let declaration = bindings.declaration();
     let packages = PackageEnvironment::new(
         [(
-            declaration.identity().package.clone(),
+            declaration.identity().package().clone(),
             PackageScope::default(),
         )]
         .into(),
@@ -123,7 +123,7 @@ pub(super) fn check_with_provider(
         .file(file)
         .unwrap()
         .module_identity()
-        .package
+        .package()
         .clone();
     let source = select_provider(snapshot, &caller, alias, provider);
     engine
@@ -146,10 +146,7 @@ fn provider(declaration: &ModuleDecl, answer: i32) -> KagariEngine {
 fn sessions_retain_exact_providers_without_inheriting_source_or_query_settings() {
     // Equal module identities do not authorize sharing bindings across engines.
     let declaration = ModuleDecl::from_source(
-        ModuleIdentity {
-            package: PackageId("application".into()),
-            path: vec!["answer".into()],
-        },
+        ModuleIdentity::new("application", ["answer"]).unwrap(),
         include_str!("../../../tests/fixtures/embedding/installation/session-provider.kgr"),
     )
     .unwrap();
@@ -178,12 +175,12 @@ fn sessions_retain_exact_providers_without_inheriting_source_or_query_settings()
             )
             .unwrap();
         let source = session.source_snapshot();
-        let caller = &source.file(file).unwrap().module_identity().package;
+        let caller = source.file(file).unwrap().module_identity().package();
         let source = select_provider(
             source.clone(),
             caller,
             "application",
-            &declaration.identity().package,
+            declaration.identity().package(),
         );
         let snapshot = session
             .analyze(source.clone(), &Default::default())
@@ -363,10 +360,7 @@ fn runtimes_from_one_installation_have_independent_native_state_and_heap_owners(
         .unwrap();
     module.finish().unwrap().install(&mut first).unwrap();
     let declaration = ModuleDecl::from_source(
-        ModuleIdentity {
-            package: PackageId("application".into()),
-            path: vec!["api".into()],
-        },
+        ModuleIdentity::new("application", ["api"]).unwrap(),
         include_str!("../../../tests/fixtures/embedding/registration-sources/answer-provider.kgr"),
     )
     .unwrap();
@@ -385,7 +379,7 @@ fn runtimes_from_one_installation_have_independent_native_state_and_heap_owners(
         "memory://local.kgr",
         include_str!("../../../tests/fixtures/embedding/registration-sources/answer.kgr"),
         "application",
-        &declaration.identity().package,
+        declaration.identity().package(),
     );
     let artifact = author.emit_artifact(&checked, Default::default()).unwrap();
     let program =

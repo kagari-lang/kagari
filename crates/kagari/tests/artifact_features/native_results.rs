@@ -55,7 +55,7 @@ fn store_value(
 }
 
 fn provider_package() -> PackageId {
-    PackageId("example".into())
+    PackageId::new("example")
 }
 
 fn bind_result(
@@ -94,10 +94,7 @@ fn bind_result(
 
 fn engine() -> KagariEngine {
     let declaration = ModuleDecl::from_source(
-        ModuleIdentity {
-            package: provider_package(),
-            path: vec!["results".into()],
-        },
+        ModuleIdentity::new(provider_package(), ["results"]).unwrap(),
         include_str!("../fixtures/embedding/native-results/provider.kgr"),
     )
     .unwrap();
@@ -182,7 +179,7 @@ fn artifact(engine: &KagariEngine, source: &str) -> DefinitionMetadata<KbcArtifa
         .file(file)
         .unwrap()
         .module_identity()
-        .package
+        .package()
         .clone();
     let provider = provider_package();
     let packages = PackageEnvironment::new(

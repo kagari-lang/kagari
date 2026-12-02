@@ -31,7 +31,7 @@ pub(super) fn add_references(
         if let ResolvedTarget::Namespace(NamespaceId::InstalledPrefix(prefix)) = target {
             facts
                 .dependencies
-                .push(members[&catalog.identity(*prefix).package][0]);
+                .push(members[catalog.identity(*prefix).package()][0]);
         }
     }
     let References {
@@ -69,7 +69,7 @@ pub(super) fn add_references(
         if let Some(hit) = hit {
             for origin in hit.via {
                 if let BindingOrigin::Package(package) = origin
-                    && package != module.source.module_identity().package
+                    && &package != module.source.module_identity().package()
                 {
                     facts.dependencies.push(members[&package][0]);
                 }

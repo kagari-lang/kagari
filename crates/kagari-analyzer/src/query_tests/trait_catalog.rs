@@ -1,6 +1,6 @@
 use crate::AnalyzerQueries;
 use crate::query_tests::{native::insert_bindings, project_packages, with_foundation};
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_hir::{
     aggregates::{
         implementations::{ImplementationSearchContext, ImplementationSearchLimits},
@@ -17,13 +17,7 @@ use kagari_types::scalar::BuiltinType;
 
 fn insert(sources: &mut SourceDatabase, name: &str, text: &str) -> FileId {
     sources
-        .bind_module(
-            name,
-            ModuleIdentity {
-                package: PackageId("pkg".into()),
-                path: vec![name.into()],
-            },
-        )
+        .bind_module(name, ModuleIdentity::new("pkg", [name]).unwrap())
         .unwrap();
     sources.set(name, text.into(), SourceLayer::Base).unwrap()
 }
@@ -204,10 +198,7 @@ fn imported_methods_keep_checked_parameters_self_types_and_source_targets() {
     sources
         .bind_module(
             "unused",
-            ModuleIdentity {
-                package: PackageId("independent".into()),
-                path: vec!["unused".into()],
-            },
+            ModuleIdentity::new("independent", ["unused"]).unwrap(),
         )
         .unwrap();
     insert(&mut sources, "facade", "pub use pkg::left::View;");
@@ -226,21 +217,20 @@ fn imported_methods_keep_checked_parameters_self_types_and_source_targets() {
                 .resolve(t.id)
                 .unwrap()
                 .module()
-                .package
-                .0
+                .package()
+                .as_str()
                 == "pkg")
             .count(),
         2
     );
-    assert!(
-        facts.aggregates.traits().all(|t| analysis
+    assert!(facts.aggregates.traits().all(|t| {
+        !analysis
             .definitions()
             .resolve(t.id)
             .unwrap()
             .module()
-            .path
-            != ["unused"])
-    );
+            .path_eq(&["unused"])
+    }));
     assert_eq!(
         analysis
             .queries()

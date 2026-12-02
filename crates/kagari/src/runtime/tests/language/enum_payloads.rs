@@ -2,7 +2,7 @@ use crate::runtime::tests::language::library_namespaces::standard_engine;
 use crate::{BytecodeArtifact, engine::KagariEngine, program::Program};
 use kagari_bytecode::instruction::EnumId;
 use kagari_common::identity::{
-    ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
+    ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
 };
 use kagari_contract::types::PublicItem;
 use kagari_runtime::reload::ReloadValidationError;
@@ -20,10 +20,7 @@ fn compile(engine: &KagariEngine, source: &str) -> DefinitionMetadata<BytecodeAr
     engine
         .bind_module(
             "memory://events.kgr",
-            ModuleIdentity {
-                package: PackageId("pkg".into()),
-                path: vec!["events".into()],
-            },
+            ModuleIdentity::new("pkg", ["events"]).unwrap(),
         )
         .unwrap();
     let checked = engine
@@ -239,13 +236,7 @@ fn imported_enum_constructors_use_the_pinned_dependency_layouts() {
     for (name, value) in [("left", 7), ("right", 9)] {
         let path = format!("memory://{name}.kgr");
         engine
-            .bind_module(
-                &path,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(&path, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         let source = if name == "left" {
             format!(
@@ -397,13 +388,7 @@ fn same_spelled_payload_types_from_different_modules_have_different_abi() {
     for name in ["left", "right"] {
         let path = format!("memory://{name}.kgr");
         engine
-            .bind_module(
-                &path,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(&path, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         engine
             .set_source(

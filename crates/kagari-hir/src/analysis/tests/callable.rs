@@ -287,7 +287,7 @@ fn native_generic_bounds_and_authority_do_not_depend_on_script_visibility() {
         );
         let root = inputs
             .files()
-            .find(|file| file.module_identity().package.0 == "app")
+            .find(|file| file.module_identity().package().as_str() == "app")
             .unwrap()
             .id();
         let snapshot = AnalysisDatabase::default()

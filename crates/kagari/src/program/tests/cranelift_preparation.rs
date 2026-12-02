@@ -59,7 +59,7 @@ fn player_engine(declaration: &ModuleDecl, value: Arc<AtomicI32>) -> KagariEngin
         .unwrap();
     let packages = PackageEnvironment::new(
         [(
-            declaration.identity().package.clone(),
+            declaration.identity().package().clone(),
             PackageScope::default(),
         )]
         .into(),
@@ -110,12 +110,9 @@ fn scalar(runtime: &mut SdkRuntime, loaded: &InstalledProgram, entry: &str) -> i
 
 #[test]
 fn source_and_encoded_mir_use_real_native_code_after_backend_and_program_drop() {
-    let package = PackageId("test".into());
+    let package = PackageId::new("test");
     let declaration = ModuleDecl::from_source(
-        ModuleIdentity {
-            package: package.clone(),
-            path: vec!["native_player".into()],
-        },
+        ModuleIdentity::new(package.clone(), ["native_player"]).unwrap(),
         include_str!("../../../tests/fixtures/native_player.kgr"),
     )
     .unwrap();
@@ -133,7 +130,7 @@ fn source_and_encoded_mir_use_real_native_code_after_backend_and_program_drop() 
                 .file(file)
                 .unwrap()
                 .module_identity()
-                .package
+                .package()
                 .clone();
             let packages = PackageEnvironment::new(
                 [

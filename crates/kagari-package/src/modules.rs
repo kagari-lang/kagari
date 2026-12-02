@@ -1,7 +1,10 @@
 //! Declared module-tree discovery shared by virtual and filesystem sources.
 
 use crate::{error::PackageError, identity::validate_source_id, path};
-use kagari_common::{cancellation::CancellationToken, identity::MAX_IDENTITY_PATH_SEGMENTS};
+use kagari_common::{
+    cancellation::CancellationToken,
+    identity::{MAX_IDENTITY_PATH_BYTES, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentityError},
+};
 use kagari_source::{diagnostic::Diagnostic, source::SourceFile};
 use kagari_syntax::{
     ast::{borrow::Ast, item::ModuleDef, views::ItemView},
@@ -364,6 +367,15 @@ impl<T: SourceInput> Loader<'_, T> {
         let name = declaration
             .name_text()
             .ok_or_else(|| PackageError::input(file, "module name missing"))?;
+        let parent_bytes = parent.iter().map(String::len).sum::<usize>();
+        if name.len() > MAX_IDENTITY_PATH_BYTES - parent_bytes {
+            let span = declaration.name().expect("named module").body_span();
+            return Err(PackageError::Input {
+                origin: self.discovery.tree.files[file].origin.clone(),
+                range: Some(span.start..span.end),
+                message: ModuleIdentityError::PathByteLimit.to_string(),
+            });
+        }
         let mut module = parent.to_vec();
         module.push(name.clone());
         let child_directory = path::join(directory, &name, file)?;

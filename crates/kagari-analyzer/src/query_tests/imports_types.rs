@@ -48,7 +48,7 @@ fn imported_annotations_preserve_nominal_identity_and_definition_locations() {
         .unwrap();
     assert_eq!(signature.params[0].ty, signature.return_type);
     assert!(
-        matches!(&signature.return_type, TypeId::Struct(id) if file.definitions().resolve(id.declaration).unwrap().to_path().module.path == ["types"])
+        matches!(&signature.return_type, TypeId::Struct(id) if file.definitions().resolve(id.declaration).unwrap().to_path().module.path_eq(&["types"]))
     );
     for needle in [
         "[D]",

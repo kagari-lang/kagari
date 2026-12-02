@@ -55,10 +55,7 @@ fn main() -> i32 { add(1, 2) }
     );
     let identity = module.modules[module.root.index()].identity.clone();
     let dependency_module = BytecodeModule {
-        identity: ModuleIdentity {
-            package: PackageId("pkg".into()),
-            path: vec!["math".into()],
-        },
+        identity: ModuleIdentity::new("pkg", ["math"]).unwrap(),
         ..Default::default()
     };
     let dependency = DependencyFingerprint {
@@ -525,7 +522,7 @@ pub fn greet(player: Player) -> String {
         unreachable!()
     };
     common::edit_definition(&context, &mut other.declaration, |path| {
-        path.module.package.0 = "other-package".into()
+        path.module = ModuleIdentity::new("other-package", path.module.segments()).unwrap()
     });
     assert_eq!(table.name(), same_label.name());
     assert_ne!(

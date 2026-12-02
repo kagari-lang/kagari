@@ -8,7 +8,7 @@ use crate::{
     typeck::table::CallTarget,
     types::TypeId,
 };
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -17,13 +17,7 @@ use kagari_types::scalar::BuiltinType;
 
 fn insert(sources: &mut SourceDatabase, name: &str, text: &str) -> FileId {
     sources
-        .bind_module(
-            name,
-            ModuleIdentity {
-                package: PackageId("pkg".into()),
-                path: vec![name.into()],
-            },
-        )
+        .bind_module(name, ModuleIdentity::new("pkg", [name]).unwrap())
         .unwrap();
     sources.set(name, text.into(), SourceLayer::Base).unwrap()
 }
@@ -52,12 +46,12 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
     let sources = capture(&mut docs, provider);
     let root = sources
         .files()
-        .find(|file| file.module_identity().package.0 == "pkg")
+        .find(|file| file.module_identity().package().as_str() == "pkg")
         .unwrap()
         .id();
     let provider = sources
         .files()
-        .find(|file| file.module_identity().package.0 == "demo")
+        .find(|file| file.module_identity().package().as_str() == "demo")
         .unwrap()
         .id();
     let cancel = CancellationToken::default();

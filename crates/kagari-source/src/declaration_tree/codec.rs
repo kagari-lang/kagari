@@ -18,7 +18,9 @@ pub(super) fn relative_path(module: &ModuleIdentity) -> Result<PathBuf, Declarat
             module: module.clone(),
             source,
         })?;
-    let mut components = iter::once(&module.package.0).chain(&module.path).peekable();
+    let mut components = iter::once(module.package().as_str())
+        .chain(module.segments())
+        .peekable();
     let mut path = PathBuf::new();
     while let Some(component) = components.next() {
         let mut name = encode(component);

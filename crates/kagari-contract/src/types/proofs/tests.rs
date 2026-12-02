@@ -187,12 +187,11 @@ fn character_proofs_preserve_non_numeric_domain_and_declared_conversions() {
             .holds(&try_from_integer, &character, &[], &cancel)
             .unwrap()
     );
-    assert_eq!(
+    assert!(
         ReceiverOwners::default()
             .owner(&character, &context.snapshot())
             .unwrap()
-            .path,
-        ["char"]
+            .path_eq(&["char"])
     );
 }
 

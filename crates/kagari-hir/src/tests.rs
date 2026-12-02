@@ -112,7 +112,7 @@ pub(crate) fn authored_sources<'a>(
     let files = files
         .into_iter()
         .map(|(package, module, text)| {
-            let package_id = PackageId(package.into());
+            let package_id = PackageId::new(package);
             scopes
                 .entry(package_id.clone())
                 .or_insert_with(PackageScope::default);
@@ -120,24 +120,21 @@ pub(crate) fn authored_sources<'a>(
             CapturedSource {
                 display_name: key.clone(),
                 key,
-                module: ModuleIdentity {
-                    package: package_id,
-                    path: module
-                        .split("::")
-                        .filter(|name| !name.is_empty())
-                        .map(str::to_owned)
-                        .collect(),
-                },
+                module: ModuleIdentity::new(
+                    package_id,
+                    module.split("::").filter(|name| !name.is_empty()),
+                )
+                .unwrap(),
                 text: text.into(),
             }
         })
         .collect();
     for &(importer, alias, provider) in aliases {
         scopes
-            .get_mut(&PackageId(importer.into()))
+            .get_mut(&PackageId::new(importer))
             .unwrap()
             .dependency_aliases
-            .insert(alias.into(), PackageId(provider.into()));
+            .insert(alias.into(), PackageId::new(provider));
     }
     documents
         .replace_captured(

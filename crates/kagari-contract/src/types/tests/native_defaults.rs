@@ -2,9 +2,7 @@
 use crate::types::{InterfaceTable, PublicItem, proofs::ProofCatalog, verify};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, table::DefinitionId,
-    },
+    identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext, table::DefinitionId},
 };
 use kagari_types::{
     callable::{CallableImplementation, MethodPolicy},
@@ -17,10 +15,7 @@ use kagari_types::{
 use std::collections::BTreeMap;
 
 fn module() -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId("game".into()),
-        path: vec!["defaults".into()],
-    }
+    ModuleIdentity::new("game", ["defaults"]).unwrap()
 }
 
 fn identity(context: &DefinitionContext, kind: DefinitionKind, name: &str) -> DefinitionId {

@@ -16,7 +16,7 @@ use crate::{
     },
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId, table::DefinitionId};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, table::DefinitionId};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
     declaration::names::NameNamespace,
@@ -134,10 +134,9 @@ impl<'a> BodyChecker<'a> {
         env: &BodyTypeEnv,
     ) -> Option<(NominalType, DefinitionId)> {
         let definitions = self.declarations.definitions();
-        let module = definitions.lookup_root(&ModuleIdentity {
-            package: PackageId("kagari-std".into()),
-            path: vec!["collections".into()],
-        })?;
+        let module = definitions.lookup_root(
+            &ModuleIdentity::new("kagari-std", ["collections"]).expect("fixed collections module"),
+        )?;
         let owner = definitions.lookup_child(module, DefinitionKind::Trait, "MutableList", 0)?;
         let member = definitions.lookup_child(owner, DefinitionKind::Method, "set", 0)?;
         let mut candidates = self

@@ -135,16 +135,12 @@ fn complete_package_batch_adds_modules_and_preserves_state_and_failed_baseline()
     let input = project.programs().values().next().unwrap();
     let mut sources = SourceDatabase::new("/source-updates").unwrap();
     let captured = input.source_snapshot(&mut sources, &cancel).unwrap();
-    let root_module = ModuleIdentity {
-        package: input.root().family.package_id(),
-        path: Vec::new(),
-    };
+    let root_module = ModuleIdentity::root(input.root().family.package_id());
     let checked = check(
         captured.clone(),
         captured.module(&root_module).unwrap().id(),
     );
-    let mut extra = checked.module_identity().clone();
-    extra.path.push("extra".into());
+    let extra = checked.module_identity().child("extra").unwrap();
     let mut prepared = engine.prepare(&checked, Default::default()).unwrap();
     let mut runtime = engine.runtime(Default::default());
     let program = runtime

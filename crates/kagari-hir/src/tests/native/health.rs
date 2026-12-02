@@ -28,7 +28,7 @@ fn authored_host_impl_uses_the_importing_packages_selected_name() {
         let snapshot = db.snapshot(source, &cancel).unwrap();
         let file = snapshot
             .files()
-            .find(|file| file.source().module_identity().package.0 == "acme-game")
+            .find(|file| file.source().module_identity().package().as_str() == "acme-game")
             .unwrap();
         if alias != "rules" {
             assert!(
@@ -62,8 +62,8 @@ fn authored_host_impl_uses_the_importing_packages_selected_name() {
             .definitions()
             .resolve(checked.trait_type.declaration)
             .unwrap();
-        assert_eq!(health.module().package.0, "health_api");
-        assert!(health.module().path.is_empty());
+        assert_eq!(health.module().package().as_str(), "health_api");
+        assert!(health.module().is_root());
         assert_eq!(health.last().unwrap().name, "Health");
         assert!(matches!(checked.for_type, TypeId::Host(_)));
     }
@@ -95,7 +95,7 @@ fn source_host_impl_checks_visibility_and_the_selected_trait_contract() {
         let snapshot = db.snapshot(sources, &Default::default()).unwrap();
         let owner = snapshot
             .files()
-            .find(|file| file.source().module_identity().package.0 == "health_api")
+            .find(|file| file.source().module_identity().package().as_str() == "health_api")
             .unwrap();
         assert!(
             owner.result().diagnostics().is_empty(),
@@ -104,7 +104,7 @@ fn source_host_impl_checks_visibility_and_the_selected_trait_contract() {
         );
         let host = snapshot
             .files()
-            .find(|file| file.source().module_identity().package.0 == "acme-game")
+            .find(|file| file.source().module_identity().package().as_str() == "acme-game")
             .unwrap();
         let diagnostics = host.result().diagnostics();
         let [diagnostic] = diagnostics else {

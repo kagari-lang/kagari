@@ -4,10 +4,7 @@ use crate::{
     tests::analyze_with_standard,
     update_source::{FactKind, SourceBodyKind, SourceBudget, SourceEvidence, collect},
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{ModuleIdentity, PackageId},
-};
+use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer},
@@ -183,10 +180,7 @@ fn identical_initializer_tokens_retain_direct_import_identity() {
         sources
             .bind_module(
                 &format!("{name}.kgr"),
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
+                ModuleIdentity::new("pkg", [name]).unwrap(),
             )
             .unwrap();
     }
@@ -236,7 +230,7 @@ fn identical_initializer_tokens_retain_direct_import_identity() {
             assert!(records.bodies[0].facts.iter().any(|fact| fact.kind == kind
                 && fact.targets.iter().any(|target| {
                     let resolved = program.root().definitions().resolve(*target).unwrap();
-                    resolved.last().unwrap().name == name && resolved.module().path == [path]
+                    resolved.last().unwrap().name == name && resolved.module().path_eq(&[path])
                 })));
         }
     }

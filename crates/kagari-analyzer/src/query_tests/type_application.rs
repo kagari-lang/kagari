@@ -4,7 +4,7 @@ use crate::{
 };
 use kagari_hir::{analysis::*, types::*};
 
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::scalar::BuiltinType;
 
@@ -152,13 +152,7 @@ fn nested_namespace_types_keep_distinct_declaration_identities() {
     let mut sources = SourceDatabase::default();
     for name in ["left", "right", "facade", "main"] {
         sources
-            .bind_module(
-                name,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(name, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
     }
     let left = sources
@@ -259,13 +253,7 @@ fn invalid_imported_application_retains_base_and_all_argument_facts() {
     let mut sources = SourceDatabase::default();
     for name in ["lib", "facade", "main"] {
         sources
-            .bind_module(
-                name,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(name, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
     }
     let library = sources

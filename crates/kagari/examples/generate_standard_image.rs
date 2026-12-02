@@ -126,6 +126,7 @@ fn generate() -> (Vec<u8>, String) {
     writeln!(map, "image\t{fingerprint:016x}").unwrap();
     for owner in core {
         write_owner(&mut map, "core", owner);
+        map.push('\n');
     }
     let mut sealed = engine
         .native_installation()
@@ -138,6 +139,7 @@ fn generate() -> (Vec<u8>, String) {
     } in modules
     {
         write_owner(&mut map, "provider", &identity);
+        map.push('\n');
         let Some(evidence) = sealed.remove(&identity) else {
             assert!(bindings.is_empty(), "no executable evidence for {identity}");
             continue;
@@ -160,18 +162,12 @@ fn generate() -> (Vec<u8>, String) {
                 projected.remove(&path).is_some(),
                 "missing or repeated image target {path:?}"
             );
-            let package = &identity.package.0;
-            let module = identity.path.join("::");
             match (binding.target, path.path.as_slice()) {
                 (Target::Function(name), [function])
                     if function.kind == DefinitionKind::Function && function.name == name =>
                 {
-                    writeln!(
-                        map,
-                        "fn\t{package}\t{module}\t{name}\t{}",
-                        function.occurrence
-                    )
-                    .unwrap();
+                    write_owner(&mut map, "fn", &identity);
+                    writeln!(map, "\t{name}\t{}", function.occurrence).unwrap();
                 }
                 (Target::Method { header, method }, [owner, member])
                     if owner.kind == DefinitionKind::Impl
@@ -180,9 +176,10 @@ fn generate() -> (Vec<u8>, String) {
                         && member.name == method =>
                 {
                     assert!(!header.contains(['\t', '\r', '\n']));
+                    write_owner(&mut map, "method", &identity);
                     writeln!(
                         map,
-                        "method\t{package}\t{module}\t{header}\t{method}\t{}\t{}",
+                        "\t{header}\t{method}\t{}\t{}",
                         owner.occurrence, member.occurrence
                     )
                     .unwrap();
@@ -201,13 +198,13 @@ fn generate() -> (Vec<u8>, String) {
 }
 
 fn write_owner(map: &mut String, entry: &str, owner: &ModuleIdentity) {
-    writeln!(
-        map,
-        "{entry}\t{}\t{}",
-        owner.package.0,
-        owner.path.join("::")
-    )
-    .unwrap();
+    write!(map, "{entry}\t{}\t", owner.package()).unwrap();
+    for (index, segment) in owner.segments().enumerate() {
+        if index != 0 {
+            map.push_str("::");
+        }
+        map.push_str(segment);
+    }
 }
 
 #[cfg(test)]

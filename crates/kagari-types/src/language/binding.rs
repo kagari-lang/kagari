@@ -2,9 +2,9 @@
 //! These are declaration identities, not type shapes or runtime discriminants.
 //! Consumers must resolve and validate the actual installed declarations/layouts.
 use crate::ty::{NominalTy, Ty};
-use kagari_common::identity::table::{DefinitionId, DefinitionTable};
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, PackageId,
+    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
+    table::{DefinitionId, DefinitionTable},
 };
 
 /// Match an external symbolic query against an ID in its retained scope.
@@ -14,10 +14,7 @@ pub fn matches(id: &DefinitionId, expected: &DefinitionPath, table: &DefinitionT
 
 fn core_type(module: &str, name: &str, kind: DefinitionKind) -> DefinitionPath {
     DefinitionPath {
-        module: ModuleIdentity {
-            package: PackageId("kagari-core".into()),
-            path: vec![module.into()],
-        },
+        module: ModuleIdentity::new("kagari-core", [module]).expect("fixed core type module path"),
         path: vec![DefinitionPathSegment {
             kind,
             name: name.into(),

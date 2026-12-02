@@ -131,10 +131,7 @@ mod tests {
 
     fn graph() -> (ProgramExports, ModuleIdentity, ModuleIdentity) {
         let root = ModuleIdentity::single_file("game");
-        let users = ModuleIdentity {
-            package: root.package.clone(),
-            path: vec!["internal".into(), "users".into()],
-        };
+        let users = root.join(["internal", "users"]).unwrap();
         let graph = ProgramExports {
             namespaces: [
                 (

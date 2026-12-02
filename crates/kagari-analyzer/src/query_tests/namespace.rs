@@ -1,7 +1,7 @@
 use crate::AnalyzerQueries;
 
 use crate::query_tests::{fixture_module, native::insert_bindings, project_packages, set_fixture};
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_hir::{analysis::*, types::*};
 use kagari_hir::{
     hir::expr::ExprKind,
@@ -21,10 +21,7 @@ fn setup(text: &str) -> (SourceDatabase, AnalysisDatabase, FileId) {
     sources
         .bind_module(
             "library.kgr",
-            ModuleIdentity {
-                package: PackageId("pkg".into()),
-                path: vec!["library".into()],
-            },
+            ModuleIdentity::new("pkg", ["library"]).unwrap(),
         )
         .unwrap();
     sources
@@ -35,13 +32,7 @@ fn setup(text: &str) -> (SourceDatabase, AnalysisDatabase, FileId) {
         )
         .unwrap();
     sources
-        .bind_module(
-            "root.kgr",
-            ModuleIdentity {
-                package: PackageId("pkg".into()),
-                path: vec!["root".into()],
-            },
-        )
+        .bind_module("root.kgr", ModuleIdentity::new("pkg", ["root"]).unwrap())
         .unwrap();
     let file = sources
         .set("root.kgr", text.into(), SourceLayer::Base)

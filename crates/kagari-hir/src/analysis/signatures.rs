@@ -272,7 +272,14 @@ impl AnalysisDatabase {
         cancel: &CancellationToken,
     ) -> Result<SignatureSnapshot, AnalysisError> {
         let declarations = self.declarations(source, cancel)?;
+        self.prepare_signatures(declarations, cancel)
+    }
 
+    pub(super) fn prepare_signatures(
+        &self,
+        declarations: DeclarationSnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<SignatureSnapshot, AnalysisError> {
         let catalog = TypeCatalog::new(declarations.files.values().map(|file| &file.declared));
         let mut imported_types = HashMap::default();
         for (id, file) in declarations.files.iter() {

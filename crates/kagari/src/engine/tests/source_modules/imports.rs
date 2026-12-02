@@ -336,10 +336,7 @@ fn declared_external_child_module_resolves_qualified_calls() {
     engine
         .bind_module(
             "mem://child",
-            ModuleIdentity {
-                package: PackageId("pkg".into()),
-                path: vec!["root".into(), "child".into()],
-            },
+            ModuleIdentity::new("pkg", ["root", "child"]).unwrap(),
         )
         .unwrap();
     engine
@@ -388,10 +385,7 @@ fn duplicate_inline_and_external_module_identity_is_rejected() {
     engine
         .bind_module(
             "mem://child",
-            ModuleIdentity {
-                package: PackageId("pkg".into()),
-                path: vec!["root".into(), "child".into()],
-            },
+            ModuleIdentity::new("pkg", ["root", "child"]).unwrap(),
         )
         .unwrap();
     engine
@@ -431,11 +425,18 @@ fn reachable_cycles_compile_without_initialization() {
         .program()
         .modules()
         .iter()
-        .filter(|module| module.lowered.source.module_identity().package == PackageId("pkg".into()))
-        .map(|module| module.lowered.source.module_identity().path.join("::"))
+        .filter(|module| module.lowered.source.module_identity().package() == "pkg")
+        .map(|module| {
+            module
+                .lowered
+                .source
+                .module_identity()
+                .segments()
+                .collect::<Vec<_>>()
+        })
         .collect();
     user_modules.sort();
-    assert_eq!(user_modules, ["a", "b", "root"]);
+    assert_eq!(user_modules, [["a"], ["b"], ["root"]]);
     let independent = insert(&engine, "independent", "fn main() -> i32 { 42 }");
     assert!(
         engine

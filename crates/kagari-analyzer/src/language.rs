@@ -50,33 +50,28 @@ pub(crate) fn diagnostics(
     open: impl IntoIterator<Item = FileId>,
 ) -> Result<BTreeMap<FileId, Vec<Diagnostic>>, String> {
     let mut diagnostics = BTreeMap::new();
-    for context in workspace.analyze_files(open, &CancellationToken::default())? {
-        for file in &context.files {
-            diagnostics.entry(*file).or_insert_with(Vec::new);
-        }
-        for module in context.snapshot.files() {
-            let source = module.source();
-            if !context.files.contains(&source.origin_id()) {
+    let physical = workspace.sources().snapshot();
+    for (file, records) in workspace.file_diagnostics(open, &CancellationToken::default())? {
+        let out = diagnostics.entry(file).or_insert_with(Vec::new);
+        let Some(source) = physical.file(file) else {
+            continue;
+        };
+        for diagnostic in records {
+            let Some(range) = range(source, diagnostic.span.unwrap_or_default()) else {
                 continue;
-            }
-            let out = diagnostics.entry(source.origin_id()).or_default();
-            for diagnostic in module.result().diagnostics() {
-                let Some(range) = range(source, diagnostic.span.unwrap_or_default()) else {
-                    continue;
-                };
-                let severity = match diagnostic.severity {
-                    Severity::Error => DiagnosticSeverity::ERROR,
-                    Severity::Warning => DiagnosticSeverity::WARNING,
-                };
-                out.push(Diagnostic {
-                    range,
-                    severity: Some(severity),
-                    code: Some(NumberOrString::String(diagnostic.kind.code().into())),
-                    source: Some("kagari".into()),
-                    message: diagnostic.kind.to_string(),
-                    ..Default::default()
-                });
-            }
+            };
+            let severity = match diagnostic.severity {
+                Severity::Error => DiagnosticSeverity::ERROR,
+                Severity::Warning => DiagnosticSeverity::WARNING,
+            };
+            out.push(Diagnostic {
+                range,
+                severity: Some(severity),
+                code: Some(NumberOrString::String(diagnostic.kind.code().into())),
+                source: Some("kagari".into()),
+                message: diagnostic.kind.to_string(),
+                ..Default::default()
+            });
         }
     }
     for values in diagnostics.values_mut() {

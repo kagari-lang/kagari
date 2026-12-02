@@ -6,15 +6,12 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, PackageId, table::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, table::DefinitionId},
 };
 use kagari_types::language::binding;
 
 fn task_declaration(declarations: &Declarations) -> Option<DefinitionId> {
-    let identity = ModuleIdentity {
-        package: PackageId("kagari-core".into()),
-        path: vec!["task".into()],
-    };
+    let identity = ModuleIdentity::new("kagari-core", ["task"]).expect("fixed task module");
     let definitions = declarations.definitions();
     definitions
         .lookup_root(&identity)

@@ -1,30 +1,34 @@
 //! Canonical declaration ownership and public package spelling of the bundled library.
-use kagari_common::identity::{ModuleIdentity, PackageId, table::DefinitionTable};
+use kagari_common::identity::{ModuleIdentity, ModuleIdentityError, table::DefinitionTable};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
-pub fn module(package: &str, path: &str) -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId(
-            match package {
-                "core" => "kagari-core",
-                "alloc" => "kagari-alloc",
-                "std" => "kagari-std",
-                other => other,
-            }
-            .into(),
-        ),
-        path: path.split("::").map(str::to_owned).collect(),
-    }
+/// Resolves a public package spelling and a `::`-separated path.
+/// Returns an error if the path exceeds the identity representation limit.
+pub fn module(package: &str, path: &str) -> Result<ModuleIdentity, ModuleIdentityError> {
+    let package = match package {
+        "core" => "kagari-core",
+        "alloc" => "kagari-alloc",
+        "std" => "kagari-std",
+        other => other,
+    };
+    ModuleIdentity::new(package, path.split("::"))
 }
 
 pub fn source_module(identity: &ModuleIdentity) -> String {
-    let package = match identity.package.0.as_str() {
+    let package = match identity.package().as_str() {
         "kagari-core" => "core",
         "kagari-alloc" => "alloc",
         "kagari-std" => "std",
         other => other,
     };
-    format!("{package}::{}", identity.path.join("::"))
+    let mut name = format!("{package}::");
+    for (index, segment) in identity.segments().enumerate() {
+        if index != 0 {
+            name.push_str("::");
+        }
+        name.push_str(segment);
+    }
+    name
 }
 
 pub fn trait_owner(name: &str) -> ModuleIdentity {
@@ -45,6 +49,7 @@ pub fn trait_owner(name: &str) -> ModuleIdentity {
         }
         _ => panic!("unknown bundled trait {name}"),
     }
+    .expect("bundled trait module path fits")
 }
 
 pub fn type_owner(name: &str) -> ModuleIdentity {
@@ -67,30 +72,39 @@ pub fn type_owner(name: &str) -> ModuleIdentity {
         "HashMap" | "HashSet" => module("std", "collections"),
         _ => panic!("unknown bundled type {name}"),
     }
+    .expect("bundled type module path fits")
 }
 
 pub fn receiver_owner(ty: &Ty, definitions: &DefinitionTable) -> Option<ModuleIdentity> {
-    Some(match ty {
+    let path = match ty {
         Ty::NativeObject(nominal)
         | Ty::Struct(nominal)
         | Ty::Enum(nominal)
-        | Ty::Trait(nominal) => definitions
-            .resolve(nominal.declaration)
-            .ok()?
-            .module()
-            .clone(),
-        Ty::Builtin(BuiltinType::String) => type_owner("String"),
-        Ty::Builtin(BuiltinType::Char) => module("core", "char"),
-        Ty::Builtin(_) => module("core", "num"),
-        Ty::Array(..) => module("core", "array"),
+        | Ty::Trait(nominal) => {
+            return Some(
+                definitions
+                    .resolve(nominal.declaration)
+                    .ok()?
+                    .module()
+                    .clone(),
+            );
+        }
+        Ty::Builtin(BuiltinType::String) => return Some(type_owner("String")),
+        Ty::Builtin(BuiltinType::Char) => "char",
+        Ty::Builtin(_) => "num",
+        Ty::Array(..) => "array",
 
-        Ty::Range(..) => module("core", "ops"),
+        Ty::Range(..) => "ops",
         _ => return None,
-    })
+    };
+    Some(module("core", path).expect("bundled receiver module path fits"))
 }
 
 pub fn is_language_module(identity: &ModuleIdentity) -> bool {
-    ["iter", "cmp", "hash", "fmt", "convert", "ops"]
-        .iter()
-        .any(|path| *identity == module("core", path))
+    identity.package().as_str() == "kagari-core"
+        && identity.path_len() == 1
+        && matches!(
+            identity.segment(0),
+            Some("iter" | "cmp" | "hash" | "fmt" | "convert" | "ops")
+        )
 }

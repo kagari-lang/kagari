@@ -77,7 +77,7 @@ struct ReadonlyInt;
 impl KagariType for ReadonlyInt {
     fn kagari_type(catalog: &DeclarationCatalog) -> NativeResult<Type> {
         let contract = catalog.trait_reference(&DefinitionPath {
-            module: namespaces::module("example", "interface_handles"),
+            module: namespaces::module("example", "interface_handles").unwrap(),
             path: vec![DefinitionPathSegment {
                 kind: DefinitionKind::Trait,
                 name: "Readonly".into(),

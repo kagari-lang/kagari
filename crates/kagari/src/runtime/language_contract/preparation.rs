@@ -60,7 +60,7 @@ pub(super) fn check_publication(sources: SourceSnapshot, root: FileId) -> Checke
 }
 
 pub(super) fn observe_package() -> PackageId {
-    PackageId("observe".into())
+    PackageId::new("observe")
 }
 
 pub(super) fn vector_binding(
@@ -89,10 +89,7 @@ pub(super) fn with_bindings(
     if let Some((policy, pending)) = observer {
         let package = observe_package();
         let declaration = ModuleDecl::from_source(
-            ModuleIdentity {
-                package: package.clone(),
-                path: vec![],
-            },
+            ModuleIdentity::root(package.clone()),
             include_str!("../../../tests/fixtures/language/language_contract/observe-vector.kgr"),
         )
         .unwrap();

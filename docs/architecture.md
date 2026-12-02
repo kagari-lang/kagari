@@ -1343,6 +1343,12 @@ does not imply new native backend coverage.
 
 ## Definition identity ownership
 
+`ModuleIdentity` is portable across tables and runtimes. Clones share immutable
+storage: a `PackageId`, the concatenated UTF-8 path, and per-segment `u16` end
+offsets. Equality and ordering use package and segment values, not addresses.
+A cached hash accelerates in-memory map lookups; it is not a persistent
+fingerprint. See [module identity and limits](spec/module-loading.md#module-identity-and-package-roots).
+
 `DefinitionPath` is the exact owned package/module/kind/name/occurrence locator
 used by authoring inputs, fingerprints, debugging and explicit cross-context
 queries. Published native declarations, HIR snapshots, checked MIR/bytecode and

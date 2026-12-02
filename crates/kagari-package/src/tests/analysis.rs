@@ -107,8 +107,8 @@ fn each_package_resolves_its_own_alias_and_cannot_import_transitive_dependencies
         let root = source
             .files()
             .find(|file| {
-                file.module_identity().package == input.root().family.package_id()
-                    && file.module_identity().path.is_empty()
+                file.module_identity().package() == &input.root().family.package_id()
+                    && file.module_identity().is_root()
             })
             .unwrap()
             .id();
@@ -153,8 +153,8 @@ fn acquired_bodies_are_checked_but_only_participating_errors_block_the_program()
         let root = source
             .files()
             .find(|file| {
-                file.module_identity().package == input.root().family.package_id()
-                    && file.module_identity().path.is_empty()
+                file.module_identity().package() == &input.root().family.package_id()
+                    && file.module_identity().is_root()
             })
             .unwrap()
             .id();
@@ -209,7 +209,7 @@ fn unnamed_root_paths_and_package_visibility_work_across_external_and_inline_mod
         .unwrap();
     let root = source
         .files()
-        .find(|file| file.module_identity().path.is_empty())
+        .find(|file| file.module_identity().is_root())
         .unwrap()
         .id();
     let analysis = AnalysisDatabase::default()
@@ -261,7 +261,7 @@ fn retained_snapshots_keep_old_signatures_when_dependency_text_changes_without_r
             .unwrap();
         let root = source
             .files()
-            .find(|file| file.module_identity().package == input.root().family.package_id())
+            .find(|file| file.module_identity().package() == &input.root().family.package_id())
             .unwrap();
         if let Some(previous) = root_revision {
             assert_eq!(root.revision(), previous);
@@ -312,7 +312,7 @@ fn alias_only_replacement_removes_old_package_inputs_without_mutating_retained_s
         assert_eq!(source.files().count(), 2);
         let root = source
             .files()
-            .find(|file| file.module_identity().package == input.root().family.package_id())
+            .find(|file| file.module_identity().package() == &input.root().family.package_id())
             .unwrap()
             .id();
         let snapshot = analysis.snapshot(source, &Default::default()).unwrap();
@@ -409,8 +409,8 @@ fn referenced_packages_supply_impls_without_importing_their_names() {
         let root = source
             .files()
             .find(|file| {
-                file.module_identity().package == input.root().family.package_id()
-                    && file.module_identity().path.is_empty()
+                file.module_identity().package() == &input.root().family.package_id()
+                    && file.module_identity().is_root()
             })
             .unwrap()
             .id();
@@ -455,7 +455,7 @@ fn public_export_graph_preserves_aliases_cycles_and_the_separate_private_entry()
         .unwrap();
     let root = source
         .files()
-        .find(|file| file.module_identity().path.is_empty())
+        .find(|file| file.module_identity().is_root())
         .unwrap()
         .id();
     let snapshot = AnalysisDatabase::default()

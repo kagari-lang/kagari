@@ -20,7 +20,7 @@ use crate::{
 };
 use kagari_abi::representation::ValueType;
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId,
+    DefinitionKind, ModuleIdentity,
     table::{DefinitionId, DefinitionTable, DefinitionTableBuilder},
 };
 use kagari_contract::{
@@ -59,10 +59,7 @@ use std::io::{self, Write};
 
 fn module(name: &str) -> BytecodeModule {
     BytecodeModule {
-        identity: ModuleIdentity {
-            package: PackageId(name.into()),
-            path: vec![],
-        },
+        identity: ModuleIdentity::root(name),
         ..Default::default()
     }
 }

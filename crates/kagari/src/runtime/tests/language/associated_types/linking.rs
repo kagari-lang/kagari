@@ -1,6 +1,6 @@
 use crate::runtime::tests::language::library_namespaces::standard_engine;
 use crate::test_support::execution;
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_source::source_database::SourceLayer;
 
 #[test]
@@ -19,13 +19,7 @@ fn imported_associated_types_keep_trait_identity_and_interface_bindings() {
     ] {
         let path = format!("mem://{name}");
         engine
-            .bind_module(
-                &path,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(&path, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         let id = engine
             .set_source(&path, source.into(), SourceLayer::Base)
@@ -58,13 +52,7 @@ fn imported_generic_interfaces_materialize_all_methods_in_the_owning_module() {
     ] {
         let path = format!("mem://{name}");
         engine
-            .bind_module(
-                &path,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(&path, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         let id = engine
             .set_source(&path, source.into(), SourceLayer::Base)
@@ -88,7 +76,7 @@ fn imported_generic_interfaces_materialize_all_methods_in_the_owning_module() {
         .program
         .modules
         .iter()
-        .find(|module| module.identity.path == ["model"])
+        .find(|module| module.identity.path_eq(&["model"]))
         .unwrap();
     let tables: Vec<_> = model
         .interface_tables

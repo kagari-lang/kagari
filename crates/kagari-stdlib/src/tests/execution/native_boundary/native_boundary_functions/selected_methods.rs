@@ -39,7 +39,7 @@ fn selected_handles_retain_generic_default_and_static_calls_across_gc_and_reload
     let retained: Arc<Mutex<Option<(Read, Twice, Base)>>> = Arc::default();
     let foreign_requirement = Arc::new(OnceLock::<SelectedCall>::new());
     let provider = checked_provider::prepare(
-        namespaces::module("example", "selected"),
+        namespaces::module("example", "selected").unwrap(),
         include_str!("../../../../../tests/fixtures/native/selected-read-provider.kgr"),
         |definitions, _, signature| match signature.name.as_str() {
             "tick" => {

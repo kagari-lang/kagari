@@ -128,8 +128,8 @@ fn trace_symbol(owner: &ExecutableModule, function: &LinkedNativeFunction) -> Na
         .resolve(function.declaration)
         .map_err(|_| RuntimeError::module_validation("host trace declaration identity"))?;
     let module = definition.module();
-    let mut symbol = module.package.0.clone();
-    for part in &module.path {
+    let mut symbol = module.package().as_str().to_owned();
+    for part in module.segments() {
         write!(symbol, "::{part}").expect("String formatting is infallible");
     }
     for segment in definition.segments() {

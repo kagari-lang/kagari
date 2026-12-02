@@ -1,6 +1,6 @@
 use crate::AnalyzerQueries;
 use crate::query_tests::{with_foundation, with_standard_sources};
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_hir::{analysis::*, types::*};
 use kagari_hir::{
     hir::{ids::HirOwner, ty::TypeKind},
@@ -108,13 +108,7 @@ fn imported_generic_traits_require_arguments_and_keep_their_navigation_target() 
         let mut sources = SourceDatabase::default();
         if let Some(declaration) = declaration {
             sources
-                .bind_module(
-                    "library",
-                    ModuleIdentity {
-                        package: PackageId("pkg".into()),
-                        path: vec!["library".into()],
-                    },
-                )
+                .bind_module("library", ModuleIdentity::new("pkg", ["library"]).unwrap())
                 .unwrap();
             sources
                 .set("library", declaration.into(), SourceLayer::Base)
@@ -124,13 +118,7 @@ fn imported_generic_traits_require_arguments_and_keep_their_navigation_target() 
             "use {path} as Protocol; fn bad<T: Protocol>(value: T) {{}} fn good<T: Protocol<i32>>(value: T) {{}}"
         );
         sources
-            .bind_module(
-                "root",
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec!["root".into()],
-                },
-            )
+            .bind_module("root", ModuleIdentity::new("pkg", ["root"]).unwrap())
             .unwrap();
         let file = sources
             .set("root", text.clone(), SourceLayer::Base)
@@ -176,13 +164,7 @@ fn imported_trait_headers_keep_distinct_executable_identities() {
     let mut sources = SourceDatabase::default();
     let mut insert = |name: &str, text: &str| {
         sources
-            .bind_module(
-                name,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(name, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         sources.set(name, text.into(), SourceLayer::Base).unwrap()
     };

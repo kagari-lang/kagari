@@ -36,7 +36,7 @@ pub(super) fn install_provider(config: EngineConfig, bindings: NativeBindings<'_
     let declaration = bindings.declaration();
     let packages = PackageEnvironment::new(
         [(
-            declaration.identity().package.clone(),
+            declaration.identity().package().clone(),
             PackageScope::default(),
         )]
         .into(),
@@ -69,7 +69,7 @@ pub(super) fn check_with_provider(
         .file(file)
         .unwrap()
         .module_identity()
-        .package
+        .package()
         .clone();
     let packages = PackageEnvironment::new(
         [
@@ -77,7 +77,7 @@ pub(super) fn check_with_provider(
             (
                 caller,
                 PackageScope {
-                    dependency_aliases: [(package.0.clone(), package.clone())].into(),
+                    dependency_aliases: [(package.as_str().to_owned(), package.clone())].into(),
                     ..Default::default()
                 },
             ),

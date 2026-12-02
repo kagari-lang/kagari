@@ -34,7 +34,7 @@ use kagari_runtime::{
 
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, PackageId},
+    identity::{DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity},
 };
 
 use kagari_types::declaration::module::ModuleDecl;
@@ -175,10 +175,7 @@ fn typed_instance_method_receives_its_receiver_separately_from_tuple_arguments()
 
     impl KagariType for Label {
         fn kagari_type(catalog: &DeclarationCatalog) -> NativeResult<Type> {
-            let module = ModuleDecl::new(ModuleIdentity {
-                package: PackageId("example".into()),
-                path: vec!["typed".into()],
-            });
+            let module = ModuleDecl::new(ModuleIdentity::new("example", ["typed"]).unwrap());
             catalog
                 .type_reference(&DefinitionPath {
                     module: module.identity,

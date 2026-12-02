@@ -419,8 +419,7 @@ fn blanket_method_applications_require_a_destination_and_forward_evidence() {
 
 #[test]
 fn bare_receiver_cannot_override_standard_formatting() {
-    let mut owner = namespaces::module("core", "fmt");
-    owner.path = vec!["checks".into()];
+    let owner = namespaces::module("core", "checks").unwrap();
     let text = include_str!("../../../tests/fixtures/typeck/traits/bare-display.kgr");
     let source = Arc::new(SourceFile::new_in_module("format-impl.kgr", text, owner).unwrap());
     let id = source.id();

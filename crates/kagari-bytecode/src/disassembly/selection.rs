@@ -71,8 +71,8 @@ pub(crate) fn selected_slots(
 }
 
 fn module_name(module: &ModuleIdentity) -> String {
-    let mut name = module.package.0.clone();
-    for component in &module.path {
+    let mut name = module.package().as_str().to_owned();
+    for component in module.segments() {
         name.push_str("::");
         name.push_str(component);
     }
@@ -117,10 +117,7 @@ pub(crate) fn function_header(
     let name = if let Some(identity) = &function.identity {
         context.definition(identity.declaration)
     } else {
-        // Reuse component escaping even for generated names without a definition ID.
-        let mut path = module.identity.clone();
-        path.path.push(function.name.clone());
-        context.module(&path)
+        context.generated_function(&module.identity, &function.name)
     };
     let mut output = format!("fn @{m}:{f} {name}");
     if let Some(identity) = &function.identity

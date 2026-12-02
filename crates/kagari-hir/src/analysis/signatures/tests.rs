@@ -1,6 +1,6 @@
 use super::*;
 use crate::{declarations::DeclarationId, tests::with_foundation_sources, types::TypeId};
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -92,16 +92,12 @@ fn applied_bounds_are_signature_diagnostics_and_rebase_without_body_analysis() {
 
 #[test]
 fn imported_applied_bound_changes_invalidate_signature_diagnostics() {
-    use kagari_common::identity::{ModuleIdentity, PackageId};
     let mut sources = SourceDatabase::default();
     for name in ["types", "facade", "user"] {
         sources
             .bind_module(
                 &format!("mem://{name}"),
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
+                ModuleIdentity::new("pkg", [name]).unwrap(),
             )
             .unwrap();
     }
@@ -406,13 +402,7 @@ fn signatures_add_imported_type_facts_without_changing_declarations() {
     ] {
         let path = format!("mem://{name}");
         sources
-            .bind_module(
-                &path,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(&path, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         ids.push(sources.set(&path, text.into(), SourceLayer::Base).unwrap());
     }

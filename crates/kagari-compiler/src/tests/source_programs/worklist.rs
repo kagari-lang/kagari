@@ -196,7 +196,7 @@ fn wrapper_count(program: &VerifiedMirProgram, owner: &str) -> usize {
     let module = program
         .modules()
         .iter()
-        .find(|module| module.identity.path == [owner])
+        .find(|module| module.identity.path_eq(&[owner]))
         .unwrap();
     let tables = module
         .abi
@@ -227,7 +227,7 @@ fn wrapper_count(program: &VerifiedMirProgram, owner: &str) -> usize {
 
 fn has_late_body(program: &VerifiedMirProgram) -> bool {
     program.modules().iter().any(|module| {
-        module.identity.path == ["provider"]
+        module.identity.path_eq(&["provider"])
             && module.functions.iter().any(|function| {
                 program
                     .definitions()
@@ -298,7 +298,7 @@ fn assert_shared_box_layout(program: &VerifiedMirProgram) {
     let provider = program
         .modules()
         .iter()
-        .find(|module| module.identity.path == ["provider"])
+        .find(|module| module.identity.path_eq(&["provider"]))
         .unwrap();
     let shared = provider
         .functions
@@ -389,7 +389,7 @@ fn late_layout_candidate() -> (VerifiedMirProgram, Snapshot) {
     assert_shared_box_layout(&candidate);
     assert!(has_late_body(&candidate));
     assert!(candidate.modules().iter().any(|module| {
-        module.identity.path == ["provider"]
+        module.identity.path_eq(&["provider"])
             && module.structures.iter().any(|layout| {
                 layout.arguments == [Ty::Builtin(BuiltinType::I32)]
                     && layout.fields[0].ty == Ty::Builtin(BuiltinType::I32)

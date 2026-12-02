@@ -3,10 +3,10 @@ use crate::package::PackageScope;
 
 #[test]
 fn library_assembly_applies_only_explicit_alias_and_prelude_recipients() {
-    let consumer = PackageId("app".into());
-    let alias_only = PackageId("tool".into());
-    let library = PackageId("library".into());
-    let untouched = PackageId("support".into());
+    let consumer = PackageId::new("app");
+    let alias_only = PackageId::new("tool");
+    let library = PackageId::new("library");
+    let untouched = PackageId::new("support");
     let package_scope = PackageScope {
         selection_fingerprint: Some([9; 32].into()),
         ..Default::default()
@@ -21,10 +21,7 @@ fn library_assembly_applies_only_explicit_alias_and_prelude_recipients() {
     )
     .unwrap();
     let raw = SourceSnapshot::default().with_packages(packages);
-    let prelude = ModuleIdentity {
-        package: library.clone(),
-        path: vec!["convenience".into()],
-    };
+    let prelude = ModuleIdentity::new(library.clone(), ["convenience"]).unwrap();
     let source = Arc::new(
         SourceFile::new_in_module("memory://convenience.kgr", "", prelude.clone()).unwrap(),
     );

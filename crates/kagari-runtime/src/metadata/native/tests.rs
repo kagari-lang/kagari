@@ -4,7 +4,7 @@ use crate::{
     native::catalog::{DeclarationCatalog, import::CatalogImports},
 };
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
+    DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
 };
 use kagari_types::{
     callable::CallableImplementation,
@@ -24,10 +24,7 @@ use std::sync::Arc;
 
 fn declarations_in(package: &str) -> DeclarationCatalog {
     let context = DefinitionContext::new().unwrap();
-    let mut module = ModuleDecl::new(ModuleIdentity {
-        package: PackageId(package.into()),
-        path: vec!["roots".into()],
-    });
+    let mut module = ModuleDecl::new(ModuleIdentity::new(package, ["roots"]).unwrap());
     let kind = TypeDefKind::Host(HostTypePolicy {
         ownership: HostTypeOwnership::HostRoot,
         reflection: HostReflectionPolicy::Metadata,
@@ -193,10 +190,7 @@ fn rejected_external_metadata_preparation_publishes_no_partial_rows() {
 fn external_members_require_explicit_impl_and_keep_installed_slots_stable() {
     let catalog = declarations_in("example");
     let context = catalog.types.context().clone();
-    let mut module = ModuleDecl::new(ModuleIdentity {
-        package: PackageId("example".into()),
-        path: vec!["roots".into()],
-    });
+    let mut module = ModuleDecl::new(ModuleIdentity::new("example", ["roots"]).unwrap());
     module.types.extend(catalog.types.values().cloned());
     let player = module
         .definition(DefinitionKind::HostType, "Player", &context.snapshot())
@@ -312,10 +306,7 @@ fn external_members_require_explicit_impl_and_keep_installed_slots_stable() {
     assert_eq!(player.traits.len(), 1);
     assert_eq!(hp.origin, MethodOrigin::Trait(player.traits[0].trait_type));
     assert_eq!(player.traits[0].name, "HasHp");
-    let mut extra = ModuleDecl::new(ModuleIdentity {
-        package: PackageId("aaa".into()),
-        path: vec!["extra".into()],
-    });
+    let mut extra = ModuleDecl::new(ModuleIdentity::new("aaa", ["extra"]).unwrap());
     let mut bonus = contract.clone();
     bonus.name = "Bonus".into();
     bonus.methods.clear();

@@ -411,9 +411,12 @@ fn caches_products_across_runtimes_and_retains_them_after_backend_drop() {
     let PreparedNativeEntry::Native(installed) = &pa else {
         panic!("native fixture should compile");
     };
-    assert_eq!(
-        installed.module().bytecode.identity.path,
-        ["implementation"]
+    assert!(
+        installed
+            .module()
+            .bytecode
+            .identity
+            .path_eq(&["implementation"])
     );
     assert!(matches!(
         compiler.prepare(&program, "main", &mut backend, &Default::default()).and_then(|native_code| (native_code).install(&mut a, &ma)),

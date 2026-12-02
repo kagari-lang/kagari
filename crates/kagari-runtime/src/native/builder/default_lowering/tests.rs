@@ -1,9 +1,7 @@
 use super::{DefaultTemplateSpec, LoweredDefault, lower_default, trait_default_assumptions};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, table::DefinitionId,
-    },
+    identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext, table::DefinitionId},
 };
 use kagari_types::{
     callable::{CallableImplementation, MethodPolicy},
@@ -112,10 +110,7 @@ impl Fixture {
 
 fn identity(ids: &DefinitionContext, kind: DefinitionKind, name: &str) -> DefinitionId {
     let root = ids
-        .intern_root(&ModuleIdentity {
-            package: PackageId("example".into()),
-            path: vec!["defaults".into()],
-        })
+        .intern_root(&ModuleIdentity::new("example", ["defaults"]).unwrap())
         .unwrap();
     child(ids, root, kind, name)
 }

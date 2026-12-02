@@ -3,7 +3,6 @@ use kagari_common::identity::*;
 use kagari_hir::imports::*;
 use kagari_source::identity::*;
 
-use kagari_common::identity::PackageId;
 use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot};
 
 use kagari_source::{
@@ -13,10 +12,7 @@ use kagari_source::{
 use kagari_types::declaration::names::NameNamespace;
 
 fn identity(name: &str) -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId("pkg".into()),
-        path: name.split("::").map(str::to_owned).collect(),
-    }
+    ModuleIdentity::new("pkg", name.split("::")).unwrap()
 }
 
 pub(super) fn insert(db: &mut SourceDatabase, name: &str, text: &str) -> FileId {

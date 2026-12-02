@@ -57,7 +57,7 @@ fn prelude_selection_is_source_input_without_rust_installation() {
         "memory://explicit-prelude.kgr",
         include_str!("../../../tests/fixtures/embedding/source-modules/explicit-prelude.kgr"),
     ));
-    let package = client.module_identity().package.clone();
+    let package = client.module_identity().package().clone();
     let raw = SourceSnapshot::single_file(client.clone());
     assert!(
         engine
@@ -68,7 +68,7 @@ fn prelude_selection_is_source_input_without_rust_installation() {
     );
 
     let mut available_assembly = raw.clone().assembly();
-    available_assembly.add_files(LIBRARY.documents());
+    available_assembly.add_files(LIBRARY.documents().unwrap());
     let available = available_assembly.finish(&cancel).unwrap();
     for engine in [KagariEngine::new(Default::default()), standard_session()] {
         let result = engine.analyze(available.clone(), &cancel).unwrap();
@@ -82,10 +82,7 @@ fn prelude_selection_is_source_input_without_rust_installation() {
         assert!(!scope.dependency_aliases.contains_key("std"));
     }
 
-    let custom_prelude = ModuleIdentity {
-        package: PackageId("custom".into()),
-        path: vec!["defaults".into()],
-    };
+    let custom_prelude = ModuleIdentity::new("custom", ["defaults"]).unwrap();
     let custom_doc = Arc::new(
         SourceFile::new_in_module(
             "memory://custom-defaults.kgr",
@@ -96,7 +93,7 @@ fn prelude_selection_is_source_input_without_rust_installation() {
     );
     let mut custom_assembly = raw.clone().assembly();
     custom_assembly
-        .add_files(LIBRARY.documents())
+        .add_files(LIBRARY.documents().unwrap())
         .add_files([custom_doc])
         .add_prelude([&package], &custom_prelude);
     let custom = custom_assembly.finish(&cancel).unwrap();
@@ -112,7 +109,7 @@ fn prelude_selection_is_source_input_without_rust_installation() {
         assert!(!scope.dependency_aliases.contains_key("std"));
     }
 
-    let prelude = LIBRARY.offered_preludes().next().unwrap();
+    let prelude = LIBRARY.offered_preludes().next().unwrap().unwrap();
     let mut source_assembly = raw.assembly();
     add_standard(&mut source_assembly, [&package]);
     let source = source_assembly.finish(&cancel).unwrap();
@@ -122,8 +119,8 @@ fn prelude_selection_is_source_input_without_rust_installation() {
         let packages = result.physical_sources().packages();
         let scope = packages.scope(&package).unwrap();
         assert_eq!(scope.prelude.as_ref(), Some(&prelude));
-        assert_eq!(scope.dependency_aliases["std"], prelude.package);
-        assert!(packages.scope(&prelude.package).unwrap().prelude.is_none());
+        assert_eq!(&scope.dependency_aliases["std"], prelude.package());
+        assert!(packages.scope(prelude.package()).unwrap().prelude.is_none());
     }
 }
 
@@ -167,14 +164,8 @@ fn static_source_prepares_and_roundtrips_unused_initializer_descriptors() {
 #[test]
 fn module_rebinding_changes_analysis_and_artifacts_without_changing_text() {
     let engine = standard_session();
-    let first = ModuleIdentity {
-        package: PackageId("a".into()),
-        path: vec!["main".into()],
-    };
-    let second = ModuleIdentity {
-        package: PackageId("b".into()),
-        path: vec!["main".into()],
-    };
+    let first = ModuleIdentity::new("a", ["main"]).unwrap();
+    let second = ModuleIdentity::new("b", ["main"]).unwrap();
     let name = "memory://identity.kgr";
     let token = CancellationToken::default();
     engine.bind_module(name, first.clone()).unwrap();
@@ -257,12 +248,9 @@ fn edited_snapshot_emits_the_same_artifact_as_fresh_analysis() {
 #[test]
 fn host_artifacts_are_canonical_across_schema_identity_allocation_orders() {
     let cancel = CancellationToken::default();
-    let package = PackageId("demo".into());
+    let package = PackageId::new("demo");
     let provider = SourceModuleDecl::from_source(
-        ModuleIdentity {
-            package: package.clone(),
-            path: vec![],
-        },
+        ModuleIdentity::root(package.clone()),
         include_str!("../../../tests/fixtures/embedding/source-modules/host-order-provider.kgr"),
     )
     .unwrap();

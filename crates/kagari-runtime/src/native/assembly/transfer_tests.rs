@@ -16,7 +16,7 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_common::identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata};
+use kagari_common::identity::{ModuleIdentity, metadata::DefinitionMetadata};
 use kagari_types::declaration::{FnDecl, TypeDefKind, native::NativeStorageLayout};
 use std::{
     cell::Cell,
@@ -29,10 +29,7 @@ use std::{
 };
 
 fn owner() -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId("transfer".into()),
-        path: vec!["entries".into()],
-    }
+    ModuleIdentity::new("transfer", ["entries"]).unwrap()
 }
 
 fn unit_binding(parameters: usize) -> NativeBinding {

@@ -72,7 +72,9 @@ fn arithmetic_stays_direct_and_indexing_uses_its_checked_native_binding() {
     let file = snapshot
         .declaration_snapshot()
         .files()
-        .find(|file| *file.source().module_identity() == namespaces::module("core", "array"))
+        .find(|file| {
+            *file.source().module_identity() == namespaces::module("core", "array").unwrap()
+        })
         .unwrap()
         .source()
         .id();
@@ -128,7 +130,10 @@ fn arithmetic_stays_direct_and_indexing_uses_its_checked_native_binding() {
         panic!("native array Index binding")
     };
     let expected = definitions.resolve(binding).unwrap().to_path();
-    assert_eq!(expected.module, namespaces::module("core", "array"));
+    assert_eq!(
+        expected.module,
+        namespaces::module("core", "array").unwrap()
+    );
     assert_eq!(
         artifact
             .definitions()

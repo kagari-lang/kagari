@@ -519,7 +519,7 @@ fn packaged_range_impl_proves_a_native_result_without_installing_source_as_nativ
                     .modules
                     .iter()
                     .map(|m| &m.identity)
-                    .filter(|id| id.package.0 == "kagari-core"),
+                    .filter(|id| id.package().as_str() == "kagari-core"),
             )
             .unwrap();
         (seed, code)

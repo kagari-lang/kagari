@@ -15,7 +15,7 @@ use crate::{
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata},
+    identity::{ModuleIdentity, metadata::DefinitionMetadata},
 };
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_contract::types::PublicItem;
@@ -39,12 +39,10 @@ const SOURCE: &str =
 #[test]
 fn checked_source_storage_seals_layouts_and_traces_task_results_after_loading() {
     let cancel = CancellationToken::default();
-    let owner = ModuleIdentity {
-        package: PackageId("kagari-core".into()),
-        path: vec!["task".into()],
-    };
+    let owner = ModuleIdentity::new("kagari-core", ["task"]).unwrap();
     let packages =
-        PackageEnvironment::new([(owner.package.clone(), PackageScope::default())].into()).unwrap();
+        PackageEnvironment::new([(owner.package().clone(), PackageScope::default())].into())
+            .unwrap();
     let mut sources = SourceDatabase::default();
     let input = sources
         .replace_captured(

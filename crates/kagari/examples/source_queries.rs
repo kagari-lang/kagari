@@ -7,7 +7,7 @@ use kagari_hir::{
     types::TypeId,
 };
 use {
-    kagari_common::identity::{ModuleIdentity, PackageId},
+    kagari_common::identity::ModuleIdentity,
     kagari_source::{
         diagnostic::DiagnosticKind, line_index::PositionEncoding, source_database::SourceLayer,
     },
@@ -36,13 +36,7 @@ fn main() -> kagari::CompileResult<()> {
         max_depth: 32,
     });
     let source_name = "editor://game/main.kgr";
-    engine.bind_module(
-        source_name,
-        ModuleIdentity {
-            package: PackageId("game".into()),
-            path: vec!["main".into()],
-        },
-    )?;
+    engine.bind_module(source_name, ModuleIdentity::new("game", ["main"]).unwrap())?;
     // An erroneous neighbor does not prevent navigation in the correct function.
     let text = "struct Point { var x: i32 }\r\nfn bad() { missing() }\r\nfn good(value: i32) -> i32 { val answer = value + 1; answer }\r\nfn read(p: Point) -> i32 { p.x }\r\ntrait Show { fn show(self) -> i32; }\r\nfn inspect<T: Show>(value: T) -> i32 { value.show() }\r\nenum Mode { Ready, Running(Point, [String]) }\r\nfn mode(p: Point) -> Mode { Mode::Running(p, [\"active\"]) }";
     // Invalid array indices retain the known element type for editor recovery.

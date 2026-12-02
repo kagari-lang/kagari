@@ -208,12 +208,12 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
     let owner = program
         .modules()
         .iter()
-        .find(|module| module.identity.path == ["types"])
+        .find(|module| module.identity.path_eq(&["types"]))
         .unwrap();
     let root = program
         .modules()
         .iter()
-        .find(|module| module.identity.path == ["root"])
+        .find(|module| module.identity.path_eq(&["root"]))
         .unwrap();
     let exports = &program.exports().namespaces[&root.identity];
     assert_eq!(exports.types["Int"], exports.types["Again"]);
@@ -276,7 +276,7 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
         program
             .modules()
             .iter()
-            .filter(|module| module.identity.path != ["types"])
+            .filter(|module| !module.identity.path_eq(&["types"]))
             .all(|module| module
                 .structures
                 .iter()
@@ -293,7 +293,7 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
     .unwrap_err();
     assert!(matches!(error, SourceProgramError::Lowering {
         module, error: MirLoweringError::Diagnostic(diagnostic)
-    } if module.path == ["types"] && matches!(diagnostic.kind, DiagnosticKind::CompileLimitExceeded {
+    } if module.path_eq(&["types"]) && matches!(diagnostic.kind, DiagnosticKind::CompileLimitExceeded {
         resource: "generic instances", limit: 5
     })));
 }

@@ -1,6 +1,6 @@
 //! Fixed source fixtures paired with independently registered Runtime contracts.
 use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
-use kagari_common::identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata};
+use kagari_common::identity::{ModuleIdentity, metadata::DefinitionMetadata};
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_core_source::include_foundation;
 use kagari_hir::{
@@ -30,14 +30,14 @@ pub(crate) fn input(
         .file(root)
         .unwrap()
         .module_identity()
-        .package
+        .package()
         .clone();
     let mut client_scope = PackageScope::default();
     let mut scopes = BTreeMap::new();
     for &(provider, source) in providers {
         let owner = &provider.declaration().identity;
-        let mut name = format!("providers/{}", owner.package.0);
-        for segment in &owner.path {
+        let mut name = format!("providers/{}", owner.package().as_str());
+        for segment in owner.segments() {
             name.push('/');
             name.push_str(segment);
         }
@@ -48,12 +48,12 @@ pub(crate) fn input(
             .unwrap();
         // The bundled core package already has an intrinsic alias. This fixture
         // only adds a sibling module to test scalar inherent-method ownership.
-        if owner.package != client && owner.package.0 != "kagari-core" {
+        if owner.package() != &client && owner.package().as_str() != "kagari-core" {
             client_scope
                 .dependency_aliases
-                .insert(owner.package.0.clone(), owner.package.clone());
+                .insert(owner.package().as_str().to_owned(), owner.package().clone());
         }
-        scopes.insert(owner.package.clone(), PackageScope::default());
+        scopes.insert(owner.package().clone(), PackageScope::default());
     }
     scopes.insert(client, client_scope);
     let packages = PackageEnvironment::new(scopes).unwrap();
@@ -133,13 +133,7 @@ pub(crate) fn compile_in_package(
 ) -> VerifiedBytecodeProgram {
     let mut sources = SourceDatabase::default();
     sources
-        .bind_module(
-            name,
-            ModuleIdentity {
-                package: PackageId(package.into()),
-                path: vec![],
-            },
-        )
+        .bind_module(name, ModuleIdentity::root(package))
         .unwrap();
     compile_in(&mut sources, name, text, providers)
 }

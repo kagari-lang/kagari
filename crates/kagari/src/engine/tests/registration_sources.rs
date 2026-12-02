@@ -14,7 +14,7 @@ use crate::{
     program::Program,
 };
 use kagari_analyzer::{AnalyzerQueries, workspace::EditorWorkspace};
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_hir::{analysis::AnalysisSnapshot, declarations::DeclarationId};
 use kagari_runtime::{module::entry::ProgramEntry, native::typed::NativeContext};
 use kagari_source::{
@@ -94,7 +94,8 @@ fn typed_authored_provider_exports_docs_to_distinct_files() {
     let provider =
         include_str!("../../../tests/fixtures/embedding/registration-sources/typed-provider.kgr");
     let sources = ["typed", "twin"].map(|name| {
-        SourceModuleDecl::from_source(namespaces::module("application", name), provider).unwrap()
+        SourceModuleDecl::from_source(namespaces::module("application", name).unwrap(), provider)
+            .unwrap()
     });
     let text = include_str!("../../../tests/fixtures/embedding/registration-sources/typed.kgr");
     let project = ExportProject::new(text, "application", "application");
@@ -127,11 +128,11 @@ fn typed_authored_provider_exports_docs_to_distinct_files() {
         .unwrap();
     assert_eq!(
         target.module_identity(),
-        &namespaces::module("application", "typed")
+        &namespaces::module("application", "typed").unwrap()
     );
     assert_eq!(
         twin.module_identity(),
-        &namespaces::module("application", "twin")
+        &namespaces::module("application", "twin").unwrap()
     );
     assert_eq!(target.text(), twin.text());
     assert_ne!(target.id(), twin.id());
@@ -175,7 +176,7 @@ fn typed_authored_provider_exports_docs_to_distinct_files() {
             bindings
         })
         .collect();
-    let package = sources[0].identity().package.clone();
+    let package = sources[0].identity().package().clone();
     let packages =
         PackageEnvironment::new([(package.clone(), PackageScope::default())].into()).unwrap();
     let mut builder = KagariEngine::builder().unwrap();
@@ -210,10 +211,7 @@ fn typed_authored_provider_exports_docs_to_distinct_files() {
 
 #[test]
 fn exported_native_reexport_navigates_to_authored_core() {
-    let facade = ModuleIdentity {
-        package: PackageId("host/application".into()),
-        path: vec!["cmp".into()],
-    };
+    let facade = ModuleIdentity::new("host/application", ["cmp"]).unwrap();
     let text = include_str!("../../../tests/fixtures/embedding/registration-sources/facade.kgr");
     let provider =
         include_str!("../../../tests/fixtures/embedding/registration-sources/facade-provider.kgr");
@@ -224,7 +222,7 @@ fn exported_native_reexport_navigates_to_authored_core() {
         "memory://facade-client.kgr",
         text,
         "sdk",
-        &declaration.identity().package,
+        declaration.identity().package(),
     );
 
     let project = ExportProject::new(text, "sdk", "host/application");
@@ -251,11 +249,8 @@ fn exported_native_reexport_navigates_to_authored_core() {
 
 #[test]
 fn callback_package_reexports_through_its_own_dependency_name() {
-    let inventory = ModuleIdentity {
-        package: PackageId("opaque/inventory@1".into()),
-        path: vec!["api".into()],
-    };
-    let shop = namespaces::module("shop", "api");
+    let inventory = ModuleIdentity::new("opaque/inventory@1", ["api"]).unwrap();
+    let shop = namespaces::module("shop", "api").unwrap();
     let inventory_source = include_str!(
         "../../../tests/fixtures/embedding/registration-sources/inventory-provider.kgr"
     );
@@ -269,8 +264,8 @@ fn callback_package_reexports_through_its_own_dependency_name() {
     let scopes = |shop_scope| {
         PackageEnvironment::new(
             [
-                (inventory.package.clone(), PackageScope::default()),
-                (shop.package.clone(), shop_scope),
+                (inventory.package().clone(), PackageScope::default()),
+                (shop.package().clone(), shop_scope),
             ]
             .into(),
         )
@@ -290,7 +285,7 @@ fn callback_package_reexports_through_its_own_dependency_name() {
         .install_source_providers(
             &declarations,
             scopes(PackageScope {
-                dependency_aliases: [("warehouse".into(), inventory.package.clone())].into(),
+                dependency_aliases: [("warehouse".into(), inventory.package().clone())].into(),
                 ..Default::default()
             }),
             vec![bindings()],
@@ -303,7 +298,7 @@ fn callback_package_reexports_through_its_own_dependency_name() {
         "{error:?}"
     );
     let packages = scopes(PackageScope {
-        dependency_aliases: [("items".into(), inventory.package.clone())].into(),
+        dependency_aliases: [("items".into(), inventory.package().clone())].into(),
         ..Default::default()
     });
     builder
@@ -328,13 +323,13 @@ fn callback_package_reexports_through_its_own_dependency_name() {
         .file(file)
         .unwrap()
         .module_identity()
-        .package
+        .package()
         .clone();
     let source = select_provider(
         snapshot.with_packages(packages),
         &caller,
         "shop",
-        &shop.package,
+        shop.package(),
     );
     let checked = engine
         .compile_snapshot(source, file, &Default::default())
@@ -356,10 +351,7 @@ fn callback_package_reexports_through_its_own_dependency_name() {
 #[test]
 fn importer_resolves_its_selected_package_when_the_document_arrives() {
     let engine = KagariEngine::default();
-    let [app, support, rules] = ["app", "support", "rules-v1"].map(|name| ModuleIdentity {
-        package: PackageId(name.into()),
-        path: vec![],
-    });
+    let [app, support, rules] = ["app", "support", "rules-v1"].map(ModuleIdentity::root);
     let insert = |name, owner, text: &str| {
         engine.bind_module(name, owner).unwrap();
         engine
@@ -379,14 +371,14 @@ fn importer_resolves_its_selected_package_when_the_document_arrives() {
         ),
     );
     let alias = |name: &str, target: &ModuleIdentity| PackageScope {
-        dependency_aliases: [(name.into(), target.package.clone())].into(),
+        dependency_aliases: [(name.into(), target.package().clone())].into(),
         ..Default::default()
     };
     let packages = PackageEnvironment::new(
         [
-            (app.package, alias("selected", &support)),
-            (support.package, alias("rules", &rules)),
-            (rules.package.clone(), PackageScope::default()),
+            (app.package().clone(), alias("selected", &support)),
+            (support.package().clone(), alias("rules", &rules)),
+            (rules.package().clone(), PackageScope::default()),
         ]
         .into(),
     )
@@ -447,7 +439,7 @@ fn task_navigation_uses_canonical_authored_members_and_docs() {
         )
         .unwrap();
     snapshot.check_program(file, &Default::default()).unwrap();
-    let owner = namespaces::module("core", "task");
+    let owner = namespaces::module("core", "task").unwrap();
     for (name, occurrence, expected_docs, signature) in [
         (
             "cancel",
@@ -507,7 +499,10 @@ fn task_navigation_uses_canonical_authored_members_and_docs() {
         panic!("canonical Future declaration")
     };
     let identity = snapshot.definitions().resolve(id).unwrap();
-    assert_eq!(identity.module(), &namespaces::module("core", "future"));
+    assert_eq!(
+        identity.module(),
+        &namespaces::module("core", "future").unwrap()
+    );
     let location = future.declaration.source_location().unwrap();
     let source = snapshot.source(location.file).unwrap();
     assert_eq!(source.name(), "kagari-core:///core/future.kgr");
@@ -532,7 +527,7 @@ fn answer_binding(declaration: &SourceModuleDecl) -> NativeBindings<'_> {
 
 #[test]
 fn authored_documentation_edits_preserve_artifact_binding() {
-    let owner = namespaces::module("application", "api");
+    let owner = namespaces::module("application", "api").unwrap();
     let before = SourceModuleDecl::from_source(owner.clone(), ANSWER_PROVIDER).unwrap();
     let edited = ANSWER_PROVIDER.replace(
         "The answer supplied by the host.",
@@ -547,7 +542,7 @@ fn authored_documentation_edits_preserve_artifact_binding() {
         "memory://doc-compat.kgr",
         ANSWER,
         "application",
-        &owner.package,
+        owner.package(),
     );
     let artifact = original
         .emit_artifact(&checked, Default::default())
@@ -565,10 +560,11 @@ fn authored_documentation_edits_preserve_artifact_binding() {
 
 #[test]
 fn failed_authored_provider_batch_is_atomic() {
-    let owner = namespaces::module("application", "api");
+    let owner = namespaces::module("application", "api").unwrap();
     let declaration = SourceModuleDecl::from_source(owner.clone(), ANSWER_PROVIDER).unwrap();
     let packages =
-        PackageEnvironment::new([(owner.package.clone(), PackageScope::default())].into()).unwrap();
+        PackageEnvironment::new([(owner.package().clone(), PackageScope::default())].into())
+            .unwrap();
     let mut builder = KagariEngine::builder().unwrap();
     let duplicate = [declaration.clone(), declaration.clone()];
     let error = builder
@@ -601,7 +597,7 @@ fn failed_authored_provider_batch_is_atomic() {
         "memory://atomic.kgr",
         ANSWER,
         "application",
-        &owner.package,
+        owner.package(),
     );
     engine.prepare(&checked, Default::default()).unwrap();
 }

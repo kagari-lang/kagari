@@ -48,16 +48,20 @@ impl DefinitionTable {
 
     /// Look up an exact portable input without allocating or extending this table.
     pub fn lookup_module(&self, module: &ModuleIdentity) -> Option<ModuleHandle> {
-        self.lookup_module_path(&module.package, &module.path)
+        self.lookup_root(module).map(ModuleHandle)
     }
 
     /// Walk borrowed package/path components through interned module roots.
     /// An interned prefix is not evidence of an actual module declaration.
-    pub fn lookup_module_path(&self, package: &PackageId, path: &[String]) -> Option<ModuleHandle> {
-        let package = self.data.symbol_indices.get(package.0.as_str())?;
+    pub fn lookup_module_path<S: AsRef<str>>(
+        &self,
+        package: &PackageId,
+        path: impl IntoIterator<Item = S>,
+    ) -> Option<ModuleHandle> {
+        let package = self.data.symbol_indices.get(package.as_str())?;
         let mut index = *self.data.package_roots.get(package)?;
         for name in path {
-            let name = self.data.symbol_indices.get(name.as_str())?;
+            let name = self.data.symbol_indices.get(name.as_ref())?;
             index = *self.data.module_children.get(&(index, *name))?;
         }
         Some(ModuleHandle(DefinitionId {
@@ -83,8 +87,8 @@ impl DefinitionTable {
         module: ModuleHandle,
     ) -> Result<Option<ModuleHandle>, DefinitionTableError> {
         let identity = self.module_identity(module)?;
-        Ok(identity.path.len().checked_sub(1).and_then(|length| {
-            self.lookup_module_path(&identity.package, &identity.path[..length])
+        Ok(identity.path_len().checked_sub(1).and_then(|length| {
+            self.lookup_module_path(identity.package(), identity.segments().take(length))
         }))
     }
 
@@ -120,25 +124,44 @@ impl DefinitionTableBuilder {
                 index: *index,
             }));
         }
-        let mut prefix = ModuleIdentity {
-            package: module.package.clone(),
-            path: Vec::new(),
-        };
-        let mut root = self.intern_root_record(&prefix)?;
-        let package = self.intern_symbol(&module.package.0)?;
-        Arc::make_mut(&mut self.data)
-            .package_roots
-            .insert(package, root.index);
-        for name in &module.path {
-            prefix.path.push(name.clone());
-            let child = self.intern_root_record(&prefix)?;
-            let symbol = self.intern_symbol(name)?;
+        let package = self.intern_symbol(module.package().as_str())?;
+        let mut index = if let Some(&root) = self.data.package_roots.get(&package) {
+            root
+        } else {
+            let root = self.intern_module_prefix(module, 0)?.index;
             Arc::make_mut(&mut self.data)
-                .module_children
-                .insert((root.index, symbol), child.index);
-            root = child;
+                .package_roots
+                .insert(package, root);
+            root
+        };
+        for (position, name) in module.segments().enumerate() {
+            let edge = (index, self.intern_symbol(name)?);
+            index = if let Some(&child) = self.data.module_children.get(&edge) {
+                child
+            } else {
+                let child = self.intern_module_prefix(module, position + 1)?.index;
+                Arc::make_mut(&mut self.data)
+                    .module_children
+                    .insert(edge, child);
+                child
+            };
         }
-        Ok(ModuleHandle(root))
+        Ok(ModuleHandle(DefinitionId {
+            table: self.id,
+            index,
+        }))
+    }
+
+    fn intern_module_prefix(
+        &mut self,
+        module: &ModuleIdentity,
+        length: usize,
+    ) -> Result<DefinitionId, DefinitionTableError> {
+        if length == module.path_len() {
+            self.intern_root_record(module)
+        } else {
+            self.intern_root_record(&module.prefix(length).expect("prefix of traversed module"))
+        }
     }
 
     pub(super) fn intern_symbol(&mut self, name: &str) -> Result<Symbol, DefinitionTableError> {

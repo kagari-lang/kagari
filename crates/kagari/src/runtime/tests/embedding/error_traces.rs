@@ -9,7 +9,7 @@ use crate::{
     runtime::LoadOptions,
 };
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::ModuleIdentity;
 use kagari_runtime::execution::native::PreparedNativeEntry;
 use kagari_runtime::module::entry::ProgramEntry;
 #[cfg(feature = "native")]
@@ -547,13 +547,7 @@ fn imported_error_frames_keep_their_own_source_locations() {
     ] {
         let uri = format!("mem://{name}");
         engine
-            .bind_module(
-                &uri,
-                ModuleIdentity {
-                    package: PackageId("pkg".into()),
-                    path: vec![name.into()],
-                },
-            )
+            .bind_module(&uri, ModuleIdentity::new("pkg", [name]).unwrap())
             .unwrap();
         let id = engine
             .set_source(&uri, source.into(), SourceLayer::Base)

@@ -3,7 +3,7 @@
 use kagari_bytecode::{instruction::BytecodeInstruction, module::CallableTarget};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, PackageId},
+    identity::{DefinitionKind, ModuleIdentity},
 };
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_contract::types::PublicItem;
@@ -36,24 +36,18 @@ const I32: Ty = Ty::Builtin(BuiltinType::I32);
 
 fn main() {
     let cancel = CancellationToken::default();
-    let layouts = ModuleIdentity {
-        package: PackageId("example".into()),
-        path: vec!["layouts".into()],
-    };
-    let storage = ModuleIdentity {
-        package: PackageId("demo".into()),
-        path: vec!["storage".into()],
-    };
+    let layouts = ModuleIdentity::new("example", ["layouts"]).unwrap();
+    let storage = ModuleIdentity::new("demo", ["storage"]).unwrap();
     let packages = PackageEnvironment::new(
         [
             (
-                layouts.package.clone(),
+                layouts.package().clone(),
                 PackageScope {
-                    dependency_aliases: [("demo".into(), storage.package.clone())].into(),
+                    dependency_aliases: [("demo".into(), storage.package().clone())].into(),
                     ..Default::default()
                 },
             ),
-            (storage.package.clone(), PackageScope::default()),
+            (storage.package().clone(), PackageScope::default()),
         ]
         .into(),
     )

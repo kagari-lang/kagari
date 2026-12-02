@@ -115,7 +115,7 @@ fn public_paths_remain_rooted_and_generation_pinned_after_identity_import() {
     );
     for root in [&loaded, &foreign] {
         let (owner, function) = root.exported_function("damage").unwrap();
-        assert_eq!(owner.bytecode.identity.path, ["hidden"]);
+        assert!(owner.bytecode.identity.path_eq(&["hidden"]));
         assert_eq!(owner.bytecode.functions[function.index()].name, "calculate");
         let declaration = owner.bytecode.functions[function.index()]
             .identity
@@ -220,8 +220,7 @@ const RELATIVE_BINDINGS: &str = r#"
 fn relative_binding_code(source: &str) -> VerifiedProgram {
     let (definitions, mut code) = bytecode(source, None).into_parts();
     let root = code.modules[code.root.index()].identity.clone();
-    let mut slotless = root.clone();
-    slotless.path.push("slotless".into());
+    let slotless = root.child("slotless").unwrap();
     let api = code.exports.namespaces[&root].modules["api"].clone();
     // Source lowering currently emits slots even for re-export-only modules.
     // Add a legal graph-only namespace while retaining all executable evidence;
@@ -323,7 +322,7 @@ fn relative_object_aliases_share_exact_layout_and_reject_unsupported_leaves_with
     assert!(
         !executable
             .members()
-            .any(|member| member.bytecode.identity.path == ["slotless"])
+            .any(|member| member.bytecode.identity.path_eq(&["slotless"]))
     );
     let object = runtime.bind_type(&api, "Object", &[]).unwrap();
     runtime.bind_field::<i32>(&object, "value").unwrap();
@@ -602,16 +601,15 @@ fn reload_accepts_equivalent_alias_cycles_and_same_signature_retargeting() {
     runtime.publish_staged_reload(staged).unwrap();
 
     let published = runtime.select_program(&loaded_program).unwrap();
-    assert_eq!(old.bytecode.identity.path, ["one"]);
-    assert_eq!(
+    assert!(old.bytecode.identity.path_eq(&["one"]));
+    assert!(
         published
             .exported_function("api::next::run")
             .unwrap()
             .0
             .bytecode
             .identity
-            .path,
-        ["two"]
+            .path_eq(&["two"])
     );
     assert_eq!(
         loaded.exported_function("api::next::run").unwrap().0.key(),

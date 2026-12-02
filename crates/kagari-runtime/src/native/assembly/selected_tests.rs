@@ -30,7 +30,7 @@ use crate::{
 };
 use kagari_bytecode::module::CallableTarget;
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
+    DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
 };
 use kagari_types::{
     callable::CallableImplementation,
@@ -127,10 +127,7 @@ impl NativeAdapter<(), ()> for Adapter {
 }
 
 fn owner() -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId("application".into()),
-        path: vec!["tokens".into()],
-    }
+    ModuleIdentity::new("application", ["tokens"]).unwrap()
 }
 
 fn assembly(provenance: Provenance, counts: Counts) -> NativeResult<ModuleAssembly> {
@@ -172,7 +169,7 @@ fn assembly(provenance: Provenance, counts: Counts) -> NativeResult<ModuleAssemb
                             let context = DefinitionContext::new().map_err(conflict)?;
                             let imported = sealed.import_into(&context, &Default::default()).map_err(conflict)?;
                             if matches!(provenance, Provenance::ForeignScope) {
-                                let root = context.intern_root(&ModuleIdentity { package: PackageId("foreign".into()), path: vec!["tokens".into()] }).map_err(conflict)?;
+                                let root = context.intern_root(&ModuleIdentity::new("foreign", ["tokens"]).unwrap()).map_err(conflict)?;
                                 let foreign = context.intern_child(root, DefinitionKind::Function, "answer", 0).map_err(conflict)?;
                                 let mut records = imported.into_records();
                                 records.declaration = foreign;
