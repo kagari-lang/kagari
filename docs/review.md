@@ -31,7 +31,13 @@ lifetime safety remain required.
   and legacy origin/path encodings at `50e284f22`.
 - [Shared crates boundary and consolidation review](#shared-crates-boundary-and-consolidation-review):
   audit of `kagari-common`, `kagari-types`, `kagari-abi` and `kagari-contract` at `50e284f22`,
-  selecting the 3-crate Option A boundary (unactivated).
+  selecting the 3-crate Option A boundary (`kagari-base` / `kagari-types` / `kagari-exec`, unactivated).
+- [Context-free DefinitionId and DefinitionContext retirement review](#context-free-definitionid-and-definitioncontext-retirement-review):
+  replacing table-scoped `DefinitionId`/`DefinitionContext` and 41 `mapping.rs` remappers with an
+  8-byte persistent `Arc<DefinitionNode>` plus compiler-owned `ExecutableItem` (unactivated).
+- [Target frontend data model, analysis flow and API consolidation](#target-frontend-data-model-analysis-flow-and-api-consolidation):
+  additional layout/flow/API findings at `d4f43d292` and the consolidated 5-wave target architecture
+  (`Body`/`IdRange`, unified `Ty`, `BodyCheckResult`, `SemanticDb`/`ProjectView`, unactivated).
 - [Syntax and HIR follow-ups](#syntax-and-hir-follow-ups): historical-snapshot
   retention and remaining ambiguous-prefix lookahead costs to evaluate.
 - [Source line-index costs](#source-line-index-costs): measure construction and
@@ -528,34 +534,334 @@ Concrete issues:
    and source-manifest (`source/*`) subsystems that belong closer to
    artifact/reload owners.
 
-### Selected direction: Option A (3-crate boundary, unactivated)
+### Selected direction: Option A — `kagari-base` / `kagari-types` / `kagari-exec` (unactivated)
 
-Adopt a strict 3-layer shared-crate boundary (deferring Option B's 2-crate merge
-so `kagari-syntax`, `kagari-format`, `kagari-package` and `fuzz` stay free of
-semantic type dependencies):
+Adopt a strict 3-layer shared-crate boundary with boundary-enforcing names
+(deferring Option B's 2-crate merge so `kagari-syntax`, `kagari-format`,
+`kagari-package` and `fuzz` stay free of semantic type dependencies, and
+avoiding `kagari-core` / `kagari-foundation` which collide with `library/core`
+and `FoundationNative`):
 
-1. **`kagari-common` (language-agnostic base, ~2.8k):**
+1. **`kagari-base` (renamed from `kagari-common`, language-agnostic base, ~2.8k):**
    Retains `identity`, `span`, `cancellation`, `identifier` and the single
    consolidated `decode_limits` module (eliminating copies in `kagari-types` and
    `kagari-contract`). No language types, ABI or executable validation.
-2. **`kagari-types` (slimmed frontend+backend static language model, ~6k):**
+2. **`kagari-types` (retained name, slimmed frontend+backend static language model, ~6k):**
    Retains only pure static semantics (`ty`, `scalar`/`numeric`/`range`,
    `visibility`, `language`/`Protocol`/`LangRole`). Relocates backend/host/
    executable declarations (`ExecutableModule`, `HostPathDeclaration`,
-   `NativeDeclaration`, `declaration/wire/*`, `declaration/verify`) out to the
-   backend contract layer.
-3. **`kagari-contract` (backend/runtime executable boundary; zero frontend deps):**
+   `NativeDeclaration`, `declaration/wire/*`, `declaration/verify`) out to
+   `kagari-exec`.
+3. **`kagari-exec` (renamed from `kagari-contract` + absorbing `kagari-abi`; backend/runtime executable boundary; zero frontend deps):**
    - Frontend crates (`syntax`, `hir`, future `sema`, `analyzer`, `lint`) must
-     not depend on `kagari-contract`.
-   - Absorbs 255-line `kagari-abi` as `kagari-contract::abi` (putting `ValueType`
+     not depend on `kagari-exec`.
+   - Absorbs 255-line `kagari-abi` as `kagari-exec::abi` (putting `ValueType`
      and `semantic_representation` together), unless a concrete AOT/backend
-     consumer later removes its `kagari-contract` dependency and genuinely
-     requires a standalone physical ABI crate.
+     consumer later removes its `kagari-exec` dependency and genuinely requires
+     a standalone physical ABI crate.
    - Absorbs the backend/host/executable declaration and wire modules relocated
      from `kagari-types`, renames colliding modules (`callable`, `language`,
      `numeric`, `types`) to reflect executable roles, and evaluates relocating
      artifact/reload-specific `updates/*` and `source/*` to `kagari-bytecode` or
      a dedicated reload layer.
+
+### HIR-facing shared-crate slice and Source-to-Compiler handoff
+
+Exhaustive production-import audit of `crates/kagari-hir/src` at `d4f43d292`
+identifies exactly which shared-crate items belong to the Source → HIR →
+`CheckedProgram` pipeline and exposes two retired-frontend ghost fields still
+polluting lowered HIR:
+
+- **From `kagari-common` (target `kagari-base`):** `span::Span`,
+  `cancellation::{CancellationToken, Cancelled}`, `identity`
+  (`PackageId`, `ModuleIdentity`, `ModuleIdentityError`, path limits,
+  `DefinitionKind`, `DefinitionPath`), `identity::table`
+  (`DefinitionId`, `DefinitionTable`, `ModuleHandle`), `identity::metadata` /
+  `mapping` / `scoped`, and construction-internal `DefinitionContext` (not
+  re-exported through checked handoffs). `decode_limits` and `table::wire` are
+  unused by HIR.
+- **From `kagari-types` (retained pure static slice):**
+  - `scalar::{BuiltinType, IntegerType}`, `numeric`, `conversion`,
+    `range::RangeKind`, `surface`.
+  - `visibility::Visibility`, plus `NameNamespace` and `VariantShape` (promote
+    out of `declaration/` when slimming `kagari-types`).
+  - `language::{Protocol, role::LangRole, binding, comparison, requirements, adapter}`
+    together with the small portable header DTOs (`FnDecl`, `TraitDef`,
+    `TypeDef`, `VariantDef`, `Param`, `AssociatedTypeDef`) used by
+    [language/items/projection.rs](../crates/kagari-hir/src/language/items/projection.rs)
+    for core protocol-shape validation.
+  - `ty::{Ty, NominalTy, GenericParam, GenericBound, matching::impl_headers_overlap, substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES}}`
+    and `declaration::ownership::trait_impl_orphan_error`.
+- **Retired-frontend ghost fields to remove from `hir/`:**
+  - [`FunctionImplementation::Native(NativeContract)`](../crates/kagari-hir/src/hir/item/function.rs)
+    is always lowered as `NativeContract::default()` in
+    [lower/item.rs](../crates/kagari-hir/src/lower/item.rs); authored `.kgr`
+    never populates `host_policy`, `callable_requirements` or `concrete_result`.
+    Reducing it to a unit variant `FunctionImplementation::Native` removes
+    `Ty`, `HostCallPolicy` and `NativeCallableRequirement` from `hir/`.
+  - [`TraitDef.conversion_adapter`](../crates/kagari-hir/src/hir/item/behavior.rs)
+    is always lowered as `None` and only derived later in
+    [aggregates/traits.rs](../crates/kagari-hir/src/aggregates/traits.rs).
+  - Removing both ghost fields eliminates
+    [lower/identity.rs](../crates/kagari-hir/src/lower/identity.rs) completely:
+    `LoweredModule` then carries zero `DefinitionId`s and zero `Ty`s, depending
+    only on `Span`, `DefinitionKind`, `BuiltinType`, `Visibility` and
+    `VariantShape`.
+- **Relocate out of HIR with `compile_input`:** all remaining
+  `kagari-types::declaration::{executable, host, native, path, verify, requirement}`
+  imports, `typeck/native_contracts.rs`, and the crate's single
+  `kagari-contract` import (`FoundationNative` in
+  [source_registration.rs](../crates/kagari-hir/src/compile_input/program/source_registration.rs))
+  belong to `kagari-compiler`'s admission stage (`kagari-exec`), leaving the
+  entire Source → `CheckedProgram` pipeline strictly free of `kagari-exec`.
+
+Target Source → `CheckedProgram` → Compiler handoff spine:
+
+```text
+SourceSnapshot + Parse
+  -> [1] LoweredModule    (base::Span + types::{BuiltinType, Visibility, VariantShape}; zero DefinitionId/Ty)
+  -> [2] NameResolution   (ModuleGraph/NamespaceCatalog + DefMap + ResolvedNames; adds ModuleHandle/DefinitionId/NameNamespace)
+  -> [3] SemanticFacts    (SignatureTable + AggregateCatalog + per-body BodyTypeTable; adds types::{Ty, Protocol, Numeric, orphan/overlap})
+  -> [4] CheckedProgram   (read-only DefinitionTable + error-free module closure + ProgramExports; sole HIR/Sema -> compiler handoff)
+  === boundary: kagari-compiler enters kagari-exec ===
+  -> [5] AdmittedProgram  (reconciles CheckedProgram with ExecutableModule providers / FoundationNative + provenance + compiler-owned InstanceKind)
+  -> elaborate -> instances / layouts -> mir_lower -> kagari-mir
+```
+
+## Context-free DefinitionId and DefinitionContext retirement review
+
+Architectural audit of `DefinitionContext`, `DefinitionTable` and `DefinitionId`
+at `d4f43d292`, extending the existing
+[immutable HIR-to-compiler handoff](hir-model-review.md#immutable-hir-to-compiler-handoff).
+This records empirical codebase evidence and the selected target design; it
+activates no implementation migration.
+
+### Empirical evidence and root cause
+
+Workspace-wide inspection at `d4f43d292` establishes three facts:
+
+1. **Zero external array indexing by `DefinitionId`:** outside
+   [table.rs](../crates/kagari-common/src/identity/table.rs), `DefinitionId::index()`
+   has **0** production callers. Every HIR, contract, MIR, bytecode, compiler and
+   runtime structure stores `DefinitionId` in `HashMap`/`BTreeMap`, while runtime
+   execution hot loops already resolve declarations to dense runtime-local `u32`
+   slot indices during loading/publication.
+2. **Massive cross-boundary remapping boilerplate:** because `DefinitionId` binds
+   a mutable table ID (`table: DefinitionTableId, index: DefinitionIndex`), every
+   boundary between `AnalysisDatabase`, `NativeModule`, `BytecodeArtifact`,
+   `Runtime` and disassembly forces deep cloning and ID rewriting — accounting
+   for **41 `mapping.rs` files** and **64 files implementing `RemapDefinitions`**,
+   plus pervasive `DefinitionMetadata<T>` wrappers and `Arc<Mutex<DefinitionTableBuilder>>`
+   (`DefinitionContext`) leakage across immutable snapshots.
+3. **Pervasive table threading for basic metadata inspection:** production code
+   contains **1,257** calls to `.resolve()` / `.parent()` / `.module_of()` /
+   `.contains()` / `.lookup_*()`, forcing `&DefinitionTable` or `&DefinitionContext`
+   parameters across layers just to read a declaration's module, parent or name.
+
+In short, Kagari currently pays the full complexity cost of table-scoped integer
+IDs without capturing `rustc`'s `IndexVec<LocalDefId, T>` dense-indexing payoff.
+
+### Reference comparison (`rustc` `5f4effd5795`)
+
+- [`rustc_span::def_id::DefPathHash`](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_span/src/def_id.rs#L61-L104)
+  provides a context-free 128-bit deterministic identifier across crate/session
+  boundaries, while [`rustc_middle::ty::InstanceKind`](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_middle/src/ty/instance.rs#L60)
+  separates compiler-generated shims/closures from source `DefId`s.
+- For Kagari, a pure 128-bit hash `DefId(u128)` would eliminate `RemapDefinitions`
+  and `Mutex` sharing, **but** would still require threading an auxiliary
+  `&DefNames` table through the 1,257 module/parent/name inspection calls and
+  verifying hash-to-path integrity when loading untrusted `.kbc` artifacts.
+- By contrast, an **8-byte immutable parent-linked `Arc<DefinitionNode>`**
+  (isomorphic to the compacted [ModuleIdentity](../crates/kagari-common/src/identity.rs))
+  eliminates *both* remapping and table threading, keeps zero collision/forgery
+  surface, and unifies `DefinitionId`/`DefinitionPath` and
+  `ModuleHandle`/`ModuleIdentity`.
+
+### Target design (unactivated)
+
+1. **Context-free 8-byte persistent `DefinitionId`:**
+   ```rust
+   #[derive(Clone)]
+   pub struct DefinitionId(Arc<DefinitionNode>);
+
+   enum DefinitionNode {
+       Root {
+           hash: u64,              // process-local RandomState; never serialized
+           module: ModuleIdentity, // 8-byte Arc
+       },
+       Child {
+           hash: u64,              // incrementally hashed from (parent.hash, kind, occurrence, name)
+           parent: DefinitionId,   // O(1) shared parent chain
+           module: ModuleIdentity, // cached O(1) module accessor
+           kind: DefinitionKind,
+           occurrence: u32,
+           depth: u8,              // O(1) depth and MAX_IDENTITY_PATH_SEGMENTS checks
+           name: Box<str>,
+       },
+   }
+   ```
+   - **Properties:** 8-byte stack size (`Option<DefinitionId>` = 8 bytes); lock-free
+     `Send + Sync`; O(1) `Clone`, `Hash`, `module()`, `parent()`, `name()`, `kind()`,
+     `depth()`, and `Arc::ptr_eq` / `hash` fast-path `Eq`; deterministic canonical
+     path-lexicographical `Ord` (comparing `module()` in O(1) across modules and
+     typically 1–2 parent levels within the same module).
+   - **Wire format:** `.kbc` artifacts retain deduplicated tree encoding
+     (`PortableDefinitionTable` with `MAX_PORTABLE_IDENTITY_RECORDS` and
+     `MAX_IDENTITY_PATH_SEGMENTS` preflight limits). Decoding constructs shared
+     `Arc<DefinitionNode>` values in topological order once and discards the
+     temporary decode table immediately afterward.
+   - **Retirements:** `DefinitionContext`, `DefinitionTable`, `DefinitionTableBuilder`,
+     `DefinitionMetadata<T>`, `DefinitionPath`, `ModuleHandle`, and all 41
+     `mapping.rs` / 64 `RemapDefinitions` implementations become unnecessary.
+2. **Compiler-owned `ExecutableItem` (separate from source `DefinitionId`):**
+   Represent compiler-synthesized bodies and adapters explicitly (e.g.,
+   `Source(DefinitionId)`, `StaticInitializer(DefinitionId)`,
+   `Closure { owner: DefinitionId, index: u32 }`,
+   `AsyncResume { owner: DefinitionId, index: u32 }`, `IntrinsicBridge { ... }`)
+   instead of synthesizing fake source declarations under `DefinitionKind::Function`.
+3. **Explicit trade-offs accepted:**
+   - `DefinitionId` changes from `Copy` to `Clone` (8-byte atomic refcount, same
+     as `ModuleIdentity`). Runtime VM/JIT execution hot loops do not hold or clone
+     `DefinitionId` per instruction; they operate on load-time dense slot indices.
+   - `Ord` within the same module traverses a bounded parent chain (usually depth
+     1–2, max 64) rather than comparing raw allocation indices, trading a tiny
+     ordering cost for allocation-order-independent determinism.
+
+### Recommended 2-step sequence (unactivated)
+
+1. **Step 1 — Separate compiler-generated identities (`ExecutableItem`):**
+   Introduce `ExecutableItem` in `kagari-compiler` / `kagari-exec` and revoke
+   `CheckedAnalysis::definition_context()` and
+   `CheckedCompilation::definition_context()` so compiler lowering is strictly
+   read-only over HIR identities.
+2. **Step 2 — Replace table-scoped `DefinitionId` with 8-byte `Arc<DefinitionNode>`:**
+   Migrate `DefinitionId` (unifying `DefinitionPath` and `ModuleHandle` ->
+   `ModuleIdentity`), keep deduplicated tree codecs strictly at wire boundaries,
+   and remove `DefinitionContext`, `DefinitionTable`, `DefinitionMetadata` and
+   the 41 `mapping.rs` / 64 `RemapDefinitions` modules.
+
+## Target frontend data model, analysis flow and API consolidation
+
+Follow-up audit at `d4f43d292` inspecting analysis orchestration, HIR memory
+layout, downstream handoff structures and public API ergonomics across
+`kagari-hir`, `kagari-analyzer`, `kagari-lint` and `kagari-compiler`. This
+consolidates the preceding three reviews into one target architecture and
+5-wave sequence; no implementation is activated here.
+
+### Additional flow, layout and ergonomics findings
+
+1. **Inline `SmallVec<[24B_ID; 4]>` bloats simple HIR nodes to ~160–200 bytes.**
+   In [hir/ty.rs](../crates/kagari-hir/src/hir/ty.rs) and
+   [hir/expr.rs](../crates/kagari-hir/src/hir/expr.rs), `TypeBuffer` and
+   `ExprBuffer` inline four 24-byte qualified IDs (`4 × 24B + 8B = 104B`).
+   Combined with `String`/`Vec` fields on `TypeKind::Generic` or `ExprKind::Call`,
+   even trivial nodes such as `i32` (`TypeKind::Named`) or literal `1`
+   (`ExprKind::Literal`) pay ~160–200 bytes per row in `HirNodes` (plus 8 bytes
+   of repeated `HirOwner`). `TypeMember::Named(String)` adds a third
+   single-variant shell alongside `NodeOrigin` and `DeclarationOrigin`.
+2. **Repeated per-file work, cloning and redundant full-tree identity checks.**
+   - [analysis/signatures.rs](../crates/kagari-hir/src/analysis/signatures.rs)
+     clones a filtered `AggregateCatalog` per file in `body_environments`, then
+     runs `resolve_bodies(Constants)` and `check_bodies_controlled(Constants)`
+     (cloning `Declarations` per file) before
+     [analysis.rs](../crates/kagari-hir/src/analysis.rs) clones `Declarations`
+     again and runs `resolve_bodies(All)` + `check_bodies_controlled` per file.
+   - [lib.rs](../crates/kagari-hir/src/lib.rs) `completed_signatures` clones
+     the entire `ModuleSignatures` (including its 26-field `TypeTable`) when
+     attaching post-aggregate diagnostics, and runs global
+     `aggregates.overlapping_implementations(definitions)` with `Span::default()`
+     inside the per-module loop.
+   - [analysis.rs](../crates/kagari-hir/src/analysis.rs) validates each
+     `FileAnalysis` twice in succession (`ownership::scope` followed immediately
+     by `DefinitionMetadata::checked` on the same records), and `check_program`
+     walks `AnalyzedModule` a third time for `CheckedAnalysis`.
+   - `AnalysisDatabase` stores no cross-request cache: even a single-function
+     `body(fn_a)` query re-parses, re-lowers and re-checks signatures and
+     constants for the entire snapshot.
+   - Minor lookup inefficiencies: `AnalysisSnapshot::declaration` scans all
+     files linearly, and [CheckedProgram::source_function](../crates/kagari-hir/src/program.rs)
+     scans `functions().iter().find(...)` instead of using `BodySignatures::function(id)`.
+3. **Downstream wrapper proliferation and deep call chains.**
+   - [kagari-analyzer/src/lib.rs](../crates/kagari-analyzer/src/lib.rs) must
+     implement `AnalyzerQueries` six separate times (`FileAnalysis`,
+     `AnalysisSnapshot`, `FileDeclarations`, `DeclarationSnapshot`,
+     `FileSignatures`, `FunctionAnalysis`) because each stage publishes an
+     incompatible wrapper type.
+   - [kagari-lint/src/lib.rs](../crates/kagari-lint/src/lib.rs) requires
+     6-step chains such as
+     `snapshot.module_graph().catalog.definitions().module_identity(*identity)`
+     just to inspect a module's package; callers face 6+ synonymous signature
+     types and 8+ declaration types, plus inconsistent error/panic conventions
+     (`HirNodes::expr` panics, `BodySignatures::parameter` returns `Option`,
+     `DefinitionTable::resolve` returns `Result`, plain IDs skip arena checks).
+
+### Target data structures (unactivated)
+
+1. **Compact per-body HIR (`kagari-hir`):**
+   - 4-byte `Copy` body/module-local IDs (`ExprId(u32)`, `StmtId(u32)`,
+     `PatId(u32)`, `TypeRefId(u32)`, `LocalId(u32)`, `Symbol(u32)`).
+   - 8-byte `IdRange<T> { start: u32, len: u32 }` indexing flat pools on `Body`
+     (replacing `SmallVec<[24B_ID; 4]>`), with compile-time `size_of` assertions
+     keeping `Expr` and `TypeRef` at `<= 40` bytes.
+   - Structured `PathSegment { name: Symbol, args: IdRange<TypeRefId>, bindings: IdRange<AssocBinding> }`
+     replacing `"::"`-joined strings and split `explicit_type`.
+   - Split `LoweredModule` into `items: ModuleItems` (headers + `sig_types`,
+     zero `DefinitionId`/`Ty`), `bodies: Vec<Arc<Body>>` and parallel
+     `body_sources: Vec<Arc<BodySourceMap>>` (so whitespace/comment edits keep
+     semantic `Body` equal, and body-only edits keep `ModuleItems` unchanged).
+2. **Unified semantic type (`kagari-types` + `kagari-sema`):**
+   - Single `Ty(Arc<TyData>)` (or session-interned 4-byte `Copy` handle) with
+     cached `hash: u64` and `flags: TypeFlags` (`HAS_INFER`, `HAS_ERROR`,
+     `HAS_PARAM`, `HAS_SELF`, `HAS_PROJECTION`) for O(1) `is_concrete()` /
+     `has_infer()` / `has_error()` checks and zero `TypeId -> Ty` mirroring.
+3. **Separated dense semantic tables (`kagari-sema`):**
+   - `ModuleSignatures`: dense `Vec`s (`functions`, `statics`, `consts`,
+     `sig_type_refs`) indexed by local declaration IDs — no empty body maps or
+     auxiliary `positions` hash map.
+   - `AggregateCatalog`: one shared `Arc<AggregateCatalog>` per workspace
+     snapshot (keyed by context-free 8-byte `DefinitionId`), queried with a
+     lightweight per-module `ReachableModules` filter instead of cloning filtered
+     catalogs per file.
+   - `BodyCheckResult` (per-body): dense `Vec<Ty>` for `expr_types`,
+     `local_types`, `pat_types` and `Vec<Option<ResolvedName>>`, plus a small
+     set of 4-byte-key `FxHashMap`s merging mutually exclusive per-expr facts
+     into one `selections: FxHashMap<ExprId, SelectedOp>` alongside `coercions`,
+     `pat_facts` and `closure_captures`.
+
+### Target analysis flow and unified API (unactivated)
+
+```text
+Stage 0  Parse & Lower        cached per (FileId, Revision, ParseLimits) -> Arc<LoweredModule>
+                              (if ModuleItems fingerprint is unchanged, Stage 1 & 2 stay cached)
+Stage 1  Name Resolution      workspace ModuleItems + PackageEnvironment -> ModuleGraph + DefMap (8B DefinitionId)
+Stage 2  Signatures/Globals   ModuleSignatures + single shared Arc<AggregateCatalog>
+                              + single-pass global checks (protocols, orphan rules, overlapping impls)
+                              + topological const_eval -> CheckedConstants
+Stage 3  Per-Body Checking    independent & cached per BodyId -> Arc<BodyCheckResult> (lock-free, parallelizable)
+Stage 4  CheckedProgram       sole read-only HIR/Sema -> compiler handoff (error-free closure, zero kagari-exec)
+Stage 5  kagari-compiler      admission (CheckedProgram + ExecutableModule/FoundationNative + ExecutableItem)
+                              + optional provenance -> elaborate -> instances/layouts -> mir_lower
+```
+
+Consolidate the 15+ public stage wrappers into one layered read-only query API:
+`SemanticDb` (owning lightweight 3-tier caches for `LoweredModule`,
+`WorkspaceSignatures` and `BodyCheckResult`) → `ProjectView` (`module`,
+`package_modules`, `diagnostics`, `check_program`) → `ModuleView<'_>`
+(`identity`, `items`, `signatures`, `body`) → `BodyView<'_>` (`expr`,
+`expr_span`, `expr_type`, `selection`, `resolution`). `kagari-analyzer`
+implements one query layer over `ProjectView`, `kagari-lint` iterates
+`package_modules` directly, and `kagari-compiler` consumes `CheckedProgram`
+with per-body `(&Body, &BodyCheckResult)` pairs.
+
+### Consolidated 5-wave execution sequence (unactivated)
+
+| Wave | Scope | Independent payoff |
+| --- | --- | --- |
+| **Wave 1 — Cleanup & boundary stop-bleed** | Remove ghost HIR fields (`NativeContract`, `TraitDef.conversion_adapter`) and `lower/identity.rs`; move `compile_input`, `typeck/native_contracts`, `update_source` and `source_inspection` into `kagari-compiler`; drop dead `bincode`/bench-only `serde` and `kagari-contract` from `kagari-hir`; introduce `ExecutableItem` and revoke `definition_context()`; fix per-module `overlapping_implementations` and double `DefinitionMetadata::checked`. | Clean compiler/HIR boundary (`kagari-hir` free of `kagari-contract`), no redundant global overlap or metadata checks. |
+| **Wave 2 — Shared crates & context-free `DefinitionId`** | Consolidate shared crates under Option A (`kagari-base` / `kagari-types` / `kagari-exec`, absorbing `kagari-abi` and unifying `decode_limits`); migrate `DefinitionId` to 8-byte persistent `Arc<DefinitionNode>` and retire `DefinitionContext`, `DefinitionTable`, `DefinitionMetadata`, `DefinitionPath`, `ModuleHandle` and all 41 `mapping.rs` / 64 `RemapDefinitions` modules. | Eliminates thousands of lines of remapping boilerplate and `&DefinitionTable` threading. |
+| **Wave 3 — Compact per-body HIR** | Split `LoweredModule` into `ModuleItems` + per-body `Body`/`BodySourceMap`; move to 4-byte IDs, 8-byte `IdRange`, `Symbol(u32)` and structured `PathSegment` with compile-time node-size assertions. | ~4–5x smaller HIR nodes and body-level edit isolation. |
+| **Wave 4 — Unified `Ty`, split tables & `kagari-sema` extraction** | Unify `TypeId`/`Ty` with `TypeFlags`; split `TypeTable` into `ModuleSignatures`, zero-copy shared `AggregateCatalog` and dense per-body `BodyCheckResult`; move semantic import projections out of `imports/` and extract `kagari-sema`. | Eliminates 26-map 24B-key `TypeTable` and enforces compile-time HIR/Sema layering. |
+| **Wave 5 — Unified `SemanticDb`/`ProjectView` API & 3-tier cache** | Replace stage wrapper proliferation with `SemanticDb`/`ProjectView`/`ModuleView`/`BodyView` and lightweight 3-tier caching; collapse `kagari-analyzer`'s 6 query adapters into 1. | Fast single-body incremental LSP/editor queries and flat downstream APIs. |
 
 ## Syntax and HIR follow-ups
 
