@@ -26,6 +26,12 @@ lifetime safety remain required.
   assessment at `5b57c9a8`, reconciled with current storage/optimization boundaries.
 - [HIR architecture and module organization](#hir-architecture-and-module-organization):
   staged validation, search context and remaining responsibility/API boundaries.
+- [HIR crate boundaries and data model review](#hir-crate-boundaries-and-data-model-review):
+  crate-level scope creep, mirror type representations, 24-byte node IDs, monolithic `TypeTable`,
+  and legacy origin/path encodings at `50e284f22`.
+- [Shared crates boundary and consolidation review](#shared-crates-boundary-and-consolidation-review):
+  audit of `kagari-common`, `kagari-types`, `kagari-abi` and `kagari-contract` at `50e284f22`,
+  selecting the 3-crate Option A boundary (unactivated).
 - [Syntax and HIR follow-ups](#syntax-and-hir-follow-ups): historical-snapshot
   retention and remaining ambiguous-prefix lookahead costs to evaluate.
 - [Source line-index costs](#source-line-index-costs): measure construction and
@@ -276,6 +282,280 @@ general solver changes, the existing cache-retention follow-up and SA11 remain
 separate. Duplicate initializer token preparation was observed across update
 provenance and anonymous-instance identity, but its separate lifetime/use cases
 and unmeasured cost do not justify a new cache or a performance finding here.
+
+## HIR crate boundaries and data model review
+
+Source-level architectural review of `kagari-hir` at `50e284f22` (~47k non-test
+raw lines across 21 top-level modules), compared against pinned Rust (`5f4effd5795`,
+both `rustc` and `rust-analyzer`). This records observed structural findings and
+prioritized follow-ups; it activates no implementation migration and makes no
+measured performance claim. Already-tracked ownership/wrapper overlap,
+`lib.rs` orchestration and the writable `DefinitionContext` handoff remain owned
+by [hir-model-review.md](hir-model-review.md#crate-wide-ownership-and-sharing-review).
+
+### Intact foundations
+
+- Stage layering (`AST -> LoweredModule -> ModuleGraph/Declarations -> Signatures/Aggregates -> Body -> CheckedProgram`)
+  keeps structural lowering separate from name resolution and type checking.
+- Side-table facts (`ResolvedNames`, `TypeTable`) remain decoupled from HIR syntax
+  nodes, supporting error recovery and depth-bounded queries (`declarations`,
+  `signatures`, `body`, `snapshot`).
+- Context-scoped `DefinitionId`/`DefinitionTable` isolation, cooperative
+  cancellation and analyzer/lint production separation remain intact.
+
+### Crate boundary and dependency findings
+
+1. **Executable provider admission leaks into `kagari-hir`.**
+   [source_registration.rs](../crates/kagari-hir/src/compile_input/program/source_registration.rs)
+   admits `ExecutableModule` host schemas, host paths, native storage and native
+   callable declarations inside `compile_input` (~3.1k lines) and introduces the
+   crate's single `kagari-contract` dependency (`FoundationNative`). Validating
+   executable/provider contracts belongs to compiler admission/pre-linking
+   (`kagari-compiler`), not source semantic analysis.
+2. **Reload and packaging consumers live inside `kagari-hir`.**
+   [update_source.rs](../crates/kagari-hir/src/update_source.rs) (~855 lines)
+   re-lexes static initializers via `kagari_syntax::lexer::lex_with_cancellation`
+   to build reload-equivalence evidence (`SourceToken`, `TokenRange`, 20
+   `FactKind` variants), and
+   [source_inspection.rs](../crates/kagari-hir/src/source_inspection.rs) (~271
+   lines) collects full declaration source slices from `CheckedCompilation`. Both
+   are downstream consumers of checked HIR rather than HIR producers.
+3. **Manifest dependency drift.**
+   In [kagari-hir/Cargo.toml](../crates/kagari-hir/Cargo.toml), `bincode` is an
+   unused production dependency, `serde` is only used under `benches/` yet listed
+   in `[dependencies]`, `blake3` serves only one limit-fingerprint helper, and
+   `kagari-contract` serves only the single `FoundationNative` import above.
+4. **Writable identity allocator handoff (already tracked).**
+   `CheckedAnalysis::definition_context` and
+   `CheckedCompilation::definition_context` still expose the shared
+   `DefinitionContext` writer to `kagari-compiler`. See
+   [immutable HIR-to-compiler handoff](hir-model-review.md#immutable-hir-to-compiler-handoff).
+
+### Data model and redundancy findings
+
+5. **Uninterned recursive `TypeId` mirroring `kagari_types::ty::Ty`.**
+   [kagari-hir/src/types.rs](../crates/kagari-hir/src/types.rs) defines an owned
+   recursive tree enum (`Vec<TypeId>`, `Box<TypeId>`, `BTreeMap<DefinitionId, TypeId>`)
+   that mirrors [kagari-types/src/ty.rs](../crates/kagari-types/src/ty.rs) except
+   for `Inference(u32)`, `Unknown`, `Error` and diagnostic binder names. Despite
+   its `Id` suffix, `TypeId` is deep-cloned across substitution, normalization,
+   `TypeTable`, `AggregateCatalog`, `GenericBounds` (`HashMap<TypeId, Vec<NominalType>>`)
+   and lowered again to `Ty` at boundaries.
+   - *Rust reference (`5f4effd5795`):*
+     [`rustc_middle::ty::Ty<'tcx>`](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_middle/src/ty/mod.rs)
+     is an 8-byte `Copy` interned handle with cached `TypeFlags` bitmasks
+     (`HAS_INFER`, `HAS_ERROR`, `HAS_PARAM`), and `rustc_type_ir` shares one
+     generic type IR across `rustc` and `rust-analyzer`. Kagari keeps explicit
+     context ownership (no global interner) and GC semantics, so either a
+     context-owned `TypeInterner` (`Copy` 4-byte `TypeId`) or an `Arc<TypeData>`
+     wrapper with cached hash and `TypeFlags` (analogous to `ModuleIdentity`)
+     should be evaluated alongside converging `TypeId` and `Ty`.
+6. **24-byte qualified node IDs and module-wide `HirNodes` mismatch per-body queries.**
+   In [hir/ids.rs](../crates/kagari-hir/src/hir/ids.rs), every body/syntax handle
+   (`ExprId`, `StmtId`, `BlockId`, `PlaceId`, `PatternId`, `TypeRefId`,
+   `LocalId`, `ParamId`) stores `{ arena: LoweringId(8B), owner: HirOwner(8B), index: u32(4B) }`
+   (24 bytes with padding), while [hir/nodes.rs](../crates/kagari-hir/src/hir/nodes.rs)
+   repeats `HirOwner` on every flat vector row and plain declaration IDs
+   (`FunctionId`, `StructId`, etc.) remain unchecked 4-byte `u32` indices. This
+   expands child references 6x, forces 26 `HashMap`s in `TypeTable` to hash
+   24-byte keys, and shifts unrelated functions' indices on any module edit.
+   - *Rust reference (`5f4effd5795`):*
+     [`rustc_hir_id::HirId`](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_hir_id/src/lib.rs#L97-L102)
+     is 8 bytes (`OwnerId(u32)` + owner-relative `ItemLocalId(u32)`), and
+     [`TypeckResults`](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_middle/src/ty/typeck_results.rs#L31-L57)
+     is per-owner using 4-byte `ItemLocalId` keys.
+     [`rust-analyzer`'s `Body` / `BodySourceMap`](https://github.com/rust-lang/rust/blob/5f4effd5795/src/tools/rust-analyzer/crates/hir-def/src/expr_store/body.rs#L39-L76)
+     stores each body in its own `ExpressionStore` with 4-byte `Idx<T>` handles,
+     separates syntax positions so trivia edits keep `Body` equal, and stores
+     [`InferenceResult`](https://github.com/rust-lang/rust/blob/5f4effd5795/src/tools/rust-analyzer/crates/hir-ty/src/infer.rs)
+     in dense `ArenaMap` vectors rather than hash maps. Kagari does not adopt
+     Salsa, but per-body ownership and compact relative IDs directly match its
+     existing `AnalysisDatabase::body(owner)` query boundary.
+7. **Monolithic 26-field `TypeTable` mixes signature contracts and body facts.**
+   [typeck/table.rs](../crates/kagari-hir/src/typeck/table.rs) stores both
+   signature/trait metadata (`type_refs`, `field_types`, `constraints`,
+   `associated_bounds`, `associated_type_parameters`, `associated_type_families`,
+   `implementations`) and ~18 body-only maps (`exprs`, `calls`, `locals`,
+   `places`, `patterns`, `iterations`, `propagations`, `scalars`, etc.) in one
+   struct. `ModuleSignatures` carries mostly empty body maps; body checking
+   clones the whole table to populate body entries; and `implementations` /
+   `associated_*` overlap [AggregateCatalog](../crates/kagari-hir/src/aggregates.rs).
+8. **Legacy single-variant origin enums and stage-wrapper duplication.**
+   [NodeOrigin](../crates/kagari-hir/src/hir/origin.rs) (`enum NodeOrigin { Source(Span) }`)
+   and [DeclarationOrigin](../crates/kagari-hir/src/declarations.rs) (`enum DeclarationOrigin { Source(FileSpan) }`)
+   always return `Some(...)` after non-source frontend registration was retired.
+   Wrapper overlap across `FileAnalysis`, `FileSignatures`, `Declarations` and
+   `ResolvedNames` (duplicate `Arc<SourceFile>`, `Arc<LoweredModule>`,
+   `Arc<NameTable>` and `Arc<NamespaceCatalog>` retention paths) is already
+   scoped under [crate-wide ownership and sharing review](hir-model-review.md#crate-wide-ownership-and-sharing-review)
+   and [analysis flow and naming review](hir-model-review.md#analysis-flow-and-naming-review).
+9. **String-concatenated paths and uninterned node identifiers.**
+   [hir/expr.rs](../crates/kagari-hir/src/hir/expr.rs) lowers `m::run` as
+   `ExprKind::Name { name: "m::run", explicit_type: None }` and splits
+   `Pair<i32>::make` across `name: "Pair::make"` plus `explicit_type: Some(t_pair)`,
+   requiring downstream `"::"` splitting and preventing uniform multi-segment
+   generic path representation. Node identifiers (`Name`, `Field`, `Local`) also
+   store standalone `String`s instead of interned symbols.
+
+### Candidate pre-MIR crate architecture (unactivated)
+
+Workspace consumer inspection at `50e284f22` shows two clean dependency seams:
+
+- Neither `kagari-analyzer` nor `kagari-lint` calls `compile_input`,
+  `update_source` or `source_inspection`; all consumers live in
+  `kagari-compiler` and compiler-dependent SDK/test code.
+- Inside `kagari-hir/src/imports/`, pure namespace graph solving
+  (`builder`, `catalog`, `solver`, `resolve`, `bindings`, `participation`) has
+  zero dependency on `typeck`/`aggregates`/`types`, whereas
+  `imports/{types,functions,statics,constants}.rs` are signature-stage semantic
+  projections that depend on those checking modules. Likewise, `Declarations`
+  mixes declaration-identity collection with signature-stage `ImportedTypes`.
+
+Rather than mirroring `rustc`'s 6–7 separate frontend crates (which reflect
+macro-expansion/name-resolution interleaving absent in Kagari), a two-crate
+frontend split matching `rust-analyzer`'s `hir-def` / `hir-ty` boundary plus
+returning executable admission to `kagari-compiler` is the recommended target
+before MIR lowering:
+
+```text
+Stage 0 (unchanged)   kagari-common / kagari-syntax / kagari-source / kagari-package / kagari-types
+                            │
+                            ▼
+Stage 1               kagari-hir (~10k LOC, low churn, zero type/contract deps)
+                      model (Module + per-body Body/BodySourceMap + compact IDs + Path + Symbol)
+                      + lower + nameres (ModuleGraph/NamespaceCatalog/import solver)
+                      + resolver (lexical bindings/captures) + pure def_map
+                            │
+                            ▼
+Stage 2               kagari-sema (~25–30k LOC, zero kagari-contract/ABI deps)
+                      ty (interned/shared TypeId + TypeFlags)
+                      + signatures & semantic projections (former imports/{types,functions,statics,constants})
+                      + traits (AggregateCatalog / impl matching / normalization / language protocols)
+                      + body checking (per-body TypeTable / const_eval)
+                      + AnalysisDatabase & read-only CheckedProgram
+                       ├──► kagari-analyzer / kagari-lint (no admission/contract/MIR deps)
+                       └──► Stage 3: kagari-compiler (feature = "source")
+                            admission (CheckedProgram + ExecutableModule/Provider verification,
+                                       former compile_input; compiler-owned InstanceKind/generated IDs)
+                            + provenance (former update_source / source_inspection)
+                            + elaborate (THIR-like expansion)
+                            + instances / abi / layouts
+                            + mir_lower -> kagari-mir
+```
+
+Explicit non-splits:
+
+- **Do not split `hir` from `nameres` yet:** no current consumer uses lowered
+  HIR without name resolution (formatting consumes `kagari-syntax`), and an
+  extra crate boundary would widen `HirNodes`/`Module` internals to `pub`.
+- **Do not split `typeck` from `aggregates`/`traits`:** signature checking,
+  trait selection, projection normalization and body inference collaborate
+  tightly; splitting them across crates would introduce artificial callback
+  bridges.
+
+Incremental extraction order if activated:
+
+1. **Relocate compiler-only modules without adding a crate:** move
+   `compile_input`, `update_source` and `source_inspection` into
+   `kagari-compiler`, dropping `kagari-hir`'s `kagari-contract` and dead
+   manifest dependencies and closing the writable `DefinitionContext` handoff.
+2. **Establish a strict internal DAG inside `kagari-hir`:** move
+   `imports/{types,functions,statics,constants}.rs` and `ImportedTypes` out of
+   the name/declaration layer into the signature/semantic layer, and split
+   `TypeTable` into signature vs. body tables.
+3. **Extract `kagari-sema` along the established DAG seam:** once no upward
+   imports remain from `{hir, lower, nameres, resolver, def_map}` to semantic
+   checking, moving the upper modules into `kagari-sema` becomes mechanical.
+
+### Prioritized follow-up sequence (unactivated)
+
+- **P0 — Boundary and manifest cleanup:** remove dead `bincode` and move `serde`
+  to `[dev-dependencies]`; relocate provider admission (`compile_input` /
+  `source_registration` and its `kagari-contract` import), `update_source` and
+  `source_inspection` into `kagari-compiler`; complete the immutable
+  `DefinitionTable` compiler handoff; remove single-variant
+  `NodeOrigin`/`DeclarationOrigin` shells and consolidate stage
+  wrapper/orchestration ownership tracked in `hir-model-review.md`.
+- **P1 — Core semantic data models and DAG cut:** move semantic import
+  projections out of `imports/` and `ImportedTypes` out of `Declarations`;
+  split `TypeTable` into signature/contract and per-body tables; replace
+  recursive `TypeId` with a compact interned or `Arc`+`TypeFlags`
+  representation and reduce duplication with `kagari_types::Ty`; replace
+  `ExprKind::Name` `"::"` strings + split `explicit_type` with structured
+  `Path` segments; then extract `kagari-sema` along the resulting DAG boundary.
+- **P2 — Per-body storage and symbol density:** move toward per-body storage with
+  compact 4-byte/8-byte relative node IDs and dense body fact tables, plus
+  module/lowering-scoped identifier symbol interning.
+
+## Shared crates boundary and consolidation review
+
+Inventory and dependency audit of `kagari-common`, `kagari-types`, `kagari-abi`
+and `kagari-contract` at `50e284f22`. This records observed boundaries and the
+selected Option A consolidation direction; it activates no migration.
+
+### Current inventory and findings
+
+| Crate | Non-test lines | Observed contents | Actual consumers |
+| --- | --- | --- | --- |
+| [`kagari-common`](../crates/kagari-common/src/lib.rs) | ~2.8k | `identity` (~85%), `span`, `cancellation`, `identifier`, `decode_limits` | Entire workspace, including `syntax`, `format`, `source`, `package`, `library/*`, `fuzz` |
+| [`kagari-types`](../crates/kagari-types/src/lib.rs) | ~12.6k | Pure static semantics (`ty`, `scalar`/`numeric`/`range`, `visibility`, `language`) **plus** ~6k lines of backend/host/executable declaration records, verification and `bincode` wire codecs (`declaration/*`), plus a second `decode_limits` | Frontend (`hir`, `analyzer`, `cli`, `web`) and all backend/runtime crates |
+| [`kagari-abi`](../crates/kagari-abi/src/lib.rs) | 255 | Internal JIT/AOT ↔ runtime physical `#[repr(C)]` call ABI (`native_call`), `ValueType`, backend artifact descriptors (`native`), runtime ABI version constants (`version`) | **Zero independent consumers:** every workspace crate depending on `kagari-abi` also depends on `kagari-contract` |
+| [`kagari-contract`](../crates/kagari-contract/src/lib.rs) | ~19k | Physical `representation`/`layout`/`slots`/`callable`/`host`/`native_import`, plus a trait proof catalog (`types/proofs/*`, ~2k), export verifier (`exports/*`, ~1.4k), reload update-demand verifier (`updates/*`, ~3.4k), source manifest (`source/*`, ~0.8k) and a third `decode_limits` | Backend/runtime crates (`mir`, `bytecode`, `compiler`, `codegen*`, `runtime`, `stdlib`, `kagari`), plus one leaking `FoundationNative` import in `kagari-hir` |
+
+Concrete issues:
+
+1. **`kagari-abi` currently adds crate fragmentation without isolation.**
+   Originally split from `kagari-contract` (`bb7c4afa9`) to keep physical JIT/AOT
+   calling conventions separate from semantic contracts (not as a public host C
+   FFI crate; any future host C embedding API would live in a separate
+   host-facing crate such as `kagari-capi`). Today it has only 255 lines, zero
+   consumers that do not already depend on `kagari-contract`, and splits
+   [`ValueType`](../crates/kagari-abi/src/representation.rs) from
+   [`semantic_representation`](../crates/kagari-contract/src/representation.rs)
+   across two crates.
+2. **Duplicate module names and three copies of `decode_limits.rs`.**
+   `decode_limits.rs` is duplicated across `kagari-common`, `kagari-types` and
+   `kagari-contract`. Top-level modules `callable`, `language`, `numeric` and
+   `types` collide between `kagari-types` and `kagari-contract`, obscuring
+   ownership.
+3. **`kagari-types` leaks backend/host declaration and wire payloads into the frontend.**
+   Frontend tools (`kagari-analyzer`, `kagari-web`, `kagari-hir`) need `Ty`,
+   `Visibility`, `Scalar`/`Numeric` and `Protocol`/`LangRole`, but currently pull
+   in `ExecutableModule`, `HostPathDeclaration`, `NativeDeclaration`,
+   `declaration::verify` and `declaration::wire`.
+4. **`kagari-contract` acts as an ~19k-line backend catch-all.**
+   Besides shared executable contracts, it hosts large reload-update (`updates/*`)
+   and source-manifest (`source/*`) subsystems that belong closer to
+   artifact/reload owners.
+
+### Selected direction: Option A (3-crate boundary, unactivated)
+
+Adopt a strict 3-layer shared-crate boundary (deferring Option B's 2-crate merge
+so `kagari-syntax`, `kagari-format`, `kagari-package` and `fuzz` stay free of
+semantic type dependencies):
+
+1. **`kagari-common` (language-agnostic base, ~2.8k):**
+   Retains `identity`, `span`, `cancellation`, `identifier` and the single
+   consolidated `decode_limits` module (eliminating copies in `kagari-types` and
+   `kagari-contract`). No language types, ABI or executable validation.
+2. **`kagari-types` (slimmed frontend+backend static language model, ~6k):**
+   Retains only pure static semantics (`ty`, `scalar`/`numeric`/`range`,
+   `visibility`, `language`/`Protocol`/`LangRole`). Relocates backend/host/
+   executable declarations (`ExecutableModule`, `HostPathDeclaration`,
+   `NativeDeclaration`, `declaration/wire/*`, `declaration/verify`) out to the
+   backend contract layer.
+3. **`kagari-contract` (backend/runtime executable boundary; zero frontend deps):**
+   - Frontend crates (`syntax`, `hir`, future `sema`, `analyzer`, `lint`) must
+     not depend on `kagari-contract`.
+   - Absorbs 255-line `kagari-abi` as `kagari-contract::abi` (putting `ValueType`
+     and `semantic_representation` together), unless a concrete AOT/backend
+     consumer later removes its `kagari-contract` dependency and genuinely
+     requires a standalone physical ABI crate.
+   - Absorbs the backend/host/executable declaration and wire modules relocated
+     from `kagari-types`, renames colliding modules (`callable`, `language`,
+     `numeric`, `types`) to reflect executable roles, and evaluates relocating
+     artifact/reload-specific `updates/*` and `source/*` to `kagari-bytecode` or
+     a dedicated reload layer.
 
 ## Syntax and HIR follow-ups
 
