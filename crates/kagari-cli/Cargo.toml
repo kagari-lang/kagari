@@ -35,7 +35,7 @@ aot = ["dep:kagari-codegen-cranelift", "kagari/aot-build"]
 jit = ["dep:kagari-codegen-cranelift", "kagari/native"]
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 rstest.workspace = true
