@@ -66,7 +66,7 @@ fn runtime_primitives_follow_installed_bodies_and_exact_signatures() {
             .definitions()
             .resolve(function.id())
             .unwrap()
-            .to_path();
+            .to_name();
         builder.bind(function, binding).unwrap();
         modules.push((builder.finish().unwrap(), id));
     }

@@ -92,10 +92,7 @@ fn selected_source_prelude_tracks_late_exports_and_stays_weak() {
         let graph = declared.module_graph();
         let catalog = &graph.catalog;
         let module = |package: &str, name: &str| {
-            catalog
-                .definitions()
-                .lookup_module_path(&PackageId::new(package), [name])
-                .unwrap()
+            ModuleIdentity::new(PackageId::new(package), [name]).unwrap()
         };
         let app = module("app", "a");
         let prelude = module("defaults", "implicit");
@@ -104,11 +101,11 @@ fn selected_source_prelude_tracks_late_exports_and_stays_weak() {
         let facts = &graph.node(&app).unwrap().imports;
         assert_eq!(facts.dependencies.contains(&prelude), enabled);
         let reachable = graph.reachable_order(&app, &cancel).unwrap();
-        for owner in [prelude, exports, core_option] {
-            assert_eq!(reachable.contains(&owner), enabled);
+        for owner in [&prelude, &exports, &core_option] {
+            assert_eq!(reachable.contains(owner), enabled);
         }
         let lookup = |importer, name: &str, namespace| {
-            let scope = &graph.node(&importer).unwrap().imports.scope;
+            let scope = &graph.node(importer).unwrap().imports.scope;
             catalog
                 .lookup_name(scope, name, namespace, &cancel)
                 .unwrap()
@@ -116,19 +113,19 @@ fn selected_source_prelude_tracks_late_exports_and_stays_weak() {
         let type_ns = NameNamespace::Type;
         let value_ns = NameNamespace::Value;
         let canonical = |name: &str, namespace| {
-            lookup(app, name, namespace)
+            lookup(&app, name, namespace)
                 .hit()
                 .expect("canonical name")
                 .target
         };
         for (name, namespace) in [("Option", type_ns), ("Some", value_ns), ("None", value_ns)] {
-            let result = lookup(app, name, namespace);
+            let result = lookup(&app, name, namespace);
             let qualified = canonical(&format!("names::implicit::{name}"), namespace);
             if enabled {
                 let hit = result.hit().expect("late prelude export");
                 assert!(matches!(hit.via.as_slice(), [BindingOrigin::Prelude(_)]));
                 assert!(
-                    matches!(&hit.target, ResolvedTarget::Source(source) if source.unit.module == core_option)
+                    matches!(&hit.target, ResolvedTarget::Source(source) if catalog.module_for_unit(&source.unit) == Some(&core_option))
                 );
                 assert_eq!(hit.target, qualified);
                 assert_eq!(
@@ -140,15 +137,15 @@ fn selected_source_prelude_tracks_late_exports_and_stays_weak() {
             }
         }
         assert!(
-            matches!(canonical("Option", value_ns), ResolvedTarget::Source(source) if source.unit.module == app)
+            matches!(canonical("Option", value_ns), ResolvedTarget::Source(source) if catalog.module_for_unit(&source.unit) == Some(&app))
         );
-        assert_eq!(lookup(app, "restricted", value_ns), LookupResult::Missing);
+        assert_eq!(lookup(&app, "restricted", value_ns), LookupResult::Missing);
         let shadow = module("app", "shadow");
         let local = module("app", "local");
         for name in ["Some", "None"] {
-            let hit = lookup(shadow, name, value_ns).hit().unwrap();
+            let hit = lookup(&shadow, name, value_ns).hit().unwrap();
             assert!(
-                matches!(hit.target, ResolvedTarget::Source(source) if source.unit.module == local)
+                matches!(hit.target, ResolvedTarget::Source(source) if catalog.module_for_unit(&source.unit) == Some(&local))
             );
             assert!(matches!(
                 (name, hit.via.as_slice()),
@@ -157,7 +154,7 @@ fn selected_source_prelude_tracks_late_exports_and_stays_weak() {
             ));
         }
         assert_eq!(
-            matches!(lookup(shadow, "Option", type_ns), LookupResult::Found(_)),
+            matches!(lookup(&shadow, "Option", type_ns), LookupResult::Found(_)),
             enabled
         );
         if enabled {
@@ -165,7 +162,7 @@ fn selected_source_prelude_tracks_late_exports_and_stays_weak() {
             assert!(matches!(
                 catalog
                     .lookup_member(
-                        &LookupContext::new(&prelude),
+                        &LookupContext::new(&catalog.source_unit(&prelude).unwrap()),
                         &app_ns,
                         "Some",
                         value_ns,
@@ -177,8 +174,8 @@ fn selected_source_prelude_tracks_late_exports_and_stays_weak() {
         }
         let owners = graph.reachable_order(&prelude, &cancel).unwrap();
         assert!(!owners.contains(&app));
-        assert_eq!(lookup(exports, "names", type_ns), LookupResult::Missing);
-        assert_eq!(lookup(app, "defaults", type_ns), LookupResult::Missing);
+        assert_eq!(lookup(&exports, "names", type_ns), LookupResult::Missing);
+        assert_eq!(lookup(&app, "defaults", type_ns), LookupResult::Missing);
     }
 }
 
@@ -219,17 +216,12 @@ fn selected_prelude_does_not_activate_unreferenced_rootless_dependencies() {
         .unwrap();
     let graph = declared.module_graph();
     let catalog = &graph.catalog;
-    let module = |package: &str, path: &[String]| {
-        catalog
-            .definitions()
-            .lookup_module_path(&PackageId::new(package), path)
-            .unwrap()
-    };
-    let app = module("app", &["main".into()]);
-    let activate = module("activate", &["main".into()]);
-    let prelude = module("defaults", &["implicit".into()]);
+    let module = |package: &str, path: &[&str]| ModuleIdentity::new(package, path).unwrap();
+    let app = module("app", &["main"]);
+    let activate = module("activate", &["main"]);
+    let prelude = module("defaults", &["implicit"]);
     let extension_root = module("extension", &[]);
-    let extension_api = module("extension", &["api".into()]);
+    let extension_api = module("extension", &["api"]);
     assert!(graph.node(&extension_root).is_none());
     let unused = graph.reachable_order(&app, &cancel).unwrap();
     assert!(unused.contains(&prelude));
@@ -238,11 +230,14 @@ fn selected_prelude_does_not_activate_unreferenced_rootless_dependencies() {
     assert!(used.contains(&prelude));
     assert!(used.contains(&extension_api));
     let facts = &graph.node(&activate).unwrap().imports;
+    let Some(ResolvedTarget::Namespace(prefix @ NamespaceId::InstalledPrefix(_))) =
+        facts.directives[0].resolution.target()
+    else {
+        panic!("expected the installed extension package root");
+    };
     assert_eq!(
-        facts.directives[0].resolution.target(),
-        Some(&ResolvedTarget::Namespace(NamespaceId::InstalledPrefix(
-            extension_root
-        )))
+        catalog.module_for_namespace(prefix),
+        Some(&ModuleIdentity::root(PackageId::new("extension")))
     );
     assert!(
         facts
@@ -347,30 +342,26 @@ fn selected_prelude_checks_module_access_and_imports_only_public_members() {
         .declarations(snapshot, &cancel)
         .unwrap();
     let graph = declared.module_graph();
-    let module = |identity| graph.catalog.definitions().lookup_module(identity).unwrap();
-    let app_handle = module(&app_identity);
-    let owner_handle = module(&owner_identity);
-    let prelude = module(&target);
-    let app_imports = &graph.node(&app_handle).unwrap().imports;
-    assert!(!app_imports.dependencies.contains(&prelude));
+    let app_imports = &graph.node(&app_identity).unwrap().imports;
+    assert!(!app_imports.dependencies.contains(&target));
     assert!(matches!(
         app_imports.diagnostics.as_slice(),
         [diagnostic] if diagnostic.kind == DiagnosticKind::ImportNotPublic { path: target.to_string() }
     ));
     assert!(matches!(
-        graph.reachable_order(&app_handle, &cancel),
+        graph.reachable_order(&app_identity, &cancel),
         Err(ModuleOrderError::InvalidImports(identity)) if identity == app_identity
     ));
     let lookup = |importer, name: &str| {
-        let scope = &graph.node(&importer).unwrap().imports.scope;
+        let scope = &graph.node(importer).unwrap().imports.scope;
         graph
             .catalog
             .lookup_name(scope, name, NameNamespace::Value, &cancel)
             .unwrap()
     };
-    assert_eq!(lookup(app_handle, "visible"), LookupResult::Missing);
+    assert_eq!(lookup(&app_identity, "visible"), LookupResult::Missing);
     assert!(matches!(
-        lookup(owner_handle, "visible")
+        lookup(&owner_identity, "visible")
             .hit()
             .unwrap()
             .via
@@ -378,8 +369,8 @@ fn selected_prelude_checks_module_access_and_imports_only_public_members() {
         [BindingOrigin::Prelude(_)]
     ));
     assert!(matches!(
-        lookup(owner_handle, "self::implicit::restricted"),
+        lookup(&owner_identity, "self::implicit::restricted"),
         LookupResult::Found(_)
     ));
-    assert_eq!(lookup(owner_handle, "restricted"), LookupResult::Missing);
+    assert_eq!(lookup(&owner_identity, "restricted"), LookupResult::Missing);
 }

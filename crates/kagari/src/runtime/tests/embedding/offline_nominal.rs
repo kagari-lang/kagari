@@ -18,7 +18,7 @@ use kagari_bytecode::{
 };
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, PackageId,
+    DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId as DeclarationName,
     map::DefinitionContext, metadata::DefinitionMetadata, scoped::DefinitionReferences,
     table::DefinitionId,
 };

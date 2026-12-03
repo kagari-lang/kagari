@@ -10,7 +10,9 @@ use crate::{
 };
 use kagari_abi::representation::ValueType;
 use kagari_bytecode::{instruction::StructId, program::ModuleRef};
-use kagari_common::identity::{ModuleIdentity, map::DefinitionContext};
+use kagari_common::identity::{
+    ModuleIdentity, definition::DefinitionId as DeclarationName, map::DefinitionContext,
+};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
@@ -84,9 +86,12 @@ fn slot_access_checks_nominal_owner_schema_permission_and_representation() {
         .unwrap()
         .into_records();
     let relocate = |id| {
-        let mut path = context.snapshot().resolve(id).unwrap().to_path();
-        path.module = ModuleIdentity::new(path.module.package().clone(), ["other.kgr"]).unwrap();
-        context.intern(&path).unwrap()
+        let definitions = context.snapshot();
+        let declaration = definitions.resolve(id).unwrap();
+        let owner =
+            ModuleIdentity::new(declaration.module().package().clone(), ["other.kgr"]).unwrap();
+        let relocated = DeclarationName::from_segments(owner, declaration.segments()).unwrap();
+        context.intern(&relocated).unwrap()
     };
     foreign.structures[0].declaration = relocate(foreign.structures[0].declaration);
     for field in &mut foreign.structures[0].fields {

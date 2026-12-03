@@ -7,7 +7,7 @@ use crate::{
         BindingCandidate, BindingOrigin, LocalName, ModuleGraph, ModuleImportFacts, ModuleNode,
         ModuleOrderError, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
         bindings::LookupOutcome,
-        catalog::{NamespaceCatalog, NamespaceTable},
+        catalog::{CatalogId, NamespaceCatalog, NamespaceTable},
         participation,
         solver::{ImportSolveError, SolvedImports, SolverLimits, solve},
     },
@@ -16,7 +16,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{PackageId, map::DefinitionContext, table::module::ModuleHandle},
+    identity::{ModuleIdentity, PackageId, map::DefinitionContext},
     span::Span,
 };
 use kagari_source::{
@@ -69,15 +69,13 @@ impl ModuleGraph {
     }
 
     /// Finds the representative graph node for a logical identity, or `None` if absent.
-    pub fn node(&self, module: &ModuleHandle) -> Option<&ModuleNode> {
+    pub fn node(&self, module: &ModuleIdentity) -> Option<&ModuleNode> {
         self.nodes.get(module)
     }
 
     /// Visits representative nodes in ordered logical-identity order.
-    pub fn modules(&self) -> impl Iterator<Item = (&ModuleHandle, &ModuleNode)> {
-        self.order
-            .iter()
-            .map(|module| (module, &self.nodes[module]))
+    pub fn modules(&self) -> impl Iterator<Item = (&ModuleIdentity, &ModuleNode)> {
+        self.nodes.iter()
     }
 
     /// Collects the root and transitive dependencies in sorted identity order.
@@ -87,23 +85,14 @@ impl ModuleGraph {
     ///
     /// # Errors
     ///
-    /// Returns a missing-node, foreign/later identity, invalid-import or cancellation error.
+    /// Returns a missing-node, invalid-import or cancellation error.
     pub fn reachable_order(
         &self,
-        root: &ModuleHandle,
+        root: &ModuleIdentity,
         cancel: &CancellationToken,
-    ) -> Result<Vec<ModuleHandle>, ModuleOrderError> {
-        if !self.nodes.contains_key(root) {
-            return Err(ModuleOrderError::Missing(
-                self.catalog
-                    .definitions
-                    .module_identity(*root)
-                    .map_err(ModuleOrderError::Identity)?
-                    .clone(),
-            ));
-        }
+    ) -> Result<Vec<ModuleIdentity>, ModuleOrderError> {
         let mut reachable = BTreeSet::new();
-        let mut pending = vec![*root];
+        let mut pending = vec![root];
         while let Some(module) = pending.pop() {
             cancel.check().map_err(|_| ModuleOrderError::Cancelled)?;
             if !reachable.insert(module) {
@@ -111,25 +100,20 @@ impl ModuleGraph {
             }
             let node = self
                 .nodes
-                .get(&module)
-                .ok_or_else(|| ModuleOrderError::Missing(self.catalog.identity(module).clone()))?;
+                .get(module)
+                .ok_or_else(|| ModuleOrderError::Missing(module.clone()))?;
             if !node.imports.diagnostics.is_empty() {
-                return Err(ModuleOrderError::InvalidImports(
-                    self.catalog.identity(module).clone(),
-                ));
+                return Err(ModuleOrderError::InvalidImports(module.clone()));
             }
-            pending.extend(node.dependencies().iter().cloned());
+            pending.extend(node.dependencies());
         }
-        let mut order = reachable.into_iter().collect::<Vec<_>>();
-        order.sort_by(|a, b| self.catalog.identity(*a).cmp(self.catalog.identity(*b)));
-        Ok(order)
+        Ok(reachable.into_iter().cloned().collect())
     }
 }
 
 struct IndexedModules<'a> {
     sources: Vec<&'a LoweredModule>,
-    order: Vec<ModuleHandle>,
-    members: BTreeMap<PackageId, Vec<ModuleHandle>>,
+    members: BTreeMap<PackageId, Vec<ModuleIdentity>>,
 }
 
 fn index_modules<'a>(
@@ -147,32 +131,28 @@ fn index_modules<'a>(
     });
     for module in &sources {
         cancel.check()?;
-        definitions.intern_module(module.source.module_identity())?;
+        definitions.intern_root(module.source.module_identity())?;
     }
     let table = definitions.snapshot();
+    let catalog = CatalogId::fresh();
     let mut modules = BTreeMap::<_, Vec<_>>::new();
-    let mut order = Vec::new();
     let mut members = BTreeMap::<_, Vec<_>>::new();
     for module in &sources {
         cancel.check()?;
-        let unit = SourceUnit::of(module, &table);
-        let units = modules.entry(unit.module).or_default();
+        let unit = SourceUnit::of(module, catalog);
+        let identity = module.source.module_identity();
+        let units = modules.entry(identity.clone()).or_default();
         if units.is_empty() {
-            order.push(unit.module);
             members
                 .entry(module.source.module_identity().package().clone())
                 .or_default()
-                .push(unit.module);
+                .push(identity.clone());
         }
         units.push(unit);
     }
     Ok((
-        IndexedModules {
-            sources,
-            order,
-            members,
-        },
-        NamespaceCatalog::new(table, modules, packages),
+        IndexedModules { sources, members },
+        NamespaceCatalog::new(catalog, table, modules, packages),
     ))
 }
 
@@ -192,11 +172,7 @@ fn finish_graph(
     solved: SolvedImports,
     cancel: &CancellationToken,
 ) -> Result<ModuleGraph, Cancelled> {
-    let IndexedModules {
-        sources,
-        order,
-        members,
-    } = units;
+    let IndexedModules { sources, members } = units;
     let SolvedImports {
         catalog,
         facts: mut resolved,
@@ -206,27 +182,28 @@ fn finish_graph(
     let mut source_facts = HashMap::default();
     for module in sources {
         cancel.check()?;
-        let unit = SourceUnit::of(module, &catalog.definitions);
+        let unit = catalog
+            .unit_for_lowering(module)
+            .expect("indexed source module");
         let mut facts = resolved.remove(&unit).expect("solved module");
         participation::add_references(module, &mut facts, &catalog, &members, cancel)?;
         // A package hub avoids a quadratic clique. Rootless packages use their
         // first logical module rather than requiring a physical root source.
-        let package = &members[catalog.identity(unit.module).package()];
-        let hub = package[0];
-        if unit.module == hub {
+        let identity = module.source.module_identity();
+        let package = &members[identity.package()];
+        let hub = &package[0];
+        if identity == hub {
             facts.dependencies.extend_from_slice(&package[1..]);
         } else {
-            facts.dependencies.push(hub);
+            facts.dependencies.push(hub.clone());
         }
-        facts
-            .dependencies
-            .sort_by(|a, b| catalog.identity(*a).cmp(catalog.identity(*b)));
+        facts.dependencies.sort();
         facts.dependencies.dedup();
-        let units = &catalog.modules[&unit.module];
+        let units = &catalog.modules[identity];
         if units.len() > 1 {
             facts.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::DuplicateDeclaration {
-                    name: catalog.identity(unit.module).to_string(),
+                    name: identity.to_string(),
                 })
                 .with_span(Span::default()),
             );
@@ -234,7 +211,7 @@ fn finish_graph(
         let facts = Arc::new(facts);
         if unit == units[0] {
             nodes.insert(
-                unit.module,
+                identity.clone(),
                 ModuleNode {
                     file: unit.file,
                     revision: unit.revision,
@@ -245,9 +222,9 @@ fn finish_graph(
         source_facts.insert(unit, facts);
     }
     cancel.check()?;
+
     Ok(ModuleGraph {
         nodes,
-        order,
         source_facts,
         catalog: Arc::new(catalog),
         #[cfg(test)]
@@ -270,7 +247,7 @@ pub(super) fn candidate(
         resolution: target.map_or(LookupOutcome::Absent, LookupOutcome::Resolved),
         support: Default::default(),
         origin,
-        owner: unit.module,
+        owner: *unit,
         visibility,
         location,
     }
@@ -305,7 +282,10 @@ fn add_declarations(
     module: &LoweredModule,
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
-    let unit = SourceUnit::of(module, &catalog.definitions);
+    let unit = catalog
+        .unit_for_lowering(module)
+        .expect("indexed source module");
+    let identity = module.source.module_identity();
     let mut names = NameTable::for_unit(unit);
     for item in &module.module.functions {
         cancel.check()?;
@@ -401,7 +381,7 @@ fn add_declarations(
     }
     for item in &module.module.modules {
         cancel.check()?;
-        let child = catalog.definitions.module_child(unit.module, &item.name);
+        let child = identity.child(&item.name).ok();
         let targets = child
             .and_then(|identity| catalog.modules.get(&identity))
             .map_or_else(
@@ -519,7 +499,7 @@ fn add_declarations(
         catalog.namespaces.insert(
             NamespaceId::Associated(SourceDeclRef { unit, item }),
             NamespaceTable {
-                owner: unit.module,
+                owner: identity.clone(),
                 names: Arc::new(table),
                 glob_allowed: matches!(item, SourceItem::Enum(_)),
             },
@@ -537,7 +517,7 @@ fn add_declarations(
     catalog.namespaces.insert(
         NamespaceId::Module(unit),
         NamespaceTable {
-            owner: unit.module,
+            owner: identity.clone(),
             names: Arc::new(names),
             glob_allowed: true,
         },
@@ -551,31 +531,27 @@ fn add_package_prefixes(
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
     for module in sources {
-        let unit = SourceUnit::of(module, &catalog.definitions);
+        let unit = catalog
+            .unit_for_lowering(module)
+            .expect("indexed source module");
         let portable = module.source.module_identity();
         for (len, component) in portable.segments().enumerate() {
             cancel.check()?;
-            let identity = catalog
-                .definitions
-                .lookup_module_path(portable.package(), portable.segments().take(len))
-                .expect("registered prefix");
+            let identity =
+                ModuleIdentity::new(portable.package().clone(), portable.segments().take(len))
+                    .expect("source module prefix");
             let namespace = match catalog.modules.get(&identity).map(Vec::as_slice) {
                 Some([parent]) => NamespaceId::Module(*parent),
                 Some(_) => continue,
-                None => NamespaceId::InstalledPrefix(identity),
+                None => catalog.install_prefix(&identity, unit),
             };
-            let child = catalog
-                .definitions
-                .module_child(identity, component)
-                .expect("registered child");
-            let target = catalog
-                .modules
-                .get(&child)
-                .and_then(|units| units.first())
-                .map_or_else(
-                    || NamespaceId::InstalledPrefix(child),
-                    |unit| NamespaceId::Module(*unit),
-                );
+            let child = identity.child(component).expect("source module child");
+            let target =
+                if let Some(first) = catalog.modules.get(&child).and_then(|units| units.first()) {
+                    NamespaceId::Module(*first)
+                } else {
+                    catalog.install_prefix(&child, unit)
+                };
             let table = catalog
                 .namespaces
                 .entry(namespace)

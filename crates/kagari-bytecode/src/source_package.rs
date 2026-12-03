@@ -64,9 +64,8 @@ impl VerifiedSourcePackage {
             .records()
             .remap_definitions(&mut DefinitionMapper::new(
                 &mut |id| {
-                    let path = package.definitions().resolve(*id)?.to_path();
                     definitions
-                        .lookup(&path)
+                        .lookup_view(package.definitions().resolve(*id)?)
                         .ok_or(DefinitionMappingError::InvalidContract)
                 },
                 definitions,
@@ -128,9 +127,8 @@ impl VerifiedSourcePackage {
             .records()
             .remap_definitions(&mut DefinitionMapper::new(
                 &mut |id| {
-                    let path = self.definitions().resolve(*id)?.to_path();
                     definitions
-                        .lookup(&path)
+                        .lookup_view(self.definitions().resolve(*id)?)
                         .ok_or(DefinitionMappingError::InvalidContract)
                 },
                 definitions,

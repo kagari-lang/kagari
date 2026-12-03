@@ -9,7 +9,7 @@ use crate::{
     error::EmbeddingError, program::Compilation, update::Update,
 };
 use kagari_bytecode::source_package::{SourcePackageError, VerifiedSourcePackage};
-use kagari_common::identity::{DefinitionPath, table::DefinitionId};
+use kagari_common::identity::{definition::DefinitionId as DeclarationName, table::DefinitionId};
 use kagari_contract::source::{AuthoredDeclaration, AuthoredKind};
 use kagari_runtime::module::revision::ProgramRevision;
 
@@ -21,16 +21,16 @@ use kagari_runtime::module::revision::ProgramRevision;
 pub struct SourceEditTarget {
     base: ProgramRevision,
     declaration: DefinitionId,
-    path: DefinitionPath,
+    path: DeclarationName,
     kind: AuthoredKind,
 }
 
 impl SourceEditTarget {
     pub fn name(&self) -> &str {
-        self.path.path.last().map_or("", |part| part.name.as_str())
+        self.path.name().unwrap_or_default()
     }
 
-    pub fn path(&self) -> &DefinitionPath {
+    pub fn path(&self) -> &DeclarationName {
         &self.path
     }
 
@@ -56,7 +56,7 @@ impl Compilation {
                     .definitions()
                     .resolve(declaration.declaration)
                     .map_err(|error| source_error(error.to_string()))?
-                    .to_path();
+                    .to_name();
                 Ok(SourceEditTarget {
                     base: self.program.bytecode().revision(),
                     declaration: declaration.declaration,

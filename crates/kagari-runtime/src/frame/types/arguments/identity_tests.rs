@@ -10,7 +10,8 @@ use crate::{
     value_check,
 };
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, map::DefinitionContext,
+    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
+    map::DefinitionContext,
 };
 use kagari_contract::callable::generic::GenericBody;
 use kagari_types::{
@@ -19,15 +20,11 @@ use kagari_types::{
 };
 use std::thread;
 
-fn owner(module: &str) -> DefinitionPath {
-    DefinitionPath {
-        module: ModuleIdentity::single_file(module),
-        path: vec![DefinitionPathSegment {
-            kind: DefinitionKind::Function,
-            name: "same".into(),
-            occurrence: 0,
-        }],
-    }
+fn owner(module: &str) -> DeclarationName {
+    DeclarationName::root(ModuleIdentity::single_file(module))
+        .unwrap()
+        .child(DefinitionKind::Function, "same", 0)
+        .unwrap()
 }
 
 fn binder(definitions: &DefinitionContext, module: &str) -> GenericParam {

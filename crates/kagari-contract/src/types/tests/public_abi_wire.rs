@@ -5,8 +5,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity, map::DefinitionContext, mapping::DefinitionMappingError,
-        metadata::DefinitionMetadata, scoped::DefinitionReferences,
-        table::wire::PortableDefinitionTable,
+        metadata::DefinitionMetadata, scoped::DefinitionReferences, wire::PortableDefinitionTable,
     },
 };
 use kagari_types::{

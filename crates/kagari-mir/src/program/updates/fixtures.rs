@@ -144,7 +144,7 @@ pub(crate) fn evidence(
             .snapshot()
             .resolve(initializer.declaration)
             .unwrap()
-            .to_path()
+            .to_name()
     });
     updates::build(
         modules,

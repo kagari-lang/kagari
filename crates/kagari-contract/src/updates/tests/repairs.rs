@@ -157,12 +157,12 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
             .definitions()
             .resolve(imported.records().functions[0].declaration)
             .unwrap()
-            .to_path(),
+            .to_name(),
         f.context
             .snapshot()
             .resolve(function.declaration)
             .unwrap()
-            .to_path()
+            .to_name()
     );
     // Simulate the existing planner supplying the batch; no second demand solver.
     candidate.bodies.push(f.body("requested", vec![]));

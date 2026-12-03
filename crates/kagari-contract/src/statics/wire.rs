@@ -5,7 +5,8 @@ use kagari_common::{
     identity::{
         ModuleIdentity,
         mapping::DefinitionMappingError,
-        table::wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
+        table::wire::{DefinitionDecoding, DefinitionEncoding},
+        wire::PortableDefinitionRef,
     },
 };
 use kagari_types::{ty::wire::WireType, visibility::Visibility};

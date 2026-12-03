@@ -93,14 +93,14 @@ pub fn collect_language(
             context.intern_child(owner, DefinitionKind::AssociatedType, name, 0)?;
         }
     }
-    for path in [
+    for declaration in [
         binding::option_declaration(),
         binding::ordering_declaration(),
     ] {
         cancel
             .check()
             .map_err(|_| DefinitionMappingError::Cancelled)?;
-        context.intern(&path)?;
+        context.intern(&declaration)?;
     }
     Ok(())
 }

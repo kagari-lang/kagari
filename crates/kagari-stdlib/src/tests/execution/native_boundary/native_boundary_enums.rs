@@ -1,4 +1,3 @@
-use crate::test_library;
 use crate::tests::{
     execution::native_boundary::{
         compile_program,
@@ -6,10 +5,12 @@ use crate::tests::{
     },
     support::bytecode::reload_bytecode,
 };
+use crate::{identity, test_library};
 
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
 
+use kagari_common::identity::DefinitionKind;
 use kagari_runtime::{
     error::{RuntimeError, RuntimeErrorKind},
     frame::types::arguments::TypeArgument,
@@ -25,7 +26,6 @@ use kagari_runtime::{
     value::view::ValueView,
 };
 
-use kagari_types::language::binding;
 use std::{slice, thread};
 
 const SOURCE: &str = include_str!("../../../../tests/fixtures/core_enum_payloads.kgr");
@@ -272,7 +272,7 @@ fn registered_enum_templates_construct_without_script_constructor_roots() {
     let optional = runtime
         .bind_enum_type_declaration(
             &_owner_program.root(),
-            &binding::option_declaration(),
+            &identity::type_id("Option", DefinitionKind::Enum),
             slice::from_ref(item_type.type_argument()),
         )
         .unwrap();
@@ -408,14 +408,14 @@ fn registered_variant_identities_bind_directly_and_move_with_the_runtime() {
     let applied = vm
         .bind_enum_type_declaration(
             &_owner_program.root(),
-            &event.definitions().resolve(event.id()).unwrap().to_path(),
+            &event.definitions().resolve(event.id()).unwrap().to_name(),
             &[element],
         )
         .unwrap();
     let member = applied
         .variant_declaration(
             &vm,
-            &data.definitions().resolve(data.id()).unwrap().to_path(),
+            &data.definitions().resolve(data.id()).unwrap().to_name(),
         )
         .unwrap();
     let variant = vm.bind_enum_variant_declaration::<(i32,)>(&member).unwrap();
@@ -423,7 +423,7 @@ fn registered_variant_identities_bind_directly_and_move_with_the_runtime() {
         applied
             .variant_declaration(
                 &vm,
-                &wrong.definitions().resolve(wrong.id()).unwrap().to_path()
+                &wrong.definitions().resolve(wrong.id()).unwrap().to_name()
             )
             .is_err()
     );

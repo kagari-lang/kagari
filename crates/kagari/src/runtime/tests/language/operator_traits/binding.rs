@@ -96,7 +96,7 @@ fn arithmetic_stays_direct_and_indexing_uses_its_checked_native_binding() {
                 && definitions
                     .resolve(interface.declaration)
                     .unwrap()
-                    .to_path()
+                    .to_name()
                     == library::trait_id("Index")
                 && interface.arguments == [Ty::Builtin(BuiltinType::U64)]
         })
@@ -129,17 +129,17 @@ fn arithmetic_stays_direct_and_indexing_uses_its_checked_native_binding() {
     let CallableImplementation::Native(binding) = methods[0].implementation else {
         panic!("native array Index binding")
     };
-    let expected = definitions.resolve(binding).unwrap().to_path();
+    let expected = definitions.resolve(binding).unwrap().to_name();
     assert_eq!(
-        expected.module,
-        namespaces::module("core", "array").unwrap()
+        expected.module(),
+        &namespaces::module("core", "array").unwrap()
     );
     assert_eq!(
         artifact
             .definitions()
             .resolve(module.native_imports[index.index()].binding)
             .unwrap()
-            .to_path(),
+            .to_name(),
         expected,
     );
 }

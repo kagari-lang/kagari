@@ -59,7 +59,7 @@ impl ForeignInterfaces<'_> {
                     definitions
                         .resolve(*implementation)
                         .expect("checked implementation")
-                        .to_path(),
+                        .to_name(),
                 ),
             })?;
         let signature = owner
@@ -72,7 +72,7 @@ impl ForeignInterfaces<'_> {
                     definitions
                         .resolve(*implementation)
                         .expect("checked implementation")
-                        .to_path(),
+                        .to_name(),
                 ),
             })?;
         for method in owner

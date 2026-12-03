@@ -227,7 +227,7 @@ fn native_inherent_members_support_prepared_calls_and_method_parameters() {
                 .definitions()
                 .resolve(damage_declaration.id())
                 .unwrap()
-                .to_path(),
+                .to_name(),
         )
         .unwrap();
     let damage = runtime

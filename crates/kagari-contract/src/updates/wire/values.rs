@@ -25,8 +25,9 @@ use kagari_common::identity::{
     mapping::DefinitionMappingError,
     table::{
         DefinitionId,
-        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
+        wire::{DefinitionDecoding, DefinitionEncoding},
     },
+    wire::PortableDefinitionRef,
 };
 use kagari_types::{
     callable::Signature,

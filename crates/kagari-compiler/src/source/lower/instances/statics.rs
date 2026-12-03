@@ -30,7 +30,7 @@ impl InstancePlanner<'_> {
             return Ok(None);
         };
         self.check()?;
-        let source = self.origin(parent);
+        let source = self.origin(parent)?;
         let initializer =
             source
                 .static_initializer_span(id)
@@ -42,7 +42,10 @@ impl InstancePlanner<'_> {
                 "static generated body lexical site",
             ));
         }
-        let tokens = match self.static_lexical_tokens.entry((parent.origin, id)) {
+        let tokens = match self
+            .static_lexical_tokens
+            .entry((parent.origin.clone(), id))
+        {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let text = source
@@ -131,7 +134,7 @@ impl InstancePlanner<'_> {
                 ),
                 callable: None,
                 resume: false,
-                origin: self.owner_handle(),
+                origin: self.owner_identity().clone(),
                 id,
                 body: InstanceBody::Static(item.id),
                 key,
@@ -168,9 +171,11 @@ impl InstancePlanner<'_> {
         {
             return Ok(ModuleSlotId::new(index));
         }
-        let supplier = *self.modules.get(&self.module_handle(declaration)).ok_or(
-            MirLoweringError::MissingBinding("static supplier source module"),
-        )?;
+        let supplier =
+            self.declaration_module(declaration)
+                .ok_or(MirLoweringError::MissingBinding(
+                    "static supplier source module",
+                ))?;
         let Some(ResolvedName::Static(id)) = supplier
             .environment()
             .declarations()

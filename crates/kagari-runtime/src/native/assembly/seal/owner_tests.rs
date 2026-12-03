@@ -4,7 +4,8 @@ use crate::native::{
     catalog::{DeclarationCatalog, import::CatalogImports},
 };
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, map::DefinitionContext,
+    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
+    map::DefinitionContext,
 };
 use kagari_types::{
     declaration::{
@@ -30,14 +31,10 @@ fn provider_catalogs() -> Vec<DeclarationCatalog> {
     .unwrap();
     set.add(ModuleDefinition::new(owner("exports"), |module| {
         let reference = module.reference_trait(
-            DefinitionPath {
-                module: owner("source"),
-                path: vec![DefinitionPathSegment {
-                    kind: DefinitionKind::Trait,
-                    name: "Marker".into(),
-                    occurrence: 0,
-                }],
-            },
+            &DeclarationName::root(owner("source"))
+                .unwrap()
+                .child(DefinitionKind::Trait, "Marker", 0)
+                .unwrap(),
             0,
         )?;
         module.export(
@@ -67,16 +64,12 @@ fn explicit_dependencies_and_path_exports_keep_empty_provider_owners() {
             }),
             ModuleDefinition::new(owner("facade"), |module| {
                 module.dependency(owner("empty"))?;
-                module.export_path(
+                module.export_declaration(
                     ExportName::new(NameNamespace::Type, "Marker"),
-                    DefinitionPath {
-                        module: owner("contracts"),
-                        path: vec![DefinitionPathSegment {
-                            kind: DefinitionKind::Trait,
-                            name: "Marker".into(),
-                            occurrence: 0,
-                        }],
-                    },
+                    &DeclarationName::root(owner("contracts"))
+                        .unwrap()
+                        .child(DefinitionKind::Trait, "Marker", 0)
+                        .unwrap(),
                 )
             }),
             ModuleDefinition::new(owner("prelude"), |module| {
@@ -129,16 +122,12 @@ fn dependency_and_export_paths_do_not_fabricate_providers_or_members() {
         set.add(ModuleDefinition::new(owner("consumer"), move |module| {
             assert!(module.dependency(owner("consumer")).is_err());
             if export {
-                module.export_path(
+                module.export_declaration(
                     ExportName::new(NameNamespace::Type, "Absent"),
-                    DefinitionPath {
-                        module: owner("missing"),
-                        path: vec![DefinitionPathSegment {
-                            kind: DefinitionKind::Trait,
-                            name: "Absent".into(),
-                            occurrence: 0,
-                        }],
-                    },
+                    &DeclarationName::root(owner("missing"))
+                        .unwrap()
+                        .child(DefinitionKind::Trait, "Absent", 0)
+                        .unwrap(),
                 )
             } else {
                 module.dependency(owner("missing"))
@@ -155,17 +144,13 @@ fn dependency_and_export_paths_do_not_fabricate_providers_or_members() {
         }))
         .unwrap();
         set.add(ModuleDefinition::new(owner("facade"), move |module| {
-            let path = DefinitionPath {
-                module: owner("contracts"),
-                path: vec![DefinitionPathSegment {
-                    kind: DefinitionKind::Trait,
-                    name: "Marker".into(),
-                    occurrence: 0,
-                }],
-            };
+            let path = DeclarationName::root(owner("contracts"))
+                .unwrap()
+                .child(DefinitionKind::Trait, "Marker", 0)
+                .unwrap();
             let name = ExportName::new(namespace, "Marker");
-            module.export_path(name.clone(), path.clone())?;
-            assert!(module.export_path(name, path).is_err());
+            module.export_declaration(name.clone(), &path)?;
+            assert!(module.export_declaration(name, &path).is_err());
             Ok(())
         }))
         .unwrap();

@@ -14,7 +14,7 @@ use crate::native::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName},
 };
 use kagari_types::{
     declaration::{AssociatedTypeDef, TypeDefKind, native::NativeStorageLayout},
@@ -33,15 +33,11 @@ fn owner(name: &str) -> ModuleIdentity {
     ModuleIdentity::new("forward", [name]).unwrap()
 }
 
-fn path(module: &str, kind: DefinitionKind, name: &str) -> DefinitionPath {
-    DefinitionPath {
-        module: owner(module),
-        path: vec![DefinitionPathSegment {
-            kind,
-            name: name.into(),
-            occurrence: 0,
-        }],
-    }
+fn path(module: &str, kind: DefinitionKind, name: &str) -> DeclarationName {
+    DeclarationName::root(owner(module))
+        .unwrap()
+        .child(kind, name, 0)
+        .unwrap()
 }
 
 struct Contracts {
@@ -55,11 +51,11 @@ struct Contracts {
 
 impl Contracts {
     fn reference(module: &mut ModuleDraft<'_>) -> NativeResult<Self> {
-        let hash = module.reference_trait(path("contracts", DefinitionKind::Trait, "Hash"), 0)?;
+        let hash = module.reference_trait(&path("contracts", DefinitionKind::Trait, "Hash"), 0)?;
         let hash_method = module.reference_method(&hash, "hash", 1)?;
-        let view = module.reference_trait(path("contracts", DefinitionKind::Trait, "View"), 1)?;
+        let view = module.reference_trait(&path("contracts", DefinitionKind::Trait, "View"), 1)?;
         let project =
-            module.reference_trait(path("contracts", DefinitionKind::Trait, "Project"), 1)?;
+            module.reference_trait(&path("contracts", DefinitionKind::Trait, "Project"), 1)?;
         let output = module.reference_associated_type(&project, "Output", 0)?;
         let project_method = module.reference_method(&project, "project", 1)?;
         Ok(Self {
@@ -350,7 +346,7 @@ fn unused_forward_members_still_check_existence_category_and_arity(
 ) {
     let mut set = ModuleSetBuilder::new(&DeclarationCatalog::default()).unwrap();
     set.add(ModuleDefinition::new(owner("references"), move |module| {
-        let hash = module.reference_trait(path("contracts", DefinitionKind::Trait, "Hash"), 0)?;
+        let hash = module.reference_trait(&path("contracts", DefinitionKind::Trait, "Hash"), 0)?;
         if associated {
             module.reference_associated_type(&hash, name, arity)?;
         } else {

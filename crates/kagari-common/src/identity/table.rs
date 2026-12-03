@@ -2,14 +2,14 @@
 //!
 //! Table numbers never enter portable data. A short ID is meaningful only with
 //! its owning table; exact paths are imported explicitly between contexts.
-pub mod module;
 #[cfg(test)]
 mod tests;
 pub mod wire;
 
 use crate::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, MAX_IDENTITY_PATH_SEGMENTS,
-    ModuleIdentity,
+    DefinitionKind, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity,
+    definition::{DefinitionId as DeclarationName, DefinitionSegment},
+    wire::MAX_PORTABLE_IDENTITY_RECORDS,
 };
 use std::{
     cmp::Ordering as Comparison,
@@ -79,8 +79,7 @@ pub enum DefinitionTableError {
     ForeignTable,
     #[error("definition index is outside its owning table")]
     InvalidIndex,
-    #[error("definition is not a module root")]
-    InvalidModuleRoot,
+
     #[error("definition identity path limit exceeded")]
     PathLimit,
     #[error("definition was not included in the import mapping")]
@@ -95,8 +94,7 @@ pub enum DefinitionTableError {
 struct TableData {
     modules: Vec<ModuleIdentity>,
     module_indices: HashMap<ModuleIdentity, u32>,
-    package_roots: HashMap<Symbol, DefinitionIndex>,
-    module_children: HashMap<(DefinitionIndex, Symbol), DefinitionIndex>,
+
     symbols: Vec<Arc<str>>,
     symbol_indices: HashMap<Arc<str>, Symbol>,
     nodes: Vec<Node>,
@@ -212,10 +210,26 @@ impl DefinitionTable {
         })
     }
 
-    pub fn lookup(&self, path: &DefinitionPath) -> Option<DefinitionId> {
-        let mut index = self.lookup_root(&path.module)?.index;
-        for segment in &path.path {
-            let name = *self.data.symbol_indices.get(segment.name.as_str())?;
+    /// Finds an exact name in this retained table during the identity cutover.
+    /// A hit is not evidence that a declaration is available to the caller.
+    pub fn lookup(&self, name: &DeclarationName) -> Option<DefinitionId> {
+        self.lookup_segments(name.module(), name.segments())
+    }
+
+    /// Looks up an already validated source view without allocating an owned name.
+    /// The result identifies a name, not authority to use its declaration.
+    pub fn lookup_view(&self, source: DefinitionView<'_>) -> Option<DefinitionId> {
+        self.lookup_segments(source.module(), source.segments())
+    }
+
+    fn lookup_segments<'a>(
+        &self,
+        module: &ModuleIdentity,
+        segments: impl IntoIterator<Item = DefinitionSegment<'a>>,
+    ) -> Option<DefinitionId> {
+        let mut index = self.lookup_root(module)?.index;
+        for segment in segments {
+            let name = *self.data.symbol_indices.get(segment.name)?;
             index = *self.data.node_indices.get(&Node::Child {
                 parent: index,
                 kind: segment.kind,
@@ -269,13 +283,6 @@ impl DefinitionTableBuilder {
         &mut self,
         module: &ModuleIdentity,
     ) -> Result<DefinitionId, DefinitionTableError> {
-        self.intern_module(module).map(|module| module.definition())
-    }
-
-    fn intern_root_record(
-        &mut self,
-        module: &ModuleIdentity,
-    ) -> Result<DefinitionId, DefinitionTableError> {
         if !module.within_path_limit() {
             return Err(DefinitionTableError::PathLimit);
         }
@@ -289,6 +296,18 @@ impl DefinitionTableBuilder {
             index
         };
         self.intern_node(Node::Root(module_index), 0)
+    }
+
+    fn intern_symbol(&mut self, name: &str) -> Result<Symbol, DefinitionTableError> {
+        if let Some(symbol) = self.data.symbol_indices.get(name) {
+            return Ok(*symbol);
+        }
+        let symbol = Symbol(checked_index(self.data.symbols.len())?);
+        let name: Arc<str> = Arc::from(name);
+        let data = Arc::make_mut(&mut self.data);
+        data.symbols.push(name.clone());
+        data.symbol_indices.insert(name, symbol);
+        Ok(symbol)
     }
 
     pub fn intern_child(
@@ -315,16 +334,14 @@ impl DefinitionTableBuilder {
         )
     }
 
-    pub fn intern_path(
+    /// Registers a context-free name in this writer during the identity cutover.
+    pub fn intern_name(
         &mut self,
-        path: &DefinitionPath,
+        name: &DeclarationName,
     ) -> Result<DefinitionId, DefinitionTableError> {
-        if !path.within_path_limit() {
-            return Err(DefinitionTableError::PathLimit);
-        }
-        let mut id = self.intern_root(&path.module)?;
-        for segment in &path.path {
-            id = self.intern_child(id, segment.kind, &segment.name, segment.occurrence)?;
+        let mut id = self.intern_root(name.module())?;
+        for segment in name.segments() {
+            id = self.intern_child(id, segment.kind, segment.name, segment.occurrence)?;
         }
         Ok(id)
     }
@@ -391,7 +408,7 @@ impl DefinitionTableBuilder {
         let index = if let Some(index) = self.data.node_indices.get(&node) {
             *index
         } else {
-            if self.data.nodes.len() >= wire::MAX_PORTABLE_IDENTITY_RECORDS {
+            if self.data.nodes.len() >= MAX_PORTABLE_IDENTITY_RECORDS {
                 return Err(DefinitionTableError::PortableLimit);
             }
             let index = DefinitionIndex(checked_index(self.data.nodes.len())?);
@@ -429,13 +446,6 @@ impl DefinitionRemap {
             .ok_or(DefinitionTableError::InvalidIndex)?
             .ok_or(DefinitionTableError::UnmappedDefinition)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct DefinitionSegment<'a> {
-    pub kind: DefinitionKind,
-    pub name: &'a str,
-    pub occurrence: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -488,18 +498,10 @@ impl<'a> DefinitionView<'a> {
         }
     }
 
-    pub fn to_path(self) -> DefinitionPath {
-        DefinitionPath {
-            module: self.module().clone(),
-            path: self
-                .segments()
-                .map(|segment| DefinitionPathSegment {
-                    kind: segment.kind,
-                    name: segment.name.to_owned(),
-                    occurrence: segment.occurrence,
-                })
-                .collect(),
-        }
+    /// Copies the exact name without retaining the table or conferring its scope.
+    pub fn to_name(self) -> DeclarationName {
+        DeclarationName::from_segments(self.module().clone(), self.segments())
+            .expect("a retained definition has already passed path limits")
     }
 }
 

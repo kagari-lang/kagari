@@ -29,9 +29,9 @@ fn declaration(
         .collect();
     let variants = Vec::new();
     (
-        path.module,
+        path.module().clone(),
         TypeDef {
-            name: path.path[0].name.clone(),
+            name: path.name().unwrap().to_owned(),
             kind: TypeDefKind::Native(kind),
             generic_params,
             bounds: Vec::new(),
@@ -55,7 +55,9 @@ fn native_type_templates_validate_arity_owner_and_physical_shape() {
     for kind in constructors {
         let context = DefinitionContext::new().unwrap();
         let (module, ty) = declaration(&context, kind);
-        assert_eq!(kind.declaration().path[0].kind, DefinitionKind::NativeType);
+        let declaration = kind.declaration();
+        assert_eq!(declaration.depth(), 1);
+        assert_eq!(declaration.kind(), Some(DefinitionKind::NativeType));
         let valid = |ty: TypeDef| {
             verify::validate(
                 &[PublicItem::Type(ty)],
@@ -144,10 +146,10 @@ fn native_type_templates_validate_arity_owner_and_physical_shape() {
 
 #[test]
 fn result_layouts_validate_payloads_and_reporting_facts() {
-    let path = binding::result_declaration();
-    let module = path.module.clone();
+    let name = binding::result_declaration();
+    let module = name.module().clone();
     let context = DefinitionContext::new().unwrap();
-    let owner = context.intern(&path).unwrap();
+    let owner = context.intern(&name).unwrap();
     let parameters = [0, 1].map(|position| GenericParam { owner, position });
     let root = context.intern_root(&module).unwrap();
     let payload = context

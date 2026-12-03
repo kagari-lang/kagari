@@ -12,7 +12,8 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
+        table::wire::{DefinitionDecoding, DefinitionEncoding},
+        wire::PortableDefinitionRef,
     },
 };
 use serde::{Deserialize, Serialize};

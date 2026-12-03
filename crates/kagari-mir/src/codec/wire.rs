@@ -18,7 +18,7 @@ use kagari_common::{
         mapping::{DefinitionMappingError, check_cancel},
         metadata::DefinitionMetadata,
         scoped::DefinitionReferences,
-        table::wire::PortableDefinitionTable,
+        wire::PortableDefinitionTable,
     },
 };
 use kagari_contract::{

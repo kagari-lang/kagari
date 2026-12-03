@@ -133,7 +133,7 @@ mod tests {
         .unwrap();
         let target = DefinitionContext::new().unwrap();
         let remapped = metadata.import_into(&target, &Default::default()).unwrap();
-        let path = metadata.definitions().resolve(member).unwrap().to_path();
+        let path = metadata.definitions().resolve(member).unwrap().to_name();
         let id = target.snapshot().lookup(&path).unwrap();
         assert_ne!(id, member);
         assert_eq!(remapped.records().id, DeclarationId::Definition(id));

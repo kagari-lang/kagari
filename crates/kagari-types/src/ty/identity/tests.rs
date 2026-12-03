@@ -5,38 +5,36 @@ use crate::{
 };
 use bincode::{DefaultOptions, Options};
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, associated_type_id,
+    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
 };
 use std::collections::BTreeSet;
 
-fn path(kind: DefinitionKind, name: &str) -> DefinitionPath {
-    DefinitionPath {
-        module: ModuleIdentity::single_file("types.kgr"),
-        path: vec![DefinitionPathSegment {
-            kind,
-            name: name.into(),
-            occurrence: 0,
-        }],
-    }
+fn path(kind: DefinitionKind, name: &str) -> DeclarationName {
+    DeclarationName::root(ModuleIdentity::single_file("types.kgr"))
+        .unwrap()
+        .child(kind, name, 0)
+        .unwrap()
 }
 
 fn fixture(builder: &mut DefinitionTableBuilder) -> Vec<Ty> {
     let owner_path = path(DefinitionKind::Trait, "Collection");
-    let owner = builder.intern_path(&owner_path).unwrap();
-    let item = builder
-        .intern_path(&associated_type_id(&owner_path, "Item"))
+    let owner = builder.intern_name(&owner_path).unwrap();
+    let item_name = owner_path
+        .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
-    let iter = builder
-        .intern_path(&associated_type_id(&owner_path, "Iter"))
+    let iter_name = owner_path
+        .child(DefinitionKind::AssociatedType, "Iter", 0)
         .unwrap();
+    let item = builder.intern_name(&item_name).unwrap();
+    let iter = builder.intern_name(&iter_name).unwrap();
     let host = builder
-        .intern_path(&path(DefinitionKind::HostType, "Host"))
+        .intern_name(&path(DefinitionKind::HostType, "Host"))
         .unwrap();
     let function = builder
-        .intern_path(&path(DefinitionKind::Function, "run"))
+        .intern_name(&path(DefinitionKind::Function, "run"))
         .unwrap();
     let option = builder
-        .intern_path(&crate::language::binding::option_declaration())
+        .intern_name(&crate::language::binding::option_declaration())
         .unwrap();
     let nominal = NominalTy {
         declaration: owner,
@@ -48,7 +46,7 @@ fn fixture(builder: &mut DefinitionTableBuilder) -> Vec<Ty> {
         .into(),
     };
     let mut plain = |kind, name| NominalTy {
-        declaration: builder.intern_path(&path(kind, name)).unwrap(),
+        declaration: builder.intern_name(&path(kind, name)).unwrap(),
         arguments: vec![Ty::Parameter { owner, position: 0 }],
         associated_types: Default::default(),
     };
@@ -146,7 +144,7 @@ fn canonical_bytes_ignore_process_scopes_insertion_order_and_unrelated_definitio
     let first_types = fixture(&mut first);
     let mut second = DefinitionTableBuilder::new().unwrap();
     second
-        .intern_path(&path(DefinitionKind::Function, "unrelated"))
+        .intern_name(&path(DefinitionKind::Function, "unrelated"))
         .unwrap();
     // Reverse identity allocation too, including associated keys within one type.
     let mut references = BTreeSet::new();
@@ -156,11 +154,11 @@ fn canonical_bytes_ignore_process_scopes_insertion_order_and_unrelated_definitio
             ty.definition_references(&Default::default())
                 .unwrap()
                 .into_iter()
-                .map(|id| first_table.resolve(*id).unwrap().to_path()),
+                .map(|id| first_table.resolve(*id).unwrap().to_name()),
         );
     }
     for path in references.into_iter().rev() {
-        second.intern_path(&path).unwrap();
+        second.intern_name(&path).unwrap();
     }
     let second_types = fixture(&mut second);
     let encode = |builder: &DefinitionTableBuilder, types: &[Ty]| {
@@ -178,7 +176,7 @@ fn canonical_bytes_ignore_process_scopes_insertion_order_and_unrelated_definitio
 fn foreign_handles_and_out_of_range_wire_references_fail_before_adoption() {
     let mut source = DefinitionTableBuilder::new().unwrap();
     let host = source
-        .intern_path(&path(DefinitionKind::HostType, "Host"))
+        .intern_name(&path(DefinitionKind::HostType, "Host"))
         .unwrap();
     let types = vec![Ty::Host(host)];
     let other = DefinitionTableBuilder::new().unwrap();
@@ -189,12 +187,12 @@ fn foreign_handles_and_out_of_range_wire_references_fail_before_adoption() {
     let mut portable =
         PortableTypes::encode(&source.freeze(), &types, &Default::default()).unwrap();
     let mut deep = path(DefinitionKind::Struct, "Deep");
-    deep.path.extend((0..20).map(|index| DefinitionPathSegment {
-        kind: DefinitionKind::Field,
-        name: index.to_string(),
-        occurrence: 0,
-    }));
-    let id = source.intern_path(&deep).unwrap();
+    for index in 0..20 {
+        deep = deep
+            .child(DefinitionKind::Field, &index.to_string(), 0)
+            .unwrap();
+    }
+    let id = source.intern_name(&deep).unwrap();
     let encoding = source.freeze().encode([id]).unwrap();
     portable.types[0] = WireType::encode(&Ty::Host(id), &encoding, &Default::default()).unwrap();
     let portable = codec()
@@ -211,7 +209,7 @@ fn identity_conversion_rejects_collapsed_associated_keys_and_honors_cancellation
     let mut target = DefinitionTableBuilder::new().unwrap();
     let source_types = fixture(&mut DefinitionTableBuilder::new().unwrap());
     let only = target
-        .intern_path(&path(DefinitionKind::Trait, "Only"))
+        .intern_name(&path(DefinitionKind::Trait, "Only"))
         .unwrap();
     assert_eq!(
         source_types[0]
@@ -242,7 +240,7 @@ fn scoped_binders_share_the_existing_checked_substitution_semantics() {
     assert_eq!(size_of::<GenericParam>(), 16);
     let mut definitions = DefinitionTableBuilder::new().unwrap();
     let owner = definitions
-        .intern_path(&path(DefinitionKind::Function, "run"))
+        .intern_name(&path(DefinitionKind::Function, "run"))
         .unwrap();
     let binder = GenericParam { owner, position: 0 };
     let arguments: [Ty; 1] = [Ty::Builtin(BuiltinType::I64)];
@@ -255,7 +253,7 @@ fn scoped_binders_share_the_existing_checked_substitution_semantics() {
     );
     let mut foreign = DefinitionTableBuilder::new().unwrap();
     let other_owner = foreign
-        .intern_path(&path(DefinitionKind::Function, "run"))
+        .intern_name(&path(DefinitionKind::Function, "run"))
         .unwrap();
     let other = GenericParam {
         owner: other_owner,

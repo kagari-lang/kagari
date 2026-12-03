@@ -462,13 +462,7 @@ fn public_export_graph_preserves_aliases_cycles_and_the_separate_private_entry()
         .snapshot(source, &Default::default())
         .unwrap();
     let program = snapshot.check_program(root, &Default::default()).unwrap();
-    let identity = &program
-        .root()
-        .names
-        .catalog
-        .definitions()
-        .lookup_module(program.root().lowered.source.module_identity())
-        .unwrap();
+    let identity = program.root().lowered.source.module_identity();
     let exports = program.exports();
     let damage = exports.function(identity, "damage").unwrap();
     assert_eq!(program.source_function(damage).unwrap().1.name, "calculate");
@@ -476,7 +470,14 @@ fn public_export_graph_preserves_aliases_cycles_and_the_separate_private_entry()
         exports.function(identity, "again::again::damage"),
         Some(damage)
     );
-    assert!(exports.function(identity, "api::tick").is_some());
+    let api = identity.child("api").unwrap();
+    assert_eq!(
+        exports.function(identity, "api::tick").unwrap(),
+        exports.function(&api, "tick").unwrap(),
+    );
+    let hidden = identity.child("hidden").unwrap();
+    assert!(program.dependencies(&hidden).is_some());
+    assert!(exports.function(&hidden, "calculate").is_none());
     assert!(exports.function(identity, "api").is_some());
     assert!(exports.function(identity, "concrete").is_some());
     let generic = exports.function(identity, "generic").unwrap();

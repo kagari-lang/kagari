@@ -12,7 +12,7 @@ use bincode::{DefaultOptions, Options};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, DefinitionPath, ModuleIdentity,
+        DefinitionKind, ModuleIdentity,
         map::DefinitionContext,
         mapping::{DefinitionMapper, DefinitionMappingError, check_cancel},
         metadata::DefinitionMetadata,
@@ -121,26 +121,25 @@ impl DeclarationCorrespondence {
             let owner = neutral.intern_child(root, DefinitionKind::Impl, "", 0)?;
             let mut convert = |id: &DefinitionId| {
                 self.charge()?;
-                let path = definitions.resolve(*id)?.to_path();
+                let view = definitions.resolve(*id)?;
                 if definitions.contains(record.declaration, *id)? {
                     let mut parent = owner;
-                    for segment in path.path.iter().skip(1) {
+                    for segment in view.segments().skip(1) {
                         parent = neutral.intern_child(
                             parent,
                             segment.kind,
-                            &segment.name,
+                            segment.name,
                             segment.occurrence,
                         )?;
                     }
                     Ok(parent)
-                } else if path
-                    .path
-                    .iter()
+                } else if view
+                    .segments()
                     .any(|segment| segment.kind == DefinitionKind::Impl)
                 {
                     Err(DefinitionMappingError::InvalidContract)
                 } else {
-                    Ok(neutral.intern(&path)?)
+                    Ok(neutral.intern(&view.to_name())?)
                 }
             };
             // Register references before creating the immutable target prefix.
@@ -202,33 +201,32 @@ impl DeclarationCorrespondence {
                 if mapped.contains_key(id) {
                     return Ok(());
                 }
-                let path = definitions.resolve(*id)?.to_path();
-                let target = if path
-                    .path
-                    .first()
-                    .is_some_and(|segment| segment.kind == DefinitionKind::Impl)
+                let view = definitions.resolve(*id)?;
+                let mut segments = view.segments();
+                let target = if let Some(first) = segments
+                    .next()
+                    .filter(|segment| segment.kind == DefinitionKind::Impl)
                 {
-                    let owner_path = DefinitionPath {
-                        module: path.module.clone(),
-                        path: path.path[..1].to_vec(),
-                    };
                     let owner = definitions
-                        .lookup(&owner_path)
+                        .lookup_root(view.module())
+                        .and_then(|root| {
+                            definitions.lookup_child(root, first.kind, first.name, first.occurrence)
+                        })
                         .ok_or(DefinitionMappingError::InvalidContract)?;
                     let mut parent = *implementations
                         .get(&owner)
                         .ok_or(DefinitionMappingError::InvalidContract)?;
-                    for segment in path.path.iter().skip(1) {
+                    for segment in segments {
                         parent = self.context.intern_child(
                             parent,
                             segment.kind,
-                            &segment.name,
+                            segment.name,
                             segment.occurrence,
                         )?;
                     }
                     parent
                 } else {
-                    self.context.intern(&path)?
+                    self.context.intern(&view.to_name())?
                 };
                 mapped.insert(*id, target);
                 Ok(())

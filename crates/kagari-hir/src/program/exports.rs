@@ -4,7 +4,7 @@ use crate::{
     collections::HashSet,
     hir::item::function::FunctionKind,
     imports::{
-        BindingOrigin, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
+        BindingOrigin, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem,
         catalog::LookupResult,
     },
     program::{CheckedProgram, ProgramCheckError},
@@ -14,10 +14,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity,
-        table::{DefinitionId, module::ModuleHandle},
-    },
+    identity::{MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity, table::DefinitionId},
 };
 use kagari_types::{declaration::names::NameNamespace, visibility::Visibility};
 use std::collections::BTreeMap;
@@ -28,7 +25,7 @@ const MAX_EXPORT_RECORDS: usize = 65_536;
 /// A module alias points to its canonical namespace rather than copying members.
 #[derive(Debug, Clone, Default)]
 pub struct ExportNamespace {
-    pub modules: BTreeMap<String, ModuleHandle>,
+    pub modules: BTreeMap<String, ModuleIdentity>,
     pub functions: BTreeMap<String, SourceDeclRef>,
     pub types: BTreeMap<String, TypeExport>,
 }
@@ -54,15 +51,13 @@ pub enum TypeExport {
 /// preserve declarations, normalized closed aliases and rejection-only open aliases.
 #[derive(Debug, Clone, Default)]
 pub struct ProgramExports {
-    namespaces: BTreeMap<ModuleHandle, ExportNamespace>,
+    namespaces: BTreeMap<ModuleIdentity, ExportNamespace>,
     entry: Option<SourceDeclRef>,
 }
 
 impl ProgramExports {
-    /// Borrows checked public names; source units remain owned by the checked Program.
-    /// Keys use context-local order. Resolve through the root catalog and sort portable
-    /// identities when emitting an externally ordered representation.
-    pub fn namespaces(&self) -> &BTreeMap<ModuleHandle, ExportNamespace> {
+    /// Borrows public names in canonical module order; source units remain owned by the checked Program.
+    pub fn namespaces(&self) -> &BTreeMap<ModuleIdentity, ExportNamespace> {
         &self.namespaces
     }
 
@@ -74,7 +69,7 @@ impl ProgramExports {
 
     /// Resolves a relative public function path, including module/re-export aliases.
     /// Empty components, absent/private names and paths over the identity bound fail.
-    pub fn function(&self, root: &ModuleHandle, path: &str) -> Option<&SourceDeclRef> {
+    pub fn function(&self, root: &ModuleIdentity, path: &str) -> Option<&SourceDeclRef> {
         let mut parts = path.split("::").peekable();
         let mut current = root;
         for _ in 0..MAX_IDENTITY_PATH_SEGMENTS {
@@ -97,10 +92,10 @@ impl ProgramExports {
     ) -> Result<Self, ProgramCheckError> {
         let root = program.root();
         let catalog = &root.names.catalog;
-        let mut pending = vec![NamespaceId::Module(SourceUnit::of(
-            &root.lowered,
-            &catalog.definitions,
-        ))];
+        let unit = catalog
+            .unit_for_lowering(&root.lowered)
+            .ok_or_else(|| ProgramCheckError::Exports("missing checked root source unit".into()))?;
+        let mut pending = vec![NamespaceId::Module(unit)];
         let mut seen = HashSet::default();
         let mut result = Self::default();
         let mut records = 0usize;
@@ -109,27 +104,20 @@ impl ProgramExports {
             if !seen.insert(namespace) {
                 continue;
             }
-            let Some(identity) = module_handle(&namespace) else {
+            if matches!(namespace, NamespaceId::Associated(_)) {
                 continue;
-            };
+            }
             let table = catalog
                 .namespaces
                 .get(&namespace)
-                .ok_or(ProgramCheckError::Exports(format!(
-                    "missing public namespace {}",
-                    catalog.identity(identity)
-                )))?;
+                .ok_or_else(|| ProgramCheckError::Exports("missing public namespace".into()))?;
+            let identity = &table.owner;
             let mut exported = ExportNamespace::default();
             for name in table.names.entries.keys() {
                 let spelling = name.as_str();
                 for category in NameNamespace::ALL {
                     cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
-                    let Some(target) = public_target(
-                        &table.names,
-                        catalog.identity(identity),
-                        spelling,
-                        category,
-                    )?
+                    let Some(target) = public_target(&table.names, identity, spelling, category)?
                     else {
                         continue;
                     };
@@ -142,11 +130,18 @@ impl ProgramExports {
                                 .types
                                 .insert(spelling.into(), checked_type_export(program, &source)?);
                         }
-                        ResolvedTarget::Namespace(child) => {
-                            if let Some(target) = module_handle(&child) {
-                                exported.modules.insert(name.as_str().into(), target);
-                                pending.push(child);
-                            }
+                        ResolvedTarget::Namespace(child)
+                            if !matches!(child, NamespaceId::Associated(_)) =>
+                        {
+                            let target = catalog.module_for_namespace(&child).ok_or_else(|| {
+                                ProgramCheckError::Exports(format!(
+                                    "missing public namespace for {identity}::{spelling}"
+                                ))
+                            })?;
+                            exported
+                                .modules
+                                .insert(name.as_str().into(), target.clone());
+                            pending.push(child);
                         }
                         _ => continue,
                     }
@@ -158,11 +153,11 @@ impl ProgramExports {
                     }
                 }
             }
-            result.namespaces.insert(identity, exported);
+            result.namespaces.insert(identity.clone(), exported);
         }
         result.entry = root.lowered.module.functions.iter().find_map(|function| {
             let source = SourceDeclRef {
-                unit: SourceUnit::of(&root.lowered, &catalog.definitions),
+                unit,
                 item: SourceItem::Function(function.id),
             };
             (function.name == "main"
@@ -219,12 +214,7 @@ fn checked_type_export(
     source: &SourceDeclRef,
 ) -> Result<TypeExport, ProgramCheckError> {
     let invalid = || ProgramCheckError::Exports("missing checked public type declaration".into());
-    let module = program
-        .by_file
-        .get(&source.unit.file)
-        .map(|index| &program.modules[*index])
-        .filter(|module| source.unit.matches(&module.lowered, module.definitions()))
-        .ok_or_else(invalid)?;
+    let module = program.source_module(source.unit).ok_or_else(invalid)?;
     let id = module
         .declarations
         .definition(source.item.local().ok_or_else(invalid)?)
@@ -266,12 +256,4 @@ fn script_function(program: &CheckedProgram, source: &SourceDeclRef) -> bool {
             module.lowered.module.functions[signature.id.index()].kind == FunctionKind::User
                 && matches!(signature.implementation, FunctionImplementation::Script)
         })
-}
-
-fn module_handle(namespace: &NamespaceId) -> Option<ModuleHandle> {
-    match namespace {
-        NamespaceId::Module(source) => Some(source.module),
-        NamespaceId::InstalledPrefix(identity) => Some(*identity),
-        NamespaceId::Associated(_) => None,
-    }
 }

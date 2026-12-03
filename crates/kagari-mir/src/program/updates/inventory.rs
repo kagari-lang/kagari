@@ -109,7 +109,7 @@ pub(super) fn collect(
     index.initializers.sort_by_key(|initializer| {
         definitions
             .resolve(initializer.declaration)
-            .map(|view| view.to_path())
+            .map(|view| view.to_name())
             .ok()
     });
     for id in &index.sources {

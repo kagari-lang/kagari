@@ -31,14 +31,14 @@ fn packaged_result_preserves_only_propagated_origins() {
     let decoded = round_trip_bytecode(bytecode.into_unverified());
     let program = decoded.records();
     let definitions = decoded.definitions();
-    let path = binding_id(&result_declaration().module, "forward_err_origin");
+    let path = binding_id(result_declaration().module(), "forward_err_origin").unwrap();
     let binding = definitions
         .lookup(&path)
         .expect("core Result helper identity");
     let owner_index = program
         .modules
         .iter()
-        .position(|module| module.identity == path.module)
+        .position(|module| &module.identity == path.module())
         .expect("core Result module");
     let owner = &program.modules[owner_index];
     let (function_index, dst, import) = owner

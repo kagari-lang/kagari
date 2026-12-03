@@ -2,7 +2,9 @@ use super::compile;
 use crate::runtime::tests::language::library_namespaces::standard_engine;
 use crate::test_support::bytecode::load_bytecode;
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, metadata::DefinitionMetadata,
+    DefinitionKind,
+    definition::{DefinitionId as DeclarationName, DefinitionSegment},
+    metadata::DefinitionMetadata,
 };
 use kagari_runtime::{error::RuntimeErrorKind, module::entry::ProgramEntry};
 use kagari_types::ty::{NominalTy, Ty};
@@ -35,21 +37,22 @@ fn main() -> i32 { boxed().read() }
         .execute_module(&loaded, "boxed", vm.execution_options())
         .unwrap()
         .return_value;
-    let method = DefinitionPath {
-        module: loaded.bytecode.identity.clone(),
-        path: vec![
-            DefinitionPathSegment {
+    let method = DeclarationName::from_segments(
+        loaded.bytecode.identity.clone(),
+        [
+            DefinitionSegment {
                 kind: DefinitionKind::Trait,
-                name: "Read".into(),
+                name: "Read",
                 occurrence: 0,
             },
-            DefinitionPathSegment {
+            DefinitionSegment {
                 kind: DefinitionKind::Method,
-                name: "read".into(),
+                name: "read",
                 occurrence: 0,
             },
         ],
-    };
+    )
+    .unwrap();
     let method = loaded.definitions().lookup(&method).unwrap();
     let resolved = vm.resolve_interface_method(&value, &method).unwrap();
     let parent = resolved.interface_type().clone();

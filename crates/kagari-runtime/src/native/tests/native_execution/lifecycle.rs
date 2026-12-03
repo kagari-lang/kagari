@@ -27,7 +27,7 @@ fn shared_code_survives_its_preparer_and_each_independent_installation() {
     let context = DefinitionContext::new().unwrap();
     let source = VerifiedProgram::new(scoped_program("Record"), &context).unwrap();
     let source_id = source.modules()[0].structures[0].declaration;
-    let path = source.definitions().resolve(source_id).unwrap().to_path();
+    let path = source.definitions().resolve(source_id).unwrap().to_name();
     let original = source
         .modules()
         .iter()
@@ -65,7 +65,7 @@ fn shared_code_survives_its_preparer_and_each_independent_installation() {
     let b_id = b.bytecode.structures[0].declaration;
     assert_eq!(a_id, b_id);
     assert!(Arc::ptr_eq(&a.bytecode, &b.bytecode));
-    assert_eq!(b.definitions().resolve(b_id).unwrap().to_path(), path);
+    assert_eq!(b.definitions().resolve(b_id).unwrap().to_name(), path);
     assert!(a.verified_program().same_version(b.verified_program()));
     drop((a, first));
     assert!(intermediate.iter().all(|weak| weak.upgrade().is_some()));

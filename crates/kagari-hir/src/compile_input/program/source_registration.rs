@@ -101,7 +101,7 @@ fn project_records(
     let target = module.definitions();
     let mut resolve = |id: &DefinitionId| {
         target
-            .lookup(&provider.definitions().resolve(*id)?.to_path())
+            .lookup_view(provider.definitions().resolve(*id)?)
             .ok_or(DefinitionMappingError::InvalidContract)
     };
     let projected = records
@@ -170,7 +170,7 @@ fn match_storage(
             .map_err(|_| AdmissionError::InvalidModule("invalid Native type identity"))?;
         let ty = by_id
             .remove(&id)
-            .ok_or_else(|| AdmissionError::MissingNativeStorage(identity.to_path()))?;
+            .ok_or_else(|| AdmissionError::MissingNativeStorage(identity.to_name()))?;
         validate_storage(module, declaration, id, &ty, cancel)?;
     }
     if !by_id.is_empty() {
@@ -293,7 +293,7 @@ fn match_schemas(
             .map_err(|_| AdmissionError::InvalidModule("invalid Host type identity"))?;
         let schema = by_id
             .remove(&id)
-            .ok_or_else(|| AdmissionError::MissingHostSchema(identity.to_path()))?;
+            .ok_or_else(|| AdmissionError::MissingHostSchema(identity.to_name()))?;
         let checked = module
             .aggregates
             .native_type(&id)
@@ -504,7 +504,7 @@ fn match_callables(
                 .definitions()
                 .resolve(*id)
                 .map_err(|_| AdmissionError::InvalidModule("invalid authored Native identity"))?
-                .to_path();
+                .to_name();
             return Err(AdmissionError::MissingNativeEvidence(path));
         }
     }

@@ -122,9 +122,9 @@ fn opaque_loans_accept_compatible_reloaded_descriptors() {
     let current = loaded.clone();
     let before = runtime.select_program(&loaded).unwrap();
     let definitions = before.definitions();
-    let owner = definitions.lookup_module(decl.identity()).unwrap();
+    let owner = definitions.lookup_root(decl.identity()).unwrap();
     let stats = definitions
-        .lookup_child(owner.definition(), DefinitionKind::NativeType, "Stats", 0)
+        .lookup_child(owner, DefinitionKind::NativeType, "Stats", 0)
         .unwrap();
     let descriptor = runtime
         .bind_native_type_declaration::<Stats>(&loaded.root(), stats, definitions, &[])

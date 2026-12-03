@@ -62,13 +62,13 @@ fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
         let offset = text.rfind(path).unwrap();
         let root_hit = queries.source_target_at(root, offset).unwrap();
         assert!(
-            matches!(root_hit.target, ResolvedTarget::Namespace(NamespaceId::Module(ref unit)) if snapshot.module_graph().catalog.definitions().module_identity(unit.module).unwrap().path_eq(&["m"]))
+            matches!(root_hit.target, ResolvedTarget::Namespace(NamespaceId::Module(ref unit)) if snapshot.module_graph().catalog.module_for_unit(unit).unwrap().path_eq(&["m"]))
         );
         let child = queries
             .source_target_at(root, offset + "m::".len())
             .unwrap();
         assert!(
-            matches!(child.target, ResolvedTarget::Namespace(NamespaceId::Module(ref unit)) if snapshot.module_graph().catalog.definitions().module_identity(unit.module).unwrap().path_eq(&["m", "nested"]))
+            matches!(child.target, ResolvedTarget::Namespace(NamespaceId::Module(ref unit)) if snapshot.module_graph().catalog.module_for_unit(unit).unwrap().path_eq(&["m", "nested"]))
         );
         let target = queries
             .source_target_at(root, offset + "m::nested::".len())
@@ -103,7 +103,7 @@ fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
             let hit = queries.source_target_at(root, span.start).unwrap();
             match token {
                 "pkg" => {
-                    let ResolvedTarget::Namespace(NamespaceId::InstalledPrefix(module)) =
+                    let ResolvedTarget::Namespace(namespace @ NamespaceId::InstalledPrefix(_)) =
                         hit.target
                     else {
                         panic!("expected an implicit package root, got {hit:?}");
@@ -111,8 +111,7 @@ fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
                     let identity = snapshot
                         .module_graph()
                         .catalog
-                        .definitions()
-                        .module_identity(module)
+                        .module_for_namespace(&namespace)
                         .unwrap();
                     assert_eq!(identity.package().as_str(), "pkg");
                     assert!(identity.is_root());
@@ -121,7 +120,7 @@ fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
                 }
                 "m" | "nested" => assert!(matches!(hit.target,
                     ResolvedTarget::Namespace(NamespaceId::Module(ref unit))
-                        if snapshot.module_graph().catalog.definitions().module_identity(unit.module).unwrap().path_eq(if token == "m" { &["m"] } else { &["m", "nested"] }))),
+                        if snapshot.module_graph().catalog.module_for_unit(unit).unwrap().path_eq(if token == "m" { &["m"] } else { &["m", "nested"] }))),
                 _ => assert!(matches!(hit.target,
                     ResolvedTarget::Source(ref source) if source.unit.file == leaf)),
             }
@@ -196,15 +195,15 @@ fn repeated_super_prefixes_keep_physical_sites_when_root_underflows() {
             }
             let hit = queries.source_target_at(file, span.start).unwrap();
             if slot == 2 && index == 2 {
-                let ResolvedTarget::Namespace(NamespaceId::InstalledPrefix(module)) = hit.target
+                let ResolvedTarget::Namespace(namespace @ NamespaceId::InstalledPrefix(_)) =
+                    hit.target
                 else {
                     panic!("third super must reach the implicit package root: {hit:?}");
                 };
                 let identity = snapshot
                     .module_graph()
                     .catalog
-                    .definitions()
-                    .module_identity(module)
+                    .module_for_namespace(&namespace)
                     .unwrap();
                 assert_eq!(identity.package().as_str(), "pkg");
                 assert!(identity.is_root());
@@ -220,7 +219,7 @@ fn repeated_super_prefixes_keep_physical_sites_when_root_underflows() {
                 };
                 assert!(matches!(hit.target,
                     ResolvedTarget::Namespace(NamespaceId::Module(ref unit))
-                        if snapshot.module_graph().catalog.definitions().module_identity(unit.module).unwrap().path_eq(&expected_path)));
+                        if snapshot.module_graph().catalog.module_for_unit(unit).unwrap().path_eq(&expected_path)));
             }
         }
     }
@@ -334,15 +333,12 @@ fn equal_glob_targets_keep_origins_and_absent_categories_release_fallback() {
     assert!(matches!(&imports.directives[0].resolution,
         DirectiveResolution::Named(outcomes) if outcomes.types == LookupOutcome::Absent && outcomes.values == LookupOutcome::Absent));
     assert!(snapshot.check_program(broken, &Default::default()).is_err());
-    assert!(imports.dependencies.iter().any(|module| {
-        snapshot
-            .module_graph()
-            .catalog
-            .definitions()
-            .module_identity(*module)
-            .unwrap()
-            .path_eq(&["left"])
-    }));
+    assert!(
+        imports
+            .dependencies
+            .iter()
+            .any(|module| { module.path_eq(&["left"]) })
+    );
     assert!(
         snapshot
             .queries()

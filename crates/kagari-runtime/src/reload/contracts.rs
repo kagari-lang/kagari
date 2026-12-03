@@ -389,13 +389,11 @@ fn changed(id: DefinitionId, definitions: &DefinitionTable) -> ReloadValidationE
     let declaration = definitions
         .resolve(id)
         .map(|view| {
-            let path = view.to_path();
             format!(
                 "{}::{}",
-                path.module,
-                path.path
-                    .iter()
-                    .map(|part| part.name.as_str())
+                view.module(),
+                view.segments()
+                    .map(|part| part.name)
                     .collect::<Vec<_>>()
                     .join("::")
             )

@@ -1,7 +1,7 @@
 //! Explicit contextual conversion of identity-bearing metadata records.
 use crate::{
     cancellation::CancellationToken,
-    identity::table::{DefinitionId, DefinitionTable, DefinitionTableError, module::ModuleHandle},
+    identity::table::{DefinitionId, DefinitionTable, DefinitionTableError},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -72,13 +72,9 @@ impl<'a> DefinitionMapper<'a> {
         source: &DefinitionId,
     ) -> Result<DefinitionId, DefinitionMappingError> {
         self.check()?;
-        (self.convert)(source)
-    }
-
-    /// Maps a module identity and checks that the destination is still a module root.
-    pub fn module(&mut self, source: ModuleHandle) -> Result<ModuleHandle, DefinitionMappingError> {
-        let id = self.reference(&source.definition())?;
-        Ok(self.target.module_handle(id)?)
+        let id = (self.convert)(source)?;
+        self.target.resolve(id)?;
+        Ok(id)
     }
 }
 

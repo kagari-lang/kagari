@@ -521,8 +521,8 @@ pub fn greet(player: Player) -> String {
     let PublicItem::InterfaceTable(other) = &mut same_label else {
         unreachable!()
     };
-    common::edit_definition(&context, &mut other.declaration, |path| {
-        path.module = ModuleIdentity::new("other-package", path.module.segments()).unwrap()
+    common::edit_definition(&context, &mut other.declaration, |module, _| {
+        *module = ModuleIdentity::new("other-package", module.segments()).unwrap()
     });
     assert_eq!(table.name(), same_label.name());
     assert_ne!(

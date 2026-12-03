@@ -18,7 +18,8 @@ use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
+        DefinitionKind, ModuleIdentity,
+        definition::{DefinitionId as DeclarationName, DefinitionSegment},
         metadata::DefinitionMetadata,
     },
 };
@@ -62,7 +63,7 @@ fn verified_provider_projection_seals_only_selected_authored_targets() {
         DeclarationCatalog::from_verified_provider_modules(&program, [&owner], &cancel).unwrap();
     assert!(catalog.named_type(&foreign, "Foreign").is_err());
     assert_eq!(targets.len(), 4);
-    assert!(targets.keys().all(|path| path.module == owner));
+    assert!(targets.keys().all(|name| name.module() == &owner));
     assert!(
         catalog
             .trait_reference(&path(&owner, &[(DefinitionKind::Trait, "Read", 0)]))
@@ -217,7 +218,6 @@ fn compile(cancel: &CancellationToken) -> VerifiedBytecodeProgram {
         .map(|module| {
             let definitions = module.definitions;
             let root = definitions.lookup_root(&module.identity).unwrap();
-            let handle = definitions.lookup_module(&module.identity).unwrap();
             let records = ExecutableModule {
                 identity: module.identity,
                 native_declarations: module
@@ -256,15 +256,12 @@ fn compile(cancel: &CancellationToken) -> VerifiedBytecodeProgram {
                 host_schemas: vec![],
                 host_paths: vec![],
             };
-            (
-                handle,
-                DefinitionMetadata::checked(definitions.clone(), records, cancel).unwrap(),
-            )
+            DefinitionMetadata::checked(definitions.clone(), records, cancel).unwrap()
         })
         .collect::<Vec<_>>();
     let evidence = evidence
         .iter()
-        .map(|(handle, records)| (*handle, records))
+        .map(|records| (&records.records().identity, records))
         .collect::<Vec<_>>();
     let admitted =
         CheckedCompilation::from_program_with_provider_evidence(&checked, &evidence, cancel)
@@ -275,16 +272,16 @@ fn compile(cancel: &CancellationToken) -> VerifiedBytecodeProgram {
         .unwrap()
 }
 
-fn path(owner: &ModuleIdentity, segments: &[(DefinitionKind, &str, u32)]) -> DefinitionPath {
-    DefinitionPath {
-        module: owner.clone(),
-        path: segments
+fn path(owner: &ModuleIdentity, segments: &[(DefinitionKind, &str, u32)]) -> DeclarationName {
+    DeclarationName::from_segments(
+        owner.clone(),
+        segments
             .iter()
-            .map(|&(kind, name, occurrence)| DefinitionPathSegment {
+            .map(|&(kind, name, occurrence)| DefinitionSegment {
                 kind,
-                name: name.into(),
+                name,
                 occurrence,
-            })
-            .collect(),
-    }
+            }),
+    )
+    .unwrap()
 }

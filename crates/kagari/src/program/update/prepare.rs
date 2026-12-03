@@ -18,7 +18,7 @@ use kagari_bytecode::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionPath, ModuleIdentity, table::DefinitionId},
+    identity::{ModuleIdentity, definition::DefinitionId as DeclarationName, table::DefinitionId},
     span::Span,
 };
 use kagari_contract::{
@@ -60,7 +60,7 @@ pub(super) fn validate_batch(update: &Update) -> CompileResult<()> {
 }
 
 struct FunctionEdit<'a> {
-    declaration: DefinitionPath,
+    declaration: DeclarationName,
     range: Span,
     text: &'a str,
 }
@@ -68,7 +68,7 @@ struct FunctionEdit<'a> {
 /// Expected extents are derived only after resolving a checked authored declaration.
 /// They validate candidate syntax; callers cannot submit them as edit authority.
 struct ExpectedFunction {
-    declaration: DefinitionPath,
+    declaration: DeclarationName,
     physical_module: ModuleIdentity,
     inserted: Span,
 }
@@ -133,8 +133,8 @@ pub(super) fn check_candidate(
                     .definitions()
                     .resolve(record.declaration)
                     .map_err(|error| source_error(error.to_string()))?
-                    .to_path();
-                let file = authored_document(captured, package, &record, &declaration.module)?;
+                    .to_name();
+                let file = authored_document(captured, package, &record, declaration.module())?;
                 let edits = documents.entry(file.id()).or_default();
                 if edits.whole.is_some() {
                     return Err(source_error("whole-file and function replacements overlap"));
@@ -389,7 +389,7 @@ fn validate_functions(
             .definitions()
             .resolve(record.declaration)
             .map_err(|error| source_error(error.to_string()))?
-            .to_path();
+            .to_name();
         declarations.insert(path, record);
     }
     for expected in expected {
@@ -455,10 +455,8 @@ mod tests {
 
     fn edit(range: Span, text: &str) -> FunctionEdit<'_> {
         FunctionEdit {
-            declaration: DefinitionPath {
-                module: ModuleIdentity::single_file("preflight.kgr"),
-                path: Vec::new(),
-            },
+            declaration: DeclarationName::root(ModuleIdentity::single_file("preflight.kgr"))
+                .unwrap(),
             range,
             text,
         }

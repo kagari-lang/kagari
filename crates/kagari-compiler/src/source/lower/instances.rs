@@ -5,10 +5,10 @@ use kagari_abi::representation::ValueType;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind,
+        DefinitionKind, ModuleIdentity,
         map::DefinitionContext,
         mapping::DefinitionMappingError,
-        table::{DefinitionId, DefinitionTable, module::ModuleHandle},
+        table::{DefinitionId, DefinitionTable},
     },
     span::Span,
 };
@@ -20,7 +20,7 @@ use kagari_hir::{
     aggregates::{
         AggregateCatalog, implementations::ImplementationSearchLimits, traits::MethodDefault,
     },
-    compile_input::program::CheckedModule,
+    compile_input::program::{CheckedCompilation, CheckedModule},
     declarations::DeclarationId,
     hir::{
         ids::{BodyOwner, ExprId, FunctionId, StaticId},
@@ -43,7 +43,7 @@ use kagari_types::{
 };
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    slice,
+    ptr, slice,
 };
 
 pub(crate) mod bridge_identities;
@@ -109,7 +109,7 @@ pub(super) struct Instance {
     pub classification: InstanceClassification,
     pub callable: Option<CallableInstance>,
     pub resume: bool,
-    pub origin: ModuleHandle,
+    pub origin: ModuleIdentity,
     pub id: InstanceId,
     pub body: InstanceBody,
     pub key: InstanceKey,
@@ -231,7 +231,7 @@ pub(super) struct CallableInstance {
 
 #[derive(Clone)]
 pub(super) struct InterfaceBridgeRequest {
-    pub origin: ModuleHandle,
+    pub origin: ModuleIdentity,
     pub declaration: DefinitionId,
     pub parameters: Vec<GenericParam>,
     pub receiver: TypeId,
@@ -242,11 +242,11 @@ pub(super) struct InterfaceBridgeRequest {
 pub(super) struct InstancePlanner<'a> {
     module: &'a CheckedModule<'a>,
     // A default body's spans belong to its trait, not its impl-owned placement.
-    pub span_origin: ModuleHandle,
+    pub span_origin: ModuleIdentity,
     pub context: &'a DefinitionContext,
     pub bridge_identities: &'a mut BridgeIdentities,
     pub catalog: &'a AggregateCatalog,
-    modules: &'a HashMap<ModuleHandle, &'a CheckedModule<'a>>,
+    compilation: &'a CheckedCompilation<'a>,
     native_declarations: &'a HashMap<DefinitionId, NativeDeclaration>,
     pub options: &'a MirLoweringOptions,
     pub instances: Vec<Instance>,
@@ -263,7 +263,7 @@ pub(super) struct InstancePlanner<'a> {
     // One receiving identity per authored local declaration for this planner.
     local_function_placements: HashMap<DefinitionId, DefinitionId>,
     // Shared by all generated descendants of one initializer in this planner.
-    static_lexical_tokens: HashMap<(ModuleHandle, StaticId), Vec<Span>>,
+    static_lexical_tokens: HashMap<(ModuleIdentity, StaticId), Vec<Span>>,
     generic_count: usize,
     operation_depth: usize,
     interfaces: HashSet<(DefinitionId, Vec<TypeId>)>,
@@ -290,14 +290,19 @@ impl<'a> InstancePlanner<'a> {
         self.context.snapshot()
     }
 
-    pub fn module_handle(&self, id: DefinitionId) -> ModuleHandle {
-        self.definitions()
-            .module_of(id)
-            .expect("checked compilation definition")
+    fn declaration_module(&self, id: DefinitionId) -> Option<&'a CheckedModule<'a>> {
+        let definitions = self.definitions();
+        self.compilation
+            .module(definitions.resolve(id).ok()?.module())
     }
 
-    pub fn owner_handle(&self) -> ModuleHandle {
-        self.module.handle()
+    fn owns(&self, id: DefinitionId) -> bool {
+        self.declaration_module(id)
+            .is_some_and(|module| ptr::eq(module, self.module))
+    }
+
+    pub fn owner_identity(&self) -> &'a ModuleIdentity {
+        self.module.source().module_identity()
     }
 
     pub fn enqueue_resume(
@@ -341,8 +346,8 @@ impl<'a> InstancePlanner<'a> {
             bridge_identities,
             context: inputs.context,
             catalog: inputs.catalog,
-            modules: &inputs.modules_by_handle,
-            span_origin: module.handle(),
+            compilation: inputs.compilation,
+            span_origin: module.source().module_identity().clone(),
             native_declarations: &inputs.native_declarations,
             module,
             options,
@@ -386,17 +391,21 @@ impl<'a> InstancePlanner<'a> {
         }
     }
 
-    pub fn source_module(&self, origin: ModuleHandle) -> &'a CheckedModule<'a> {
-        self.modules[&origin]
+    pub fn source_module(
+        &self,
+        origin: &ModuleIdentity,
+    ) -> Result<&'a CheckedModule<'a>, MirLoweringError> {
+        self.compilation
+            .module(origin)
+            .ok_or(MirLoweringError::MissingBinding("instance source module"))
     }
 
-    pub fn origin(&self, instance: &Instance) -> &'a CheckedModule<'a> {
-        self.source_module(instance.origin)
+    pub fn origin(&self, instance: &Instance) -> Result<&'a CheckedModule<'a>, MirLoweringError> {
+        self.source_module(&instance.origin)
     }
 
     pub fn aggregate_catalog(&self, declaration: &DefinitionId) -> &'a AggregateCatalog {
-        self.modules
-            .get(&self.module_handle(*declaration))
+        self.declaration_module(*declaration)
             .map(|module| module.environment().aggregates())
             .unwrap_or(self.catalog)
     }
@@ -409,7 +418,11 @@ impl<'a> InstancePlanner<'a> {
         span: Span,
     ) -> Result<InstanceId, MirLoweringError> {
         self.enqueue_protocol_body(
-            (parent.origin, parent.body, parent.substitution.clone()),
+            (
+                parent.origin.clone(),
+                parent.body,
+                parent.substitution.clone(),
+            ),
             protocol,
             ty,
             span,
@@ -443,7 +456,11 @@ impl<'a> InstancePlanner<'a> {
                 "protocol adapter source context",
             ))?;
         self.enqueue_protocol_body(
-            (self.owner_handle(), parent, TypeSubstitution::default()),
+            (
+                self.owner_identity().clone(),
+                parent,
+                TypeSubstitution::default(),
+            ),
             protocol,
             ty,
             span,
@@ -466,7 +483,7 @@ impl<'a> InstancePlanner<'a> {
 
     fn enqueue_protocol_body(
         &mut self,
-        context: (ModuleHandle, InstanceBody, TypeSubstitution),
+        context: (ModuleIdentity, InstanceBody, TypeSubstitution),
         protocol: Protocol,
         ty: &TypeId,
         span: Span,
@@ -571,7 +588,7 @@ impl<'a> InstancePlanner<'a> {
     }
 
     pub fn native_function(&self, declaration: &DefinitionId) -> Option<&TypedFunction> {
-        let module = self.modules.get(&self.module_handle(*declaration))?;
+        let module = self.declaration_module(*declaration)?;
         let ResolvedName::Function(id) = module
             .environment()
             .declarations()
@@ -657,9 +674,11 @@ impl<'a> InstancePlanner<'a> {
             )
             .collect();
         substitution.insert_receiver(contract.id, receiver);
-        let origin = self.modules.get(&self.module_handle(method.id)).ok_or(
-            MirLoweringError::MissingBinding("default body source module"),
-        )?;
+        let origin = self
+            .declaration_module(method.id)
+            .ok_or(MirLoweringError::MissingBinding(
+                "default body source module",
+            ))?;
         let Some(ResolvedName::Function(function)) = origin
             .environment()
             .declarations()
@@ -669,7 +688,7 @@ impl<'a> InstancePlanner<'a> {
                 "default body source function",
             ));
         };
-        let origin = self.module_handle(method.id);
+        let origin = origin.source().module_identity().clone();
         if !key.arguments.is_empty() {
             self.charge_layout_instance(span)?;
         }
@@ -727,7 +746,7 @@ impl<'a> InstancePlanner<'a> {
             BridgeKey::Intrinsic(receiver.clone(), interface.clone()),
         )?;
         self.interface_bridges.push(InterfaceBridgeRequest {
-            origin: self.span_origin,
+            origin: self.span_origin.clone(),
             declaration: id,
             parameters: Vec::new(),
             receiver: receiver.clone(),
@@ -827,7 +846,7 @@ impl<'a> InstancePlanner<'a> {
                     .collect();
                 self.require_parent_interfaces(&receiver, &interface, &assumptions, span)?;
             }
-            if self.module_handle(*declaration) == self.owner_handle()
+            if self.owns(*declaration)
                 && let Some(contract) = self.catalog.implementation_signature(declaration)
             {
                 for method in self
@@ -897,7 +916,7 @@ impl<'a> InstancePlanner<'a> {
                 ));
             };
             self.record_interface(&declaration, &arguments, span)?;
-            if self.module_handle(declaration) == self.owner_handle() {
+            if self.owns(declaration) {
                 let signature = self.catalog.implementation_signature(&declaration).ok_or(
                     MirLoweringError::MissingBinding("parent interface contract"),
                 )?;
@@ -1010,7 +1029,7 @@ impl<'a> InstancePlanner<'a> {
             classification: InstanceClassification::Named(*declaration),
             resume: false,
             callable: None,
-            origin: self.module_handle(*declaration),
+            origin: module.source().module_identity().clone(),
             id,
             body: InstanceBody::Function(function),
             key,
@@ -1068,7 +1087,7 @@ impl<'a> InstancePlanner<'a> {
             classification,
             resume,
             callable: None,
-            origin: parent.origin,
+            origin: parent.origin.clone(),
             id,
             body: parent.body,
             key,

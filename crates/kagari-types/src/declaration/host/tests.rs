@@ -26,11 +26,8 @@ use crate::{
 };
 use bincode::{DefaultOptions, Options};
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity,
-    map::DefinitionContext,
-    mapping::DefinitionMappingError,
-    metadata::DefinitionMetadata,
-    table::{DefinitionTable, wire::PortableDefinitionTable},
+    DefinitionKind, ModuleIdentity, map::DefinitionContext, mapping::DefinitionMappingError,
+    metadata::DefinitionMetadata, table::DefinitionTable, wire::PortableDefinitionTable,
 };
 use std::slice;
 

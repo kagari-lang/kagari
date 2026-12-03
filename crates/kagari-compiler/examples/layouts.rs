@@ -93,14 +93,9 @@ fn main() {
     };
     let snapshot = analysis.snapshot(sources, &cancel).unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
-    let owner = checked
-        .root()
-        .definitions()
-        .lookup_module(&storage)
-        .unwrap();
     let input = CheckedCompilation::from_program_with_provider_evidence(
         &checked,
-        &[(owner, evidence)],
+        &[(&storage, evidence)],
         &cancel,
     )
     .unwrap();

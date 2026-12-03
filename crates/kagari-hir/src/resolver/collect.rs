@@ -8,9 +8,7 @@ use crate::{
         ids::{BodyOwner, BodySelection, HirOwner},
         item::function::FunctionKind,
     },
-    imports::{
-        BindingOrigin, ModuleGraph, ModuleImportFacts, SourceUnit, catalog::NamespaceCatalog,
-    },
+    imports::{BindingOrigin, ModuleGraph, ModuleImportFacts, catalog::NamespaceCatalog},
     lower::LoweredModule,
     resolver::{
         resolve::BodyResolver,
@@ -39,10 +37,11 @@ pub fn resolve_names(
 ) -> Result<AnalysisResult<ResolvedNames>, AnalysisError> {
     let definitions = DefinitionContext::new().map_err(DefinitionMappingError::from)?;
     let graph = ModuleGraph::build([lowered], &definitions, &Default::default())?;
-    let imports = graph
-        .imports_for(&SourceUnit::of(lowered, &graph.catalog.definitions))
-        .unwrap()
-        .clone();
+    let unit = graph
+        .catalog
+        .unit_for_lowering(lowered)
+        .expect("indexed source module");
+    let imports = graph.imports_for(&unit).unwrap().clone();
     let declarations =
         collect_declarations(lowered, imports, graph.catalog.clone(), &Default::default());
     Ok(AnalysisResult {

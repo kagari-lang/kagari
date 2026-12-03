@@ -21,7 +21,7 @@ fn contract(
     name: &str,
     instance: bool,
 ) -> NativeResult<(DraftReference, DraftMember, DraftMember)> {
-    let interface = module.reference_trait(path("contracts", DefinitionKind::Trait, name), 1)?;
+    let interface = module.reference_trait(&path("contracts", DefinitionKind::Trait, name), 1)?;
     let output = module.reference_associated_type(&interface, "Output", 0)?;
     let member = module.reference_method(&interface, "convert", 1)?;
     let input = interface.parameter(0)?;

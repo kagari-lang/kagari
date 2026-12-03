@@ -3,73 +3,95 @@
 //! Consumers must resolve and validate the actual installed declarations/layouts.
 use crate::ty::{NominalTy, Ty};
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
+    DefinitionKind, ModuleIdentity,
+    definition::DefinitionId as DeclarationName,
     table::{DefinitionId, DefinitionTable},
 };
+use std::sync::LazyLock;
 
 /// Match an external symbolic query against an ID in its retained scope.
-pub fn matches(id: &DefinitionId, expected: &DefinitionPath, table: &DefinitionTable) -> bool {
-    table.lookup(expected) == Some(*id)
-}
-
-fn core_type(module: &str, name: &str, kind: DefinitionKind) -> DefinitionPath {
-    DefinitionPath {
-        module: ModuleIdentity::new("kagari-core", [module]).expect("fixed core type module path"),
-        path: vec![DefinitionPathSegment {
-            kind,
-            name: name.into(),
-            occurrence: 0,
-        }],
+pub fn matches(id: &DefinitionId, expected: &DeclarationName, table: &DefinitionTable) -> bool {
+    let Ok(view) = table.resolve(*id) else {
+        return false;
+    };
+    if view.module() != expected.module() {
+        return false;
+    }
+    match (view.last(), expected.depth()) {
+        (None, 0) => true,
+        (Some(segment), 1) => {
+            Some(segment.kind) == expected.kind()
+                && Some(segment.name) == expected.name()
+                && Some(segment.occurrence) == expected.occurrence()
+                && view.segments().nth(1).is_none()
+        }
+        (Some(_), 2..) => view.segments().eq(expected.segments()),
+        _ => false,
     }
 }
 
-fn declaration(module: &str, name: &str) -> DefinitionPath {
-    core_type(module, name, DefinitionKind::Enum)
+fn core_type(module: &str, name: &str, kind: DefinitionKind) -> DeclarationName {
+    let module = ModuleIdentity::new("kagari-core", [module]).expect("fixed core type module path");
+    DeclarationName::root(module)
+        .and_then(|root| root.child(kind, name, 0))
+        .expect("fixed core type declaration name")
 }
 
 /// The type constructed by async functions and blocks, regardless of imports.
-pub fn future_declaration() -> DefinitionPath {
-    core_type("future", "Future", DefinitionKind::NativeType)
+pub fn future_declaration() -> DeclarationName {
+    static NAME: LazyLock<DeclarationName> =
+        LazyLock::new(|| core_type("future", "Future", DefinitionKind::NativeType));
+    NAME.clone()
 }
 
-fn applied(table: &DefinitionTable, module: &str, name: &str, arguments: Vec<Ty>) -> Option<Ty> {
+fn applied(table: &DefinitionTable, name: &DeclarationName, arguments: Vec<Ty>) -> Option<Ty> {
     Some(Ty::Enum(NominalTy {
-        declaration: table.lookup(&declaration(module, name))?,
+        declaration: table.lookup(name)?,
         arguments,
         associated_types: Default::default(),
     }))
 }
 
-pub fn option_declaration() -> DefinitionPath {
-    declaration("option", "Option")
+pub fn option_declaration() -> DeclarationName {
+    static NAME: LazyLock<DeclarationName> =
+        LazyLock::new(|| core_type("option", "Option", DefinitionKind::Enum));
+    NAME.clone()
 }
 
-pub fn result_declaration() -> DefinitionPath {
-    declaration("result", "Result")
+pub fn result_declaration() -> DeclarationName {
+    static NAME: LazyLock<DeclarationName> =
+        LazyLock::new(|| core_type("result", "Result", DefinitionKind::Enum));
+    NAME.clone()
 }
 
-pub fn ordering_declaration() -> DefinitionPath {
-    declaration("cmp", "Ordering")
+pub fn ordering_declaration() -> DeclarationName {
+    static NAME: LazyLock<DeclarationName> =
+        LazyLock::new(|| core_type("cmp", "Ordering", DefinitionKind::Enum));
+    NAME.clone()
 }
 
-pub fn bound_declaration() -> DefinitionPath {
-    declaration("ops", "Bound")
+pub fn bound_declaration() -> DeclarationName {
+    static NAME: LazyLock<DeclarationName> =
+        LazyLock::new(|| core_type("ops", "Bound", DefinitionKind::Enum));
+    NAME.clone()
 }
 
 /// Iterator.next's declared result constructor in the supplied scope.
 /// Returns None when the nominal core declaration has not been registered.
 pub fn option(table: &DefinitionTable, item: Ty) -> Option<Ty> {
-    applied(table, "option", "Option", vec![item])
+    applied(table, &option_declaration(), vec![item])
 }
 
 /// Checked conversion result constructor in the supplied scope.
 /// Returns None when the nominal core declaration has not been registered.
 pub fn result(table: &DefinitionTable, value: Ty, error: Ty) -> Option<Ty> {
-    applied(table, "result", "Result", vec![value, error])
+    applied(table, &result_declaration(), vec![value, error])
 }
 
-pub fn control_flow_declaration() -> DefinitionPath {
-    declaration("ops", "ControlFlow")
+pub fn control_flow_declaration() -> DeclarationName {
+    static NAME: LazyLock<DeclarationName> =
+        LazyLock::new(|| core_type("ops", "ControlFlow", DefinitionKind::Enum));
+    NAME.clone()
 }
 
 /// Core enum declarations with conditional member comparison and hashing.

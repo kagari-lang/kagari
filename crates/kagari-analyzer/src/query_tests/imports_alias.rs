@@ -49,8 +49,7 @@ fn type_alias_definition_scope_imports_reexports_and_navigation() {
         file.definitions()
             .resolve(nominal.declaration)
             .unwrap()
-            .to_path()
-            .module
+            .module()
             .path_eq(&["library"])
     );
 }

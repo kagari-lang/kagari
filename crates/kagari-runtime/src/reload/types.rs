@@ -39,16 +39,14 @@ impl<'a> TypeDeclarations<'a> {
             return Ok(export.clone());
         };
         let invalid = ReloadValidationError::PublicExportMismatch;
-        let path = definitions
-            .resolve(*id)
-            .map_err(|_| invalid.clone())?
-            .to_path();
-        let [segment] = path.path.as_slice() else {
+        let declaration = definitions.resolve(*id).map_err(|_| invalid.clone())?;
+        let mut segments = declaration.segments();
+        let (Some(segment), None) = (segments.next(), segments.next()) else {
             return Err(invalid);
         };
         let item = self
             .items
-            .get(&(&path.module, segment.name.as_str()))
+            .get(&(declaration.module(), segment.name))
             .ok_or_else(|| invalid.clone())?;
         let nominal = NominalTy {
             declaration: *id,

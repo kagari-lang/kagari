@@ -203,11 +203,11 @@ fn type_exports_round_trip_remap_and_encode_canonically() {
     // Reverse allocation, including associated binding keys, must not affect bytes.
     for id in [function, host, native, second, first, cell, interface] {
         destination
-            .intern(&source.resolve(id).unwrap().to_path())
+            .intern(&source.resolve(id).unwrap().to_name())
             .unwrap();
     }
     let target = destination.snapshot();
-    let mut convert = |id: &DefinitionId| Ok(destination.intern(&source.resolve(*id)?.to_path())?);
+    let mut convert = |id: &DefinitionId| Ok(destination.intern(&source.resolve(*id)?.to_name())?);
     let cancel = CancellationToken::default();
     let remapped = exports
         .remap_definitions(&mut DefinitionMapper::new(&mut convert, &target, &cancel))
@@ -241,7 +241,7 @@ fn type_exports_round_trip_remap_and_encode_canonically() {
         );
         let mut reached = false;
         let mut foreign = |id: &DefinitionId| {
-            let path = source.resolve(*id)?.to_path();
+            let path = source.resolve(*id)?.to_name();
             let mapped = if *id == rejected {
                 reached = true;
                 *id
@@ -290,7 +290,7 @@ fn type_leaf_validation_precedes_backend_authority() {
     let table = context.snapshot();
     let foreign = DefinitionContext::new()
         .unwrap()
-        .intern(&table.resolve(cell).unwrap().to_path())
+        .intern(&table.resolve(cell).unwrap().to_name())
         .unwrap();
     let invalid = [
         TypeExport::Declaration(function),

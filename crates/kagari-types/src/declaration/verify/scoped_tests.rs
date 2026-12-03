@@ -19,7 +19,8 @@ use crate::{
 };
 use kagari_common::cancellation::CancellationToken;
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
+    DefinitionKind, ModuleIdentity,
+    definition::DefinitionId as DeclarationName,
     map::DefinitionContext,
     mapping::DefinitionMapper,
     scoped::{DefinitionReferences, RemapDefinitions},
@@ -28,15 +29,11 @@ use kagari_common::identity::{
 use rstest::rstest;
 use std::{collections::BTreeSet, slice};
 
-fn interface() -> DefinitionPath {
-    DefinitionPath {
-        module: ModuleIdentity::single_file("scope"),
-        path: vec![DefinitionPathSegment {
-            kind: DefinitionKind::Trait,
-            name: "Output".into(),
-            occurrence: 0,
-        }],
-    }
+fn interface(kind: DefinitionKind) -> DeclarationName {
+    DeclarationName::root(ModuleIdentity::single_file("scope"))
+        .unwrap()
+        .child(kind, "Output", 0)
+        .unwrap()
 }
 
 #[rstest]
@@ -70,7 +67,7 @@ fn noncanonical_character_constants_are_rejected(#[case] value: &str) {
 #[test]
 fn scoped_validation_preserves_kind_member_and_host_identity_rules() {
     let context = DefinitionContext::new().unwrap();
-    let declaration = context.intern(&interface()).unwrap();
+    let declaration = context.intern(&interface(DefinitionKind::Trait)).unwrap();
     let member = context
         .intern_child(declaration, DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
@@ -86,20 +83,12 @@ fn scoped_validation_preserves_kind_member_and_host_identity_rules() {
         .unwrap();
     nominal.associated_types.insert(wrong_member, value);
     cases.push((Ty::Trait(nominal), false));
-    let host = DefinitionPath {
-        module: ModuleIdentity::single_file("game"),
-        path: vec![DefinitionPathSegment {
-            kind: DefinitionKind::HostType,
-            name: "Entity".into(),
-            occurrence: 0,
-        }],
-    };
+    let root = DeclarationName::root(ModuleIdentity::single_file("game")).unwrap();
+    let host = root.child(DefinitionKind::HostType, "Entity", 0).unwrap();
     cases.push((Ty::Host(context.intern(&host).unwrap()), true));
-    let mut wrong_host = host;
-    wrong_host.path.last_mut().unwrap().kind = DefinitionKind::Struct;
+    let wrong_host = root.child(DefinitionKind::Struct, "Entity", 0).unwrap();
     cases.push((Ty::Host(context.intern(&wrong_host).unwrap()), false));
-    let mut wrong_nominal = interface();
-    wrong_nominal.path.last_mut().unwrap().kind = DefinitionKind::Struct;
+    let wrong_nominal = interface(DefinitionKind::Struct);
     cases.push((
         Ty::Trait(NominalTy {
             declaration: context.intern(&wrong_nominal).unwrap(),
@@ -319,7 +308,7 @@ fn structured_extras_validate_nominal_types_in_both_native_and_script_routes() {
 fn canonical_type_order_ignores_interning_and_associated_member_order() {
     let cancel = Default::default();
     let source = DefinitionContext::new().unwrap();
-    let declaration = source.intern(&interface()).unwrap();
+    let declaration = source.intern(&interface(DefinitionKind::Trait)).unwrap();
     let first = source
         .intern_child(declaration, DefinitionKind::AssociatedType, "A", 0)
         .unwrap();
@@ -364,7 +353,7 @@ fn canonical_type_order_ignores_interning_and_associated_member_order() {
     cases
         .visit_definition_ids(
             &mut |id| {
-                paths.insert(source_table.resolve(*id)?.to_path());
+                paths.insert(source_table.resolve(*id)?.to_name());
                 Ok(())
             },
             &cancel,
@@ -372,12 +361,12 @@ fn canonical_type_order_ignores_interning_and_associated_member_order() {
         .unwrap();
     let mut builder = DefinitionTableBuilder::new().unwrap();
     for path in paths.iter().rev() {
-        builder.intern_path(path).unwrap();
+        builder.intern_name(path).unwrap();
     }
     let table = builder.freeze();
     let scoped = cases
         .remap_definitions(&mut DefinitionMapper::new(
-            &mut |id| Ok(table.lookup(&source_table.resolve(*id)?.to_path()).unwrap()),
+            &mut |id| Ok(table.lookup(&source_table.resolve(*id)?.to_name()).unwrap()),
             &table,
             &cancel,
         ))

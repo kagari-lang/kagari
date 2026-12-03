@@ -392,9 +392,7 @@ impl InstancePlanner<'_> {
                 .collect::<Vec<_>>();
             self.record_interface(&implementation, &arguments, span)?;
             self.record_layout_root(&receiver, &Default::default(), span)?;
-            if kind == CallableImplementation::Script
-                && self.module_handle(target) == self.owner_handle()
-            {
+            if kind == CallableImplementation::Script && self.owns(target) {
                 self.enqueue_declaration(&target, instance_arguments.clone(), span)?;
             }
             selected.push(NativeCallableApplication {

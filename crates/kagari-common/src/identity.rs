@@ -1,13 +1,15 @@
 //! Source/semantic identity is distinct from runtime slots and display spelling.
 mod codec;
+pub mod definition;
 pub mod map;
 pub mod mapping;
 pub mod metadata;
 mod package;
 pub mod scoped;
 pub mod table;
-use crate::{decode_limits::bounded_vec, identifier::is_identifier};
-use serde::{Deserialize, Deserializer, Serialize};
+pub mod wire;
+use crate::identifier::is_identifier;
+use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::{
     cmp::Ordering,
@@ -22,16 +24,6 @@ pub const MAX_IDENTITY_PATH_SEGMENTS: usize = 64;
 
 /// Maximum combined UTF-8 length of path segments, excluding the package and separators.
 pub const MAX_IDENTITY_PATH_BYTES: usize = u16::MAX as usize;
-
-fn definition_path<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<DefinitionPathSegment>, D::Error> {
-    bounded_vec(
-        deserializer,
-        MAX_IDENTITY_PATH_SEGMENTS,
-        "definition identity path segment",
-    )
-}
 
 /// Opaque, shared package name. Its spelling need not be a Kagari identifier.
 #[derive(Clone, Eq)]
@@ -402,14 +394,6 @@ impl PartialOrd for ModuleIdentity {
     }
 }
 
-/// Exact portable declaration identity, independent of any in-memory table index.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct DefinitionPath {
-    pub module: ModuleIdentity,
-    #[serde(deserialize_with = "definition_path")]
-    pub path: Vec<DefinitionPathSegment>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum DefinitionKind {
     Function,
@@ -428,41 +412,6 @@ pub enum DefinitionKind {
     // Append new kinds to preserve the existing Serde discriminants.
     NativeType,
     HostType,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct DefinitionPathSegment {
-    pub kind: DefinitionKind,
-    pub name: String,
-    /// Source-order occurrence among declarations with the same parent, kind and name.
-    /// Usually zero; also distinguishes malformed duplicates and unnamed impl blocks.
-    pub occurrence: u32,
-}
-
-impl DefinitionPath {
-    pub fn within_path_limit(&self) -> bool {
-        self.module.within_path_limit() && self.path.len() <= MAX_IDENTITY_PATH_SEGMENTS
-    }
-}
-
-pub fn associated_type_id(owner: &DefinitionPath, name: &str) -> DefinitionPath {
-    let mut id = owner.clone();
-    id.path.push(DefinitionPathSegment {
-        kind: DefinitionKind::AssociatedType,
-        name: name.to_owned(),
-        occurrence: 0,
-    });
-    id
-}
-
-pub fn associated_const_id(owner: &DefinitionPath, name: &str) -> DefinitionPath {
-    let mut id = owner.clone();
-    id.path.push(DefinitionPathSegment {
-        kind: DefinitionKind::Const,
-        name: name.to_owned(),
-        occurrence: 0,
-    });
-    id
 }
 
 #[cfg(test)]

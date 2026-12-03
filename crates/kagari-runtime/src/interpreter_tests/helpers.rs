@@ -115,7 +115,7 @@ fn register_vm_host_path_runtime(access: PathAccess) -> (Runtime, Arc<Mutex<i32>
         .definitions()
         .lookup_child(player, DefinitionKind::Field, "hp", 0)
         .unwrap();
-    let field = declaration.definitions().resolve(field).unwrap().to_path();
+    let field = declaration.definitions().resolve(field).unwrap().to_name();
     module.install(&mut runtime).unwrap();
     let player_id = runtime.types().get_by_name("game::Player").unwrap().id;
     let i32_id = runtime.types().get_by_name("i32").unwrap().id;

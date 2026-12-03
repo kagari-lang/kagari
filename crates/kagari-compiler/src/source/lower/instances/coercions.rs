@@ -60,7 +60,7 @@ impl InstancePlanner<'_> {
             )?),
             resume: false,
             callable: Some(body),
-            origin: parent.origin,
+            origin: parent.origin.clone(),
             id,
             body: parent.body,
             key,

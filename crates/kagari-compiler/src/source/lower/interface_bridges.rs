@@ -80,7 +80,7 @@ impl InterfaceBridges {
             .trait_(&request.interface.declaration)
             .ok_or(MirLoweringError::MissingBinding("interface bridge trait"))?;
         let mut methods = Vec::new();
-        planner.span_origin = request.origin;
+        planner.span_origin = request.origin.clone();
         for method in &contract.methods {
             planner.check()?;
             let declaration = planner
@@ -93,7 +93,7 @@ impl InterfaceBridges {
                 target: prepare_target(planner, &request, declaration)?,
             });
         }
-        planner.span_origin = planner.owner_handle();
+        planner.span_origin = planner.owner_identity().clone();
         Ok(Some(PreparedBridge { request, methods }))
     }
 
@@ -257,13 +257,7 @@ impl InterfaceBridges {
                 effects,
                 debug: MirFunctionDebugMetadata {
                     source: None,
-                    source_module: Some(
-                        planner
-                            .source_module(origin)
-                            .source()
-                            .module_identity()
-                            .clone(),
-                    ),
+                    source_module: Some(origin.clone()),
                     source_span: span,
                     locals: params
                         .iter()
@@ -285,7 +279,7 @@ impl InterfaceBridges {
             };
             function.debug.source = capture_origin(
                 &function,
-                Some(planner.source_module(origin).source()),
+                Some(planner.source_module(&origin)?.source()),
                 &planner.options.cancel,
             )?;
             classifications.push((

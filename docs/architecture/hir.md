@@ -239,8 +239,8 @@ reviewed inline capacities; ID checks and allocation behavior are unchanged.
 | `UseId` | Selects one authored declaration in Module.uses, including recovery with no import leaves. Its range selects Module.imports leaves without changing resolution. |
 | `AttributeTarget` | Item/member/use identity in the matching module. Methods name FunctionId; inline associated members name trait/impl plus category-list position. It is not a cross-lowering identity. |
 | `SourceDeclRef` | Carries a full `SourceUnit` plus a declaration handle for cross-module access. Do not index the importing module with it. |
-| `ModuleHandle` | A checked definition-table module root. Resolve through `names.catalog.definitions()` or `ModuleGraph.catalog.definitions()`; membership in the table alone does not declare a source namespace. |
-| `DefinitionId` | Interpreted by its matching immutable definition-table prefix; distinct from all lowering-local IDs. Exact owned paths belong to explicit authoring/display queries. |
+| `ModuleIdentity` | Exact logical module name; the retained graph or namespace catalog determines whether that module is present and visible. |
+| `identity::table::DefinitionId` | Interpreted by its matching immutable definition-table prefix; distinct from lowering-local IDs and the context-free declaration names used by explicit authoring and display queries. |
 | `BindingId` | An analysis identity, scoped body definition and resolved local slot. Changing the definition context does not change the binding's owning analysis or source slot. |
 
 Parameter identity comes from its owning function's retained list. Two functions can each
@@ -257,9 +257,11 @@ Retaining one lowering preserves its `LoweringId`; a new analysis request create
 fresh lowerings even for identical source.
 Existing `arena` fields/accessors name this identity, not a bump allocator. The graph uses
 ordinary owned `Vec`/`String` storage; no external-arena or borrowed-HIR redesign is involved.
-`SourceUnit` additionally records a context-owned module handle, file key and
-revision. Even when file/revision/arena are identical, a handle from an independent
-context is foreign. Source graphs are built in the request's definition context.
+`SourceUnit` records the exact file key, revision, lowering and owning catalog.
+`NamespaceCatalog` associates a retained source key with its logical module.
+Even when file/revision/arena and the definition table are identical, a source
+key from an independently built catalog is foreign. An admitted `BodyKey`
+also identifies the analysis that produced the body's facts.
 [NodeOrigin](../../crates/kagari-hir/src/hir/origin.rs) carries a byte range in the
 matching lowering's source, including recovery anchors. Analyzer derives
 reference-token/path sites from the exact retained syntax.
@@ -270,9 +272,8 @@ fields. Their Rust models have no parameter selecting paths versus IDs. A
 body owners and static Native/Host contracts. `DefinitionMetadata::checked` validates
 those references against an immutable prefix; it does not validate language meaning.
 Resolution inputs retain their own immutable namespace catalog. Metadata
-publication checks their local unit/catalog agreement and visits module roots and
-dependencies; lookup checks complete source units. These source records do not
-support cross-context remapping.
+publication checks their local unit/catalog agreement, and lookup checks complete
+source units. These source records do not support cross-context remapping.
 
 Independently reusable facts implement `RemapDefinitions`: import their referenced
 ancestor closure, then rebuild ID fields and unique keys in the destination scope.
@@ -281,11 +282,10 @@ its body definition to the destination's `read` ID while retaining the analysis 
 local slot; a binding from another source analysis still cannot identify `saved`.
 Collapsed keys, cancellation and identity/traversal limits reject conversion.
 
-Source addresses inside reusable method and import facts participate in this
-conversion: `SourceUnit.module` is remapped and checked against the destination
-table as a module root. File, revision, arena and local declaration item stay
-unchanged. Import indexes remap their source-address keys together with their
-values; this does not transfer a namespace catalog or authorize cross-arena lookup.
+Source addresses inside reusable method and import facts are not remapped.
+They still name the source owner, file, revision, arena and local declaration
+item. Mapping semantic declaration IDs does not transfer a namespace catalog or
+authorize cross-arena lookup.
 
 Whole analyzed/prepared/declaration bundles retain source node tables, name tables and
 semantic input versions. They expose reference validation and editable scoped

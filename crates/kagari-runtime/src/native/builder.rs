@@ -27,7 +27,8 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, DefinitionPath, ModuleIdentity,
+        DefinitionKind, ModuleIdentity,
+        definition::DefinitionId as DeclarationName,
         map::DefinitionContext,
         mapping::DefinitionMapper,
         metadata::DefinitionMetadata,
@@ -49,7 +50,7 @@ pub struct ModuleBuilder {
     pub(crate) bindings: BTreeMap<DefinitionId, NativeBinding>,
     pub(crate) storage: BTreeMap<DefinitionId, NativeStorage>,
     pub(crate) path_bindings: Vec<(HostPathDeclaration, HostPathAdapter)>,
-    required_source_traits: BTreeSet<DefinitionPath>,
+    required_source_traits: BTreeSet<DeclarationName>,
     function_parameters: BTreeMap<DefinitionId, Vec<String>>,
 }
 

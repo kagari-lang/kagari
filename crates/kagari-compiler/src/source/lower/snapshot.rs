@@ -8,7 +8,7 @@ use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_contract::types::identity;
 use kagari_mir::{function::MirModule, ids::InstanceId, verify::verify_mir};
 
-impl ModuleLowering {
+impl ModuleLowering<'_> {
     /// Copy unoptimized products and independently verify a fresh module candidate.
     ///
     /// Call only after successful processing and after rechecking all module-prefix
@@ -30,10 +30,8 @@ impl ModuleLowering {
                 "unfinished module lowering",
             ));
         }
-        let module = *inputs
-            .modules_by_handle
-            .get(&self.owner)
-            .ok_or(MirLoweringError::MissingBinding("lowering source module"))?;
+        let module = self.owner;
+        Self::check_owner(module, inputs)?;
         let products = self.products();
         let mut functions = products.functions.to_vec();
         for bridge in products.bridge_functions {
@@ -51,18 +49,9 @@ impl ModuleLowering {
             external_types: Vec::new(),
             dependencies: inputs
                 .compilation
-                .dependencies(module.handle())
+                .dependencies(module.source().module_identity())
                 .expect("checked dependencies")
-                .iter()
-                .map(|handle| {
-                    module
-                        .environment()
-                        .definitions()
-                        .module_identity(*handle)
-                        .expect("checked dependency")
-                        .clone()
-                })
-                .collect(),
+                .to_vec(),
             structures: products.structures.to_vec(),
             enumerations: products.enumerations.to_vec(),
             identity: module.source().module_identity().clone(),

@@ -132,7 +132,7 @@ fn source_only_inventory_imports_without_reverification_and_honors_cancellation(
                 let mapped = admission.runtime_id(*id).unwrap();
                 let original = attached.definitions().resolve(*id).unwrap();
                 let local = admission.target().resolve(mapped).unwrap();
-                assert_eq!(original.to_path(), local.to_path());
+                assert_eq!(original.to_name(), local.to_name());
                 assert_eq!(admission.product_id(mapped), Some(*id));
                 Ok(())
             },
@@ -516,12 +516,9 @@ fn split_impl_locators_never_alias_authored_extents() {
         .declarations()
         .iter()
         .filter(|declaration| {
-            let path = declaration.path();
-            path.module == baseline.bytecode.identity
-                && path
-                    .path
-                    .last()
-                    .is_some_and(|part| part.kind == DefinitionKind::Impl)
+            let name = declaration.path();
+            name.module() == &baseline.bytecode.identity
+                && name.kind() == Some(DefinitionKind::Impl)
         })
         .cloned()
         .collect();
@@ -530,6 +527,16 @@ fn split_impl_locators_never_alias_authored_extents() {
     let second = available(old.function(&blocks[1]));
     assert_ne!(first.range, second.range);
     assert_ne!(first.text, second.text);
+    for (name, needle) in [("one", "fn one("), ("two", "fn two(")] {
+        let method = declaration(&old, name);
+        let owner = if first.text.contains(needle) {
+            &blocks[0]
+        } else {
+            assert!(second.text.contains(needle));
+            &blocks[1]
+        };
+        assert_eq!(method.owner(), Some(owner.path()));
+    }
     assert_eq!(
         runtime
             .resolve_source_declaration(&program, &blocks[0])

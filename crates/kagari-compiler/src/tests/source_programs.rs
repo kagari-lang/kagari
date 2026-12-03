@@ -92,15 +92,10 @@ fn source_products_ignore_prior_declaration_query_order() {
             .snapshot(input.clone(), &Default::default())
             .unwrap();
         let checked = snapshot.check_program(root, &Default::default()).unwrap();
-        let handle = checked
-            .root()
-            .names
-            .catalog
-            .definitions()
-            .lookup_module(checked.root().lowered.source.module_identity())
-            .unwrap();
-        root_indices.push(handle.definition().index());
-        let exported = checked.exports().function(&handle, "api::value").unwrap();
+        let identity = checked.root().lowered.source.module_identity();
+        let root = checked.root().definitions().lookup_root(identity).unwrap();
+        root_indices.push(root.index());
+        let exported = checked.exports().function(identity, "api::value").unwrap();
         assert_eq!(checked.source_function(exported).unwrap().1.name, "value");
         let mir = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
         let bytecode = lower_program_to_bytecode(&mir, &Default::default())
@@ -118,7 +113,7 @@ fn source_products_ignore_prior_declaration_query_order() {
     });
     assert_ne!(
         root_indices[0], root_indices[1],
-        "exercise different handle allocation orders"
+        "exercise different declaration allocation orders"
     );
     assert_eq!(products[0], products[1]);
     assert_eq!(products[0], products[2]);
@@ -685,13 +680,9 @@ fn missing_dependencies_and_mismatched_link_signatures_are_rejected() {
             ..
         } = instruction
         {
-            let mut path = context
-                .snapshot()
-                .resolve(contract.declaration)
-                .unwrap()
-                .to_path();
-            path.path.last_mut().unwrap().name = "absent".into();
-            contract.declaration = context.intern(&path).unwrap();
+            common::edit_definition(&context, &mut contract.declaration, |_, segments| {
+                segments.last_mut().unwrap().name = "absent";
+            });
         }
     }
     assert!(matches!(
@@ -748,7 +739,7 @@ fn missing_dependencies_and_mismatched_link_signatures_are_rejected() {
         }
     }
     assert!(
-        matches!(verify_program(wrong, &context, &Default::default()).unwrap_err().kind, ProgramErrorKind::FunctionContract(path) if path == context.snapshot().resolve(other).unwrap().to_path())
+        matches!(verify_program(wrong, &context, &Default::default()).unwrap_err().kind, ProgramErrorKind::FunctionContract(path) if path == context.snapshot().resolve(other).unwrap().to_name())
     );
     let cancel = CancellationToken::default();
     cancel.cancel();
@@ -817,8 +808,18 @@ fn dependency_diagnostics_and_function_targets_belong_to_the_checked_snapshot() 
         SourceLayer::Overlay,
     )
     .unwrap();
-    assert!(checked(&db, root).source_function(target).is_none());
+    let newer = analysis
+        .snapshot(capture(db.snapshot()), &Default::default())
+        .unwrap();
+    let newer_program = newer.check_program(root, &Default::default()).unwrap();
+    assert!(newer_program.source_function(target).is_none());
     assert!(old_program.source_function(target).is_some());
+    let old_input = compilation(&old_program);
+    let newer_input = compilation(&newer_program);
+    let supplier = old_input.source_module(target.unit).unwrap();
+    let identity = supplier.source().module_identity();
+    assert!(newer_input.module(identity).is_some());
+    assert!(newer_input.source_module(target.unit).is_none());
     db.set(
         "mem://dependency",
         "pub fn value() -> i32 { 2 } fn broken() -> i32 { false }".into(),

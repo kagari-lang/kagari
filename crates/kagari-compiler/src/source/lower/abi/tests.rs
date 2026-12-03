@@ -212,7 +212,7 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
                 }
                 TypeDefKind::NativeStorage(NativeStorageLayout::Future) => {
                     let canonical = binding::future_declaration();
-                    assert_eq!(declared.source().module_identity(), &canonical.module);
+                    assert_eq!(declared.source().module_identity(), canonical.module());
                     assert_eq!(ty.name, "Future");
                     assert_eq!(ty.generic_params.len(), 1);
                     assert!(ty.variants.is_empty());

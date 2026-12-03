@@ -136,8 +136,11 @@ fn aggregate_instances_are_concrete_deduplicated_and_budgeted_with_functions() {
     .unwrap();
     assert_eq!(ir.structures.len(), 2);
     let local_enums = ir.enumerations.iter().filter(|layout| {
-        ir.definitions().module_of(layout.declaration).unwrap()
-            == ir.definitions().lookup_module(&ir.identity).unwrap()
+        ir.definitions()
+            .resolve(layout.declaration)
+            .unwrap()
+            .module()
+            == &ir.identity
     });
     let (instances, templates): (Vec<_>, Vec<_>) =
         local_enums.partition(|layout| layout.arguments.iter().all(|ty| ty.is_concrete()));
@@ -283,7 +286,7 @@ fn main() -> i32 {
             ir.definitions()
                 .resolve(layout.declaration)
                 .unwrap()
-                .to_path()
+                .to_name()
                 == kagari_types::language::binding::option_declaration()
         })
         .unwrap();
@@ -995,7 +998,7 @@ fn main() -> u64 {
                 else {
                     return None;
                 };
-                (ir.definitions().resolve(import.binding).unwrap().to_path() == expected)
+                (ir.definitions().resolve(import.binding).unwrap().to_name() == expected)
                     .then_some(import)
             })
             .collect::<Vec<_>>();
@@ -1136,8 +1139,8 @@ fn verified_interface_instruction_lowers_to_a_linked_table_slot() {
     else {
         unreachable!()
     };
-    common::edit_definition(&context, implementation, |path| {
-        path.path.last_mut().unwrap().name = "missing".into()
+    common::edit_definition(&context, implementation, |_, segments| {
+        segments.last_mut().unwrap().name = "missing"
     });
     assert!(
         matches!(common::verify_edited(&context, module), Err(error) if error.kind == MirVerificationErrorKind::InvalidInterfaceTable)

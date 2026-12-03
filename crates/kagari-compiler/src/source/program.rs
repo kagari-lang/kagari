@@ -78,12 +78,7 @@ pub fn lower_program_with_demands(
     retained: Option<(&DefinitionMetadata<DemandEnvelope>, &[NamedDeclaration])>,
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
     let context = program.definition_context();
-    let root = program
-        .module(program.root())
-        .expect("checked root module")
-        .source()
-        .module_identity()
-        .clone();
+    let root = program.root().clone();
     let source_inputs = update_records::collect(program, &options.cancel).map_err(|error| {
         SourceProgramError::Lowering {
             module: Box::new(root.clone()),
@@ -117,13 +112,22 @@ pub fn lower_program_with_demands(
             module: Box::new(root.clone()),
             error: error.into(),
         })?;
-    let layout_requests = exports::layout_requests(&exports, &context.snapshot(), &options.cancel)
+    let definitions = context.snapshot();
+    let layout_requests = exports::layout_requests(&exports, &definitions, &options.cancel)
         .map_err(|error| SourceProgramError::Lowering {
             module: Box::new(root.clone()),
             error: error.into(),
         })?;
-    let mut requests = RequestQueue::default();
-    requests.layouts(layout_requests);
+    let mut requests = RequestQueue::new(program);
+    for ty in layout_requests {
+        options
+            .cancel
+            .check()
+            .map_err(|_| scheduler::lowering_error(&root, MirLoweringError::Cancelled, options))?;
+        requests
+            .layout(ty, &definitions)
+            .map_err(|error| scheduler::lowering_error(&root, error, options))?;
+    }
     let mut scheduler = Scheduler::new(program, &context, &root, options, requests);
     let inputs = CandidateInputs {
         root: &root,

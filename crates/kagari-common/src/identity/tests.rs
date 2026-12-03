@@ -263,7 +263,7 @@ fn definition_kind_wire_tags_preserve_existing_order() {
 }
 
 #[test]
-fn identity_path_lengths_are_checked_before_decoding_segments() {
+fn module_path_length_is_checked_before_decoding_segments() {
     let module = ModuleIdentity::single_file("main.kgr");
     let package_bytes = codec().serialize(module.package()).unwrap();
     for count in [MAX_IDENTITY_PATH_SEGMENTS as u64 + 1, u64::MAX] {
@@ -275,22 +275,4 @@ fn identity_path_lengths_are_checked_before_decoding_segments() {
             "module identity path segment count limit exceeded"
         );
     }
-
-    let id = DefinitionPath {
-        module,
-        path: vec![DefinitionPathSegment {
-            kind: DefinitionKind::Function,
-            name: "main".into(),
-            occurrence: 0,
-        }],
-    };
-    let mut bytes = codec().serialize(&id).unwrap();
-    let count_offset = codec().serialized_size(&id.module).unwrap() as usize;
-    bytes[count_offset..count_offset + 8].copy_from_slice(&u64::MAX.to_le_bytes());
-    let error = codec().deserialize::<DefinitionPath>(&bytes).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("definition identity path segment count limit exceeded")
-    );
 }

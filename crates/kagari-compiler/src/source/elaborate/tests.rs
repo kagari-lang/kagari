@@ -53,11 +53,7 @@ fn mutable(x: i32) -> fn() -> i32 { var x = x; || { x = x + 1; x } }
     );
     let compilation = compilation(&program);
     let mir = lower_program_to_mir(&compilation, &MirLoweringOptions::default()).unwrap();
-    let module = compilation
-        .modules()
-        .iter()
-        .find(|module| module.handle() == compilation.root())
-        .unwrap();
+    let module = compilation.module(compilation.root()).unwrap();
     let emitted_module = mir
         .modules()
         .iter()
@@ -159,11 +155,7 @@ fn main() -> i32 { CURRENT += STEP; CURRENT }
     );
     let compilation = compilation(&program);
     let mir = lower_program_to_mir(&compilation, &Default::default()).unwrap();
-    let module = compilation
-        .modules()
-        .iter()
-        .find(|module| module.handle() == compilation.root())
-        .unwrap();
+    let module = compilation.module(compilation.root()).unwrap();
     let input = module
         .bodies()
         .find(|input| {
@@ -187,7 +179,7 @@ fn main() -> i32 { CURRENT += STEP; CURRENT }
         .definitions()
         .resolve(slot.contract.declaration)
         .unwrap()
-        .to_path();
+        .to_name();
     let mut read = false;
     let mut constant = false;
     for operation in &body.operations {
@@ -199,7 +191,7 @@ fn main() -> i32 { CURRENT += STEP; CURRENT }
                         .definitions()
                         .resolve(*declaration)
                         .unwrap()
-                        .to_path(),
+                        .to_name(),
                     identity
                 );
                 assert_eq!(
@@ -227,7 +219,7 @@ fn main() -> i32 { CURRENT += STEP; CURRENT }
             .definitions()
             .resolve(target)
             .unwrap()
-            .to_path(),
+            .to_name(),
         identity
     );
     let main = emitted_module
@@ -275,11 +267,7 @@ fn main() -> i32 {
     );
     let compilation = compilation(&program);
     let mir = lower_program_to_mir(&compilation, &Default::default()).unwrap();
-    let module = compilation
-        .modules()
-        .iter()
-        .find(|module| module.handle() == compilation.root())
-        .unwrap();
+    let module = compilation.module(compilation.root()).unwrap();
     let emitted_module = mir
         .modules()
         .iter()
@@ -344,11 +332,11 @@ fn main() -> i32 {
                     };
                     let callee = &emitted_module.functions[instance.index()];
                     assert_eq!(
-                        definitions.resolve(*declaration).unwrap().to_path(),
+                        definitions.resolve(*declaration).unwrap().to_name(),
                         mir.definitions()
                             .resolve(callee.instance.declaration)
                             .unwrap()
-                            .to_path()
+                            .to_name()
                     );
                     assert_eq!(arguments.len(), callee.instance.arguments.len());
                     for (argument, emitted) in arguments.iter().zip(&callee.instance.arguments) {
@@ -357,11 +345,11 @@ fn main() -> i32 {
                             panic!("expected the concrete Number application");
                         };
                         assert_eq!(
-                            definitions.resolve(argument.declaration).unwrap().to_path(),
+                            definitions.resolve(argument.declaration).unwrap().to_name(),
                             mir.definitions()
                                 .resolve(emitted.declaration)
                                 .unwrap()
-                                .to_path()
+                                .to_name()
                         );
                     }
 
@@ -418,11 +406,11 @@ fn main() -> i32 {
                     };
                     assert_eq!(parameter.position, 0);
                     assert_eq!(
-                        definitions.resolve(parameter.owner).unwrap().to_path(),
+                        definitions.resolve(parameter.owner).unwrap().to_name(),
                         mir.definitions()
                             .resolve(caller.instance.declaration)
                             .unwrap()
-                            .to_path()
+                            .to_name()
                     );
                     assert_eq!(&call.signature.params[0], receiver);
                     assert_eq!(call.signature.params[1], TypeId::Builtin(BuiltinType::I32));

@@ -157,6 +157,7 @@ mod tests {
         bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir,
     };
     use kagari_contract::native_import::foundation::FoundationNative;
+    use kagari_core_source::include_foundation;
     use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
     use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
@@ -171,8 +172,9 @@ mod tests {
                 SourceLayer::Base,
             )
             .unwrap();
+        let source = include_foundation(sources.snapshot(), &cancel).unwrap();
         let mut db = AnalysisDatabase::default();
-        let snapshot = db.snapshot(sources.snapshot(), &cancel).unwrap();
+        let snapshot = db.snapshot(source, &cancel).unwrap();
         let checked = snapshot.check_program(root, &cancel).unwrap();
         let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
         let mir = lower_program_to_mir(&input, &Default::default()).unwrap();

@@ -73,7 +73,9 @@ impl Layouts {
                 .enumerations()
                 .filter(|item| {
                     item.generic_params.is_empty()
-                        || definitions.module_of(item.id).ok() == Some(module.handle())
+                        || definitions
+                            .resolve(item.id)
+                            .is_ok_and(|view| view.module() == module.source().module_identity())
                 })
                 .collect();
             enumerations.sort_by(|left, right| {
@@ -106,7 +108,11 @@ impl Layouts {
                         .environment()
                         .aggregates()
                         .enumerations()
-                        .filter(|item| definitions.module_of(item.id).ok() == Some(module.handle()))
+                        .filter(|item| {
+                            definitions.resolve(item.id).is_ok_and(|view| {
+                                view.module() == module.source().module_identity()
+                            })
+                        })
                         .flat_map(|enumeration| {
                             enumeration
                                 .generic_params

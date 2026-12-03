@@ -3,7 +3,7 @@ use crate::{
     query_tests::{definition_path, fixture_module, project_packages, set_fixture},
 };
 use kagari_common::{
-    identity::{DefinitionKind, DefinitionPath, table::DefinitionId},
+    identity::{DefinitionKind, definition::DefinitionId as DeclarationName, table::DefinitionId},
     span::Span,
 };
 use kagari_hir::{
@@ -49,7 +49,7 @@ fn inputs(sources: &SourceDatabase) -> SourceSnapshot {
     }
 }
 
-fn left_method(name: &str) -> DefinitionPath {
+fn left_method(name: &str) -> DeclarationName {
     definition_path(
         fixture_module("left", &[]),
         &[(DefinitionKind::Impl, ""), (DefinitionKind::Method, name)],
@@ -82,7 +82,7 @@ fn assert_field_at(
         ],
     );
     let definitions = file.definitions();
-    assert_eq!(definitions.resolve(field).unwrap().to_path(), expected);
+    assert_eq!(definitions.resolve(field).unwrap().to_name(), expected);
     let actual = file.result().facts().aggregates.field(&field).unwrap();
     assert_eq!(actual.owner, item_id(file, package));
     assert_eq!(actual.name, name);

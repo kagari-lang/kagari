@@ -3,7 +3,9 @@ use crate::{
     declarations::DeclarationId, tests::with_foundation_sources, typeck::table::CallTarget,
     types::TypeId,
 };
-use kagari_common::identity::{DefinitionKind, DefinitionPath, ModuleIdentity};
+use kagari_common::identity::{
+    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
+};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     identity::FileId,
@@ -16,7 +18,7 @@ fn owner(
     sources: &SourceDatabase,
     file: FileId,
     name: &str,
-) -> DefinitionPath {
+) -> DeclarationName {
     let declarations = db
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();
@@ -37,13 +39,13 @@ fn owner(
         .definitions()
         .resolve(*id)
         .unwrap()
-        .to_path()
+        .to_name()
 }
 
 fn query(
     db: &mut AnalysisDatabase,
     sources: &SourceDatabase,
-    owner: &DefinitionPath,
+    owner: &DeclarationName,
 ) -> Arc<FunctionAnalysis> {
     let sources = with_foundation_sources(sources.snapshot());
     db.declarations(sources.clone(), &Default::default())
@@ -367,7 +369,7 @@ fn selected_call_uses_current_imported_signature() {
             panic!("expected a cross-module source call");
         };
         assert_eq!(
-            body.definitions().resolve(target).unwrap().to_path(),
+            body.definitions().resolve(target).unwrap().to_name(),
             dep_owner
         );
         assert_eq!(
@@ -428,8 +430,8 @@ fn selected_same_named_impl_bodies_keep_their_own_field_types() {
         let DeclarationId::Definition(id) = declaration.id else {
             panic!("method definition");
         };
-        let path = declarations.definitions().resolve(id).unwrap().to_path();
-        assert_eq!(path.path.first().unwrap().kind, DefinitionKind::Impl);
+        let path = declarations.definitions().resolve(id).unwrap().to_name();
+        assert_eq!(path.segments().first().unwrap().kind, DefinitionKind::Impl);
         let result = query(&mut db, &sources, &path);
         assert_eq!(*result.owner(), id);
         assert!(

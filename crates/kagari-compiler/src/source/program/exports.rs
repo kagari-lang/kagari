@@ -4,7 +4,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         mapping::{DefinitionMappingError, check_cancel},
-        table::{DefinitionId, DefinitionTable, module::ModuleHandle},
+        table::{DefinitionId, DefinitionTable},
     },
 };
 use kagari_contract::exports::{ExportNamespace, ProgramExports, TypeExport};
@@ -16,10 +16,7 @@ use kagari_hir::{
     types::semantic::lower_type,
 };
 use kagari_types::ty::{Ty, substitution::TypeTransformError};
-use std::{
-    cmp::Ordering,
-    collections::{HashMap, HashSet},
-};
+use std::{cmp::Ordering, collections::HashSet};
 
 pub(super) fn lower(
     program: &CheckedCompilation<'_>,
@@ -29,7 +26,7 @@ pub(super) fn lower(
     let declaration = |source: &SourceDeclRef| -> Result<DefinitionId, DefinitionMappingError> {
         check_cancel(cancel)?;
         let module = program
-            .module(source.unit.module)
+            .source_module(source.unit)
             .ok_or(DefinitionMappingError::InvalidContract)?;
         let SourceItem::Function(id) = source.item else {
             return Err(DefinitionMappingError::InvalidContract);
@@ -39,11 +36,6 @@ pub(super) fn lower(
             .definition(ResolvedName::Function(id))
             .ok_or(DefinitionMappingError::InvalidContract)
     };
-    let definitions = program
-        .module(program.root())
-        .expect("checked root")
-        .environment()
-        .definitions();
     Ok(ProgramExports {
         namespaces: program
             .exports()
@@ -52,15 +44,9 @@ pub(super) fn lower(
             .map(|(identity, namespace)| {
                 check_cancel(cancel)?;
                 Ok((
-                    definitions.module_identity(*identity)?.clone(),
+                    identity.clone(),
                     ExportNamespace {
-                        modules: namespace
-                            .modules
-                            .iter()
-                            .map(|(name, module)| {
-                                Ok((name.clone(), definitions.module_identity(*module)?.clone()))
-                            })
-                            .collect::<Result<_, DefinitionMappingError>>()?,
+                        modules: namespace.modules.clone(),
                         types: namespace
                             .types
                             .iter()
@@ -101,7 +87,7 @@ pub(super) fn layout_requests(
     exports: &ProgramExports,
     definitions: &DefinitionTable,
     cancel: &CancellationToken,
-) -> Result<HashMap<ModuleHandle, Vec<Ty>>, DefinitionMappingError> {
+) -> Result<Vec<Ty>, DefinitionMappingError> {
     let mut roots = HashSet::new();
     for export in exports
         .namespaces
@@ -159,16 +145,5 @@ pub(super) fn layout_requests(
         });
     }
 
-    let mut requests: HashMap<_, Vec<_>> = HashMap::new();
-    for ty in roots {
-        check_cancel(cancel)?;
-        let (Ty::Struct(nominal) | Ty::Enum(nominal)) = &ty else {
-            unreachable!()
-        };
-        requests
-            .entry(definitions.module_of(nominal.declaration)?)
-            .or_default()
-            .push(ty);
-    }
-    Ok(requests)
+    Ok(roots)
 }

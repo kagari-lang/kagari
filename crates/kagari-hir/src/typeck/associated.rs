@@ -944,7 +944,7 @@ mod tests {
         let identity = standard_traits::identity(Protocol::Add);
         let mut sources = SourceDatabase::default();
         let file = sources
-            .bind_module("untrusted.kgr", identity.module.clone())
+            .bind_module("untrusted.kgr", identity.module().clone())
             .unwrap();
         sources
             .set(

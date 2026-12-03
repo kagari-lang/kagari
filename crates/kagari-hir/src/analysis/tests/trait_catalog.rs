@@ -432,7 +432,7 @@ fn imported_method_contract_edits_invalidate_consumers_and_preserve_old_snapshot
             &Default::default(),
         )
         .unwrap();
-    let query = invalidated.definitions().resolve(owner).unwrap().to_path();
+    let query = invalidated.definitions().resolve(owner).unwrap().to_name();
     let fresh_owner = fresh_declarations
         .file(root)
         .unwrap()

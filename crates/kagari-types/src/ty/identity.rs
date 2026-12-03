@@ -9,10 +9,8 @@ use kagari_common::{
     identity::{
         mapping::{DefinitionMapper, DefinitionMappingError},
         scoped::{DefinitionReferences, RemapDefinitions},
-        table::{
-            DefinitionId, DefinitionTable, DefinitionTableBuilder, DefinitionTableError,
-            wire::{MAX_PORTABLE_IDENTITY_RECORDS, PortableDefinitionTable},
-        },
+        table::{DefinitionId, DefinitionTable, DefinitionTableBuilder, DefinitionTableError},
+        wire::{MAX_PORTABLE_IDENTITY_RECORDS, PortableDefinitionTable},
     },
 };
 use serde::{Deserialize, Serialize};

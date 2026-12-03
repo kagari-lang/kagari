@@ -10,7 +10,8 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, DefinitionPath, ModuleIdentity,
+        DefinitionKind, ModuleIdentity,
+        definition::DefinitionId as DeclarationName,
         map::{DefinitionContext, DefinitionMap},
         metadata::DefinitionMetadata,
         scoped::{DefinitionReferences, RemapDefinitions},
@@ -104,17 +105,15 @@ impl DeclarationCatalog {
     }
 
     /// Resolve a checked trait by its portable declaration identity.
-    pub fn trait_reference(&self, declaration: &DefinitionPath) -> Result<TraitRef, RuntimeError> {
-        let contract = self
-            .traits
-            .get(declaration)
+    pub fn trait_reference(&self, declaration: &DeclarationName) -> Result<TraitRef, RuntimeError> {
+        let definitions = self.definitions();
+        let (id, contract) = definitions
+            .lookup(declaration)
+            .and_then(|id| self.traits.get_id(id).map(|contract| (id, contract)))
             .ok_or_else(|| conflict("unknown native trait declaration"))?;
         Ok(TraitRef {
-            id: self
-                .definitions()
-                .lookup(declaration)
-                .expect("catalog identity"),
-            definitions: self.definitions(),
+            id,
+            definitions,
             contract: Arc::new(contract.clone()),
         })
     }
@@ -143,18 +142,14 @@ impl DeclarationCatalog {
         ))
     }
 
-    /// Resolve an already selected exact nominal identity in this catalog.
-    pub fn type_reference(&self, declaration: &DefinitionPath) -> Result<TypeRef, RuntimeError> {
-        let contract = self
-            .types
-            .get(declaration)
-            .ok_or_else(|| conflict("unknown native type declaration"))?;
+    /// Resolve a canonical name only if this catalog selected its nominal contract.
+    pub fn type_reference(&self, declaration: &DeclarationName) -> Result<TypeRef, RuntimeError> {
         let definitions = self.definitions();
-        Ok(TypeRef::from_record(
-            definitions.lookup(declaration).expect("catalog identity"),
-            definitions,
-            contract,
-        ))
+        let (id, contract) = definitions
+            .lookup(declaration)
+            .and_then(|id| self.types.get_id(id).map(|contract| (id, contract)))
+            .ok_or_else(|| conflict("unknown native type declaration"))?;
+        Ok(TypeRef::from_record(id, definitions, contract))
     }
 
     /// Reconstruct a native authoring view, including the original verified public seeds.

@@ -7,11 +7,8 @@ use crate::source::lower::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionPath,
-        map::DefinitionContext,
-        mapping::DefinitionMappingError,
-        metadata::DefinitionMetadata,
-        table::{DefinitionId, module::ModuleHandle},
+        definition::DefinitionId as DeclarationName, map::DefinitionContext,
+        mapping::DefinitionMappingError, metadata::DefinitionMetadata, table::DefinitionId,
     },
 };
 use kagari_contract::{
@@ -67,8 +64,8 @@ pub enum MirLoweringError {
     UnresolvedExpr(ExprId),
     UnresolvedPlace(PlaceId),
     MissingBinding(&'static str),
-    MissingHostDeclaration(DefinitionPath),
-    MissingHostPassingPolicy(DefinitionPath),
+    MissingHostDeclaration(DeclarationName),
+    MissingHostPassingPolicy(DeclarationName),
     UnsupportedExpr(&'static str),
     UnsupportedStatement(&'static str),
     InvalidLoopControl,
@@ -120,8 +117,6 @@ impl From<DefinitionMappingError> for MirLoweringError {
 /// states and their definition IDs must not be transferred between input contexts.
 pub(crate) struct ModuleLoweringInputs<'a> {
     compilation: &'a CheckedCompilation<'a>,
-
-    modules_by_handle: HashMap<ModuleHandle, &'a CheckedModule<'a>>,
     catalog: &'a AggregateCatalog,
     context: &'a DefinitionContext,
     native_declarations: HashMap<DefinitionId, NativeDeclaration>,
@@ -130,10 +125,6 @@ pub(crate) struct ModuleLoweringInputs<'a> {
 impl<'a> ModuleLoweringInputs<'a> {
     pub fn new(compilation: &'a CheckedCompilation<'a>, context: &'a DefinitionContext) -> Self {
         let modules = compilation.modules();
-        let modules_by_handle = modules
-            .iter()
-            .map(|module| (module.handle(), module))
-            .collect();
         let catalog = compilation
             .module(compilation.root())
             .expect("checked root module")
@@ -147,7 +138,6 @@ impl<'a> ModuleLoweringInputs<'a> {
         Self {
             native_declarations,
             compilation,
-            modules_by_handle,
             catalog,
             context,
         }
@@ -160,8 +150,8 @@ impl<'a> ModuleLoweringInputs<'a> {
 /// allowance, then snapshot at a candidate barrier. Ordinary function IDs remain
 /// stable; bridge wrappers receive candidate-local tail IDs. Processing errors
 /// invalidate this state; discard it rather than attempting partial publication.
-pub(crate) struct ModuleLowering {
-    owner: ModuleHandle,
+pub(crate) struct ModuleLowering<'a> {
+    owner: &'a CheckedModule<'a>,
     instances: InstanceState,
     functions: Vec<MirFunction>,
     layouts: Layouts,

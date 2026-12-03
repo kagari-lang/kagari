@@ -16,7 +16,8 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, DefinitionPath, ModuleIdentity,
+        DefinitionKind, ModuleIdentity,
+        definition::DefinitionId as DeclarationName,
         mapping::{DefinitionMappingError, check_cancel},
         scoped::DefinitionReferences,
         table::{DefinitionId, DefinitionTable},
@@ -127,16 +128,18 @@ impl ProgramExports {
                 check_cancel(cancel)?;
                 match export {
                     TypeExport::Declaration(id) => {
-                        let path = definitions.resolve(*id)?.to_path();
-                        if path.path.len() != 1
-                            || path.path[0].occurrence != 0
+                        let path = definitions.resolve(*id)?.to_name();
+                        if path.depth() != 1
+                            || path.occurrence() != Some(0)
                             || !matches!(
-                                path.path[0].kind,
-                                DefinitionKind::Struct
-                                    | DefinitionKind::Enum
-                                    | DefinitionKind::Trait
-                                    | DefinitionKind::NativeType
-                                    | DefinitionKind::HostType
+                                path.kind(),
+                                Some(
+                                    DefinitionKind::Struct
+                                        | DefinitionKind::Enum
+                                        | DefinitionKind::Trait
+                                        | DefinitionKind::NativeType
+                                        | DefinitionKind::HostType
+                                )
                             )
                         {
                             return Err(invalid);
@@ -162,7 +165,7 @@ impl ProgramExports {
         }
         if let Some(entry) = self.entry {
             let path = free_function(entry, definitions)?;
-            if &path.module != root || path.path[0].name != "main" || !executable(entry, true) {
+            if path.module() != root || path.name() != Some("main") || !executable(entry, true) {
                 return Err(invalid);
             }
         }
@@ -241,9 +244,9 @@ pub fn public_generic_function_matches(
     let NamedContract::Function(function) = &record.contract else {
         return false;
     };
-    &path.module == owner
+    path.module() == owner
         && record.visibility == Visibility::Public
-        && path.path[0].name == function.name
+        && path.name() == Some(function.name.as_str())
         && !function.generic_params.is_empty()
         && function.implementation == CallableImplementation::Script
         && items
@@ -264,12 +267,14 @@ pub fn public_function_matches(
         return false;
     };
     let Some(function) = items.iter().find_map(|item| match item {
-        PublicItem::Function(function) if function.name == path.path[0].name => Some(function),
+        PublicItem::Function(function) if path.name() == Some(function.name.as_str()) => {
+            Some(function)
+        }
         _ => None,
     }) else {
         return false;
     };
-    &path.module == owner
+    path.module() == owner
         && semantic.generic().is_none()
         && function.generic_params.is_empty()
         && function.implementation == CallableImplementation::Script
@@ -285,11 +290,11 @@ pub fn public_function_matches(
 fn free_function(
     id: DefinitionId,
     definitions: &DefinitionTable,
-) -> Result<DefinitionPath, DefinitionMappingError> {
-    let path = definitions.resolve(id)?.to_path();
-    if path.path.len() != 1
-        || path.path[0].kind != DefinitionKind::Function
-        || path.path[0].occurrence != 0
+) -> Result<DeclarationName, DefinitionMappingError> {
+    let path = definitions.resolve(id)?.to_name();
+    if path.depth() != 1
+        || path.kind() != Some(DefinitionKind::Function)
+        || path.occurrence() != Some(0)
     {
         return Err(DefinitionMappingError::InvalidContract);
     }
@@ -314,6 +319,6 @@ pub fn entry_function_matches(
         && semantic.result().is_some()
         && !native.iter().any(|record| record.declaration == id)
         && (!items.iter().any(
-            |item| matches!(item, PublicItem::Function(record) if record.name == path.path[0].name),
-        ) || public_function_matches(id, &path.module, items, semantic, definitions))
+            |item| matches!(item, PublicItem::Function(record) if path.name() == Some(record.name.as_str())),
+        ) || public_function_matches(id, path.module(), items, semantic, definitions))
 }

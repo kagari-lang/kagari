@@ -76,7 +76,7 @@ impl<'a> SnapshotQueries<'a> {
         let file = self.analysis.file(target.unit.file)?;
         if !target.unit.matches(
             &file.result().facts().lowered,
-            file.result().facts().names.catalog.definitions(),
+            &file.result().facts().names.catalog,
         ) {
             return None;
         }

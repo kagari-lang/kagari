@@ -101,8 +101,8 @@ fn unused_public_enum_templates_validate_parameter_ownership_and_position() {
             unreachable!()
         };
         if foreign_owner {
-            common::edit_definition(&context, owner, |path| {
-                path.module = path.module.child("foreign").unwrap()
+            common::edit_definition(&context, owner, |module, _| {
+                *module = module.child("foreign").unwrap()
             });
         } else {
             *position = 1;
@@ -307,13 +307,13 @@ fn enum_layouts_and_constructor_operands_are_validated_before_execution() {
     common::edit_definition(
         &context,
         &mut module.enumerations[enumeration].variants[0].declaration,
-        |path| path.path[0].name = "Other".into(),
+        |_, segments| segments[0].name = "Other",
     );
     assert_eq!(reject(&context, module), Error::InvalidEnumLayout);
     let mut module = raw(&context, &format!("pub {source}"));
     let mut absent = module.enumerations[enumeration].declaration;
-    common::edit_definition(&context, &mut absent, |path| {
-        path.path[0].name = "Absent".into()
+    common::edit_definition(&context, &mut absent, |_, segments| {
+        segments[0].name = "Absent"
     });
     module.enumerations[enumeration].variants[0].payload[0] =
         kagari_types::ty::Ty::Enum(kagari_types::ty::NominalTy {
@@ -452,7 +452,7 @@ fn layouts_reject_duplicate_owners_and_foreign_declarations() {
     common::edit_definition(
         &context,
         &mut module.structures[0].fields[0].declaration,
-        |path| path.module = path.module.child("other").unwrap(),
+        |module, _| *module = module.child("other").unwrap(),
     );
     assert_eq!(reject(&context, module), Error::InvalidStructLayout);
     let mut module = raw(&context, source);
@@ -535,8 +535,8 @@ fn field_operands_require_an_existing_owner_slot_type_and_write_permission() {
         .flat_map(|b| &mut b.instructions)
     {
         if let Instruction::ReadAggregateField { field, .. } = instruction {
-            common::edit_definition(&context, &mut field.owner.declaration, |path| {
-                path.module = path.module.child("different").unwrap()
+            common::edit_definition(&context, &mut field.owner.declaration, |module, _| {
+                *module = module.child("different").unwrap()
             });
         }
     }

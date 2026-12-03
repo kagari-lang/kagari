@@ -1,5 +1,5 @@
 use crate::AnalyzerQueries;
-use kagari_common::identity::DefinitionPath;
+use kagari_common::identity::definition::DefinitionId as DeclarationName;
 use kagari_hir::analysis::{AnalysisDatabase, body::FunctionAnalysis};
 use kagari_hir::{declarations::DeclarationId, types::TypeId};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -291,7 +291,7 @@ fn owner(
     sources: &SourceDatabase,
     file: FileId,
     name: &str,
-) -> DefinitionPath {
+) -> DeclarationName {
     let declarations = database
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();
@@ -304,13 +304,13 @@ fn owner(
         .definitions()
         .resolve(id)
         .unwrap()
-        .to_path()
+        .to_name()
 }
 
 fn query(
     database: &mut AnalysisDatabase,
     sources: &SourceDatabase,
-    owner: &DefinitionPath,
+    owner: &DeclarationName,
 ) -> Arc<FunctionAnalysis> {
     let declarations = database
         .declarations(sources.snapshot(), &Default::default())

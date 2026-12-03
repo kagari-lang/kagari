@@ -439,7 +439,7 @@ fn concrete_interface_methods_have_verified_executable_slots() {
     common::edit_definition(
         &context,
         &mut wrong_method.modules[wrong_method.root.index()].interface_tables[0].methods[0].method,
-        |path| path.path.last_mut().unwrap().name = "other".into(),
+        |_, segments| segments.last_mut().unwrap().name = "other",
     );
     assert!(matches!(
         verify_program(&wrong_method, &context.snapshot(), &Default::default()),
@@ -506,8 +506,8 @@ fn source_interface_coercion_links_an_imported_implementation_table() {
             _ => None,
         })
         .unwrap();
-    common::edit_definition(&context, implementation, |path| {
-        path.path.last_mut().unwrap().name = "forged".into()
+    common::edit_definition(&context, implementation, |_, segments| {
+        segments.last_mut().unwrap().name = "forged"
     });
     assert!(matches!(
         mir_program::verify_program(forged, &context, &Default::default()),
@@ -626,11 +626,11 @@ fn forged_interface_method_slots_are_rejected_before_execution() {
         };
         match corruption {
             "slot" => contract.method_slot = 99,
-            "owner" => {
-                common::edit_definition(&context, &mut contract.interface.declaration, |path| {
-                    path.path.last_mut().unwrap().name = "Other".into()
-                })
-            }
+            "owner" => common::edit_definition(
+                &context,
+                &mut contract.interface.declaration,
+                |_, segments| segments.last_mut().unwrap().name = "Other",
+            ),
             "argument" => args[0] = Slot::new(999),
             _ => unreachable!(),
         }

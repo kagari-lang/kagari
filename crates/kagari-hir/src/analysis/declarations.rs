@@ -9,7 +9,7 @@ use crate::{
     },
     declarations::{Declaration, DeclarationId, Declarations},
     declare_analysis,
-    imports::{ModuleGraph, SourceUnit},
+    imports::ModuleGraph,
     lower::LoweredModule,
     resolver::resolved::DeclarationNames,
 };
@@ -213,8 +213,12 @@ impl AnalysisDatabase {
         let mut files = BTreeMap::new();
         for (id, PreparedSource { parsed, lowered }) in lowered_files {
             cancel.check()?;
+            let unit = graph
+                .catalog
+                .unit_for_lowering(&lowered)
+                .expect("indexed source module");
             let imports = graph
-                .imports_for(&SourceUnit::of(&lowered, &graph.catalog.definitions))
+                .imports_for(&unit)
                 .expect("declared module is in graph")
                 .clone();
             let declared = declare_analysis(

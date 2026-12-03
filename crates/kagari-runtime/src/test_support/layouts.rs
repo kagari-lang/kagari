@@ -76,7 +76,7 @@ pub fn host_values(runtime: &mut Runtime, object_id: u64) -> (RootedValue, Roote
         .definitions()
         .lookup_child(owner, DefinitionKind::Field, "hp", 0)
         .unwrap();
-    let field = declared.definitions().resolve(field).unwrap().to_path();
+    let field = declared.definitions().resolve(field).unwrap().to_name();
     module.install(runtime).unwrap();
     let root_type = runtime.types().get_by_name("fixtures::Player").unwrap().id;
     let result_type = runtime.types().get_by_name("i32").unwrap().id;

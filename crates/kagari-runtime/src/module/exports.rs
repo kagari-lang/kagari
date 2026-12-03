@@ -212,8 +212,8 @@ mod tests {
         program::{BytecodeProgram, ModuleRef},
     };
     use kagari_common::identity::{
-        DefinitionKind, DefinitionPath, ModuleIdentity, map::DefinitionContext,
-        metadata::DefinitionMetadata,
+        DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
+        map::DefinitionContext, metadata::DefinitionMetadata,
     };
     use kagari_compiler::{
         bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir,
@@ -464,10 +464,7 @@ mod tests {
     }
 
     fn assert_live_binding_authority(runtime: &mut Runtime, owner: &Module) {
-        let invalid = DefinitionPath {
-            module: owner.namespace.clone(),
-            path: vec![],
-        };
+        let invalid = DeclarationName::root(owner.namespace.clone()).unwrap();
         let definitions = DefinitionContext::new().unwrap();
         let native = definitions
             .intern_child(
@@ -480,7 +477,7 @@ mod tests {
             )
             .unwrap();
         let definitions = definitions.snapshot();
-        let native_path = definitions.resolve(native).unwrap().to_path();
+        let native_path = definitions.resolve(native).unwrap().to_name();
         assert!(
             runtime
                 .definition_context()

@@ -84,7 +84,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         planner: &'p mut InstancePlanner<'a>,
     ) -> Result<Self, MirLoweringError> {
         if body.as_ref().is_some_and(|body| {
-            body.key.module != module.handle() || body.key.owner != instance.body.owner()
+            body.key.owner != instance.body.owner() || module.body(body.key).is_none()
         }) {
             return Err(MirLoweringError::MissingBinding(
                 "expanded body belongs to another instance owner",

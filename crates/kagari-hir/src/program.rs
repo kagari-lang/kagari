@@ -9,7 +9,7 @@ use crate::{
 pub mod exports;
 
 use {
-    kagari_common::identity::{mapping::DefinitionMappingError, table::module::ModuleHandle},
+    kagari_common::identity::{ModuleIdentity, mapping::DefinitionMappingError},
     kagari_source::{
         diagnostic::{Diagnostic, Severity},
         identity::{FileId, Revision},
@@ -20,7 +20,7 @@ use {
     crate::{
         CheckedAnalysis,
         analysis::AnalysisSnapshot,
-        imports::{ModuleOrderError, SourceDeclRef},
+        imports::{ModuleOrderError, SourceDeclRef, SourceUnit},
     },
     kagari_common::cancellation::CancellationToken,
 };
@@ -58,7 +58,7 @@ pub enum ProgramCheckError {
 /// ```text
 /// CheckedProgram
 ///   root: FileId --by_file index--> modules: Vec<CheckedAnalysis>
-///   dependencies: ModuleHandle -> direct imported module handles
+///   dependencies: ModuleIdentity -> direct imported module identities
 /// SourceDeclRef --file + complete SourceUnit check--> module -> TypedFunction
 /// ```
 ///
@@ -71,7 +71,7 @@ pub struct CheckedProgram {
     root: FileId,
     modules: Vec<CheckedAnalysis>,
     by_file: HashMap<FileId, usize>,
-    dependencies: HashMap<ModuleHandle, Vec<ModuleHandle>>,
+    dependencies: HashMap<ModuleIdentity, Vec<ModuleIdentity>>,
     exports: ProgramExports,
 }
 
@@ -92,7 +92,7 @@ impl CheckedProgram {
     }
 
     /// Returns direct dependencies of a member module; `None` means the module is outside this closure.
-    pub fn dependencies(&self, module: &ModuleHandle) -> Option<&[ModuleHandle]> {
+    pub fn dependencies(&self, module: &ModuleIdentity) -> Option<&[ModuleIdentity]> {
         self.dependencies.get(module).map(Vec::as_slice)
     }
 
@@ -105,13 +105,7 @@ impl CheckedProgram {
         &self,
         id: &SourceDeclRef,
     ) -> Option<(&CheckedAnalysis, &TypedFunction)> {
-        let module = &self.modules[*self.by_file.get(&id.unit.file)?];
-        if !id
-            .unit
-            .matches(&module.lowered, &module.names.catalog.definitions)
-        {
-            return None;
-        }
+        let module = self.source_module(id.unit)?;
         let function = module
             .typed
             .signatures
@@ -119,6 +113,12 @@ impl CheckedProgram {
             .iter()
             .find(|function| Some(function.id) == id.function())?;
         Some((module, function))
+    }
+
+    fn source_module(&self, unit: SourceUnit) -> Option<&CheckedAnalysis> {
+        let module = self.modules.get(*self.by_file.get(&unit.file)?)?;
+        unit.matches(&module.lowered, &self.root().names.catalog)
+            .then_some(module)
     }
 }
 
@@ -171,19 +171,9 @@ impl AnalysisSnapshot {
         let root_source = self
             .file(root)
             .ok_or(ProgramCheckError::MissingFile(root))?;
-        let root_handle = self
-            .module_graph()
-            .catalog
-            .definitions
-            .lookup_module(root_source.source().module_identity())
-            .ok_or_else(|| {
-                ProgramCheckError::Graph(ModuleOrderError::Missing(
-                    root_source.source().module_identity().clone(),
-                ))
-            })?;
         let order = self
             .module_graph()
-            .reachable_order(&root_handle, cancel)
+            .reachable_order(root_source.source().module_identity(), cancel)
             .map_err(|error| match error {
                 ModuleOrderError::Cancelled => ProgramCheckError::Cancelled,
                 error => ProgramCheckError::Graph(error),

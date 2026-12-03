@@ -50,15 +50,25 @@ fn visit_scope(
         return Err(DefinitionMappingError::InvalidContract);
     }
     if let Some(unit) = &imports.scope.unit {
-        if !catalog.valid(unit) {
-            return Err(DefinitionMappingError::InvalidContract);
-        }
-        visit(&unit.module.definition())?;
+        let owner = catalog
+            .module_for_unit(unit)
+            .ok_or(DefinitionMappingError::InvalidContract)?;
+        let root = catalog
+            .definitions
+            .lookup_root(owner)
+            .ok_or(DefinitionMappingError::InvalidContract)?;
+        visit(&root)?;
     }
     for dependency in &imports.dependencies {
         check_cancel(cancel)?;
-        catalog.definitions.module_identity(*dependency)?;
-        visit(&dependency.definition())?;
+        if !catalog.modules.contains_key(dependency) {
+            return Err(DefinitionMappingError::InvalidContract);
+        }
+        let root = catalog
+            .definitions
+            .lookup_root(dependency)
+            .ok_or(DefinitionMappingError::InvalidContract)?;
+        visit(&root)?;
     }
     Ok(())
 }

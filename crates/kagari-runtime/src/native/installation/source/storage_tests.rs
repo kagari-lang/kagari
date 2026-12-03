@@ -19,6 +19,7 @@ use kagari_common::{
 };
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_contract::types::PublicItem;
+use kagari_core_source::include_foundation;
 use kagari_hir::{
     analysis::AnalysisDatabase,
     compile_input::{
@@ -56,6 +57,7 @@ fn checked_source_storage_seals_layouts_and_traces_task_results_after_loading() 
             &cancel,
         )
         .unwrap();
+    let input = include_foundation(input, &cancel).unwrap();
     let file = input.module(&owner).unwrap().id();
     let mut analysis = AnalysisDatabase::default();
     let signatures = analysis.signatures(input.clone(), &cancel).unwrap();
@@ -136,13 +138,12 @@ fn checked_source_storage_seals_layouts_and_traces_task_results_after_loading() 
     let snapshot = analysis.snapshot(input, &cancel).unwrap();
     let checked = snapshot.check_program(file, &cancel).unwrap();
     let definitions = checked.root().definitions();
-    let handle = definitions.lookup_module(&owner).unwrap();
-    let task_path = task.definitions().resolve(task.id()).unwrap().to_path();
+    let task_path = task.definitions().resolve(task.id()).unwrap().to_name();
     assert!(matches!(
         CheckedCompilation::from_program(&checked, &cancel),
         Err(AdmissionError::MissingNativeStorage(path)) if path == task_path
     ));
-    let local_path = local.definitions().resolve(local.id()).unwrap().to_path();
+    let local_path = local.definitions().resolve(local.id()).unwrap().to_name();
     let task_id = evidence.definitions().lookup(&task_path).unwrap();
     let local_id = evidence.definitions().lookup(&local_path).unwrap();
     assert_ne!(definitions.lookup(&task_path).unwrap(), task_id);
@@ -187,7 +188,7 @@ fn checked_source_storage_seals_layouts_and_traces_task_results_after_loading() 
         assert_eq!(
             CheckedCompilation::from_program_with_provider_evidence(
                 &checked,
-                &[(handle, &records)],
+                &[(&owner, &records)],
                 &cancel
             )
             .err(),
@@ -196,7 +197,7 @@ fn checked_source_storage_seals_layouts_and_traces_task_results_after_loading() 
     }
     let admitted = CheckedCompilation::from_program_with_provider_evidence(
         &checked,
-        &[(handle, evidence)],
+        &[(&owner, evidence)],
         &cancel,
     )
     .unwrap();

@@ -36,14 +36,14 @@ use kagari_types::{
 
 #[test]
 fn authored_future_rejects_a_competing_owner_and_wrong_storage_contract() {
-    let path = future_declaration();
+    let name = future_declaration();
     let mut runtime = Runtime::default();
     let mut duplicate = ModuleBuilder::new("kagari-core::future", &Default::default()).unwrap();
     let mut ty = duplicate.define_type("Future").unwrap();
     ty.type_parameter("Output").unwrap();
     ty.native_storage(NativeStorage::future()).unwrap();
     let ty = ty.finish().unwrap();
-    assert_eq!(ty.definitions().lookup(&path), Some(ty.id()));
+    assert_eq!(ty.definitions().lookup(&name), Some(ty.id()));
     let error = duplicate
         .finish()
         .unwrap()
@@ -57,11 +57,11 @@ fn authored_future_rejects_a_competing_owner_and_wrong_storage_contract() {
     );
 
     let context = DefinitionContext::new().unwrap();
-    let owner = context.intern(&path).unwrap();
+    let owner = context.intern(&name).unwrap();
     let artifact = ProgramFixture {
         root: ModuleRef::new(0),
         modules: vec![BytecodeModule {
-            identity: path.module,
+            identity: name.module().clone(),
             public_items: vec![PublicItem::Type(TypeDef {
                 name: "Future".into(),
                 kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
@@ -107,7 +107,7 @@ fn unused_public_pin_rejects_a_private_trait_even_without_the_importer() {
         .unwrap();
     let mut importer = ModuleBuilder::new("example::importer", &catalog).unwrap();
     importer
-        .reference_trait(&definitions.resolve(id).unwrap().to_path())
+        .reference_trait(&definitions.resolve(id).unwrap().to_name())
         .unwrap();
     let mut runtime = Runtime::default();
     importer.finish().unwrap().install(&mut runtime).unwrap();
@@ -132,8 +132,8 @@ fn installed_blanket_rejects_missing_implementation_evidence() {
         let mut traits = Vec::new();
         for (name, member, instance) in [("From", "from", false), ("Into", "into", true)] {
             let id = module.definition(DefinitionKind::Trait, name)?;
-            let path = module.definitions().resolve(id).unwrap().to_path();
-            let owner = module.reference_trait(path, 1)?;
+            let declaration = module.definitions().resolve(id).unwrap().to_name();
+            let owner = module.reference_trait(&declaration, 1)?;
             let signature = if instance {
                 MethodDecl::instance(member).returns(owner.parameter(0)?)
             } else {

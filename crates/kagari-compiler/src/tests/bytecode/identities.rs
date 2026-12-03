@@ -90,7 +90,7 @@ fn executable_function_identities_survive_lowering_and_reject_mismatched_records
             .as_mut()
             .unwrap()
             .declaration,
-        |path| path.module = ModuleIdentity::new("foreign", path.module.segments()).unwrap(),
+        |module, _| *module = ModuleIdentity::new("foreign", module.segments()).unwrap(),
     );
     foreign.modules[foreign.root.index()].function_table[generic].identity =
         foreign.modules[foreign.root.index()].functions[generic]
@@ -108,7 +108,7 @@ fn executable_function_identities_survive_lowering_and_reject_mismatched_records
             .as_mut()
             .unwrap()
             .declaration,
-        |path| path.path.last_mut().unwrap().kind = DefinitionKind::Struct,
+        |_, segments| segments.last_mut().unwrap().kind = DefinitionKind::Struct,
     );
     wrong_kind.modules[wrong_kind.root.index()].function_table[generic].identity =
         wrong_kind.modules[wrong_kind.root.index()].functions[generic]
@@ -186,7 +186,7 @@ fn artifact_loader_rejects_invalid_struct_layouts_slots_and_initializers() {
             1 => common::edit_definition(
                 &context,
                 &mut module.modules[module.root.index()].structures[0].fields[0].declaration,
-                |path| path.module = path.module.child("foreign").unwrap(),
+                |module, _| *module = module.child("foreign").unwrap(),
             ),
             2 => module.modules[module.root.index()].structures[0].fields[0].mutable = false,
             _ => {
@@ -330,7 +330,7 @@ fn struct_instances_must_match_public_templates_locally_and_across_modules() {
                 common::edit_definition(
                     &context,
                     &mut invalid.modules[invalid.root.index()].structures[0].fields[0].declaration,
-                    |path| path.path.last_mut().unwrap().name = "other".into(),
+                    |_, segments| segments.last_mut().unwrap().name = "other",
                 );
             }
             _ => invalid.modules[invalid.root.index()].structures[0]
@@ -390,16 +390,18 @@ fn executable_layouts_reject_noncanonical_declaration_and_member_identities() {
         };
         match mutation % 3 {
             0 => {
-                common::edit_definition(&context, declaration, |path| path.path[0].occurrence = 1);
-                common::edit_definition(&context, child, |path| path.path[0].occurrence = 1);
-            }
-            1 => common::edit_definition(&context, child, |path| path.path[1].occurrence = 1),
-            _ => {
-                common::edit_definition(&context, declaration, |path| {
-                    path.path.insert(0, path.path[0].clone())
+                common::edit_definition(&context, declaration, |_, segments| {
+                    segments[0].occurrence = 1
                 });
-                common::edit_definition(&context, child, |path| {
-                    path.path.insert(0, path.path[0].clone())
+                common::edit_definition(&context, child, |_, segments| segments[0].occurrence = 1);
+            }
+            1 => common::edit_definition(&context, child, |_, segments| segments[1].occurrence = 1),
+            _ => {
+                common::edit_definition(&context, declaration, |_, segments| {
+                    segments.insert(0, segments[0])
+                });
+                common::edit_definition(&context, child, |_, segments| {
+                    segments.insert(0, segments[0])
                 });
             }
         }

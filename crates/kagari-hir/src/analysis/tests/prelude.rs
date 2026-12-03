@@ -64,7 +64,7 @@ fn selected_ordinary_calls_follow_edited_source_and_signatures() {
         .unwrap()
         .unwrap();
     assert!(current.type_table().call_resolution(old_call).is_none());
-    let owner_path = old.definitions().resolve(*owner).unwrap().to_path();
+    let owner_path = old.definitions().resolve(*owner).unwrap().to_name();
     let mut fresh_database = AnalysisDatabase::default();
     let fresh_headers = fresh_database
         .declarations(
@@ -310,7 +310,7 @@ fn selected_standard_variants_and_propagation_match_fresh_facts_after_an_edit() 
         )
         .unwrap()
         .unwrap();
-    let owner_path = old.definitions().resolve(*owner).unwrap().to_path();
+    let owner_path = old.definitions().resolve(*owner).unwrap().to_name();
     let mut fresh_database = AnalysisDatabase::default();
     let fresh_headers = fresh_database
         .declarations(

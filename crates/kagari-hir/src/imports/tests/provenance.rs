@@ -2,7 +2,8 @@ use crate::{
     analysis::AnalysisDatabase,
     hir::item::module::ImportLeaf,
     imports::{
-        LocalName, ModuleGraph, ModuleOrderError, NamespaceId, ResolvedTarget, SourceUnit,
+        InstalledPrefixId, LocalName, ModuleGraph, ModuleOrderError, NamespaceId, ResolvedTarget,
+        SourceUnit,
         catalog::{LookupContext, LookupResult, NamespaceResult},
         tests::{analyze, insert},
     },
@@ -11,10 +12,7 @@ use crate::{
     tests::with_standard_sources,
 };
 use kagari_common::{
-    identity::{
-        ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
-        table::DefinitionTableError,
-    },
+    identity::{ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata},
     span::Span,
 };
 use kagari_source::{
@@ -27,76 +25,89 @@ use kagari_types::declaration::names::NameNamespace;
 use std::sync::Arc;
 
 #[test]
-fn module_handles_require_the_owning_context_prefix_and_actual_namespace() {
-    let lowered = lower_module(&SourceFile::new("same", "pub fn value() {}"));
+fn catalog_checks_exact_source_units_and_actual_prefix_membership() {
+    let identity = ModuleIdentity::new("test", ["same"]).unwrap();
+    let lowered = lower_module(
+        &SourceFile::new_in_module("same", "pub fn value() {}", identity.clone()).unwrap(),
+    );
     let context = DefinitionContext::new().unwrap();
-    let graph = ModuleGraph::build([&lowered], &context, &Default::default()).unwrap();
-    let foreign = ModuleGraph::build(
-        [&lowered],
-        &DefinitionContext::new().unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
-    let unit = SourceUnit::of(&lowered, &graph.catalog.definitions);
-    let foreign_unit = SourceUnit::of(&lowered, &foreign.catalog.definitions);
+    let late = ModuleIdentity::new("test", ["not_installed"]).unwrap();
+    context.intern_root(&late).unwrap();
+    let cancel = Default::default();
+    let graph = ModuleGraph::build([&lowered], &context, &cancel).unwrap();
+    let foreign = ModuleGraph::build([&lowered], &context, &cancel).unwrap();
+    assert_eq!(
+        graph.catalog.definitions().id(),
+        foreign.catalog.definitions().id()
+    );
+    let unit = graph.catalog.source_unit(&identity).unwrap();
+    let foreign_unit = foreign.catalog.source_unit(&identity).unwrap();
     assert_eq!(unit.file, foreign_unit.file);
     assert_eq!(unit.revision, foreign_unit.revision);
     assert_eq!(unit.arena, foreign_unit.arena);
-    assert_ne!(unit.module, foreign_unit.module);
-    assert!(!foreign_unit.matches(&lowered, &graph.catalog.definitions));
-    let late = context
-        .intern_module(&ModuleIdentity::single_file("late"))
+    assert_ne!(unit, foreign_unit);
+    assert!(unit.matches(&lowered, &graph.catalog));
+    assert!(!foreign_unit.matches(&lowered, &graph.catalog));
+    assert!(graph.imports_for(&foreign_unit).is_none());
+    assert!(graph.catalog.module_for_unit(&foreign_unit).is_none());
+    assert_eq!(
+        graph.reachable_order(&late, &cancel),
+        Err(ModuleOrderError::Missing(late))
+    );
+
+    let ctx = LookupContext::new(&unit);
+    let root = graph
+        .catalog
+        .absolute(&ctx, &["crate".into()], NameNamespace::Type, &cancel)
+        .unwrap()
+        .hit()
         .unwrap();
-    let ctx = LookupContext::new(&unit.module);
-    for (handle, error) in [
-        (foreign_unit.module, DefinitionTableError::ForeignTable),
-        (late, DefinitionTableError::InvalidIndex),
-    ] {
-        assert!(graph.node(&handle).is_none());
-        assert_eq!(
-            graph.reachable_order(&handle, &Default::default()),
-            Err(ModuleOrderError::Identity(error))
-        );
-        let prefix = NamespaceId::InstalledPrefix(handle);
-        assert_eq!(
-            graph
-                .catalog
-                .lookup_member(
-                    &ctx,
-                    &prefix,
-                    "value",
-                    NameNamespace::Value,
-                    &Default::default()
-                )
-                .unwrap(),
-            LookupResult::StaleSource
-        );
-        assert_eq!(
-            graph
-                .catalog
-                .namespace_of(
-                    &ctx,
-                    &ResolvedTarget::Namespace(prefix),
-                    &Default::default()
-                )
-                .unwrap(),
-            NamespaceResult::StaleSource
-        );
-        assert_eq!(
-            graph
-                .catalog
-                .lookup_member(
-                    &LookupContext::new(&handle),
-                    &NamespaceId::Module(unit),
-                    "value",
-                    NameNamespace::Value,
-                    &Default::default()
-                )
-                .unwrap(),
-            LookupResult::StaleSource
-        );
-    }
-    assert!(!graph.catalog.valid(&foreign_unit));
+    let ResolvedTarget::Namespace(prefix @ NamespaceId::InstalledPrefix(_)) = root.target else {
+        panic!("expected an installed package root");
+    };
+    let package = ModuleIdentity::root(identity.package().clone());
+    assert_eq!(graph.catalog.module_for_namespace(&prefix), Some(&package));
+    assert!(graph.node(&package).is_none());
+    assert_eq!(
+        foreign
+            .catalog
+            .namespace_of(&LookupContext::new(&foreign_unit), &root.target, &cancel)
+            .unwrap(),
+        NamespaceResult::StaleSource
+    );
+    assert_eq!(
+        graph
+            .catalog
+            .lookup_member(
+                &LookupContext::new(&foreign_unit),
+                &NamespaceId::Module(unit),
+                "value",
+                NameNamespace::Value,
+                &cancel
+            )
+            .unwrap(),
+        LookupResult::StaleSource
+    );
+
+    let uninstalled = NamespaceId::InstalledPrefix(InstalledPrefixId {
+        anchor: unit,
+        depth: 1,
+    });
+    assert!(graph.catalog.module_for_namespace(&uninstalled).is_none());
+    assert_eq!(
+        graph
+            .catalog
+            .namespace_of(&ctx, &ResolvedTarget::Namespace(uninstalled), &cancel)
+            .unwrap(),
+        NamespaceResult::NotNamespace
+    );
+    assert_eq!(
+        graph
+            .catalog
+            .lookup_member(&ctx, &uninstalled, "value", NameNamespace::Value, &cancel)
+            .unwrap(),
+        LookupResult::NotNamespace
+    );
     let imports = graph.imports_for(&unit).unwrap().clone();
     let names = DeclarationNames {
         items: imports.scope.clone(),
@@ -111,13 +122,10 @@ fn module_handles_require_the_owning_context_prefix_and_actual_namespace() {
         )
         .is_ok()
     );
+    let foreign_declarations = DefinitionContext::new().unwrap().snapshot();
     assert!(
-        DefinitionMetadata::checked(
-            foreign.catalog.definitions.clone(),
-            names.clone(),
-            &Default::default()
-        )
-        .is_err()
+        DefinitionMetadata::checked(foreign_declarations, names.clone(), &Default::default())
+            .is_err()
     );
     let mixed = DeclarationNames {
         catalog: foreign.catalog.clone(),
@@ -130,16 +138,6 @@ fn module_handles_require_the_owning_context_prefix_and_actual_namespace() {
             &Default::default()
         )
         .is_err()
-    );
-    // Registering an identity is not the same as adding a graph/source namespace.
-    let rebuilt = ModuleGraph::build([&lowered], &context, &Default::default()).unwrap();
-    assert!(rebuilt.catalog.definitions.module_identity(late).is_ok());
-    assert!(rebuilt.node(&late).is_none());
-    assert_eq!(
-        rebuilt.reachable_order(&late, &Default::default()),
-        Err(ModuleOrderError::Missing(ModuleIdentity::single_file(
-            "late"
-        )))
     );
 }
 
@@ -202,7 +200,7 @@ fn recovered_import_leaves_preserve_names_and_physical_sites() {
         )
         .unwrap();
         let facts = graph
-            .imports_for(&SourceUnit::of(&lowered, &graph.catalog.definitions))
+            .imports_for(&graph.catalog.unit_for_lowering(&lowered).unwrap())
             .unwrap();
         let [directive] = facts.directives.as_slice() else {
             panic!("one recovered directive expected for {text}");
@@ -237,12 +235,7 @@ fn authored_prelude_reexport_keeps_its_physical_import_site() {
         .unwrap();
     let graph = snapshot.module_graph();
     let owner = namespaces::type_owner("Option");
-    let owner = graph.catalog.definitions.lookup_module(&owner).unwrap();
-    let prelude = graph
-        .catalog
-        .definitions
-        .lookup_module(&LIBRARY.offered_preludes().next().unwrap().unwrap())
-        .unwrap();
+    let prelude = LIBRARY.offered_preludes().next().unwrap().unwrap();
     let provider = graph.node(&prelude).unwrap();
     let analysis = snapshot.file(provider.file).unwrap();
     let name = LocalName::new("Some").unwrap();
@@ -264,7 +257,9 @@ fn authored_prelude_reexport_keeps_its_physical_import_site() {
         "core::option::Option::{None, Some}"
     );
     let target = reexport.resolution.target().expect("resolved re-export");
-    assert!(matches!(target, ResolvedTarget::Source(source) if source.unit.module == owner));
+    assert!(
+        matches!(target, ResolvedTarget::Source(source) if graph.catalog.module_for_unit(&source.unit) == Some(&owner))
+    );
     let [binding] = provider.imports.scope.entries[&name][NameNamespace::Value]
         .strong
         .as_slice()
@@ -315,19 +310,14 @@ fn unused_leaf_imports_keep_facade_and_implementation_dependencies() {
             imports.directives[0]
                 .direct_dependencies
                 .iter()
-                .any(|module| snapshot
-                    .module_graph()
-                    .catalog
-                    .identity(*module)
-                    .path_eq(&[name]))
+                .any(|module| module.path_eq(&[name]))
         );
-        assert!(imports.dependencies.iter().any(|module| {
-            snapshot
-                .module_graph()
-                .catalog
-                .identity(*module)
-                .path_eq(&[name])
-        }));
+        assert!(
+            imports
+                .dependencies
+                .iter()
+                .any(|module| { module.path_eq(&[name]) })
+        );
     }
     assert!(snapshot.check_program(root, &Default::default()).is_ok());
 }
@@ -349,7 +339,7 @@ fn duplicate_logical_modules_keep_source_units_and_reject_absolute_lookup() {
     )
     .unwrap();
     for (lowered, own, other) in [(&left, "left", "right"), (&right, "right", "left")] {
-        let unit = SourceUnit::of(lowered, &graph.catalog.definitions);
+        let unit = graph.catalog.unit_for_lowering(lowered).unwrap();
         let facts = graph.imports_for(&unit).unwrap();
         assert_eq!(facts.directives[0].id.unit, unit);
         assert!(facts.scope.lookup(own, NameNamespace::Value).is_some());
@@ -362,21 +352,10 @@ fn duplicate_logical_modules_keep_source_units_and_reject_absolute_lookup() {
         )));
     }
     assert!(matches!(
-        graph.reachable_order(
-            &graph
-                .catalog
-                .definitions
-                .lookup_module(left.source.module_identity())
-                .unwrap(),
-            &Default::default()
-        ),
+        graph.reachable_order(left.source.module_identity(), &Default::default()),
         Err(ModuleOrderError::InvalidImports(_))
     ));
-    let importer = graph
-        .catalog
-        .definitions
-        .lookup_module(left.source.module_identity())
-        .unwrap();
+    let importer = graph.catalog.unit_for_lowering(&left).unwrap();
     let ctx = LookupContext::new(&importer);
     let path = [
         left.source.module_identity().package().as_str().to_owned(),
@@ -400,13 +379,24 @@ fn relowered_same_revision_targets_are_stale_and_strong_collisions_do_not_filter
     let first = lower_module(&source);
     let second = lower_module(&source);
     let definitions = DefinitionContext::new().unwrap();
-    let importer = definitions
-        .intern_module(&ModuleIdentity::single_file("other"))
-        .unwrap();
-    let old = ModuleGraph::build([&first], &definitions, &Default::default()).unwrap();
-    let new = ModuleGraph::build([&second], &definitions, &Default::default()).unwrap();
-    let ctx = LookupContext::new(&importer);
-    let ns = NamespaceId::Module(SourceUnit::of(&first, &old.catalog.definitions));
+    let importer = lower_module(&SourceFile::new("other", ""));
+    let old = ModuleGraph::build([&first, &importer], &definitions, &Default::default()).unwrap();
+    let new = ModuleGraph::build([&second, &importer], &definitions, &Default::default()).unwrap();
+    let old_importer = old.catalog.unit_for_lowering(&importer).unwrap();
+    let new_importer = new.catalog.unit_for_lowering(&importer).unwrap();
+    let ctx = LookupContext::new(&old_importer);
+    let current_ctx = LookupContext::new(&new_importer);
+    let old_unit = old.catalog.unit_for_lowering(&first).unwrap();
+    let ns = NamespaceId::Module(old_unit);
+    let current_unit = new.catalog.unit_for_lowering(&second).unwrap();
+    assert_eq!(current_unit.file, old_unit.file);
+    assert_eq!(current_unit.revision, old_unit.revision);
+    assert_ne!(current_unit.arena, old_unit.arena);
+    let wrong_arena = SourceUnit {
+        arena: old_unit.arena,
+        ..current_unit
+    };
+    assert!(new.catalog.module_for_unit(&wrong_arena).is_none());
     let LookupResult::Found(hit) = old
         .catalog
         .lookup_member(&ctx, &ns, "Data", NameNamespace::Type, &Default::default())
@@ -416,13 +406,19 @@ fn relowered_same_revision_targets_are_stale_and_strong_collisions_do_not_filter
     };
     assert_eq!(
         new.catalog
-            .namespace_of(&ctx, &hit.target, &Default::default())
+            .namespace_of(&current_ctx, &hit.target, &Default::default())
             .unwrap(),
         NamespaceResult::StaleSource
     );
     assert_eq!(
         new.catalog
-            .lookup_member(&ctx, &ns, "Data", NameNamespace::Type, &Default::default())
+            .lookup_member(
+                &current_ctx,
+                &ns,
+                "Data",
+                NameNamespace::Type,
+                &Default::default()
+            )
             .unwrap(),
         LookupResult::StaleSource
     );
@@ -438,9 +434,7 @@ fn relowered_same_revision_targets_are_stale_and_strong_collisions_do_not_filter
             .unwrap(),
         LookupResult::Ambiguous(_)
     ));
-    let facts = old
-        .imports_for(&SourceUnit::of(&first, &old.catalog.definitions))
-        .unwrap();
+    let facts = old.imports_for(&old_unit).unwrap();
     assert!(
         facts
             .scope

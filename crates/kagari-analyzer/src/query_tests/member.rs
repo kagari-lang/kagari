@@ -371,8 +371,9 @@ fn duplicate_variants_remain_queryable_but_cannot_reach_codegen() {
                 .definitions()
                 .resolve(*id)
                 .unwrap()
-                .to_path()
-                .path[1]
+                .segments()
+                .nth(1)
+                .unwrap()
                 .occurrence,
             occurrence
         );

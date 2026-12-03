@@ -45,16 +45,15 @@ fn main() {
     let snapshot = engine
         .analyze(engine.source_snapshot(), &CancellationToken::default())
         .unwrap();
-    let definitions = snapshot.module_graph().catalog.definitions();
-    let root_handle = definitions.lookup_module(&identity("root")).unwrap();
+    let root_identity = identity("root");
     for module in snapshot
         .module_graph()
-        .reachable_order(&root_handle, &CancellationToken::default())
+        .reachable_order(&root_identity, &CancellationToken::default())
         .unwrap()
     {
-        println!("{}", definitions.module_identity(module).unwrap());
+        println!("{module}");
     }
-    let root = snapshot.module_graph().node(&root_handle).unwrap();
+    let root = snapshot.module_graph().node(&root_identity).unwrap();
     let file = snapshot.file(root.file).unwrap();
     let offset = file.source().text().rfind("value()").unwrap();
     let function = file.queries().source_function_at(offset).unwrap();

@@ -706,7 +706,7 @@ fn main() -> u64 {
                     .snapshot()
                     .resolve(import.binding)
                     .unwrap()
-                    .to_path()
+                    .to_name()
                     == expected)
                     .then_some(import)
             })

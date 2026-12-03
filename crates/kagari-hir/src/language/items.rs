@@ -68,7 +68,7 @@ pub(crate) fn collect(
             report(&name, "unknown reserved role", attribute.span);
             continue;
         };
-        if lowered.source.module_identity() != &language::identity(role.protocol()).module {
+        if lowered.source.module_identity() != &role.protocol().module() {
             report(
                 &name,
                 "language roles require their canonical owning module",
@@ -109,9 +109,10 @@ pub(crate) fn collect(
         }
     }
     if language::is_language_module(lowered.source.module_identity()) {
-        for role in LangRole::ALL.into_iter().filter(|role| {
-            language::identity(role.protocol()).module == *lowered.source.module_identity()
-        }) {
+        for role in LangRole::ALL
+            .into_iter()
+            .filter(|role| role.protocol().module() == *lowered.source.module_identity())
+        {
             if !items.contains_key(&role) {
                 report(role.name(), "missing required role", Span::default());
             }
@@ -142,11 +143,11 @@ pub(crate) fn validate_shapes(
 ) {
     let definitions = declarations.definitions();
     for required in CoreEnum::COMPARISON.into_iter().chain([CoreEnum::Result]) {
-        let path = required.declaration();
-        if &path.module != lowered.source.module_identity() {
+        let declaration = required.declaration();
+        if declaration.module() != lowered.source.module_identity() {
             continue;
         }
-        let valid = definitions.lookup(&path).is_some_and(|owner| {
+        let valid = definitions.lookup(&declaration).is_some_and(|owner| {
             matches!(declarations.definition_target(&owner), Some(ResolvedName::Enum(id)) if lowered.module.enums[id.index()].visibility == Visibility::Public)
                 && aggregates.enumeration(&owner)
                     .and_then(|actual| projection::enumeration(actual, definitions))
@@ -154,7 +155,7 @@ pub(crate) fn validate_shapes(
         });
         if !valid {
             diagnostics.push(Diagnostic::error(DiagnosticKind::InvalidLanguageRole {
-                role: path.path[0].name.clone(),
+                role: declaration.name().expect("core enum name").into(),
                 reason: "missing or invalid public core enum".into(),
             }));
         }

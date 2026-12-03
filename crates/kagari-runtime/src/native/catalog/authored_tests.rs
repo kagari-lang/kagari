@@ -18,11 +18,12 @@ use kagari_bytecode::{
     program::{ModuleRef, verified::VerifiedBytecodeProgram},
 };
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, map::DefinitionContext,
-    metadata::DefinitionMetadata,
+    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
+    map::DefinitionContext, metadata::DefinitionMetadata,
 };
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_contract::types::{PublicItem, TraitContract};
+use kagari_core_source::include_foundation;
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
@@ -44,15 +45,11 @@ fn compiled(text: &str) -> VerifiedBytecodeProgram {
     VerifiedBytecodeProgram::from_metadata(decoded, &Default::default()).unwrap()
 }
 
-fn path(owner: &ModuleIdentity, kind: DefinitionKind, name: &str) -> DefinitionPath {
-    DefinitionPath {
-        module: owner.clone(),
-        path: vec![DefinitionPathSegment {
-            kind,
-            name: name.into(),
-            occurrence: 0,
-        }],
-    }
+fn path(owner: &ModuleIdentity, kind: DefinitionKind, name: &str) -> DeclarationName {
+    DeclarationName::root(owner.clone())
+        .unwrap()
+        .child(kind, name, 0)
+        .unwrap()
 }
 
 #[test]
@@ -70,18 +67,13 @@ fn verified_public_owners_support_pre_engine_authoring_and_importer_scoped_admis
     assert!(ty.apply([]).is_err());
     let applied = ty.apply([Type::i32()]).unwrap();
     let variant = ty.variant("Value").unwrap();
-    let mut value = signal.clone();
-    value.path.push(DefinitionPathSegment {
-        kind: DefinitionKind::Variant,
-        name: "Value".into(),
-        occurrence: 0,
-    });
+    let value = signal.child(DefinitionKind::Variant, "Value", 0).unwrap();
     assert_eq!(
         variant
             .definitions()
             .resolve(variant.id())
             .unwrap()
-            .to_path(),
+            .to_name(),
         value
     );
     let interface = catalog.trait_reference(&read).unwrap();
@@ -113,13 +105,16 @@ fn verified_public_owners_support_pre_engine_authoring_and_importer_scoped_admis
     let exported_trait = read.clone();
     let unused = envelope.clone();
     set.add(ModuleDefinition::new(facade.clone(), move |module| {
-        let record = module.reference_type(&envelope.module, "Envelope")?;
+        let record = module.reference_type(envelope.module(), "Envelope")?;
         let applied = record.apply([Type::i32()])?;
         assert!(matches!(applied.abi(), Ty::Struct(ty)
             if applied.definitions().unwrap().lookup(&envelope) == Some(ty.declaration)
                 && ty.arguments.as_slice() == slice::from_ref(Type::i32().abi())));
-        module.export_path(ExportName::new(NameNamespace::Type, "Read"), exported_trait)?;
-        module.export_path(ExportName::new(NameNamespace::Value, "Value"), value)
+        module.export_declaration(
+            ExportName::new(NameNamespace::Type, "Read"),
+            &exported_trait,
+        )?;
+        module.export_declaration(ExportName::new(NameNamespace::Value, "Value"), &value)
     }))
     .unwrap();
     let assembly = set.finish().unwrap();
@@ -506,8 +501,9 @@ fn packaged_range_impl_proves_a_native_result_without_installing_source_as_nativ
                 SourceLayer::Base,
             )
             .unwrap();
+        let source = include_foundation(sources.snapshot(), &cancel).unwrap();
         let mut db = AnalysisDatabase::default();
-        let snapshot = db.snapshot(sources.snapshot(), &cancel).unwrap();
+        let snapshot = db.snapshot(source, &cancel).unwrap();
         let checked = snapshot.check_program(root, &cancel).unwrap();
         let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
         let mir = lower_program_to_mir(&input, &Default::default()).unwrap();
@@ -626,16 +622,16 @@ fn packaged_range_impl_proves_a_native_result_without_installing_source_as_nativ
         .load_verified_program("matching impl", VerifiedProgram::from_bytecode(code))
         .unwrap();
     let selected = runtime.select_program(&loaded).unwrap();
-    for path in [binding::option_declaration(), binding::result_declaration()] {
+    for name in [binding::option_declaration(), binding::result_declaration()] {
         let view = selected.conversion_catalog();
-        view.type_reference(&path).unwrap();
-        assert_eq!(view.authored_origin(&path.module), Some(publication));
-        assert!(!view.contains_module(&path.module));
+        view.type_reference(&name).unwrap();
+        assert_eq!(view.authored_origin(name.module()), Some(publication));
+        assert!(!view.contains_module(name.module()));
         assert!(
             runtime
                 .native_entries
                 .catalog
-                .type_reference(&path)
+                .type_reference(&name)
                 .is_err()
         );
     }

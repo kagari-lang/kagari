@@ -3,20 +3,20 @@
 use crate::{
     collections::{HashMap, HashSet},
     imports::{
-        BindingCandidate, BindingOrigin, DirectiveId, LocalName, NamespaceId, ResolvedTarget,
-        SourceDeclRef, SourceItem, SourceUnit,
+        BindingCandidate, BindingOrigin, DirectiveId, InstalledPrefixId, LocalName, NamespaceId,
+        ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
         bindings::LookupOutcome,
         builder::candidate,
         solver::{ImportSolveError, Observation, PendingGlobs},
     },
+    lower::LoweredModule,
     resolver::table::NameTable,
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
     identity::{
-        DefinitionPath, ModuleIdentity, PackageId,
-        map::DefinitionContext,
-        table::{DefinitionTable, module::ModuleHandle},
+        DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId as DeclarationName,
+        map::DefinitionContext, table::DefinitionTable,
     },
 };
 use kagari_source::package::PackageEnvironment;
@@ -25,14 +25,32 @@ use smallvec::SmallVec;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
+
+/// Distinguishes independently constructed catalogs, even for the same lowering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct CatalogId(u64);
+
+impl CatalogId {
+    pub(super) fn fresh() -> Self {
+        static NEXT_CATALOG: AtomicU64 = AtomicU64::new(1);
+        Self(
+            NEXT_CATALOG
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+                .expect("namespace catalog identity exhausted"),
+        )
+    }
+}
 
 /// Unfiltered member candidates for one namespace and its glob-expansion policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamespaceTable {
     /// Logical owner used when constructing/accessing this namespace.
-    pub owner: ModuleHandle,
+    pub owner: ModuleIdentity,
     /// Shared tiered candidates; visibility is checked against a lookup context.
     pub names: Arc<NameTable>,
     /// Whether this namespace permits `use ...::*` expansion.
@@ -55,10 +73,13 @@ pub struct NamespaceTable {
 /// stores only identity, so aliases do not copy member tables.
 #[derive(Debug, Clone)]
 pub struct NamespaceCatalog {
-    /// Immutable identity prefix owning every module handle in this catalog.
+    id: CatalogId,
+    /// Retained definition scope for declaration records.
     pub(crate) definitions: DefinitionTable,
     /// All exact source units grouped by logical module identity; multiple entries remain ambiguous.
-    pub(crate) modules: BTreeMap<ModuleHandle, Vec<SourceUnit>>,
+    pub(crate) modules: BTreeMap<ModuleIdentity, Vec<SourceUnit>>,
+    prefixes: HashMap<ModuleIdentity, NamespaceId>,
+    unit_owners: Arc<HashMap<SourceUnit, ModuleIdentity>>,
     /// Namespace identity to owner, shared name table and glob policy.
     pub(crate) namespaces: HashMap<NamespaceId, NamespaceTable>,
     /// One package projection, shared with the solver's draft catalog.
@@ -127,15 +148,15 @@ struct DraftLookup<'a> {
 /// Importer-relative access context supplied without mutating catalog tables.
 #[derive(Clone, Copy)]
 pub struct LookupContext<'a> {
-    /// Logical module requesting access.
-    pub importer: &'a ModuleHandle,
+    /// Exact source unit requesting access in this catalog.
+    pub importer: &'a SourceUnit,
     avoid: Option<(DirectiveId, NameNamespace)>,
     draft: Option<DraftLookup<'a>>,
     public_only: bool,
 }
 
 impl<'a> LookupContext<'a> {
-    pub fn new(importer: &'a ModuleHandle) -> Self {
+    pub fn new(importer: &'a SourceUnit) -> Self {
         Self {
             importer,
             draft: None,
@@ -145,7 +166,7 @@ impl<'a> LookupContext<'a> {
     }
 
     pub(super) fn draft(
-        importer: &'a ModuleHandle,
+        importer: &'a SourceUnit,
         observations: &'a RefCell<HashSet<Observation>>,
         pending_globs: &'a PendingGlobs,
     ) -> Self {
@@ -183,42 +204,78 @@ impl<'a> LookupContext<'a> {
 }
 
 impl NamespaceCatalog {
-    /// Borrow the immutable table that owns this catalog's module handles.
+    /// Borrow the immutable scoped declaration table retained by this catalog.
     /// The table cannot be replaced independently of its namespace records.
     pub fn definitions(&self) -> &DefinitionTable {
         &self.definitions
     }
 
     pub(super) fn new(
+        id: CatalogId,
         definitions: DefinitionTable,
-        modules: BTreeMap<ModuleHandle, Vec<SourceUnit>>,
+        modules: BTreeMap<ModuleIdentity, Vec<SourceUnit>>,
         packages: &PackageEnvironment,
     ) -> Self {
+        let unit_owners = modules
+            .iter()
+            .flat_map(|(identity, units)| units.iter().map(|unit| (*unit, identity.clone())))
+            .collect();
         Self {
+            id,
             definitions,
             modules,
+            unit_owners: Arc::new(unit_owners),
+            prefixes: HashMap::default(),
             namespaces: HashMap::default(),
             packages: Arc::new(packages.clone()),
         }
     }
 
-    /// Borrow an identity already admitted into this catalog's scope.
-    pub(crate) fn identity(&self, module: ModuleHandle) -> &ModuleIdentity {
-        self.definitions
-            .module_identity(module)
-            .expect("catalog module scope")
+    pub(crate) fn unit_for_lowering(&self, lowered: &LoweredModule) -> Option<SourceUnit> {
+        let unit = SourceUnit::of(lowered, self.id);
+        unit.matches(lowered, self).then_some(unit)
+    }
+
+    /// Resolves a source key only if this catalog contains the exact owning unit.
+    pub fn module_for_unit(&self, unit: &SourceUnit) -> Option<&ModuleIdentity> {
+        self.unit_owners.get(unit)
+    }
+
+    /// Returns the logical owner of an existing namespace, including installed prefixes.
+    pub fn module_for_namespace(&self, namespace: &NamespaceId) -> Option<&ModuleIdentity> {
+        self.namespaces.get(namespace).map(|table| &table.owner)
+    }
+
+    pub(super) fn install_prefix(
+        &mut self,
+        identity: &ModuleIdentity,
+        anchor: SourceUnit,
+    ) -> NamespaceId {
+        *self.prefixes.entry(identity.clone()).or_insert_with(|| {
+            NamespaceId::InstalledPrefix(InstalledPrefixId {
+                anchor,
+                depth: u8::try_from(identity.path_len()).expect("module path depth"),
+            })
+        })
+    }
+
+    /// Returns this catalog's exact source key for a unique logical module.
+    pub fn source_unit(&self, identity: &ModuleIdentity) -> Option<SourceUnit> {
+        let [unit] = self.modules.get(identity)?.as_slice() else {
+            return None;
+        };
+        Some(*unit)
     }
 
     pub(crate) fn allows(
         &self,
         visibility: Visibility,
-        owner: ModuleHandle,
-        accessor: ModuleHandle,
+        owner: &SourceUnit,
+        accessor: &SourceUnit,
     ) -> bool {
-        let (Ok(owner), Ok(accessor)) = (
-            self.definitions.module_identity(owner),
-            self.definitions.module_identity(accessor),
-        ) else {
+        let (Some(owner), Some(accessor)) =
+            (self.module_for_unit(owner), self.module_for_unit(accessor))
+        else {
             return false;
         };
         visibility.allows(owner, accessor)
@@ -226,44 +283,45 @@ impl NamespaceCatalog {
 
     fn admits(&self, ctx: &LookupContext<'_>, candidate: &BindingCandidate) -> bool {
         if ctx.public_only {
-            candidate.visibility == Visibility::Public
+            candidate.visibility == Visibility::Public && self.valid(&candidate.owner)
         } else {
-            self.allows(candidate.visibility, candidate.owner, *ctx.importer)
+            self.allows(candidate.visibility, &candidate.owner, ctx.importer)
         }
     }
 
     pub(crate) fn valid(&self, unit: &SourceUnit) -> bool {
-        self.modules
-            .get(&unit.module)
-            .is_some_and(|units| units.contains(unit))
+        self.module_for_unit(unit).is_some()
     }
 
     /// Resolves a syntax-owned Native type directly by its canonical source owner.
     /// This does not expose the type to written paths or add a package alias.
     pub(crate) fn language_native_source(
         &self,
-        path: &DefinitionPath,
+        declaration: &DeclarationName,
         cancel: &CancellationToken,
     ) -> Result<Option<SourceUnit>, Cancelled> {
-        let Some(owner) = self.definitions.lookup_module(&path.module) else {
-            return Ok(None);
-        };
-        let (Some([unit]), [name]) = (self.modules.get(&owner).map(Vec::as_slice), &path.path[..])
+        let (Some(unit), Some(name)) = (self.source_unit(declaration.module()), declaration.name())
         else {
             return Ok(None);
         };
+        if declaration.depth() != 1
+            || declaration.kind() != Some(DefinitionKind::NativeType)
+            || declaration.occurrence() != Some(0)
+        {
+            return Ok(None);
+        }
         let target = self.lookup_member(
-            &LookupContext::new(&owner).public_only(),
-            &NamespaceId::Module(*unit),
-            &name.name,
+            &LookupContext::new(&unit).public_only(),
+            &NamespaceId::Module(unit),
+            name,
             NameNamespace::Type,
             cancel,
         )?;
         Ok(match target.hit().map(|hit| hit.target) {
             Some(ResolvedTarget::Source(source))
-                if source.unit == *unit && matches!(source.item, SourceItem::NativeType(_)) =>
+                if source.unit == unit && matches!(source.item, SourceItem::NativeType(_)) =>
             {
-                Some(*unit)
+                Some(unit)
             }
             _ => None,
         })
@@ -286,11 +344,11 @@ impl NamespaceCatalog {
         cancel: &CancellationToken,
     ) -> Result<LookupResult, Cancelled> {
         cancel.check()?;
-        if self.definitions.module_identity(*ctx.importer).is_err() {
+        if !self.valid(ctx.importer) {
             return Ok(LookupResult::StaleSource);
         }
-        if let NamespaceId::InstalledPrefix(module) = ns
-            && self.definitions.module_identity(*module).is_err()
+        if let NamespaceId::InstalledPrefix(prefix) = ns
+            && !self.valid(&prefix.anchor)
         {
             return Ok(LookupResult::StaleSource);
         }
@@ -376,21 +434,20 @@ impl NamespaceCatalog {
         cancel: &CancellationToken,
     ) -> Result<NamespaceResult, Cancelled> {
         cancel.check()?;
-        if self.definitions.module_identity(*ctx.importer).is_err() {
+        if !self.valid(ctx.importer) {
             return Ok(NamespaceResult::StaleSource);
         }
         Ok(match target {
             ResolvedTarget::Namespace(ns) => match ns {
-                NamespaceId::InstalledPrefix(module)
-                    if self.definitions.module_identity(*module).is_err() =>
-                {
+                NamespaceId::InstalledPrefix(prefix) if !self.valid(&prefix.anchor) => {
                     NamespaceResult::StaleSource
                 }
                 NamespaceId::Module(unit) if !self.valid(unit) => NamespaceResult::StaleSource,
                 NamespaceId::Associated(source) if !self.valid(&source.unit) => {
                     NamespaceResult::StaleSource
                 }
-                _ => NamespaceResult::Found(*ns),
+                _ if self.namespaces.contains_key(ns) => NamespaceResult::Found(*ns),
+                _ => NamespaceResult::NotNamespace,
             },
             ResolvedTarget::Source(source) if !self.valid(&source.unit) => {
                 NamespaceResult::StaleSource
@@ -478,14 +535,14 @@ impl NamespaceCatalog {
     ) -> Result<LookupResult, Cancelled> {
         cancel.check()?;
         ctx.observe(Observation::InputUniverse);
-        let Some((package, components)) = self.package_path(*ctx.importer, path) else {
+        let Some(importer) = self.module_for_unit(ctx.importer) else {
+            return Ok(LookupResult::StaleSource);
+        };
+        let Some((package, components)) = self.package_path(importer, path) else {
             return Ok(LookupResult::Missing);
         };
         for end in 0..=components.len() {
-            let Some(identity) = self
-                .definitions
-                .lookup_module_path(package, &components[..end])
-            else {
+            let Ok(identity) = ModuleIdentity::new(package.clone(), &components[..end]) else {
                 continue;
             };
             if let Some(units) = self.modules.get(&identity) {
@@ -511,7 +568,7 @@ impl NamespaceCatalog {
                     namespace,
                     cancel,
                 )?;
-                let terminal = self.definitions.lookup_module_path(package, &components);
+                let terminal = ModuleIdentity::new(package.clone(), &components).ok();
                 let physical_collision = namespace == NameNamespace::Type && terminal.and_then(|id| self.modules.get(&id)).is_some_and(|units| {
                     matches!(&result, LookupResult::Found(hit) if !matches!(&hit.target, ResolvedTarget::Namespace(NamespaceId::Module(unit)) if units.as_slice() == [*unit]))
                 });
@@ -522,11 +579,12 @@ impl NamespaceCatalog {
                 });
             }
         }
-        let Some(root) = self.definitions.lookup_module_path::<&str>(package, []) else {
-            return Ok(LookupResult::Missing);
-        };
-        let prefix = NamespaceId::InstalledPrefix(root);
-        if self.namespaces.contains_key(&prefix) {
+        let root = ModuleIdentity::root(package.clone());
+        if let Some(&prefix) = self
+            .prefixes
+            .get(&root)
+            .filter(|prefix| self.namespaces.contains_key(prefix))
+        {
             if components.is_empty() && namespace == NameNamespace::Value {
                 return Ok(LookupResult::Missing);
             }
@@ -549,18 +607,13 @@ impl NamespaceCatalog {
     pub(super) fn module_accessible(
         &self,
         ctx: &LookupContext<'_>,
-        identity: &ModuleHandle,
+        identity: &ModuleIdentity,
         cancel: &CancellationToken,
     ) -> Result<bool, Cancelled> {
-        let mut current = *identity;
-        while let Some(parent) = self
-            .definitions
-            .module_parent(current)
-            .expect("catalog root")
-        {
+        let mut current = identity.clone();
+        while let Some(parent) = current.parent() {
             cancel.check()?;
-            let name = self.identity(current).last_segment().expect("child");
-            current = parent;
+            let name = current.last_segment().expect("child");
             if let Some(units) = self.modules.get(&parent) {
                 for unit in units {
                     if matches!(
@@ -577,6 +630,7 @@ impl NamespaceCatalog {
                     }
                 }
             }
+            current = parent;
         }
         Ok(true)
     }
@@ -587,10 +641,10 @@ impl NamespaceCatalog {
         names: &NameTable,
         cancel: &CancellationToken,
     ) -> Result<HashSet<SourceDeclRef>, Cancelled> {
-        let Some(unit) = names.unit.as_ref() else {
+        let Some(unit) = names.unit.as_ref().filter(|unit| self.valid(unit)) else {
             return Ok(HashSet::default());
         };
-        let ctx = LookupContext::new(&unit.module);
+        let ctx = LookupContext::new(unit);
         let mut pending = self
             .namespace_names(&NamespaceId::Module(*unit), names)
             .flat_map(|name| {
@@ -654,7 +708,10 @@ impl NamespaceCatalog {
         let Some(unit) = &names.unit else {
             return Ok(LookupResult::Missing);
         };
-        let ctx = LookupContext::new(&unit.module);
+        if !self.valid(unit) {
+            return Ok(LookupResult::StaleSource);
+        }
+        let ctx = LookupContext::new(unit);
         let (root, suffix) = name.split_once("::").unwrap_or((name, ""));
         // Root lookup stays literal; its category uses raw suffix emptiness even
         // when parsing below discards every suffix component.
@@ -693,16 +750,17 @@ impl NamespaceCatalog {
         pending: &mut Vec<ResolvedTarget>,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
-        let importer = self.identity(*ctx.importer);
-        let dependency_aliases = self.package_aliases(*ctx.importer);
+        let Some(importer) = self.module_for_unit(ctx.importer) else {
+            return Ok(());
+        };
+        let dependency_aliases = self.package_aliases(importer);
         for (identity, units) in &self.modules {
             cancel.check()?;
-            let portable = self.identity(*identity);
-            let own = portable.package() == importer.package();
+            let own = identity.package() == importer.package();
             let direct = dependency_aliases
                 .clone()
-                .any(|(_, package)| package == portable.package());
-            if (own || (direct && portable.is_root()))
+                .any(|(_, package)| package == identity.package());
+            if (own || (direct && identity.is_root()))
                 && units.len() == 1
                 && self.module_accessible(ctx, identity, cancel)?
             {
@@ -716,10 +774,9 @@ impl NamespaceCatalog {
 impl NamespaceCatalog {
     fn package_path<'a>(
         &'a self,
-        importer: ModuleHandle,
+        identity: &'a ModuleIdentity,
         path: &'a [String],
     ) -> Option<(&'a PackageId, Vec<&'a str>)> {
-        let identity = self.identity(importer);
         let mut segments = path
             .iter()
             .map(String::as_str)
@@ -738,7 +795,7 @@ impl NamespaceCatalog {
                 (identity.package(), base.collect())
             }
             name => (
-                self.package_alias(importer, name).or_else(|| {
+                self.package_alias(identity, name).or_else(|| {
                     (name == identity.package().as_str()).then_some(identity.package())
                 })?,
                 vec![],
@@ -748,18 +805,18 @@ impl NamespaceCatalog {
         Some((package, components))
     }
 
-    fn declared_aliases(&self, importer: ModuleHandle) -> Option<&BTreeMap<String, PackageId>> {
-        let scope = self.packages.scope(self.identity(importer).package())?;
+    fn declared_aliases(&self, importer: &ModuleIdentity) -> Option<&BTreeMap<String, PackageId>> {
+        let scope = self.packages.scope(importer.package())?;
         Some(&scope.dependency_aliases)
     }
 
-    fn package_alias(&self, importer: ModuleHandle, name: &str) -> Option<&PackageId> {
+    fn package_alias(&self, importer: &ModuleIdentity, name: &str) -> Option<&PackageId> {
         self.declared_aliases(importer)?.get(name)
     }
 
     fn package_aliases(
         &self,
-        importer: ModuleHandle,
+        importer: &ModuleIdentity,
     ) -> impl Iterator<Item = (&str, &PackageId)> + Clone {
         self.declared_aliases(importer)
             .into_iter()
@@ -769,9 +826,9 @@ impl NamespaceCatalog {
 
     pub(super) fn source_prelude(
         &self,
-        importer: ModuleHandle,
+        importer: &ModuleIdentity,
     ) -> Result<Option<SourceUnit>, ImportSolveError> {
-        let package = self.identity(importer).package();
+        let package = importer.package();
         let Some(prelude) = self
             .packages
             .scope(package)
@@ -779,10 +836,7 @@ impl NamespaceCatalog {
         else {
             return Ok(None);
         };
-        let units = self
-            .definitions
-            .lookup_module(prelude)
-            .and_then(|module| self.modules.get(&module));
+        let units = self.modules.get(prelude);
         let problem = match units.map(Vec::as_slice) {
             Some([unit]) => return Ok(Some(*unit)),
             Some(_) => "ambiguous",
@@ -804,8 +858,7 @@ impl NamespaceCatalog {
             return None;
         }
         let unit = names.source_unit()?;
-        self.definitions.module_identity(unit.module).ok()?;
-        let package = self.package_alias(unit.module, name)?;
+        let package = self.package_alias(self.module_for_unit(unit)?, name)?;
         let name = LocalName::new(name)?;
         let entry = names.entries.get(&name).map(|slots| &slots[namespace]);
         if entry.is_some_and(|entry| !entry.strong.is_empty() || !entry.globs.is_empty()) {
@@ -842,13 +895,15 @@ impl NamespaceCatalog {
     }
 
     fn package_namespace(&self, package: &PackageId) -> Option<NamespaceId> {
-        let root = self.definitions.lookup_module_path::<&str>(package, [])?;
-        let prefix = NamespaceId::InstalledPrefix(root);
-        match self.modules.get(&root).map(Vec::as_slice) {
-            Some([unit]) => Some(NamespaceId::Module(*unit)),
-            Some(_) => Some(prefix),
-            None => self.namespaces.contains_key(&prefix).then_some(prefix),
-        }
+        let root = ModuleIdentity::root(package.clone());
+        self.source_unit(&root)
+            .map(NamespaceId::Module)
+            .or_else(|| {
+                self.prefixes
+                    .get(&root)
+                    .copied()
+                    .filter(|prefix| self.namespaces.contains_key(prefix))
+            })
     }
 
     pub(super) fn namespace_names<'a>(
@@ -857,7 +912,9 @@ impl NamespaceCatalog {
         names: &'a NameTable,
     ) -> impl Iterator<Item = &'a str> {
         let aliases = match ns {
-            NamespaceId::Module(unit) => Some(self.package_aliases(unit.module)),
+            NamespaceId::Module(unit) => self
+                .module_for_unit(unit)
+                .map(|owner| self.package_aliases(owner)),
             _ => None,
         };
         names
@@ -880,21 +937,23 @@ impl NamespaceCatalog {
     /// Syntactic facade/module edges survive even when a terminal name is missing.
     pub(crate) fn path_dependencies(
         &self,
-        importer: &ModuleHandle,
+        importer: &SourceUnit,
         path: &[String],
-        dependencies: &mut BTreeSet<ModuleHandle>,
+        dependencies: &mut BTreeSet<ModuleIdentity>,
     ) {
-        let Some((package, components)) = self.package_path(*importer, path) else {
+        let Some((package, components)) = self
+            .module_for_unit(importer)
+            .and_then(|owner| self.package_path(owner, path))
+        else {
             return;
         };
-        for identity in self.modules.keys() {
-            let owner = self.identity(*identity);
+        for owner in self.modules.keys() {
             if owner.package() == package
                 && owner
                     .segments()
                     .eq(components.iter().copied().take(owner.path_len()))
             {
-                dependencies.insert(*identity);
+                dependencies.insert(owner.clone());
             }
         }
     }
@@ -903,6 +962,7 @@ impl NamespaceCatalog {
 impl Default for NamespaceCatalog {
     fn default() -> Self {
         Self::new(
+            CatalogId::fresh(),
             DefinitionContext::new()
                 .expect("identity capacity")
                 .snapshot(),

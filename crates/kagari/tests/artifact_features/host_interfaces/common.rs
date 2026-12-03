@@ -8,8 +8,11 @@ use kagari::{
 };
 use kagari_bytecode::program::ModuleRef;
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, PackageId,
-    map::DefinitionContext, metadata::DefinitionMetadata, table::DefinitionId,
+    DefinitionKind, ModuleIdentity, PackageId,
+    definition::{DefinitionId as DeclarationName, DefinitionSegment},
+    map::DefinitionContext,
+    metadata::DefinitionMetadata,
+    table::DefinitionId,
 };
 use kagari_runtime::{
     Runtime,
@@ -148,21 +151,22 @@ impl Fixture {
     }
 
     pub fn method(&self, loaded: &ExecutableModule) -> DefinitionId {
-        let method = DefinitionPath {
-            module: self.provider.declarations[0].identity().clone(),
-            path: vec![
-                DefinitionPathSegment {
+        let method = DeclarationName::from_segments(
+            self.provider.declarations[0].identity().clone(),
+            [
+                DefinitionSegment {
                     kind: DefinitionKind::Trait,
-                    name: "Reader".into(),
+                    name: "Reader",
                     occurrence: 0,
                 },
-                DefinitionPathSegment {
+                DefinitionSegment {
                     kind: DefinitionKind::Method,
-                    name: "read".into(),
+                    name: "read",
                     occurrence: 0,
                 },
             ],
-        };
+        )
+        .unwrap();
         loaded.definitions().lookup(&method).unwrap()
     }
 }

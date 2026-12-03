@@ -458,14 +458,9 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
         panic!("single provider owner")
     };
     assert_eq!(evidence.records().native_declarations.len(), 5);
-    let owner = provider
-        .file
-        .definitions()
-        .lookup_module(provider.identity())
-        .unwrap();
     let admitted = CheckedCompilation::from_program_with_provider_evidence(
         &checked,
-        &[(owner, evidence)],
+        &[(provider.identity(), evidence)],
         &cancel,
     )
     .unwrap();

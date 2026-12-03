@@ -5,7 +5,10 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, DefinitionPath, scoped::DefinitionReferences, table::DefinitionId},
+    identity::{
+        DefinitionKind, definition::DefinitionId as DeclarationName, scoped::DefinitionReferences,
+        table::DefinitionId,
+    },
 };
 use kagari_contract::decode_limits::MAX_NESTED_RECORDS;
 use kagari_types::{
@@ -263,7 +266,7 @@ impl DeclarationCatalog {
         &self,
         base: &DependencyClosure,
         module: &ModuleDecl,
-        required_traits: &mut BTreeSet<DefinitionPath>,
+        required_traits: &mut BTreeSet<DeclarationName>,
         declarations: impl IntoIterator<Item = &'a NativeDeclaration>,
     ) -> Result<Self, RuntimeError> {
         if self.authored.is_empty() && required_traits.is_empty() {
@@ -323,8 +326,8 @@ impl DeclarationCatalog {
                 required_traits.insert(
                     definitions
                         .resolve(id)
-                        .expect("visited definition")
-                        .to_path(),
+                        .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?
+                        .to_name(),
                 );
             }
         }
@@ -423,7 +426,7 @@ impl DeclarationCatalog {
                 }
                 Reference::Constructor(constructor) => {
                     let path = constructor.declaration();
-                    if self.authored_origin(&path.module).is_some() {
+                    if self.authored_origin(path.module()).is_some() {
                         let id = definitions.lookup(&path).ok_or_else(|| {
                             RuntimeError::metadata_conflict("missing authored language constructor")
                         })?;

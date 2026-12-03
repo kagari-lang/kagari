@@ -158,7 +158,7 @@ fn core_default_is_one_required_static_method() {
         .program()
         .modules
         .iter()
-        .find(|m| m.identity == path.module)
+        .find(|m| &m.identity == path.module())
         .unwrap();
     let [PublicItem::Trait(contract)] = owner.public_items.as_slice() else {
         panic!("one authored Default trait")
@@ -187,7 +187,7 @@ fn core_default_is_one_required_static_method() {
             .definitions()
             .resolve(trusted.id())
             .unwrap()
-            .to_path(),
+            .to_name(),
         path
     );
 }

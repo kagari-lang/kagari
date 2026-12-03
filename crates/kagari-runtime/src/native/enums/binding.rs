@@ -9,7 +9,7 @@ use crate::{
         enums::{EnumMember, EnumType, EnumVariant, TypeRecord, VariantRecord},
     },
 };
-use kagari_common::identity::{DefinitionKind, DefinitionPath, DefinitionPathSegment};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId as DeclarationName};
 use kagari_contract::types::PublicItem;
 use kagari_types::{
     declaration::TypeDefKind,
@@ -24,21 +24,16 @@ impl Runtime {
         name: &str,
         arguments: &[TypeArgument],
     ) -> NativeResult<EnumType> {
-        let declaration = DefinitionPath {
-            module: owner.namespace.clone(),
-            path: vec![DefinitionPathSegment {
-                kind: DefinitionKind::Enum,
-                name: name.into(),
-                occurrence: 0,
-            }],
-        };
+        let declaration = DeclarationName::root(owner.namespace.clone())
+            .and_then(|root| root.child(DefinitionKind::Enum, name, 0))
+            .map_err(|_| invalid())?;
         self.bind_enum_type_declaration(owner, &declaration, arguments)
     }
 
     pub fn bind_enum_type_declaration(
         &mut self,
         owner: &Module,
-        declaration: &DefinitionPath,
+        declaration: &DeclarationName,
         arguments: &[TypeArgument],
     ) -> NativeResult<EnumType> {
         let snapshot = self.capture_module(owner)?;
@@ -46,24 +41,24 @@ impl Runtime {
         for argument in arguments {
             argument.validate(self)?;
         }
-        let [segment] = declaration.path.as_slice() else {
-            return Err(invalid());
-        };
-        if segment.kind != DefinitionKind::Enum || segment.occurrence != 0 {
-            return Err(invalid());
-        }
+        let name = declaration
+            .name()
+            .filter(|_| {
+                declaration.depth() == 1
+                    && declaration.kind() == Some(DefinitionKind::Enum)
+                    && declaration.occurrence() == Some(0)
+            })
+            .ok_or_else(invalid)?;
         let member = owner
             .members()
-            .find(|member| member.bytecode.identity == declaration.module)
+            .find(|member| &member.bytecode.identity == declaration.module())
             .ok_or_else(invalid)?;
         let declared = member
             .bytecode
             .public_items
             .iter()
             .find_map(|item| match item {
-                PublicItem::Type(ty) if ty.kind == TypeDefKind::Enum && ty.name == segment.name => {
-                    Some(ty)
-                }
+                PublicItem::Type(ty) if ty.kind == TypeDefKind::Enum && ty.name == name => Some(ty),
                 _ => None,
             })
             .ok_or_else(invalid)?;

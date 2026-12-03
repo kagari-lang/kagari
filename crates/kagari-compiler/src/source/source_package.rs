@@ -58,10 +58,9 @@ pub fn build_source_package(
         .records()
         .remap_definitions(&mut DefinitionMapper::new(
             &mut |id| {
-                let path = package.definitions().resolve(*id)?.to_path();
                 bytecode
                     .definitions()
-                    .lookup(&path)
+                    .lookup_view(package.definitions().resolve(*id)?)
                     .ok_or(DefinitionMappingError::InvalidContract)
             },
             bytecode.definitions(),

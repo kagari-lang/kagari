@@ -97,7 +97,7 @@ fn closed_tuple_bridge_does_not_root_caller_private_layout_in_provider() {
         &context,
         root_identity,
         &options,
-        RequestQueue::default(),
+        RequestQueue::new(&input),
     );
     scheduler.process_pending().unwrap();
     let before = scheduler.states[provider_index].usage;

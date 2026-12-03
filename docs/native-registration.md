@@ -200,7 +200,7 @@ never captures an engine, bundle, heap root or runtime-specific enum layout.
 
 ```rust
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
+    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
 };
 use kagari_runtime::native::{
     assembly::{
@@ -221,11 +221,10 @@ fn owner(module: &str) -> ModuleIdentity {
     ModuleIdentity::new("demo", [module]).expect("fixed example module name")
 }
 
-fn path(module: &str, kind: DefinitionKind, name: &str) -> DefinitionPath {
-    DefinitionPath {
-        module: owner(module),
-        path: vec![DefinitionPathSegment { kind, name: name.into(), occurrence: 0 }],
-    }
+fn path(module: &str, kind: DefinitionKind, name: &str) -> DeclarationName {
+    DeclarationName::root(owner(module))
+        .and_then(|root| root.child(kind, name, 0))
+        .expect("fixed example declaration name")
 }
 
 fn string() -> Type {
@@ -253,7 +252,7 @@ fn packets(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
         Ok(())
     })?;
     module.document(packet.id(), "An immutable packet retaining one String.")?;
-    let view = module.reference_trait(path("contracts", DefinitionKind::Trait, "TextView"), 0)?;
+    let view = module.reference_trait(&path("contracts", DefinitionKind::Trait, "TextView"), 0)?;
     let text = module.reference_method(&view, "text", 0)?;
     let concrete = packet.apply([])?;
     module.inherent(concrete.clone(), |methods| {

@@ -1,5 +1,5 @@
-//! Protocol recognition preserves canonical ownership across scoped snapshots.
-use crate::language::{Protocol, identity};
+//! Canonical language names remain distinct from scoped declaration evidence.
+use crate::language::{Protocol, binding, identity};
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
 
 #[test]
@@ -53,4 +53,40 @@ fn protocol_lookup_requires_exact_identity_in_the_retained_scope() {
             None
         );
     }
+}
+
+#[test]
+fn nominal_matching_checks_the_complete_name_and_retained_scope() {
+    let context = DefinitionContext::new().unwrap();
+    let name = binding::option_declaration();
+    let root = context.intern_root(name.module()).unwrap();
+    let foreign_module = ModuleIdentity::new("application", ["option"]).unwrap();
+    let foreign_root = context.intern_root(&foreign_module).unwrap();
+    let impostors = [
+        (root, DefinitionKind::Struct, 0),
+        (root, DefinitionKind::Enum, 1),
+        (foreign_root, DefinitionKind::Enum, 0),
+    ]
+    .map(|(parent, kind, occurrence)| {
+        context
+            .intern_child(parent, kind, "Option", occurrence)
+            .unwrap()
+    });
+    let nested = context
+        .intern_child(impostors[0], DefinitionKind::Enum, "Option", 0)
+        .unwrap();
+    let before = context.snapshot();
+    let option = context
+        .intern_child(root, DefinitionKind::Enum, "Option", 0)
+        .unwrap();
+    let table = context.snapshot();
+    let other = DefinitionContext::new().unwrap();
+    other.intern(&name).unwrap();
+
+    assert!(binding::matches(&option, &name, &table));
+    for impostor in impostors.into_iter().chain([nested, root]) {
+        assert!(!binding::matches(&impostor, &name, &table));
+    }
+    assert!(!binding::matches(&option, &name, &before));
+    assert!(!binding::matches(&option, &name, &other.snapshot()));
 }

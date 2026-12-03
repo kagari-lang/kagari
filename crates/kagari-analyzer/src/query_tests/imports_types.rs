@@ -48,7 +48,7 @@ fn imported_annotations_preserve_nominal_identity_and_definition_locations() {
         .unwrap();
     assert_eq!(signature.params[0].ty, signature.return_type);
     assert!(
-        matches!(&signature.return_type, TypeId::Struct(id) if file.definitions().resolve(id.declaration).unwrap().to_path().module.path_eq(&["types"]))
+        matches!(&signature.return_type, TypeId::Struct(id) if file.definitions().resolve(id.declaration).unwrap().module().path_eq(&["types"]))
     );
     for needle in [
         "[D]",
@@ -128,8 +128,7 @@ fn shared_facade_resolution_rejects_stale_targets_and_terminates_cycles() {
     let importer = first
         .module_graph()
         .catalog
-        .definitions()
-        .lookup_module(first.file(root).unwrap().source().module_identity())
+        .source_unit(first.file(root).unwrap().source().module_identity())
         .unwrap();
     let ctx = LookupContext::new(&importer);
     let first_catalog = &first.module_graph().catalog;
@@ -145,6 +144,10 @@ fn shared_facade_resolution_rejects_stale_targets_and_terminates_cycles() {
     .unwrap();
     let second = analysis.snapshot(db.snapshot(), &cancel).unwrap();
     let second_catalog = &second.module_graph().catalog;
+    let current_importer = second_catalog
+        .source_unit(second.file(root).unwrap().source().module_identity())
+        .unwrap();
+    let current_ctx = LookupContext::new(&current_importer);
     let current = second
         .queries()
         .source_target_at(root, offset)
@@ -154,16 +157,22 @@ fn shared_facade_resolution_rejects_stale_targets_and_terminates_cycles() {
     else {
         panic!("expected the updated types module, got {current:?}");
     };
-    assert_eq!(current_unit.module, unit.module);
+    assert_eq!(
+        second_catalog.module_for_unit(&current_unit),
+        first_catalog.module_for_unit(&unit)
+    );
+    assert!(second_catalog.module_for_unit(&unit).is_none());
     assert_ne!(current_unit.revision, unit.revision);
     assert_eq!(
         second_catalog
-            .namespace_of(&ctx, &current, &cancel)
+            .namespace_of(&current_ctx, &current, &cancel)
             .unwrap(),
         NamespaceResult::Found(current_namespace)
     );
     assert_eq!(
-        second_catalog.namespace_of(&ctx, &target, &cancel).unwrap(),
+        second_catalog
+            .namespace_of(&current_ctx, &target, &cancel)
+            .unwrap(),
         NamespaceResult::StaleSource
     );
     assert_eq!(

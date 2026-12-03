@@ -57,9 +57,13 @@ fn host_imports_are_interned_and_checked_before_execution() {
         })
         .collect();
     assert_eq!(calls, [0, 0]);
-    assert!(module.modules[provider].dependencies.iter().any(|edge| {
-        module.modules[edge.index()].identity == NativeTypeConstructor::String.declaration().module
-    }));
+    let string = NativeTypeConstructor::String.declaration();
+    assert!(
+        module.modules[provider]
+            .dependencies
+            .iter()
+            .any(|edge| { &module.modules[edge.index()].identity == string.module() })
+    );
     assert_eq!(
         module.modules[provider].native_declarations,
         declaration.native_declarations
@@ -357,7 +361,7 @@ fn private_host_trait_contracts_survive_encoding_and_reject_tampering() {
     common::edit_definition(
         &context,
         &mut member.trait_contracts[0].declaration,
-        |path| path.module = ModuleIdentity::new("foreign", ["api"]).unwrap(),
+        |module, _| *module = ModuleIdentity::new("foreign", ["api"]).unwrap(),
     );
     assert!(
         verify::validate_trait_contracts(

@@ -23,10 +23,8 @@ use kagari_common::{
         mapping::{DefinitionMappingError, check_cancel},
         metadata::DefinitionMetadata,
         scoped::DefinitionReferences,
-        table::{
-            DefinitionTable,
-            wire::{DefinitionEncoding, PortableDefinitionTable},
-        },
+        table::{DefinitionTable, wire::DefinitionEncoding},
+        wire::PortableDefinitionTable,
     },
 };
 use serde::{Deserialize, Serialize};

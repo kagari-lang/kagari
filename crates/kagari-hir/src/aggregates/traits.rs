@@ -16,7 +16,7 @@ use crate::{
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
     identity::{
-        table::module::ModuleHandle,
+        ModuleIdentity,
         table::{DefinitionId, DefinitionTable},
     },
 };
@@ -310,13 +310,18 @@ impl AggregateCatalog {
     pub(super) fn include_traits(
         &self,
         result: &mut Self,
-        reachable: &BTreeSet<ModuleHandle>,
+        reachable: &BTreeSet<ModuleIdentity>,
         definitions: &DefinitionTable,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         for (id, item) in &self.traits {
             cancel.check()?;
-            if !reachable.contains(&definitions.module_of(*id).expect("scoped trait identity")) {
+            if !reachable.contains(
+                definitions
+                    .resolve(*id)
+                    .expect("scoped trait identity")
+                    .module(),
+            ) {
                 continue;
             }
             for (index, method) in item.methods.iter().enumerate() {

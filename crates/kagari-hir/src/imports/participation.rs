@@ -14,7 +14,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{PackageId, table::module::ModuleHandle},
+    identity::{ModuleIdentity, PackageId},
 };
 use kagari_types::{declaration::names::NameNamespace, language::binding};
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,15 +23,18 @@ pub(super) fn add_references(
     module: &LoweredModule,
     facts: &mut ModuleImportFacts,
     catalog: &NamespaceCatalog,
-    members: &BTreeMap<PackageId, Vec<ModuleHandle>>,
+    members: &BTreeMap<PackageId, Vec<ModuleIdentity>>,
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
     // A rootless package has a namespace but no physical root node.
     for target in facts.directives.iter().flat_map(|d| d.resolution.targets()) {
-        if let ResolvedTarget::Namespace(NamespaceId::InstalledPrefix(prefix)) = target {
-            facts
-                .dependencies
-                .push(members[catalog.identity(*prefix).package()][0]);
+        if let ResolvedTarget::Namespace(namespace @ NamespaceId::InstalledPrefix(_)) = target
+            && let Some(owner) = catalog.module_for_namespace(namespace)
+            && let Some(hub) = members
+                .get(owner.package())
+                .and_then(|modules| modules.first())
+        {
+            facts.dependencies.push(hub.clone());
         }
     }
     let References {
@@ -44,7 +47,9 @@ pub(super) fn add_references(
         && let Some(unit) =
             catalog.language_native_source(&binding::future_declaration(), cancel)?
     {
-        facts.dependencies.push(unit.module);
+        facts
+            .dependencies
+            .extend(catalog.module_for_unit(&unit).cloned());
     }
     for (path, lookup) in paths {
         cancel.check()?;
@@ -71,7 +76,7 @@ pub(super) fn add_references(
                 if let BindingOrigin::Package(package) = origin
                     && &package != module.source.module_identity().package()
                 {
-                    facts.dependencies.push(members[&package][0]);
+                    facts.dependencies.push(members[&package][0].clone());
                 }
             }
         }
@@ -198,10 +203,11 @@ mod tests {
         let source = SourceDatabase::default()
             .replace_captured(documents, Default::default(), &cancel)
             .unwrap();
-        let owner = binding::future_declaration().module;
+        let future = binding::future_declaration();
+        let owner = future.module();
         let future_source = packaged_modules()
             .iter()
-            .find(|file| file.module_identity() == &owner)
+            .find(|file| file.module_identity() == owner)
             .unwrap();
         let mut db = AnalysisDatabase::default();
         // The syntax role works with just its owner, without any package alias.
@@ -213,14 +219,11 @@ mod tests {
         // A previous query's interned identity cannot supply an omitted declaration.
         let without_owner = db.snapshot(source, &cancel).unwrap();
         let graph = snapshot.module_graph();
-        let module = |identity: &ModuleIdentity| {
-            graph.catalog.definitions().lookup_module(identity).unwrap()
-        };
-        let future = module(&binding::future_declaration().module);
+        let future = binding::future_declaration().module().clone();
         for (name, _, constructs_future) in cases {
-            let node = graph.node(&module(&identity(name))).unwrap();
+            let node = graph.node(&identity(name)).unwrap();
             let expected = if constructs_future {
-                &[future][..]
+                std::slice::from_ref(&future)
             } else {
                 &[]
             };

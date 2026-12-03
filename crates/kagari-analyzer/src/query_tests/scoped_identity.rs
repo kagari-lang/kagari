@@ -93,12 +93,12 @@ fn definitions_are_module_owned_but_bindings_are_analysis_and_body_owned() {
             .definitions()
             .resolve(imported_binding.body)
             .unwrap()
-            .to_path(),
-        definitions.resolve(binding.body).unwrap().to_path()
+            .to_name(),
+        definitions.resolve(binding.body).unwrap().to_name()
     );
     assert_eq!(
-        first.definitions().resolve(binding.body).unwrap().to_path(),
-        definitions.resolve(*owner).unwrap().to_path()
+        first.definitions().resolve(binding.body).unwrap().to_name(),
+        definitions.resolve(*owner).unwrap().to_name()
     );
     assert_eq!(
         first

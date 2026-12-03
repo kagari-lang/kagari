@@ -15,9 +15,12 @@ use crate::{
 
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::table::{
-        DefinitionId,
-        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
+    identity::{
+        table::{
+            DefinitionId,
+            wire::{DefinitionDecoding, DefinitionEncoding},
+        },
+        wire::PortableDefinitionRef,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -353,9 +356,9 @@ mod tests {
     use super::*;
     use crate::ty::identity::PortableTypes;
     use bincode::Options;
-    use kagari_common::identity::table::DefinitionTableBuilder;
     use kagari_common::identity::{
-        DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
+        DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
+        table::DefinitionTableBuilder,
     };
 
     fn codec() -> impl Options {
@@ -381,23 +384,20 @@ mod tests {
 
     #[test]
     fn associated_type_wire_preserves_identity_and_rejects_noncanonical_bindings() {
-        let trait_id = DefinitionPath {
-            module: ModuleIdentity::single_file("associated.kgr"),
-            path: vec![DefinitionPathSegment {
-                kind: DefinitionKind::Trait,
-                name: "Read".into(),
-                occurrence: 0,
-            }],
-        };
-        let member = kagari_common::identity::associated_type_id(&trait_id, "Item");
-        let mut definitions = DefinitionTableBuilder::new().unwrap();
-        let owner = definitions.intern_path(&trait_id).unwrap();
-        let item = definitions.intern_path(&member).unwrap();
-        let other = definitions
-            .intern_path(&kagari_common::identity::associated_type_id(
-                &trait_id, "Other",
-            ))
+        let trait_name = DeclarationName::root(ModuleIdentity::single_file("associated.kgr"))
+            .unwrap()
+            .child(DefinitionKind::Trait, "Read", 0)
             .unwrap();
+        let item_name = trait_name
+            .child(DefinitionKind::AssociatedType, "Item", 0)
+            .unwrap();
+        let other_name = trait_name
+            .child(DefinitionKind::AssociatedType, "Other", 0)
+            .unwrap();
+        let mut definitions = DefinitionTableBuilder::new().unwrap();
+        let owner = definitions.intern_name(&trait_name).unwrap();
+        let item = definitions.intern_name(&item_name).unwrap();
+        let other = definitions.intern_name(&other_name).unwrap();
         let encoding = definitions.freeze().encode([owner, item, other]).unwrap();
         let scoped_owner = owner;
         let scoped_item = item;

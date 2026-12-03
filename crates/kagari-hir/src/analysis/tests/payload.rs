@@ -198,9 +198,9 @@ fn imported_payload_changes_invalidate_consumers_and_keep_nominal_owners() {
             .count(),
         3
     );
-    for path in [binding::option_declaration(), binding::result_declaration()] {
-        let id = old.definitions().lookup(&path).unwrap();
-        assert!(catalog.enumeration(&id).is_some(), "{path:?}");
+    for name in [binding::option_declaration(), binding::result_declaration()] {
+        let id = old.definitions().lookup(&name).unwrap();
+        assert!(catalog.enumeration(&id).is_some(), "{name:?}");
     }
     let authoring_a = old
         .file(left)

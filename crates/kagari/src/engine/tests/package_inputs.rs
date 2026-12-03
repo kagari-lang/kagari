@@ -15,7 +15,7 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
+        DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
         map::DefinitionContext, metadata::DefinitionMetadata,
     },
 };
@@ -502,14 +502,10 @@ fn detached_provider_dependency_and_independent_runtime_pin_require_the_exact_tr
         Err(EmbeddingError::ProviderBinding(error))
             if matches!(error.as_ref(), BindingError::CaptureMismatch(module) if module == &owner)));
 
-    let path = DefinitionPath {
-        module: owner.clone(),
-        path: vec![DefinitionPathSegment {
-            kind: DefinitionKind::Trait,
-            name: "Probe".into(),
-            occurrence: 0,
-        }],
-    };
+    let path = DeclarationName::root(owner.clone())
+        .unwrap()
+        .child(DefinitionKind::Trait, "Probe", 0)
+        .unwrap();
     let bytecode = old_program.bytecode();
     let selected = bytecode
         .modules()
@@ -524,7 +520,7 @@ fn detached_provider_dependency_and_independent_runtime_pin_require_the_exact_tr
             .definitions()
             .resolve(reference.declaration)
             .unwrap()
-            .to_path(),
+            .to_name(),
         path
     );
 

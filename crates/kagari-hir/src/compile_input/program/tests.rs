@@ -107,26 +107,21 @@ fn source_host_needs_its_own_schema_and_cannot_be_constructed() {
         panic!("a source marker must not supply a schema")
     };
     assert_eq!(
-        &path.module,
+        path.module(),
         checked.root().lowered.source.module_identity()
     );
-    assert_eq!(path.path.last().unwrap().name, "Player");
+    assert_eq!(path.name(), Some("Player"));
 
     let identity = checked.root().lowered.source.module_identity();
     let (provider, context, provider_player) = host_provider(identity);
     let provider = DefinitionMetadata::checked(context.snapshot(), provider, &cancel).unwrap();
-    let owner = checked
-        .root()
-        .definitions()
-        .lookup_module(identity)
-        .unwrap();
     let admitted = CheckedCompilation::from_program_with_provider_evidence(
         &checked,
-        &[(owner, &provider)],
+        &[(identity, &provider)],
         &cancel,
     )
     .unwrap();
-    let module = admitted.module(owner).unwrap();
+    let module = admitted.module(admitted.root()).unwrap();
     let [schema] = module.registered_host_schemas() else {
         panic!("exactly one projected Host schema")
     };
@@ -140,21 +135,21 @@ fn source_host_needs_its_own_schema_and_cannot_be_constructed() {
         provider.records().host_schemas[0].definition
     );
     assert!(module.registered_host_paths().is_empty());
-    assert_eq!(admitted.exports().namespaces()[&owner].types.len(), 1);
+    assert_eq!(admitted.exports().namespaces()[identity].types.len(), 1);
     assert!(
-        admitted.exports().namespaces()[&owner]
+        admitted.exports().namespaces()[identity]
             .types
             .contains_key("Player")
     );
 
-    let foreign_owner = context.snapshot().lookup_module(identity).unwrap();
+    let outside = identity.child("outside").unwrap();
     for (evidence, error) in [
         (
-            vec![(foreign_owner, &provider)],
+            vec![(&outside, &provider)],
             "provider owner outside checked closure",
         ),
         (
-            vec![(owner, &provider), (owner, &provider)],
+            vec![(identity, &provider), (identity, &provider)],
             "duplicate provider owner",
         ),
     ] {
@@ -176,7 +171,7 @@ fn source_host_needs_its_own_schema_and_cannot_be_constructed() {
     assert!(matches!(
         CheckedModule::admit(
             &originless,
-            &[(owner, &provider)].into_iter().collect(),
+            Some(&provider),
             &cancel,
             &mut SourceBudget::new(&cancel),
         ),
@@ -220,11 +215,6 @@ fn source_host_evidence_rejects_wrong_owner_and_mismatched_contracts() {
     let snapshot = database.snapshot(sources.snapshot(), &cancel).unwrap();
     let checked = snapshot.check_program(file, &cancel).unwrap();
     let identity = checked.root().lowered.source.module_identity();
-    let owner = checked
-        .root()
-        .definitions()
-        .lookup_module(identity)
-        .unwrap();
     let (provider, context, player) = host_provider(identity);
     let other_identity = identity.child("other").unwrap();
     let (wrong_owner, other_context, _) = host_provider(&other_identity);
@@ -268,11 +258,11 @@ fn source_host_evidence_rejects_wrong_owner_and_mismatched_contracts() {
         DefinitionMetadata::checked(context.snapshot(), readable_path, &cancel).unwrap();
     let admitted = CheckedCompilation::from_program_with_provider_evidence(
         &checked,
-        &[(owner, &readable_path)],
+        &[(identity, &readable_path)],
         &cancel,
     )
     .unwrap();
-    let module = admitted.module(owner).unwrap();
+    let module = admitted.module(admitted.root()).unwrap();
     let [path] = module.registered_host_paths() else {
         panic!("one admitted dynamic Host path");
     };
@@ -315,7 +305,7 @@ fn source_host_evidence_rejects_wrong_owner_and_mismatched_contracts() {
         assert_eq!(
             CheckedCompilation::from_program_with_provider_evidence(
                 &checked,
-                &[(owner, &provider)],
+                &[(identity, &provider)],
                 &cancel
             )
             .err(),
@@ -336,7 +326,7 @@ fn source_host_evidence_rejects_wrong_owner_and_mismatched_contracts() {
     assert_eq!(
         CheckedCompilation::from_program_with_provider_evidence(
             &checked,
-            &[(owner, &provider)],
+            &[(identity, &provider)],
             &cancel
         )
         .err(),
@@ -357,7 +347,7 @@ fn source_host_evidence_rejects_wrong_owner_and_mismatched_contracts() {
     assert!(matches!(
         CheckedCompilation::from_program_with_provider_evidence(
             &checked,
-            &[(owner, &provider)],
+            &[(identity, &provider)],
             &cancel
         ),
         Err(AdmissionError::InvalidModule(
@@ -379,11 +369,7 @@ fn admitted_bodies_keep_owner_arena_and_completion_evidence_together() {
         .unwrap();
     let program = snapshot.check_program(file, &Default::default()).unwrap();
     let compilation = CheckedCompilation::from_program(&program, &Default::default()).unwrap();
-    let module = compilation
-        .modules()
-        .iter()
-        .find(|module| module.handle() == compilation.root())
-        .unwrap();
+    let module = compilation.module(compilation.root()).unwrap();
     let headers = module.headers();
     let initializer = module
         .static_initializer_span(headers.statics[0].id)
@@ -573,11 +559,7 @@ fn admitted_bodies_keep_owner_arena_and_completion_evidence_together() {
     let newer_program = newer.check_program(file, &Default::default()).unwrap();
     let newer_compilation =
         CheckedCompilation::from_program(&newer_program, &Default::default()).unwrap();
-    let newer_module = newer_compilation
-        .modules()
-        .iter()
-        .find(|module| module.handle() == newer_compilation.root())
-        .unwrap();
+    let newer_module = newer_compilation.module(newer_compilation.root()).unwrap();
     assert_eq!(
         first
             .environment()
@@ -631,6 +613,28 @@ fn admitted_bodies_keep_owner_arena_and_completion_evidence_together() {
         Some(TypeId::Builtin(BuiltinType::I32))
     );
 
+    // A separate analysis of the same lowering must not accept a key to these facts.
+    let cancel = CancellationToken::default();
+    let root = program.root();
+    let mut rechecked = root.to_unverified(&cancel).unwrap().into_records();
+    rechecked.declarations =
+        rechecked
+            .declarations
+            .with_bindings(&rechecked.lowered, &rechecked.names, &cancel);
+    let rechecked = CheckedAnalysis::adopt_scoped(&rechecked, root.definitions(), &cancel).unwrap();
+    let rechecked =
+        CheckedModule::admit(&rechecked, None, &cancel, &mut SourceBudget::new(&cancel)).unwrap();
+    let rechecked_key = rechecked.body_for(first.key().owner).unwrap().key();
+    assert_ne!(rechecked_key.analysis, first.key().analysis);
+    assert_eq!(
+        BodyKey {
+            analysis: first.key().analysis,
+            ..rechecked_key
+        },
+        first.key()
+    );
+    assert!(rechecked.body(first.key()).is_none());
+
     // Simulate an internal producer dropping completion evidence after checking.
     // Admission must reject even though the former checked envelope had no diagnostics.
     let mut incomplete = program
@@ -648,7 +652,7 @@ fn admitted_bodies_keep_owner_arena_and_completion_evidence_together() {
     assert!(matches!(
         CheckedModule::admit(
             &incomplete,
-            &HashMap::default(),
+            None,
             &Default::default(),
             &mut SourceBudget::new(&Default::default())
         ),
@@ -685,7 +689,7 @@ fn admitted_bodies_keep_owner_arena_and_completion_evidence_together() {
     assert!(matches!(
         CheckedModule::admit(
             &inconsistent,
-            &HashMap::default(),
+            None,
             &Default::default(),
             &mut SourceBudget::new(&Default::default())
         ),

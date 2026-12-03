@@ -81,9 +81,7 @@ impl SnapshotQueries<'_> {
             self.analysis
                 .module_graph()
                 .catalog
-                .definitions()
-                .module_identity(unit.module)
-                .ok()?,
+                .module_for_unit(&unit)?,
         )
     }
 

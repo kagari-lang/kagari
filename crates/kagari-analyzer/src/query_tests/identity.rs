@@ -433,9 +433,10 @@ fn field_navigation_distinguishes_owners_and_retains_rejected_write_targets() {
     let DeclarationId::Definition(id) = &writable.id else {
         panic!("field definition")
     };
-    let path = analysis.definitions().resolve(*id).unwrap().to_path();
-    assert_eq!(path.path[0].name, "B");
-    assert_eq!(path.path[1].kind, DefinitionKind::Field);
+    let path = analysis.definitions().resolve(*id).unwrap().to_name();
+    let segments = path.segments();
+    assert_eq!(segments[0].name, "B");
+    assert_eq!(segments[1].kind, DefinitionKind::Field);
     assert_eq!(
         analysis
             .queries()
@@ -600,12 +601,9 @@ fn generic_parameter_identity_is_owner_and_position_based() {
             .definitions()
             .resolve(*owner)
             .unwrap()
-            .to_path()
-            .path
-            .last()
-            .unwrap()
-            .name,
-        "first"
+            .to_name()
+            .name(),
+        Some("first")
     );
     let renamed = text.replacen(
         "first<T>(value: T) -> T { val copy: T",
@@ -880,12 +878,9 @@ fn inherited_generic_parameters_keep_the_trait_or_impl_owner() {
                 .definitions()
                 .resolve(*owner)
                 .unwrap()
-                .to_path()
-                .path
-                .last()
-                .unwrap()
-                .kind,
-            kind
+                .to_name()
+                .kind(),
+            Some(kind)
         );
         assert_eq!(*actual, position);
     }

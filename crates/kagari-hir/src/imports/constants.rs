@@ -56,11 +56,9 @@ impl ImportedConstants {
             for (_, member) in aggregates.inherent_consts() {
                 cancel.check()?;
                 if member.source.unit != *importer
-                    && names.catalog.allows(
-                        member.visibility,
-                        member.source.unit.module,
-                        importer.module,
-                    )
+                    && names
+                        .catalog
+                        .allows(member.visibility, &member.source.unit, importer)
                 {
                     sources.insert(member.source);
                 }
@@ -74,10 +72,10 @@ impl ImportedConstants {
             let Some(module) = modules.get(&source.unit.file) else {
                 continue;
             };
-            if !source.unit.matches(
-                &module.lowered,
-                &module.record.names.facts.catalog.definitions,
-            ) {
+            if !source
+                .unit
+                .matches(&module.lowered, &module.record.names.facts.catalog)
+            {
                 continue;
             }
             let Some(facts) = checked.get(&source.unit.file) else {

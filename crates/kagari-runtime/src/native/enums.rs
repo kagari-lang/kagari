@@ -15,7 +15,7 @@ use crate::{
         value_handle::ScriptValue,
     },
 };
-use kagari_common::identity::{DefinitionKind, DefinitionPath};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId as DeclarationName};
 use std::{marker::PhantomData, sync::Arc};
 
 #[derive(Debug, Clone)]
@@ -75,18 +75,17 @@ impl EnumType {
         })
     }
 
-    /// Resolve an explicit variant path against the retained installed identity scope.
+    /// Resolve an exact variant name against the retained installed identity scope.
     pub fn variant_declaration(
         &self,
         runtime: &Runtime,
-        declaration: &DefinitionPath,
+        declaration: &DeclarationName,
     ) -> NativeResult<EnumMember> {
-        let segment = declaration
-            .path
-            .last()
-            .filter(|segment| segment.kind == DefinitionKind::Variant)
+        let name = declaration
+            .name()
+            .filter(|_| declaration.kind() == Some(DefinitionKind::Variant))
             .ok_or_else(|| RuntimeError::module_validation("enum variant declaration"))?;
-        let member = self.variant(runtime, &segment.name)?;
+        let member = self.variant(runtime, name)?;
         if member.layout.module().definitions().lookup(declaration)
             != Some(member.layout.variant().declaration)
         {

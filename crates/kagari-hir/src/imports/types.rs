@@ -4,7 +4,7 @@ use crate::{
     DeclaredAnalysis,
     collections::HashMap,
     declarations::{Declaration, DeclarationId},
-    imports::{SourceDeclRef, SourceItem, SourceUnit},
+    imports::{SourceDeclRef, SourceItem},
     language::types::TypeConstructor,
     resolver::resolved::{DeclarationNames, ResolvedName},
     typeck::supertraits::trait_supertrait_surface,
@@ -98,10 +98,9 @@ impl<'a> TypeCatalog<'a> {
             }
             if let SourceItem::Variant(variant) = source.item
                 && let Some(module) = self.modules.get(&source.unit.file)
-                && source.unit.matches(
-                    &module.lowered,
-                    &module.record.names.facts.catalog.definitions,
-                )
+                && source
+                    .unit
+                    .matches(&module.lowered, &module.record.names.facts.catalog)
                 && let Some(declaration) = module.record.declarations.variant(variant)
             {
                 result.variants.insert(source, declaration.clone());
@@ -151,10 +150,10 @@ impl<'a> TypeCatalog<'a> {
         let Some(module) = self.modules.get(&target.unit.file) else {
             return Ok(None);
         };
-        if !target.unit.matches(
-            &module.lowered,
-            &module.record.names.facts.catalog.definitions,
-        ) {
+        if !target
+            .unit
+            .matches(&module.lowered, &module.record.names.facts.catalog)
+        {
             return Ok(None);
         }
         let item = target.item;
@@ -302,13 +301,14 @@ impl<'a> TypeCatalog<'a> {
         }
         let mut initial = HashMap::default();
         for module in self.modules.values() {
+            cancel.check()?;
+            let Some(unit) = module.record.declarations.source_unit(&module.lowered) else {
+                continue;
+            };
             for item in &module.lowered.module.traits {
                 cancel.check()?;
                 let source = SourceDeclRef {
-                    unit: SourceUnit::of(
-                        &module.lowered,
-                        &module.record.names.facts.catalog.definitions,
-                    ),
+                    unit,
                     item: SourceItem::Trait(item.id),
                 };
                 if let Some(surface) = Self::surface(module, source) {

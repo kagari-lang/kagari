@@ -166,14 +166,9 @@ fn compile_example(
     let [evidence] = installation.executable_modules().as_ref() else {
         panic!("one executable provider")
     };
-    let handle = checked
-        .root()
-        .definitions()
-        .lookup_module(demo)
-        .expect("checked provider owner");
     let admitted = CheckedCompilation::from_program_with_provider_evidence(
         &checked,
-        &[(handle, evidence)],
+        &[(demo, evidence)],
         &cancel,
     )
     .expect("checked provider evidence");

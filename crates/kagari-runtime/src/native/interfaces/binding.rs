@@ -18,7 +18,8 @@ use crate::{
     source::FunctionSourceTarget,
 };
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath,
+    DefinitionKind,
+    definition::DefinitionId as DeclarationName,
     table::{DefinitionId, DefinitionTable},
 };
 use kagari_contract::{callable::interface::InterfaceCallContract, types::PublicItem};
@@ -78,7 +79,7 @@ impl<A, R> InterfaceMethod<A, R> {
             .definitions()
             .resolve(member.declaration())
             .expect("checked interface member declaration")
-            .to_path();
+            .to_name();
         FunctionSourceTarget::unobserved_member(member.owner(), declaration)
     }
 
@@ -129,7 +130,7 @@ impl<S> Interface<S> {
     pub fn member_declaration(
         &self,
         runtime: &mut Runtime,
-        declaration: &DefinitionPath,
+        declaration: &DeclarationName,
     ) -> NativeResult<InterfaceMember> {
         runtime.interface_description(&self.root)?;
         let declaration = self
@@ -275,7 +276,7 @@ impl Runtime {
         &mut self,
         owner: &ExecutableModule,
         interface: &TypeArgument,
-        declaration: &DefinitionPath,
+        declaration: &DeclarationName,
     ) -> NativeResult<InterfaceMember> {
         let declaration = owner
             .definitions()

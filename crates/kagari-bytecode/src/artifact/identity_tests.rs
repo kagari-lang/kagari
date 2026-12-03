@@ -689,8 +689,8 @@ fn artifact_preserves_portable_virtual_path_declarations() {
             .definitions()
             .resolve(decoded_path.root)
             .unwrap()
-            .to_path(),
-        context.snapshot().resolve(path.root).unwrap().to_path()
+            .to_name(),
+        context.snapshot().resolve(path.root).unwrap().to_name()
     );
     assert_eq!(decoded_path.schema_epoch, path.schema_epoch);
     assert_eq!(

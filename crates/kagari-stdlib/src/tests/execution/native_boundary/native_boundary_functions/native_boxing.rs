@@ -128,7 +128,7 @@ fn registered_native_entries_box_round_trip_and_run_inside_script_closures() {
     let callback = vm
         .bind_function_declaration::<(), String>(
             &_old_program.root(),
-            &text.definitions().resolve(text.id()).unwrap().to_path(),
+            &text.definitions().resolve(text.id()).unwrap().to_name(),
         )
         .unwrap();
     let callback = ConversionContext::new(&mut vm, &old)
@@ -174,7 +174,7 @@ fn registered_native_entries_box_round_trip_and_run_inside_script_closures() {
     let function = vm
         .bind_function_declaration::<(i32, i32), i32>(
             &_old_program.root(),
-            &add.definitions().resolve(add.id()).unwrap().to_path(),
+            &add.definitions().resolve(add.id()).unwrap().to_name(),
         )
         .unwrap();
     assert_eq!(
@@ -456,7 +456,7 @@ fn a_boxed_named_native_entry_does_not_retain_its_obsolete_program() {
     let native = vm
         .bind_function_declaration::<(i32, i32), i32>(
             &_old_program.root(),
-            &add.definitions().resolve(add.id()).unwrap().to_path(),
+            &add.definitions().resolve(add.id()).unwrap().to_name(),
         )
         .unwrap();
     let root = ConversionContext::new(&mut vm, &old)

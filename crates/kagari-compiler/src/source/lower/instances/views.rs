@@ -79,7 +79,7 @@ impl InstancePlanner<'_> {
             .map_err(|_| invalid())?
             .ok_or_else(invalid)?;
         self.record_interface(&implementation, &arguments, span)?;
-        if self.module_handle(implementation) == self.owner_handle() {
+        if self.owns(implementation) {
             let contract = self
                 .catalog
                 .implementation_signature(&implementation)

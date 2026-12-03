@@ -67,9 +67,9 @@ fn sealed_host_type_does_not_authorize_a_new_native_entry() {
         .source();
     let catalog = provider::catalog(&signatures, [game.id()]);
     let definitions = signatures.file(game.id()).unwrap().definitions();
-    let owner = definitions.lookup_module(game.module_identity()).unwrap();
+    let owner = definitions.lookup_root(game.module_identity()).unwrap();
     let player = definitions
-        .lookup_child(owner.definition(), DefinitionKind::HostType, "Player", 0)
+        .lookup_child(owner, DefinitionKind::HostType, "Player", 0)
         .unwrap();
     let schema = provider::scoped(
         definitions,
@@ -102,21 +102,19 @@ fn sealed_host_type_does_not_authorize_a_new_native_entry() {
     .unwrap();
     let snapshot = database.snapshot(source, &cancel).unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
-    let owner = checked
-        .root()
-        .definitions()
-        .lookup_module(game.module_identity())
-        .unwrap();
     let Err(AdmissionError::MissingNativeEvidence(entry)) =
         CheckedCompilation::from_program_with_provider_evidence(
             &checked,
-            &[(owner, &installation.executable_modules()[0])],
+            &[(
+                game.module_identity(),
+                &installation.executable_modules()[0],
+            )],
             &cancel,
         )
     else {
         panic!("a Host schema cannot authorize an authored Native callable")
     };
-    assert_eq!(entry.path.last().unwrap().name, "bounce");
+    assert_eq!(entry.name(), Some("bounce"));
 }
 
 // This fixture has one `if stop` and no loops. Walk the chosen branch rather
@@ -287,8 +285,8 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
         panic!("nominal external member")
     };
     assert_eq!(
-        definitions.resolve(parent).unwrap().to_path(),
-        source_defs.resolve(player).unwrap().to_path()
+        definitions.resolve(parent).unwrap().to_name(),
+        source_defs.resolve(player).unwrap().to_name()
     );
     verify::validate(
         &abi.public_items,

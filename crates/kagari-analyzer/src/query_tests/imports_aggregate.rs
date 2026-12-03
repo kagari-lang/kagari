@@ -50,8 +50,7 @@ fn imported_struct_initializers_and_nested_mutations_use_nominal_fields() {
                 file.definitions()
                     .resolve(init.structure)
                     .unwrap()
-                    .to_path()
-                    .module
+                    .module()
                     .path_eq(&["models"])
             );
             for field in init.fields.iter().flatten() {
@@ -59,8 +58,7 @@ fn imported_struct_initializers_and_nested_mutations_use_nominal_fields() {
                     file.definitions()
                         .resolve(*field)
                         .unwrap()
-                        .to_path()
-                        .module
+                        .module()
                         .path_eq(&["models"])
                 );
                 assert_eq!(
@@ -203,20 +201,23 @@ fn inferred_foreign_fields_invalidate_through_unchanged_function_facades() {
         first.file(api).unwrap().source().revision(),
         second.file(api).unwrap().source().revision()
     );
-    assert_eq!(
-        first
-            .file(root)
-            .unwrap()
-            .result()
-            .facts()
-            .imported_functions,
-        second
-            .file(root)
-            .unwrap()
-            .result()
-            .facts()
+    let [before, after] = [&first, &second].map(|snapshot| {
+        let facts = snapshot.file(root).unwrap().result().facts();
+        let target = facts.names.imports.directives[0]
+            .resolution
+            .target()
+            .unwrap();
+        facts
             .imported_functions
-    );
+            .get(target.resolved(None))
+            .unwrap()
+            .clone()
+    });
+    assert_eq!(before.signature, after.signature);
+    assert_eq!(before.declaration, after.declaration);
+    assert_eq!(before.site, after.site);
+    assert_eq!(before.id.unit.file, api);
+    assert_eq!(after.id.unit.file, api);
 
     assert!(
         second

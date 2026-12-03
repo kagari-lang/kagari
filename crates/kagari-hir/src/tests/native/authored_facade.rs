@@ -26,14 +26,8 @@ fn std_facades_export_the_authored_core_owner() {
         let snapshot = AnalysisDatabase::default()
             .snapshot(with_foundation_sources(documents.snapshot()), &cancel)
             .unwrap();
-        let handle = snapshot
-            .module_graph()
-            .catalog
-            .definitions
-            .lookup_module(&identity)
-            .unwrap();
         let checked = snapshot.check_program(root, &cancel).unwrap();
-        let TypeExport::Declaration(target) = checked.exports().namespaces()[&handle].types[name]
+        let TypeExport::Declaration(target) = checked.exports().namespaces()[&identity].types[name]
         else {
             panic!("expected canonical type export")
         };

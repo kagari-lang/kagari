@@ -15,7 +15,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::table::module::ModuleHandle,
+    identity::ModuleIdentity,
     span::Span,
 };
 use kagari_source::{
@@ -53,10 +53,12 @@ pub(super) fn resolve_imports(
         observations,
         pending_globs,
     } = inputs;
-    let unit = SourceUnit::of(module, &catalog.definitions);
-    let prelude = catalog.source_prelude(unit.module)?;
+    let unit = catalog
+        .unit_for_lowering(module)
+        .expect("indexed source module");
+    let prelude = catalog.source_prelude(module.source.module_identity())?;
     let context = ImportContext {
-        lookup: LookupContext::draft(&unit.module, observations, pending_globs),
+        lookup: LookupContext::draft(&unit, observations, pending_globs),
         catalog,
         unit: &unit,
         cancel,
@@ -94,7 +96,7 @@ pub(super) fn resolve_imports(
             direct_dependencies: BTreeSet::new(),
         };
         let path = &directive.segments;
-        catalog.path_dependencies(&unit.module, path, &mut directive.direct_dependencies);
+        catalog.path_dependencies(&unit, path, &mut directive.direct_dependencies);
         let categories: &[NameNamespace] = if matches!(import.kind, ImportLeaf::Glob) {
             &[NameNamespace::Type]
         } else {
@@ -120,16 +122,11 @@ pub(super) fn resolve_imports(
             let outcome = match lookup {
                 LookupResult::Found(hit)
                     if matches!(import.kind, ImportLeaf::Glob)
-                        || reexport_allowed(
-                            catalog,
-                            &hit.target,
-                            import.visibility,
-                            &unit.module,
-                        ) =>
+                        || reexport_allowed(catalog, &hit.target, import.visibility, &unit) =>
                 {
                     support = hit.support.clone();
                     support.insert((id, namespace));
-                    add_dependencies(&hit, &mut directive.direct_dependencies);
+                    add_dependencies(catalog, &hit, &mut directive.direct_dependencies);
                     if matches!(import.kind, ImportLeaf::Glob)
                         && expand_glob(
                             &directive_context,
@@ -255,7 +252,7 @@ pub(super) fn resolve_imports(
         dependencies.extend(directive.direct_dependencies.iter().cloned());
         result.directives.push(directive);
     }
-    diagnose_bindings(&mut names, &mut result, &mut dependencies);
+    diagnose_bindings(catalog, &mut names, &mut result, &mut dependencies);
     if let Some(prelude) = prelude {
         add_prelude(
             &context,
@@ -329,7 +326,7 @@ fn expand_glob(
                 );
             }
             if let Some(member) = lookup.hit()
-                && reexport_allowed(catalog, &member.target, directive.visibility, &unit.module)
+                && reexport_allowed(catalog, &member.target, directive.visibility, unit)
             {
                 let mut binding = candidate(
                     unit,
@@ -360,9 +357,10 @@ fn import_error(kind: DiagnosticKind, site: Option<FileSpan>) -> Diagnostic {
 }
 
 fn diagnose_bindings(
+    catalog: &NamespaceCatalog,
     names: &mut NameTable,
     result: &mut ModuleImportFacts,
-    dependencies: &mut BTreeSet<ModuleHandle>,
+    dependencies: &mut BTreeSet<ModuleIdentity>,
 ) {
     for (name, slots) in &mut names.entries {
         for namespace in NameNamespace::ALL {
@@ -412,7 +410,7 @@ fn diagnose_bindings(
                     if let Some(ResolvedTarget::Namespace(NamespaceId::Module(child))) =
                         candidate.resolution.target()
                     {
-                        dependencies.insert(child.module);
+                        dependencies.extend(catalog.module_for_unit(child).cloned());
                     } else {
                         result.diagnostics.push(import_error(
                             DiagnosticKind::UnknownName {
@@ -432,7 +430,7 @@ fn add_prelude(
     source: SourceUnit,
     names: &mut NameTable,
     result: &mut ModuleImportFacts,
-    dependencies: &mut BTreeSet<ModuleHandle>,
+    dependencies: &mut BTreeSet<ModuleIdentity>,
 ) -> Result<(), Cancelled> {
     let ImportContext {
         lookup: ctx,
@@ -440,16 +438,19 @@ fn add_prelude(
         unit,
         cancel,
     } = context;
-    if !catalog.module_accessible(ctx, &source.module, cancel)? {
+    let owner = catalog
+        .module_for_unit(&source)
+        .expect("selected prelude source");
+    if !catalog.module_accessible(ctx, owner, cancel)? {
         result.diagnostics.push(
             Diagnostic::error(DiagnosticKind::ImportNotPublic {
-                path: catalog.identity(source.module).to_string(),
+                path: owner.to_string(),
             })
             .with_span(Span::default()),
         );
         return Ok(());
     }
-    dependencies.insert(source.module);
+    dependencies.insert(owner.clone());
     let ns = NamespaceId::Module(source);
     let ctx = ctx.public_only();
     // Even an empty draft can gain exports when a re-export or glob settles.
@@ -479,16 +480,20 @@ fn add_prelude(
     Ok(())
 }
 
-fn add_dependencies(hit: &LookupHit, dependencies: &mut BTreeSet<ModuleHandle>) {
+fn add_dependencies(
+    catalog: &NamespaceCatalog,
+    hit: &LookupHit,
+    dependencies: &mut BTreeSet<ModuleIdentity>,
+) {
     for origin in &hit.via {
         match origin {
             BindingOrigin::Declaration(source) => {
-                dependencies.insert(source.unit.module);
+                dependencies.extend(catalog.module_for_unit(&source.unit).cloned());
             }
             BindingOrigin::ModuleDeclaration { unit, .. }
             | BindingOrigin::NamedImport(DirectiveId { unit, .. })
             | BindingOrigin::GlobImport(DirectiveId { unit, .. }) => {
-                dependencies.insert(unit.module);
+                dependencies.extend(catalog.module_for_unit(unit).cloned());
             }
             _ => {}
         }
@@ -496,10 +501,10 @@ fn add_dependencies(hit: &LookupHit, dependencies: &mut BTreeSet<ModuleHandle>) 
     match &hit.target {
         ResolvedTarget::Source(source)
         | ResolvedTarget::Namespace(NamespaceId::Associated(source)) => {
-            dependencies.insert(source.unit.module);
+            dependencies.extend(catalog.module_for_unit(&source.unit).cloned());
         }
         ResolvedTarget::Namespace(NamespaceId::Module(unit)) => {
-            dependencies.insert(unit.module);
+            dependencies.extend(catalog.module_for_unit(unit).cloned());
         }
         _ => {}
     }
@@ -509,8 +514,11 @@ fn reexport_allowed(
     catalog: &NamespaceCatalog,
     target: &ResolvedTarget,
     visibility: Visibility,
-    exporter: &ModuleHandle,
+    exporter: &SourceUnit,
 ) -> bool {
+    let Some(exporter) = catalog.module_for_unit(exporter) else {
+        return false;
+    };
     let candidates = catalog
         .namespaces
         .values()
@@ -526,10 +534,8 @@ fn reexport_allowed(
         .collect::<Vec<_>>();
     candidates.is_empty()
         || candidates.iter().any(|c| {
-            c.visibility.allows_reexport(
-                catalog.identity(c.owner),
-                visibility,
-                catalog.identity(*exporter),
-            )
+            catalog
+                .module_for_unit(&c.owner)
+                .is_some_and(|owner| c.visibility.allows_reexport(owner, visibility, exporter))
         })
 }

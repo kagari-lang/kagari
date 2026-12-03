@@ -39,10 +39,7 @@ impl<'a> BodyChecker<'a> {
             .and_then(|name| self.imported_functions.get(name))
             .or_else(|| self.associated_function(callee))
         {
-            let local = imported
-                .id
-                .unit
-                .matches(self.lowered, self.declarations.definitions());
+            let local = imported.id.unit.matches(self.lowered, &self.names.catalog);
             self.type_table.insert_call(
                 call_expr,
                 if local {

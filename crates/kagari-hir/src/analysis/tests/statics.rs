@@ -75,12 +75,9 @@ fn runtime_static_initializers_have_distinct_owners_and_ordinary_inference() {
                 .definitions()
                 .resolve(id)
                 .unwrap()
-                .to_path()
-                .path
-                .last()
-                .unwrap()
-                .kind,
-            DefinitionKind::Static
+                .to_name()
+                .kind(),
+            Some(DefinitionKind::Static)
         );
     }
     let captures: Vec<_> = module

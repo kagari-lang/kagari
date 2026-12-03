@@ -22,10 +22,8 @@ use kagari_common::{
         ModuleIdentity,
         mapping::{DefinitionMappingError, check_cancel},
         scoped::DefinitionReferences,
-        table::{
-            DefinitionTable,
-            wire::{DefinitionEncoding, PortableDefinitionRef},
-        },
+        table::{DefinitionTable, wire::DefinitionEncoding},
+        wire::PortableDefinitionRef,
     },
 };
 use serde::Serialize;

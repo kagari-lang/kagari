@@ -2,7 +2,8 @@
 //! Recognition uses nominal identity; an application trait with the same name
 //! never acquires syntax or implicit-value semantics.
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
+    DefinitionKind, ModuleIdentity,
+    definition::DefinitionId as DeclarationName,
     table::{DefinitionId, DefinitionTable},
 };
 
@@ -45,15 +46,10 @@ pub enum Protocol {
     FromResidual,
 }
 
-pub fn identity(protocol: Protocol) -> DefinitionPath {
-    DefinitionPath {
-        module: protocol.module(),
-        path: vec![DefinitionPathSegment {
-            kind: DefinitionKind::Trait,
-            name: protocol.name().into(),
-            occurrence: 0,
-        }],
-    }
+pub fn identity(protocol: Protocol) -> DeclarationName {
+    DeclarationName::root(protocol.module())
+        .and_then(|root| root.child(DefinitionKind::Trait, protocol.name(), 0))
+        .expect("fixed protocol declaration name")
 }
 
 impl Protocol {
@@ -211,7 +207,7 @@ impl Protocol {
 pub fn is_language_module(module: &ModuleIdentity) -> bool {
     Protocol::ALL
         .into_iter()
-        .any(|kind| identity(kind).module == *module)
+        .any(|kind| kind.module() == *module)
 }
 
 #[cfg(test)]

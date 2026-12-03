@@ -19,8 +19,8 @@ use kagari_types::ty::{GenericBound, Ty};
 
 fn local_trait(module: &mut ModuleDraft<'_>, name: &str) -> NativeResult<DraftReference> {
     let id = module.definition(DefinitionKind::Trait, name)?;
-    let path = module.definitions().resolve(id).unwrap().to_path();
-    module.reference_trait(path, 1)
+    let path = module.definitions().resolve(id).unwrap().to_name();
+    module.reference_trait(&path, 1)
 }
 
 fn forwarding(module: &mut ModuleDraft<'_>, callee: &str) -> NativeResult<()> {

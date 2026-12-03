@@ -4,7 +4,8 @@
 use crate::declaration::TypeDef;
 use crate::range::RangeKind;
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
+    DefinitionKind, ModuleIdentity,
+    definition::DefinitionId as DeclarationName,
     table::{DefinitionId, DefinitionTable, DefinitionView},
 };
 use serde::{Deserialize, Serialize};
@@ -62,19 +63,15 @@ pub fn language_type(
 
 impl NativeTypeConstructor {
     /// The source spelling behind a portable String or range in a registered signature.
-    pub fn declaration(self) -> DefinitionPath {
+    pub fn declaration(self) -> DeclarationName {
         let (package, module, name) = match self {
             Self::String => ("kagari-alloc", "string", "String"),
             Self::Range(kind) => ("kagari-core", "ops", kind.name()),
         };
-        DefinitionPath {
-            module: ModuleIdentity::new(package, [module]).expect("fixed native type module path"),
-            path: vec![DefinitionPathSegment {
-                kind: self.declaration_kind(),
-                name: name.into(),
-                occurrence: 0,
-            }],
-        }
+        let module = ModuleIdentity::new(package, [module]).expect("fixed native type module path");
+        DeclarationName::root(module)
+            .and_then(|root| root.child(self.declaration_kind(), name, 0))
+            .expect("fixed native type declaration path")
     }
 
     /// Language constructors have fixed declaration owners, independent of registration.

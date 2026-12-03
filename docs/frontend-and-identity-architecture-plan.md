@@ -1,6 +1,6 @@
 # Frontend, Identity and Shared-Crate Architecture Plan
 
-Status: proposed master execution plan (unactivated, baseline `d4f43d292`).
+Status: FA01 in progress (baseline `d4f43d292`); FA02–FA06 are not active.
 Source findings: [review.md](review.md#hir-crate-boundaries-and-data-model-review),
 [hir-model-review.md](hir-model-review.md).
 Target audience: implementing agents executing **one phase per PR/branch**.
@@ -156,12 +156,12 @@ Required API and invariants on `DefinitionId`:
   - `Ord`: `Arc::ptr_eq` → `self.module().cmp(other.module())` → root-to-leaf
     segment comparison (`(kind, name, occurrence)`). Allocation-order-independent.
 - **Membership and authority boundary (critical security/correctness invariant):**
-  Previously `DefinitionTable::resolve(id)` both translated an index AND rejected
-  foreign/undeclared/uninstalled IDs (`ForeignTable`/`InvalidIndex`). Retiring
-  `DefinitionTable` removes index translation ONLY — **a `DefinitionId` is a
-  canonical name and NEVER grants declaration existence, ownership, or execution
-  authority:**
-  - `kagari-sema` / `CheckedProgram` verify declaration membership against the
+  `DefinitionTable::resolve(id)` checks that an ID belongs to the retained table
+  prefix (`ForeignTable`/`InvalidIndex`). That is not a declaration, import, or
+  installation check. Keep those checks at their semantic owners when retiring
+  the prefix check: **a `DefinitionId` is a canonical name and never grants
+  declaration existence, ownership, or execution authority.**
+  - `kagari-hir` / `CheckedProgram` verify declaration membership against the
     closure's explicit declaration sets (`DefMap` / `CheckedProgram` modules).
   - `kagari-exec` / `kagari-mir` / `kagari-bytecode` verifiers explicitly check
     every referenced `DefinitionId` against the product's declared/imported
@@ -232,6 +232,43 @@ Required API and invariants on `DefinitionId`:
      `ProgramDescriptor`/`ModuleStore` ownership/generation checks (so matching
      `DefinitionId` values never cross installations or substitute for pinned
      execution bodies).
+
+### FA01 checkpoint — declaration names, logical modules, and wire ownership
+
+The [context-free name](../crates/kagari-common/src/identity/definition.rs)
+replaces `DefinitionPath` in authoring, lookups, diagnostics and built-in names.
+`ModuleIdentity` replaces `ModuleHandle` in the graph, compiler, and provider
+boundaries. The namespace catalog owns lexical prefixes and exact source keys;
+admitted body keys identify the analysis that produced their facts. Neither
+source nor body lookup uses a definition-table number to establish ownership.
+
+The [wire module](../crates/kagari-common/src/identity/wire.rs) owns the unchanged
+Serde records and common preflight checks. The [scoped adapter](../crates/kagari-common/src/identity/table/wire.rs)
+still serves production encoding and decoding; parity tests compare bytes and
+file-reference order. Shared semantic and executable records still hold scoped
+IDs. FA01 is not complete until those consumers switch and the scoped adapter,
+`DefinitionContext`, `DefinitionTable`, and remapping are removed.
+
+For the remaining cutover, derive membership from declaration records and each
+consumer's admitted dependency closure, not from names encountered in a
+reference walk or from the portable identity table. Include implicit members
+from their owning ABI/Native records. Keep the independent checks at the
+[linked MIR verifier](../crates/kagari-mir/src/program.rs) and
+[linked bytecode verifier](../crates/kagari-bytecode/src/program.rs), and extend
+coverage wherever a check still depends on the scoped prefix. Runtime type
+arguments must use the supplying version's admitted types, never current
+publication. Remove table-to-table translation, not reload's declaration
+correspondence or version selection.
+
+Local validation samples the common identity and wire contracts, HIR source and
+body ownership, compiler calls, both source-free export verifiers, and Runtime
+reload with generation pins. MIR and bytecode reject both well-formed unbacked
+names and real declarations outside the consumed closure. Three Runtime fixtures
+now supply authored core sources before analysis; the two Range tests and the
+task-storage test pass through their intended admission and execution assertions.
+Workspace all-target Clippy, formatting, structure, and diff checks pass. These
+samples still use scoped executable records. Full FA01 acceptance and the
+CI-only workspace/platform matrix remain open.
 
 ### Validation (`FA01`)
 

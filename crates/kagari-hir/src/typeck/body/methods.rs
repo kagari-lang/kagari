@@ -241,11 +241,7 @@ impl<'a> BodyChecker<'a> {
                     self.lowered.source.module_identity(),
                     self.cancel,
                 )?;
-                let target = if method
-                    .id
-                    .unit
-                    .matches(self.lowered, self.declarations.definitions())
-                {
+                let target = if method.id.unit.matches(self.lowered, &self.names.catalog) {
                     CallTarget::Function(method.id.function().expect("function target"))
                 } else {
                     CallTarget::SourceFunction(method.declaration)
@@ -418,7 +414,7 @@ impl<'a> BodyChecker<'a> {
             ) {
                 Ok(Some((id, item))) => {
                     let span = self.lowered.module.expr(expr).origin.diagnostic_span();
-                    if !item.source.unit.matches(self.lowered, query.definitions) {
+                    if !item.source.unit.matches(self.lowered, &self.names.catalog) {
                         let Some(constant) =
                             self.top_level_index.imported_constants.get(&item.source)
                         else {

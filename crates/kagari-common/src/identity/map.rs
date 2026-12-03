@@ -1,9 +1,10 @@
 //! Contextual indexes retain short keys and materialize paths only at boundaries.
 use crate::identity::{
-    DefinitionKind, DefinitionPath, ModuleIdentity,
+    DefinitionKind, ModuleIdentity,
+    definition::DefinitionId as DeclarationName,
     table::{
         DefinitionId, DefinitionRemap, DefinitionTable, DefinitionTableBuilder,
-        DefinitionTableError, module::ModuleHandle,
+        DefinitionTableError,
     },
 };
 use crate::{
@@ -32,11 +33,12 @@ impl DefinitionContext {
         self.0.lock().expect("definition context poisoned").freeze()
     }
 
-    pub fn intern(&self, path: &DefinitionPath) -> Result<DefinitionId, DefinitionTableError> {
+    /// Registers a context-free name in this writer during the identity cutover.
+    pub fn intern(&self, name: &DeclarationName) -> Result<DefinitionId, DefinitionTableError> {
         self.0
             .lock()
             .expect("definition context poisoned")
-            .intern_path(path)
+            .intern_name(name)
     }
 
     /// Register a module root in this shared writer without constructing a path.
@@ -49,17 +51,6 @@ impl DefinitionContext {
             .lock()
             .expect("definition context poisoned")
             .intern_root(module)
-    }
-
-    /// Register a checked logical module root and lexical prefixes, without publication.
-    pub fn intern_module(
-        &self,
-        module: &ModuleIdentity,
-    ) -> Result<ModuleHandle, DefinitionTableError> {
-        self.0
-            .lock()
-            .expect("definition context poisoned")
-            .intern_module(module)
     }
 
     /// Register a definition under a parent owned by this context.
@@ -80,8 +71,9 @@ impl DefinitionContext {
             .intern_child(parent, kind, name, occurrence)
     }
 
-    pub fn lookup(&self, path: &DefinitionPath) -> Option<DefinitionId> {
-        self.snapshot().lookup(path)
+    /// Looks up a name without adding it to this writer.
+    pub fn lookup(&self, name: &DeclarationName) -> Option<DefinitionId> {
+        self.snapshot().lookup(name)
     }
 
     pub fn import(
@@ -167,35 +159,35 @@ impl<T> DefinitionMap<T> {
         self.entries.retain(|id, value| keep(*id, value));
     }
 
-    pub fn retain(&mut self, mut keep: impl FnMut(&DefinitionPath, &T) -> bool) {
+    pub fn retain(&mut self, mut keep: impl FnMut(&DeclarationName, &T) -> bool) {
         let definitions = self.context.snapshot();
         self.entries.retain(|id, value| {
-            let path = definitions
+            let name = definitions
                 .resolve(*id)
                 .expect("index owns its definition")
-                .to_path();
-            keep(&path, value)
+                .to_name();
+            keep(&name, value)
         });
     }
 
-    pub fn get(&self, path: &DefinitionPath) -> Option<&T> {
-        self.entries.get(&self.context.lookup(path)?)
+    pub fn get(&self, name: &DeclarationName) -> Option<&T> {
+        self.entries.get(&self.context.lookup(name)?)
     }
 
     pub fn get_id(&self, id: DefinitionId) -> Option<&T> {
         self.entries.get(&id)
     }
 
-    pub fn contains_key(&self, path: &DefinitionPath) -> bool {
-        self.get(path).is_some()
+    pub fn contains_key(&self, name: &DeclarationName) -> bool {
+        self.get(name).is_some()
     }
 
     pub fn insert(
         &mut self,
-        path: DefinitionPath,
+        name: DeclarationName,
         value: T,
     ) -> Result<Option<T>, DefinitionTableError> {
-        let id = self.context.intern(&path)?;
+        let id = self.context.intern(&name)?;
         self.insert_id(id, value)
     }
 
@@ -224,13 +216,13 @@ impl<T> DefinitionMap<T> {
         self.entries.iter().map(|(id, value)| (*id, value))
     }
 
-    pub fn keys(&self) -> impl Iterator<Item = DefinitionPath> + '_ {
+    pub fn keys(&self) -> impl Iterator<Item = DeclarationName> + '_ {
         self.iter().map(|(path, _)| path)
     }
 
     /// Exact path ordering is preserved for authoring/proof consumers. ID index
     /// order is deliberately not a portable or semantic ordering contract.
-    pub fn iter(&self) -> impl Iterator<Item = (DefinitionPath, &T)> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = (DeclarationName, &T)> + '_ {
         let definitions = self.context.snapshot();
         let mut entries: Vec<_> = self
             .entries
@@ -240,7 +232,7 @@ impl<T> DefinitionMap<T> {
                     definitions
                         .resolve(*id)
                         .expect("index owns its definition")
-                        .to_path(),
+                        .to_name(),
                     value,
                 )
             })
@@ -357,17 +349,12 @@ impl<T: RemapDefinitions> DefinitionMap<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::identity::{DefinitionKind, DefinitionPathSegment, ModuleIdentity};
 
-    fn path(name: &str) -> DefinitionPath {
-        DefinitionPath {
-            module: ModuleIdentity::single_file("index.kgr"),
-            path: vec![DefinitionPathSegment {
-                kind: DefinitionKind::Function,
-                name: name.into(),
-                occurrence: 0,
-            }],
-        }
+    fn path(name: &str) -> DeclarationName {
+        DeclarationName::root(ModuleIdentity::single_file("index.kgr"))
+            .unwrap()
+            .child(DefinitionKind::Function, name, 0)
+            .unwrap()
     }
 
     #[test]
@@ -438,7 +425,7 @@ mod tests {
                 .snapshot()
                 .resolve(different)
                 .unwrap()
-                .to_path(),
+                .to_name(),
             path("different")
         );
         assert!(first.get_id(next).is_none());

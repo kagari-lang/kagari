@@ -355,7 +355,7 @@ fn relative_object_aliases_share_exact_layout_and_reject_unsupported_leaves_with
         .owner()
         .definition(nominal.declaration)
         .unwrap()
-        .to_path();
+        .to_name();
     let advanced = runtime
         .bind_type_declaration(&api, &declaration, &arguments)
         .unwrap();

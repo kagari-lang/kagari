@@ -5,16 +5,35 @@ use crate::{
     function::MirModule,
     program::{ProgramErrorKind, records::MirProgram, verify_program},
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
+use kagari_common::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext, table::DefinitionId},
+};
 use kagari_contract::{
     exports::{ExportNamespace, ProgramExports, TypeExport},
     layout::StructLayout,
     types::PublicItem,
 };
 use kagari_types::{
-    declaration::{TypeDeclaration, TypeDef, TypeDefKind},
+    declaration::{TraitDef, TypeDeclaration, TypeDef, TypeDefKind},
     ty::{GenericParam, NominalTy, Ty},
 };
+
+fn empty_module(identity: ModuleIdentity) -> MirModule {
+    MirModule {
+        native_targets: vec![],
+        interface_instances: vec![],
+        external_types: vec![],
+        dependencies: vec![],
+        structures: vec![],
+        enumerations: vec![],
+        identity,
+        source_name: String::new(),
+        module_slots: vec![],
+        abi: Default::default(),
+        functions: vec![],
+    }
+}
 
 #[test]
 fn type_exports_mir_codec_retains_authority_and_rejects_layout_free_forgery() {
@@ -24,7 +43,7 @@ fn type_exports_mir_codec_retains_authority_and_rejects_layout_free_forgery() {
     let id = context
         .intern_child(root, DefinitionKind::Struct, "Record", 0)
         .unwrap();
-    let program = MirProgram {
+    let mut program = MirProgram {
         update_evidence: crate::program::updates::empty(),
         root: identity.clone(),
         exports: ProgramExports {
@@ -47,24 +66,14 @@ fn type_exports_mir_codec_retains_authority_and_rejects_layout_free_forgery() {
             entry: None,
         },
         modules: vec![MirModule {
-            native_targets: vec![],
-            interface_instances: vec![],
-            external_types: vec![],
-            dependencies: vec![],
             structures: vec![StructLayout {
                 declaration: id,
                 arguments: vec![],
                 fields: vec![],
             }],
-            enumerations: vec![],
-            identity,
-            source_name: String::new(),
-            module_slots: vec![],
-            abi: Default::default(),
-            functions: vec![],
+            ..empty_module(identity)
         }],
     };
-    let mut program = program;
     program.modules[0]
         .abi
         .public_items
@@ -169,4 +178,72 @@ fn type_exports_mir_codec_retains_authority_and_rejects_layout_free_forgery() {
         encode_program(&decoded, &Default::default()).unwrap(),
         bytes
     );
+}
+
+#[test]
+fn type_exports_mir_require_exact_public_declaration_in_consumed_closure() {
+    let context = DefinitionContext::new().unwrap();
+    let consumer = ModuleIdentity::single_file("consumer.kgr");
+    let owner = ModuleIdentity::single_file("provider.kgr");
+    let root = context.intern_root(&consumer).unwrap();
+    let owner_root = context.intern_root(&owner).unwrap();
+    let declared = context
+        .intern_child(owner_root, DefinitionKind::Trait, "Marker", 0)
+        .unwrap();
+    let unbacked = context
+        .intern_child(root, DefinitionKind::Trait, "Marker", 0)
+        .unwrap();
+    let exports = |id: DefinitionId| ProgramExports {
+        namespaces: [(
+            consumer.clone(),
+            ExportNamespace {
+                types: [("Alias".into(), TypeExport::Declaration(id))].into(),
+                ..Default::default()
+            },
+        )]
+        .into(),
+        entry: None,
+    };
+    let mut provider = empty_module(owner.clone());
+    provider.abi.public_items.push(PublicItem::Trait(TraitDef {
+        name: "Marker".into(),
+        associated_consts: vec![],
+        supertraits: vec![],
+        generic_params: vec![],
+        bounds: vec![],
+        methods: vec![],
+        associated_types: vec![],
+        conversion_adapter: None,
+    }));
+    let mut program = MirProgram {
+        update_evidence: crate::program::updates::empty(),
+        root: consumer.clone(),
+        exports: exports(declared),
+        modules: vec![
+            MirModule {
+                dependencies: vec![owner],
+                ..empty_module(consumer.clone())
+            },
+            provider,
+        ],
+    };
+    let cancel = CancellationToken::default();
+    verify_program(program.clone(), &context, &cancel).unwrap();
+
+    program.exports = exports(unbacked);
+    assert!(matches!(
+        verify_program(program.clone(), &context, &cancel)
+            .unwrap_err()
+            .kind,
+        ProgramErrorKind::InvalidExports
+    ));
+
+    // Removing the dependency does not remove its name from the input context.
+    program.exports = exports(declared);
+    program.modules.pop().unwrap();
+    program.modules[0].dependencies.clear();
+    assert!(matches!(
+        verify_program(program, &context, &cancel).unwrap_err().kind,
+        ProgramErrorKind::InvalidExports
+    ));
 }

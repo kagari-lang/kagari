@@ -11,7 +11,7 @@ use crate::native::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName},
 };
 use kagari_types::{
     declaration::{TypeDefKind, VariantDef},
@@ -22,15 +22,11 @@ fn owner(name: &str) -> ModuleIdentity {
     ModuleIdentity::new("proof-test", [name]).unwrap()
 }
 
-fn path(module: &str, kind: DefinitionKind, name: &str) -> DefinitionPath {
-    DefinitionPath {
-        module: owner(module),
-        path: vec![DefinitionPathSegment {
-            kind,
-            name: name.into(),
-            occurrence: 0,
-        }],
-    }
+fn path(module: &str, kind: DefinitionKind, name: &str) -> DeclarationName {
+    DeclarationName::root(owner(module))
+        .unwrap()
+        .child(kind, name, 0)
+        .unwrap()
 }
 
 fn payload(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
@@ -44,7 +40,7 @@ fn payload(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
         Ok(())
     })?;
     let interface =
-        module.reference_trait(path("interface", DefinitionKind::Trait, "Provider"), 1)?;
+        module.reference_trait(&path("interface", DefinitionKind::Trait, "Provider"), 1)?;
     module.trait_implementation_with(1, |parameters| {
         Ok(TraitImplementation {
             receiver: payload.apply(parameters.to_vec())?,

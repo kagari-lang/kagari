@@ -57,13 +57,12 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
     let file = signatures.file(api.lowered.source.id()).unwrap();
     let identity = file.source().module_identity();
     let definitions = file.definitions();
-    let owner = definitions.lookup_module(identity).unwrap();
+    let root = definitions.lookup_root(identity).unwrap();
     let child = |parent, kind, name, occurrence| {
         definitions
             .lookup_child(parent, kind, name, occurrence)
             .unwrap()
     };
-    let root = owner.definition();
     let read = child(root, DefinitionKind::Trait, "Read", 0);
     let override_type = Ty::Struct(NominalTy {
         declaration: child(root, DefinitionKind::Struct, "Override", 0),
@@ -220,7 +219,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
         assert_eq!(
             CheckedCompilation::from_program_with_provider_evidence(
                 &checked,
-                &[(owner, &scoped(records))],
+                &[(identity, &scoped(records))],
                 &cancel
             )
             .err(),
@@ -231,7 +230,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
     let provider = scoped(records).import_into(&fresh, &cancel).unwrap();
     let admitted = CheckedCompilation::from_program_with_provider_evidence(
         &checked,
-        &[(owner, &provider)],
+        &[(identity, &provider)],
         &cancel,
     )
     .unwrap();

@@ -23,8 +23,8 @@ use kagari_abi::representation::ValueType;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionPath, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
-        scoped::DefinitionReferences, table::DefinitionTable,
+        ModuleIdentity, definition::DefinitionId as DeclarationName, map::DefinitionContext,
+        metadata::DefinitionMetadata, scoped::DefinitionReferences, table::DefinitionTable,
     },
 };
 use kagari_contract::types::materialization;
@@ -65,11 +65,11 @@ pub enum ProgramErrorKind {
     InvalidExports,
     Updates(UpdateError),
     Verification(MirVerificationError),
-    UnresolvedFunction(DefinitionPath),
-    FunctionContract(DefinitionPath),
-    StructContract(DefinitionPath),
-    EnumContract(DefinitionPath),
-    InterfaceContract(DefinitionPath),
+    UnresolvedFunction(DeclarationName),
+    FunctionContract(DeclarationName),
+    StructContract(DeclarationName),
+    EnumContract(DeclarationName),
+    InterfaceContract(DeclarationName),
 }
 
 #[derive(Debug)]
@@ -191,7 +191,7 @@ pub fn verify_program(
         definitions
             .resolve(id)
             .expect("reference-validated MIR input")
-            .to_path()
+            .to_name()
     };
     let mut modules = Vec::with_capacity(inputs.len());
     let mut indices = HashMap::new();

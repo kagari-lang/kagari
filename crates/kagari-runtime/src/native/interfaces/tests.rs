@@ -11,7 +11,8 @@ use crate::{
 };
 use kagari_bytecode::{artifact::KbcArtifact, program::verified::VerifiedBytecodeProgram};
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, table::DefinitionId,
+    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
+    table::DefinitionId,
 };
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_contract::types::PublicItem;
@@ -59,14 +60,10 @@ fn fixture() -> (Runtime, VerifiedProgram, DefinitionId, DefinitionId) {
         .catalog()
         .with_verified_modules(&baseline, [owner])
         .unwrap();
-    let path = DefinitionPath {
-        module: owner.clone(),
-        path: vec![DefinitionPathSegment {
-            kind: DefinitionKind::Trait,
-            name: "Counter".into(),
-            occurrence: 0,
-        }],
-    };
+    let path = DeclarationName::root(owner.clone())
+        .unwrap()
+        .child(DefinitionKind::Trait, "Counter", 0)
+        .unwrap();
     let mut reference = ModuleBuilder::new("authority::reference", &seed).unwrap();
     reference.reference_trait(&path).unwrap();
     let reference = reference.finish().unwrap();

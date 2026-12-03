@@ -88,14 +88,14 @@ pub(super) fn validate(
         let path = definitions
             .resolve(id)
             .map_err(|error| RuntimeError::module_validation(error.to_string()))?
-            .to_path();
+            .to_name();
         let mismatch = || {
             RuntimeError::module_validation(format!(
                 "{} requires the exact public authored contract {path:?}",
                 importer.identity
             ))
         };
-        let module = reachable.get(&path.module).copied().ok_or_else(mismatch)?;
+        let module = reachable.get(path.module()).copied().ok_or_else(mismatch)?;
         let id = source.lookup(&path).ok_or_else(mismatch)?;
         Ok::<_, RuntimeError>((module, id))
     };

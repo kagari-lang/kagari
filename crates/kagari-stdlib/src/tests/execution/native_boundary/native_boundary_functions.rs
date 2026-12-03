@@ -541,7 +541,7 @@ fn native_declaration_handles_bind_checked_installed_entries_directly() {
     );
     let _owner_program = owner;
     SCALAR_EFFECTS.set((0, 0, 0));
-    let declaration = add.definitions().resolve(add.id()).unwrap().to_path();
+    let declaration = add.definitions().resolve(add.id()).unwrap().to_name();
     let function = vm
         .bind_function_declaration::<(MappedScalar, MappedScalar), MappedScalar>(
             &_owner_program.root(),

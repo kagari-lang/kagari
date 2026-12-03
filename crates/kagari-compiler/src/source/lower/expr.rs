@@ -46,11 +46,11 @@ impl FunctionLowerer<'_, '_> {
         is_block: bool,
     ) -> Result<MirValue, MirLoweringError> {
         let parent = self.source_body().key;
-        if key.module != parent.module
-            || key.arena != parent.arena
-            || key.owner != parent.owner
-            || key.closure != Some(expr_id)
-        {
+        let expected = BodyKey {
+            closure: Some(expr_id),
+            ..parent
+        };
+        if key != expected {
             return Err(MirLoweringError::MissingBinding(
                 "nested body belongs to another expansion",
             ));

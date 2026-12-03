@@ -8,7 +8,11 @@ use crate::{
 };
 use kagari_bytecode::program::{BytecodeProgram, identity, updates as bytecode_updates};
 use kagari_common::identity::{
-    DefinitionPath, map::DefinitionContext, metadata::DefinitionMetadata, scoped::RemapDefinitions,
+    ModuleIdentity,
+    definition::{DefinitionId as DeclarationName, DefinitionSegment},
+    map::DefinitionContext,
+    metadata::DefinitionMetadata,
+    scoped::RemapDefinitions,
     table::DefinitionId,
 };
 use kagari_hir::{
@@ -54,20 +58,18 @@ pub fn compilation_with<'a>(
     program: &'a CheckedProgram,
     providers: &[ProviderEvidence],
 ) -> CheckedCompilation<'a> {
-    let definitions = program.root().definitions();
-    let owner_of =
-        |record: &ProviderEvidence| definitions.lookup_module(&record.records().identity);
     let evidence = standard::evidence()
         .iter()
         .filter_map(|record| {
-            let owner = owner_of(record)?;
-            program.dependencies(&owner)?;
+            let owner = &record.records().identity;
+            program.dependencies(owner)?;
             Some((owner, record))
         })
-        .chain(providers.iter().map(|record| {
-            let owner = owner_of(record).expect("fixture provider should be checked");
-            (owner, record)
-        }))
+        .chain(
+            providers
+                .iter()
+                .map(|record| (&record.records().identity, record)),
+        )
         .collect::<Vec<_>>();
     CheckedCompilation::from_program_with_provider_evidence(program, &evidence, &Default::default())
         .unwrap()
@@ -178,11 +180,15 @@ pub fn adopt<T: RemapDefinitions>(
 pub fn edit_definition(
     context: &DefinitionContext,
     id: &mut DefinitionId,
-    edit: impl FnOnce(&mut DefinitionPath),
+    edit: impl FnOnce(&mut ModuleIdentity, &mut Vec<DefinitionSegment<'_>>),
 ) {
-    let mut path = context.snapshot().resolve(*id).unwrap().to_path();
-    edit(&mut path);
-    *id = context.intern(&path).unwrap();
+    let table = context.snapshot();
+    let view = table.resolve(*id).unwrap();
+    let mut module = view.module().clone();
+    let mut segments = view.segments().collect();
+    edit(&mut module, &mut segments);
+    let name = DeclarationName::from_segments(module, segments).unwrap();
+    *id = context.intern(&name).unwrap();
 }
 
 /// Register the implicit ABI names needed by source-free bytecode verification.

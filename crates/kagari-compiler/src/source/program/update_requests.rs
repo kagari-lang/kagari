@@ -4,12 +4,12 @@ use crate::source::lower::MirLoweringError;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind,
+        DefinitionKind, ModuleIdentity,
         map::DefinitionContext,
         mapping::{DefinitionMapper, DefinitionMappingError, check_cancel},
         metadata::DefinitionMetadata,
         scoped::{DefinitionReferences, RemapDefinitions},
-        table::{DefinitionTable, module::ModuleHandle},
+        table::{DefinitionId, DefinitionTable, DefinitionTableError, DefinitionTableId},
     },
 };
 use kagari_contract::{
@@ -22,6 +22,7 @@ use kagari_contract::{
 };
 use kagari_hir::{
     aggregates::{AggregateCatalog, implementations::ImplementationSearchLimits},
+    compile_input::program::CheckedCompilation,
     types::{
         TypeSubstitution,
         semantic::{lower_type, raise_nominal_type, raise_type},
@@ -125,10 +126,10 @@ pub(super) fn import_retained(
             if mapped.contains_key(id) {
                 return Ok(());
             }
-            let path = definitions.resolve(*id)?.to_path();
-            let target = if path
-                .path
-                .first()
+            let view = definitions.resolve(*id)?;
+            let target = if view
+                .segments()
+                .next()
                 .is_some_and(|part| part.kind == DefinitionKind::Impl)
             {
                 let mut ancestor = *id;
@@ -142,7 +143,7 @@ pub(super) fn import_retained(
                     if segment.kind == DefinitionKind::Impl {
                         return Err(DefinitionMappingError::InvalidContract);
                     }
-                    suffix.push(segment.to_owned());
+                    suffix.push(segment);
                     ancestor = definitions
                         .parent(ancestor)?
                         .ok_or(DefinitionMappingError::InvalidContract)?;
@@ -158,7 +159,7 @@ pub(super) fn import_retained(
                 }
                 target
             } else {
-                context.intern(&path)?
+                context.intern(&view.to_name())?
             };
             mapped.insert(*id, target);
             Ok(())
@@ -177,10 +178,15 @@ pub(super) fn import_retained(
     ))
 }
 
-#[derive(Default)]
 pub(super) struct RequestQueue {
-    modules: HashMap<ModuleHandle, DemandRequests>,
-    delivered: HashMap<ModuleHandle, RequestCursor>,
+    scope: DefinitionTableId,
+    modules: HashMap<ModuleIdentity, ModuleRequests>,
+}
+
+#[derive(Default)]
+struct ModuleRequests {
+    requests: DemandRequests,
+    delivered: RequestCursor,
 }
 
 #[derive(Default)]
@@ -213,17 +219,38 @@ impl RequestCursor {
 }
 
 impl RequestQueue {
+    pub fn new(compilation: &CheckedCompilation<'_>) -> Self {
+        let root = compilation
+            .module(compilation.root())
+            .expect("checked root module");
+        Self {
+            scope: root.environment().definitions().id(),
+            modules: compilation
+                .modules()
+                .iter()
+                .map(|module| {
+                    (
+                        module.source().module_identity().clone(),
+                        ModuleRequests::default(),
+                    )
+                })
+                .collect(),
+        }
+    }
+
     #[cfg(test)]
-    pub fn module(&self, owner: ModuleHandle) -> Option<&DemandRequests> {
-        self.modules.get(&owner)
+    pub fn module(&self, owner: &ModuleIdentity) -> Option<&DemandRequests> {
+        self.modules.get(owner).map(|module| &module.requests)
     }
 
     /// Deliver only newly appended requests; retain the complete receiver inventory.
-    pub fn take_pending(&mut self, owner: ModuleHandle) -> DemandRequests {
-        let Some(requests) = self.modules.get(&owner) else {
-            return DemandRequests::default();
-        };
-        let cursor = self.delivered.entry(owner).or_default();
+    pub fn take_pending(
+        &mut self,
+        owner: &ModuleIdentity,
+    ) -> Result<DemandRequests, MirLoweringError> {
+        let module = self.module_mut(owner)?;
+        let requests = &module.requests;
+        let cursor = &mut module.delivered;
         let delta = DemandRequests {
             functions: requests.functions[cursor.functions..].to_vec(),
             constructions: requests.constructions[cursor.constructions..].to_vec(),
@@ -232,16 +259,42 @@ impl RequestQueue {
             interfaces: requests.interfaces[cursor.interfaces..].to_vec(),
         };
         *cursor = RequestCursor::at(requests);
-        delta
+        Ok(delta)
     }
 
     pub fn has_pending(&self) -> bool {
-        self.modules.iter().any(|(owner, requests)| {
-            self.delivered.get(owner).map_or_else(
-                || !requests.is_empty(),
-                |cursor| cursor.has_pending(requests),
-            )
-        })
+        self.modules
+            .values()
+            .any(|module| module.delivered.has_pending(&module.requests))
+    }
+
+    fn module_mut(
+        &mut self,
+        owner: &ModuleIdentity,
+    ) -> Result<&mut ModuleRequests, MirLoweringError> {
+        self.modules
+            .get_mut(owner)
+            .ok_or(MirLoweringError::MissingBinding("requested output module"))
+    }
+
+    fn declaration_requests(
+        &mut self,
+        id: DefinitionId,
+        definitions: &DefinitionTable,
+    ) -> Result<&mut DemandRequests, MirLoweringError> {
+        self.check_scope(definitions)?;
+        let owner = definitions
+            .resolve(id)
+            .map_err(DefinitionMappingError::from)?
+            .module();
+        Ok(&mut self.module_mut(owner)?.requests)
+    }
+
+    fn check_scope(&self, definitions: &DefinitionTable) -> Result<(), MirLoweringError> {
+        if self.scope != definitions.id() {
+            return Err(DefinitionMappingError::from(DefinitionTableError::ForeignTable).into());
+        }
+        Ok(())
     }
 
     pub fn function(
@@ -249,14 +302,7 @@ impl RequestQueue {
         instance: ConcreteFunctionIdentity,
         definitions: &DefinitionTable,
     ) -> Result<bool, MirLoweringError> {
-        let requests = self
-            .modules
-            .entry(
-                definitions
-                    .module_of(instance.declaration)
-                    .map_err(DefinitionMappingError::from)?,
-            )
-            .or_default();
+        let requests = self.declaration_requests(instance.declaration, definitions)?;
         Ok(insert(&mut requests.functions, instance))
     }
 
@@ -265,14 +311,7 @@ impl RequestQueue {
         instance: ConcreteFunctionIdentity,
         definitions: &DefinitionTable,
     ) -> Result<bool, MirLoweringError> {
-        let requests = self
-            .modules
-            .entry(
-                definitions
-                    .module_of(instance.declaration)
-                    .map_err(DefinitionMappingError::from)?,
-            )
-            .or_default();
+        let requests = self.declaration_requests(instance.declaration, definitions)?;
         Ok(insert(&mut requests.constructions, instance))
     }
 
@@ -281,23 +320,22 @@ impl RequestQueue {
         application: BodyApplication,
         definitions: &DefinitionTable,
     ) -> Result<bool, MirLoweringError> {
-        let owner = definitions
-            .module_of(application.body.declaration)
-            .map_err(DefinitionMappingError::from)?;
-        Ok(insert(
-            &mut self.modules.entry(owner).or_default().shared,
-            application,
-        ))
+        let requests = self.declaration_requests(application.body.declaration, definitions)?;
+        Ok(insert(&mut requests.shared, application))
     }
 
-    pub fn layouts(&mut self, layouts: HashMap<ModuleHandle, Vec<Ty>>) {
-        for (owner, layouts) in layouts {
-            self.modules
-                .entry(owner)
-                .or_default()
-                .layouts
-                .extend(layouts);
-        }
+    pub fn layout(
+        &mut self,
+        ty: Ty,
+        definitions: &DefinitionTable,
+    ) -> Result<bool, MirLoweringError> {
+        let (Ty::Struct(nominal) | Ty::Enum(nominal)) = &ty else {
+            return Err(MirLoweringError::MissingBinding(
+                "retained aggregate layout",
+            ));
+        };
+        let requests = self.declaration_requests(nominal.declaration, definitions)?;
+        Ok(insert(&mut requests.layouts, ty))
     }
 
     pub fn apply(
@@ -305,9 +343,10 @@ impl RequestQueue {
         batch: DemandRequests,
         catalog: &AggregateCatalog,
         definitions: &DefinitionTable,
-        root: ModuleHandle,
+        root: &ModuleIdentity,
         cancel: &CancellationToken,
     ) -> Result<bool, MirLoweringError> {
+        self.check_scope(definitions)?;
         let mut changed = false;
         for instance in batch.functions {
             check_cancel(cancel)?;
@@ -323,17 +362,7 @@ impl RequestQueue {
         }
         for ty in batch.layouts {
             check_cancel(cancel)?;
-            let owner = match &ty {
-                Ty::Struct(nominal) | Ty::Enum(nominal) => definitions
-                    .module_of(nominal.declaration)
-                    .map_err(DefinitionMappingError::from)?,
-                _ => {
-                    return Err(MirLoweringError::MissingBinding(
-                        "retained aggregate layout",
-                    ));
-                }
-            };
-            changed |= insert(&mut self.modules.entry(owner).or_default().layouts, ty);
+            changed |= self.layout(ty, definitions)?;
         }
         for request in batch.interfaces {
             check_cancel(cancel)?;
@@ -347,7 +376,7 @@ impl RequestQueue {
         request: InterfaceRequest,
         catalog: &AggregateCatalog,
         definitions: &DefinitionTable,
-        root: ModuleHandle,
+        root: &ModuleIdentity,
         cancel: &CancellationToken,
     ) -> Result<bool, MirLoweringError> {
         let mut receivers = HashSet::new();
@@ -365,7 +394,7 @@ impl RequestQueue {
             for instance in self
                 .modules
                 .values()
-                .flat_map(|requests| &requests.constructions)
+                .flat_map(|module| &module.requests.constructions)
             {
                 check_cancel(cancel)?;
                 if let Some(implementation) =
@@ -414,17 +443,15 @@ impl RequestQueue {
                 },
                 cancel,
             )?;
-            let owner = if let Some((declaration, _)) = selected {
-                definitions
-                    .module_of(declaration)
-                    .map_err(DefinitionMappingError::from)?
+            let requests = if let Some((declaration, _)) = selected {
+                self.declaration_requests(declaration, definitions)?
             } else if catalog.intrinsic_implementation(
                 definitions,
                 &interface,
                 &source_receiver,
                 &Default::default(),
             ) {
-                root
+                &mut self.module_mut(root)?.requests
             } else {
                 continue;
             };
@@ -433,10 +460,7 @@ impl RequestQueue {
                 receiver: Some(receiver),
                 ..request.clone()
             };
-            changed |= insert(
-                &mut self.modules.entry(owner).or_default().interfaces,
-                concrete,
-            );
+            changed |= insert(&mut requests.interfaces, concrete);
         }
         if !found {
             return Err(MirLoweringError::MissingBinding(

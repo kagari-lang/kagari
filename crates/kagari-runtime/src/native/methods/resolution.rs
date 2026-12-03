@@ -5,7 +5,9 @@ use crate::{
         methods::{InherentMember, receiver::AppliedReceiver},
     },
 };
-use kagari_common::identity::{DefinitionKind, DefinitionPath, table::DefinitionId};
+use kagari_common::identity::{
+    DefinitionKind, definition::DefinitionId as DeclarationName, table::DefinitionId,
+};
 use kagari_contract::types::PublicItem;
 use kagari_types::ty::matching::match_receiver;
 
@@ -16,7 +18,7 @@ impl AppliedReceiver {
 
     pub(crate) fn method_declaration(
         &self,
-        declaration: &DefinitionPath,
+        declaration: &DeclarationName,
     ) -> NativeResult<InherentMember> {
         let declaration = self
             .owner()

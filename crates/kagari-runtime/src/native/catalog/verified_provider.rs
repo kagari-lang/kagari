@@ -14,7 +14,8 @@ use kagari_bytecode::{module::BytecodeModule, program::verified::VerifiedBytecod
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionPath, ModuleIdentity,
+        ModuleIdentity,
+        definition::DefinitionId as DeclarationName,
         metadata::DefinitionMetadata,
         table::{DefinitionId, DefinitionTable},
     },
@@ -49,7 +50,7 @@ impl DeclarationCatalog {
         cancel: &CancellationToken,
     ) -> NativeResult<(
         Self,
-        BTreeMap<DefinitionPath, DefinitionMetadata<NativeDeclaration>>,
+        BTreeMap<DeclarationName, DefinitionMetadata<NativeDeclaration>>,
     )> {
         let mut pending = BTreeSet::new();
         for owner in owners {
@@ -81,7 +82,7 @@ impl DeclarationCatalog {
 fn project<'a>(
     module: &BytecodeModule,
     definitions: &'a DefinitionTable,
-    declarations: &mut BTreeMap<DefinitionPath, DefinitionMetadata<NativeDeclaration>>,
+    declarations: &mut BTreeMap<DeclarationName, DefinitionMetadata<NativeDeclaration>>,
     cancel: &CancellationToken,
 ) -> NativeResult<CheckedSourceModule<'a>> {
     let mut checked = CheckedSourceModule {
@@ -135,7 +136,7 @@ fn project<'a>(
         let metadata =
             DefinitionMetadata::checked(definitions.clone(), declaration.clone(), cancel)
                 .map_err(conflict)?;
-        if declarations.insert(view.to_path(), metadata).is_some() {
+        if declarations.insert(view.to_name(), metadata).is_some() {
             return Err(conflict("duplicate verified provider Native declaration"));
         }
         checked.native_signatures.push(declaration.function.clone());

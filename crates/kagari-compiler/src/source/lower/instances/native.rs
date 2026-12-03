@@ -259,7 +259,7 @@ impl InstancePlanner<'_> {
                     .ok_or_else(invalid)?
         } else if let Some(native) = self.native_declaration(&owner) {
             native.function.generic_params.len()
-        } else if let Some(module) = self.modules.get(&self.module_handle(owner))
+        } else if let Some(module) = self.declaration_module(owner)
             && let Some(ResolvedName::Function(id)) = module
                 .environment()
                 .declarations()

@@ -51,7 +51,7 @@ fn prepared_interface_members_call_inherited_and_default_methods_on_multiple_rec
                 .definitions()
                 .resolve(member.declaration())
                 .unwrap()
-                .to_path(),
+                .to_name(),
         )
         .unwrap();
     let get = vm.bind_interface_method::<(), i32>(&direct).unwrap();
@@ -146,7 +146,7 @@ fn interface_method_results_use_existing_native_and_inherited_adapters() {
     let len = definitions
         .lookup_child(view, DefinitionKind::Method, "len", 0)
         .unwrap();
-    let len_path = definitions.resolve(len).unwrap().to_path();
+    let len_path = definitions.resolve(len).unwrap().to_name();
     let mut config = RuntimeConfig::default();
     config.gc.collection_threshold = Some(1);
     let mut vm = installation.runtime(config);

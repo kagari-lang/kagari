@@ -75,25 +75,30 @@ impl DeclarationCatalog {
         cancel: &CancellationToken,
     ) -> Result<Self, RuntimeError> {
         let mut catalog = self.clone();
-        for path in [
+        for name in [
             option_declaration(),
             result_declaration(),
             future_declaration(),
         ] {
-            if self.contains_module(&path.module) {
+            if self.contains_module(name.module()) {
                 continue;
             }
-            let Some(module) = program.modules().iter().find(|m| m.identity == path.module) else {
+            let Some(module) = program
+                .modules()
+                .iter()
+                .find(|m| &m.identity == name.module())
+            else {
                 continue;
             };
             let defs = program.definitions();
             let id = defs
-                .lookup(&path)
+                .lookup(&name)
                 .ok_or_else(|| conflict("missing admitted core type"))?;
             let ty = type_contract(&module.identity, &module.public_items, &id, defs)
                 .ok_or_else(|| conflict("missing admitted public core type"))?;
             catalog.insert_type(admission.runtime_id(id)?, admission.runtime(ty, cancel)?)?;
-            Arc::make_mut(&mut catalog.authored).insert(path.module, program.product_identity());
+            Arc::make_mut(&mut catalog.authored)
+                .insert(name.module().clone(), program.product_identity());
         }
         Ok(catalog)
     }
@@ -194,10 +199,10 @@ impl DeclarationCatalog {
         if !self.authored.is_empty() {
             result.types = self.types.clone();
             Arc::make_mut(&mut result.types)
-                .retain(|path, _| self.authored.contains_key(&path.module));
+                .retain(|path, _| self.authored.contains_key(path.module()));
             result.traits = self.traits.clone();
             Arc::make_mut(&mut result.traits)
-                .retain(|path, _| self.authored.contains_key(&path.module));
+                .retain(|path, _| self.authored.contains_key(path.module()));
             result.module_owners = Arc::new(
                 self.module_owners
                     .iter()
@@ -252,16 +257,16 @@ impl DeclarationCatalog {
             // A reference in a native catalog can agree with a public item, but cannot
             // add a new verified declaration merely by interning a sibling path.
             for (path, _) in other.traits.iter() {
-                if self.authored.contains_key(&path.module)
-                    && !other.authored.contains_key(&path.module)
+                if self.authored.contains_key(path.module())
+                    && !other.authored.contains_key(path.module())
                     && self.traits.get(&path).is_none()
                 {
                     return Err(conflict("unverified trait in verified module"));
                 }
             }
             for (path, _) in other.types.iter() {
-                if self.authored.contains_key(&path.module)
-                    && !other.authored.contains_key(&path.module)
+                if self.authored.contains_key(path.module())
+                    && !other.authored.contains_key(path.module())
                     && self.types.get(&path).is_none()
                 {
                     return Err(conflict("unverified type in verified module"));

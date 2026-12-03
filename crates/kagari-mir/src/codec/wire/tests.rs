@@ -439,12 +439,12 @@ fn codec_preserves_static_identity_supplier_and_hidden_initializer_contract() {
             .definitions()
             .resolve(descriptor.contract.declaration)
             .unwrap()
-            .to_path(),
+            .to_name(),
         context
             .snapshot()
             .resolve(modules[0].module_slots[0].contract.declaration)
             .unwrap()
-            .to_path()
+            .to_name()
     );
     assert_eq!(descriptor, &records.records().modules[1].module_slots[0]);
     for mutation in 0..4 {

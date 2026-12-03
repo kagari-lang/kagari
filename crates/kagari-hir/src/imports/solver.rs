@@ -144,7 +144,10 @@ pub(super) fn solve(
     let limits = limits.unwrap_or_else(|| SolverLimits::for_inputs(sources, &base));
     let units = sources
         .iter()
-        .map(|module| SourceUnit::of(module, &base.definitions))
+        .map(|module| {
+            base.unit_for_lowering(module)
+                .expect("indexed source module")
+        })
         .collect::<Vec<_>>();
     let mut catalog = base.clone();
     let mut pending_globs = PendingGlobs::default();

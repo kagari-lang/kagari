@@ -240,7 +240,7 @@ fn cached_native_receiver_defaults_release_their_program_and_gc_values() {
     let installed = load_bytecode(&mut vm, "native-interface-cache", program).unwrap();
     let loaded = vm.select_program(&installed).unwrap();
     let definitions = loaded.definitions();
-    let owner = definitions.lookup_module(&provider).unwrap().definition();
+    let owner = definitions.lookup_root(&provider).unwrap();
     let method = |interface, name| {
         let interface = definitions
             .lookup_child(owner, DefinitionKind::Trait, interface, 0)

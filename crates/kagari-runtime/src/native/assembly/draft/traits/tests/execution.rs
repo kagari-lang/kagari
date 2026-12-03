@@ -82,10 +82,10 @@ fn same_batch_override_executes_its_compiler_selected_requirement_in_both_orders
             Ok(())
         });
         let implementations = ModuleDefinition::new(owner("call_impls"), move |module| {
-            let base = module.reference_trait(path("calls", DefinitionKind::Trait, "Base"), 0)?;
+            let base = module.reference_trait(&path("calls", DefinitionKind::Trait, "Base"), 0)?;
             let base_method = module.reference_method(&base, "base", 0)?;
             let answer =
-                module.reference_trait(path("calls", DefinitionKind::Trait, "Answer"), 0)?;
+                module.reference_trait(&path("calls", DefinitionKind::Trait, "Answer"), 0)?;
             let answer_method = module.reference_method(&answer, "answer", 0)?;
             module.trait_implementation(
                 Type::i32(),

@@ -59,10 +59,10 @@ impl ImportedStatics {
             let Some(module) = modules.get(&source.unit.file) else {
                 continue;
             };
-            if !source.unit.matches(
-                &module.lowered,
-                &module.record.names.facts.catalog.definitions,
-            ) {
+            if !source
+                .unit
+                .matches(&module.lowered, &module.record.names.facts.catalog)
+            {
                 continue;
             }
             let Some(ty) = module.record.signatures.facts.statics.get(&id) else {

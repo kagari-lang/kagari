@@ -2,22 +2,19 @@ use crate::ty::Ty;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
+        DefinitionKind, ModuleIdentity,
+        definition::DefinitionId as DeclarationName,
         map::{DefinitionContext, DefinitionMap},
         mapping::DefinitionMappingError,
         table::DefinitionTableError,
     },
 };
 
-fn path(kind: DefinitionKind, name: &str) -> DefinitionPath {
-    DefinitionPath {
-        module: ModuleIdentity::single_file("index.kgr"),
-        path: vec![DefinitionPathSegment {
-            kind,
-            name: name.into(),
-            occurrence: 0,
-        }],
-    }
+fn path(kind: DefinitionKind, name: &str) -> DeclarationName {
+    DeclarationName::root(ModuleIdentity::single_file("index.kgr"))
+        .unwrap()
+        .child(kind, name, 0)
+        .unwrap()
 }
 
 #[test]
@@ -44,7 +41,7 @@ fn record_import_remaps_values_and_rejects_foreign_references_and_cancellation()
         Some(&Ty::Tuple(vec![Ty::Host(mapped), Ty::Host(mapped),]))
     );
     assert!(imported.get_id(source.ids().next().unwrap()).is_none());
-    assert_eq!(target.snapshot().resolve(mapped).unwrap().to_path(), player);
+    assert_eq!(target.snapshot().resolve(mapped).unwrap().to_name(), player);
     source
         .insert(path(DefinitionKind::Function, "invalid"), Ty::Host(mapped))
         .unwrap();

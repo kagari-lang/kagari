@@ -5,7 +5,7 @@ use kagari_bytecode::{
     instruction::NativeImportId,
     module::{CallableTarget, InterfaceMethodSlot, InterfaceTableRecord},
 };
-use kagari_common::identity::{DefinitionKind, DefinitionPathSegment, table::DefinitionId};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionSegment, table::DefinitionId};
 use kagari_contract::{
     ids::FunctionRef,
     native_import::NativeImport,
@@ -146,13 +146,13 @@ pub(super) fn collect_interface_tables(
                         });
                 let shared_receiver =
                     shared_receiver || (conditional && !abi.generic_params.is_empty());
-                let segment = DefinitionPathSegment {
+                let segment = DefinitionSegment {
                     kind: DefinitionKind::Method,
-                    name: method.name.clone(),
+                    name: &method.name,
                     occurrence: 0,
                 };
-                let declaration = child(ir, abi.declaration, &segment)?;
-                let member = child(ir, interface.declaration, &segment)?;
+                let declaration = child(ir, abi.declaration, segment)?;
+                let member = child(ir, interface.declaration, segment)?;
                 let entry_arguments: Vec<_> = if shared_receiver {
                     instance
                         .arguments
@@ -254,9 +254,9 @@ pub(super) fn collect_interface_tables(
 fn child(
     ir: &VerifiedMirModule,
     owner: DefinitionId,
-    segment: &DefinitionPathSegment,
+    segment: DefinitionSegment<'_>,
 ) -> Result<DefinitionId, BytecodeLoweringError> {
     ir.definitions()
-        .lookup_child(owner, segment.kind, &segment.name, segment.occurrence)
+        .lookup_child(owner, segment.kind, segment.name, segment.occurrence)
         .ok_or(BytecodeLoweringError::InvalidNativeInterface)
 }

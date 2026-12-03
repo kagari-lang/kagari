@@ -75,7 +75,7 @@ pub(crate) fn certify(
         definitions
             .resolve(initializer.declaration)
             .unwrap()
-            .to_path()
+            .to_name()
     });
     program.update_evidence = updates::build(
         &program.modules,

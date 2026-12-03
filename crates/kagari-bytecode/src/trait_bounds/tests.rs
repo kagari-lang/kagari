@@ -6,7 +6,6 @@ use kagari_contract::{
 };
 use kagari_types::{
     declaration::{AssociatedTypeDef, AssociatedTypeFamily},
-    language,
     scalar::BuiltinType,
 };
 
@@ -64,7 +63,7 @@ fn module(items: Vec<PublicItem>) -> BytecodeModule {
 
 fn with_hash_bounds(context: &DefinitionContext, module: &BytecodeModule) -> bool {
     let protocol = BytecodeModule {
-        identity: language::identity(Protocol::Hash).module,
+        identity: Protocol::Hash.module(),
         public_items: vec![PublicItem::Trait(record("Hash"))],
         ..Default::default()
     };

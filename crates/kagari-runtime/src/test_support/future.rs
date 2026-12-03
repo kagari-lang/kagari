@@ -10,7 +10,7 @@ pub(crate) fn catalog() -> DeclarationCatalog {
     DeclarationCatalog::default()
         .with_verified_modules(
             core_library::verified().unwrap(),
-            [&future_declaration().module],
+            [future_declaration().module()],
         )
         .unwrap()
 }

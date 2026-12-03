@@ -170,7 +170,7 @@ pub(crate) fn collect_module_abi(
             let path = definitions
                 .resolve(native.declaration)
                 .map_err(DefinitionMappingError::from)?
-                .to_path();
+                .to_name();
             return Err(MirLoweringError::MissingHostPassingPolicy(path));
         }
     }

@@ -12,7 +12,7 @@ use crate::{
     aggregates::{implementations::ImplementationSignature, traits::TraitSignature},
     declarations::{Declaration, DeclarationId, Declarations},
     hir::{item::adt::Field, writeability::Writeability},
-    imports::{ModuleGraph, SourceDeclRef, SourceItem, SourceUnit},
+    imports::{ModuleGraph, SourceDeclRef, SourceItem},
     language::{items::derive_failure_origin, semantics as builtin_traits},
     lower::LoweredModule,
     resolver::resolved::ResolvedName,
@@ -258,9 +258,9 @@ impl AggregateCatalog {
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         cancel.check()?;
-        if !lowered.source.module_identity().within_path_limit() {
+        let Some(unit) = declarations.source_unit(lowered) else {
             return Ok(());
-        }
+        };
         self.language_items.extend(
             declarations
                 .language_items
@@ -429,7 +429,7 @@ impl AggregateCatalog {
                     key,
                     Arc::new(InherentConstSignature {
                         source: SourceDeclRef {
-                            unit: SourceUnit::of(lowered, declarations.definitions()),
+                            unit,
                             item: SourceItem::Const(id),
                         },
                         site: site.clone(),
@@ -480,7 +480,7 @@ impl AggregateCatalog {
                     *declaration,
                     Arc::new(InherentMethodSignature {
                         id: SourceDeclRef {
-                            unit: SourceUnit::of(lowered, declarations.definitions()),
+                            unit,
                             item: SourceItem::Function(method.function),
                         },
                         declaration: *declaration,
@@ -538,20 +538,13 @@ impl AggregateCatalog {
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         let mut reachable = BTreeSet::new();
-        let mut pending = vec![
-            graph
-                .catalog
-                .definitions
-                .lookup_module(root)
-                .expect("registered module"),
-        ];
+        let mut pending = vec![root];
         while let Some(module) = pending.pop() {
             cancel.check()?;
-            if !reachable.insert(module) {
-                continue;
-            }
-            if let Some(node) = graph.node(&module) {
-                pending.extend(node.dependencies().iter().cloned());
+            if let Some(node) = graph.node(module)
+                && reachable.insert(module.clone())
+            {
+                pending.extend(node.dependencies());
             }
         }
         let mut result = Self {
@@ -562,9 +555,10 @@ impl AggregateCatalog {
         for (id, implementation) in &self.implementations {
             cancel.check()?;
             if !reachable.contains(
-                &definitions
-                    .module_of(*id)
-                    .expect("scoped implementation identity"),
+                definitions
+                    .resolve(*id)
+                    .expect("scoped implementation identity")
+                    .module(),
             ) {
                 continue;
             }
@@ -578,22 +572,33 @@ impl AggregateCatalog {
         for (id, constant) in &self.inherent_consts {
             cancel.check()?;
             if reachable.contains(
-                &definitions
-                    .module_of(*id)
-                    .expect("scoped constant identity"),
+                definitions
+                    .resolve(*id)
+                    .expect("scoped constant identity")
+                    .module(),
             ) {
                 result.inherent_consts.insert(*id, constant.clone());
             }
         }
         for (id, method) in &self.inherent_methods {
             cancel.check()?;
-            if reachable.contains(&definitions.module_of(*id).expect("scoped method identity")) {
+            if reachable.contains(
+                definitions
+                    .resolve(*id)
+                    .expect("scoped method identity")
+                    .module(),
+            ) {
                 result.inherent_methods.insert(*id, method.clone());
             }
         }
         for (id, native_type) in &self.native_types {
             cancel.check()?;
-            if reachable.contains(&definitions.module_of(*id).expect("scoped type identity")) {
+            if reachable.contains(
+                definitions
+                    .resolve(*id)
+                    .expect("scoped type identity")
+                    .module(),
+            ) {
                 for (slot, field) in native_type.fields.iter().enumerate() {
                     cancel.check()?;
                     result.fields.insert(field.id, (*id, slot));
@@ -603,7 +608,12 @@ impl AggregateCatalog {
         }
         for (id, structure) in &self.structures {
             cancel.check()?;
-            if !reachable.contains(&definitions.module_of(*id).expect("scoped struct identity")) {
+            if !reachable.contains(
+                definitions
+                    .resolve(*id)
+                    .expect("scoped struct identity")
+                    .module(),
+            ) {
                 continue;
             }
             for (index, field) in structure.fields.iter().enumerate() {
@@ -614,7 +624,12 @@ impl AggregateCatalog {
         }
         for (id, enumeration) in &self.enumerations {
             cancel.check()?;
-            if !reachable.contains(&definitions.module_of(*id).expect("scoped enum identity")) {
+            if !reachable.contains(
+                definitions
+                    .resolve(*id)
+                    .expect("scoped enum identity")
+                    .module(),
+            ) {
                 continue;
             }
             for (index, variant) in enumeration.variants.iter().enumerate() {

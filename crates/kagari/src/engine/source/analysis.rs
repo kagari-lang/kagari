@@ -105,11 +105,6 @@ impl SourceAnalysis {
                 ProgramCheckError::Graph(error) => {
                     let failed = match error {
                         ModuleOrderError::Cancelled => return EmbeddingError::Cancelled,
-                        ModuleOrderError::Identity(error) => {
-                            return EmbeddingError::Source {
-                                message: format!("invalid module identity: {error}"),
-                            };
-                        }
                         ModuleOrderError::InvalidImports(module) => vec![module],
                         ModuleOrderError::Missing(module) => {
                             return EmbeddingError::Source {
@@ -121,14 +116,7 @@ impl SourceAnalysis {
                     for module in failed {
                         let node = snapshot
                             .module_graph()
-                            .node(
-                                &snapshot
-                                    .module_graph()
-                                    .catalog
-                                    .definitions()
-                                    .lookup_module(&module)
-                                    .expect("failed module identity"),
-                            )
+                            .node(&module)
                             .expect("failed graph node");
                         let file = snapshot.file(node.file).expect("graph source");
                         diagnostics.extend(

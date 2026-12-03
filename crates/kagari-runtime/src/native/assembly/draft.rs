@@ -27,7 +27,8 @@ use crate::native::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, DefinitionPath, ModuleIdentity,
+        DefinitionKind, ModuleIdentity,
+        definition::DefinitionId as DeclarationName,
         map::DefinitionContext,
         scoped::DefinitionReferences,
         table::{DefinitionId, DefinitionTable},
@@ -133,10 +134,14 @@ impl<'a> ModuleDraft<'a> {
         Ok(())
     }
 
-    /// Export a canonical path, possibly before its owner's recipe runs. The
-    /// ordinary export checks at seal validate existence, namespace and category.
-    pub fn export_path(&mut self, name: ExportName, target: DefinitionPath) -> NativeResult<()> {
-        let target = self.context.intern(&target).map_err(conflict)?;
+    /// Export a canonical declaration, possibly before its owner's recipe runs.
+    /// The ordinary export checks at seal validate existence, namespace and category.
+    pub fn export_declaration(
+        &mut self,
+        name: ExportName,
+        target: &DeclarationName,
+    ) -> NativeResult<()> {
+        let target = self.context.intern(target).map_err(conflict)?;
         self.export(name, target)
     }
 
@@ -199,16 +204,18 @@ impl<'a> ModuleDraft<'a> {
 
     pub fn reference_trait(
         &mut self,
-        path: DefinitionPath,
+        declaration: &DeclarationName,
         arity: usize,
     ) -> NativeResult<DraftReference> {
-        if !matches!(path.path.as_slice(), [item] if item.kind == DefinitionKind::Trait && item.occurrence == 0)
+        if declaration.depth() != 1
+            || declaration.kind() != Some(DefinitionKind::Trait)
+            || declaration.occurrence() != Some(0)
         {
             return Err(conflict(
                 "forward reference category differs from its identity",
             ));
         }
-        let id = self.context.intern(&path).map_err(conflict)?;
+        let id = self.context.intern(declaration).map_err(conflict)?;
         Ok(self.retain_reference(id, ReferenceKind::Trait, arity))
     }
 

@@ -1,6 +1,7 @@
 //! Single-thread identity representation probe, with separate allocation counting.
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
+    DefinitionKind, ModuleIdentity,
+    definition::DefinitionId as DeclarationName,
     table::{DefinitionId, DefinitionTableBuilder},
 };
 use std::{
@@ -66,28 +67,19 @@ fn median_ns(mut operation: impl FnMut()) -> u128 {
 
 fn main() {
     const COPIES: usize = 100_000;
-    let path = DefinitionPath {
-        module: ModuleIdentity::single_file("game.kgr"),
-        path: vec![
-            DefinitionPathSegment {
-                kind: DefinitionKind::Struct,
-                name: "Player".into(),
-                occurrence: 0,
-            },
-            DefinitionPathSegment {
-                kind: DefinitionKind::Field,
-                name: "hp".into(),
-                occurrence: 0,
-            },
-        ],
-    };
+    let name = DeclarationName::root(ModuleIdentity::single_file("game.kgr"))
+        .unwrap()
+        .child(DefinitionKind::Struct, "Player", 0)
+        .unwrap()
+        .child(DefinitionKind::Field, "hp", 0)
+        .unwrap();
     let mut builder = DefinitionTableBuilder::new().unwrap();
-    let id = builder.intern_path(&path).unwrap();
+    let id = builder.intern_name(&name).unwrap();
     let table = builder.freeze();
-    assert_eq!(table.resolve(id).unwrap().to_path(), path);
-    let owned = || {
+    assert_eq!(table.resolve(id).unwrap().to_name(), name);
+    let shared = || {
         for _ in 0..COPIES {
-            black_box(black_box(&path).clone());
+            black_box(black_box(&name).clone());
         }
     };
     let scoped = || {
@@ -95,13 +87,13 @@ fn main() {
             black_box(*black_box(&id));
         }
     };
-    let owned_allocations = allocations(owned);
+    let shared_allocations = allocations(shared);
     let scoped_allocations = allocations(scoped);
-    let owned_ns = median_ns(owned);
+    let shared_ns = median_ns(shared);
     let scoped_ns = median_ns(scoped);
     println!(
-        "{{\"copies\":{COPIES},\"owned_bytes\":{},\"scoped_bytes\":{},\"owned_allocations\":{owned_allocations},\"scoped_allocations\":{scoped_allocations},\"owned_median_ns\":{owned_ns},\"scoped_median_ns\":{scoped_ns}}}",
-        size_of::<DefinitionPath>(),
+        "{{\"copies\":{COPIES},\"shared_bytes\":{},\"scoped_bytes\":{},\"shared_allocations\":{shared_allocations},\"scoped_allocations\":{scoped_allocations},\"shared_median_ns\":{shared_ns},\"scoped_median_ns\":{scoped_ns}}}",
+        size_of::<DeclarationName>(),
         size_of::<DefinitionId>(),
     );
     assert_eq!(scoped_allocations, 0);

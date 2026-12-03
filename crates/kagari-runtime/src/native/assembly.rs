@@ -263,15 +263,18 @@ impl ModuleAssembly {
                 let prepare = binding.into_transferable().ok_or_else(|| {
                     let definitions = self.snapshot.catalog.definitions();
                     match definitions.resolve(id) {
-                        Ok(path) => conflict(format!(
-                            "local pending binding cannot transfer: {}::{} ({:?})",
-                            path.module(),
-                            path.segments()
+                        Ok(view) => {
+                            let segments = view.segments().collect::<Vec<_>>();
+                            let name = segments
+                                .iter()
                                 .map(|part| part.name)
                                 .collect::<Vec<_>>()
-                                .join("::"),
-                            path.to_path().path,
-                        )),
+                                .join("::");
+                            conflict(format!(
+                                "local pending binding cannot transfer: {}::{name} ({segments:?})",
+                                view.module(),
+                            ))
+                        }
                         Err(error) => conflict(error),
                     }
                 })?;
@@ -329,7 +332,7 @@ fn prepare_modules(
             .map(|id| {
                 definitions
                     .resolve(id)
-                    .map(|view| view.to_path())
+                    .map(|view| view.to_name())
                     .map_err(conflict)
             })
             .collect::<NativeResult<_>>()?;

@@ -10,7 +10,8 @@ use kagari_bytecode::{artifact::KbcArtifact, program::BytecodeProgram};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, DefinitionPath, map::DefinitionContext, metadata::DefinitionMetadata,
+        DefinitionKind, definition::DefinitionId as DeclarationName, map::DefinitionContext,
+        metadata::DefinitionMetadata,
     },
 };
 use std::cell::Cell;
@@ -71,11 +72,11 @@ pub fn declaration_query(
     module: &NativeModule,
     kind: DefinitionKind,
     name: &str,
-) -> DefinitionPath {
+) -> DeclarationName {
     let declaration = module.to_declaration();
     let id = declaration
         .records()
         .definition(kind, name, declaration.definitions())
         .unwrap();
-    declaration.definitions().resolve(id).unwrap().to_path()
+    declaration.definitions().resolve(id).unwrap().to_name()
 }

@@ -13,7 +13,7 @@ use crate::{
         methods::InherentMember,
     },
 };
-use kagari_common::identity::{DefinitionKind, DefinitionPath};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId as DeclarationName};
 use kagari_contract::types::PublicItem;
 use std::{
     any::TypeId,
@@ -57,7 +57,7 @@ impl Runtime {
     pub fn bind_function_declaration<A: KagariArguments + 'static, R: KagariType + 'static>(
         &mut self,
         owner: &Module,
-        declaration: &DefinitionPath,
+        declaration: &DeclarationName,
     ) -> NativeResult<Function<A, R>> {
         self.bind_function_application_declaration(owner, declaration, &[])
     }
@@ -71,7 +71,7 @@ impl Runtime {
     >(
         &mut self,
         owner: &Module,
-        declaration: &DefinitionPath,
+        declaration: &DeclarationName,
         arguments: &[TypeArgument],
     ) -> NativeResult<Function<A, R>> {
         self.resources.ensure_synchronous_thread()?;
@@ -85,22 +85,24 @@ impl Runtime {
                 "public function has no checked closed executable entry",
             )
         };
-        let [segment] = declaration.path.as_slice() else {
-            return Err(invalid());
-        };
-        if segment.kind != DefinitionKind::Function || segment.occurrence != 0 {
-            return Err(invalid());
-        }
+        let name = declaration
+            .name()
+            .filter(|_| {
+                declaration.depth() == 1
+                    && declaration.kind() == Some(DefinitionKind::Function)
+                    && declaration.occurrence() == Some(0)
+            })
+            .ok_or_else(invalid)?;
         let member = owner
             .members()
-            .find(|member| member.bytecode.identity == declaration.module)
+            .find(|member| &member.bytecode.identity == declaration.module())
             .ok_or_else(invalid)?;
         let exported = member
             .bytecode
             .public_items
             .iter()
             .find_map(|item| match item {
-                PublicItem::Function(function) if function.name == segment.name => Some(function),
+                PublicItem::Function(function) if function.name == name => Some(function),
                 _ => None,
             })
             .ok_or_else(invalid)?;

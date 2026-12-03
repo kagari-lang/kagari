@@ -93,7 +93,7 @@ fn authored_standard_inventory_preserves_every_named_source_site() {
                 .definitions()
                 .resolve(id)
                 .unwrap()
-                .to_path();
+                .to_name();
             let other_id = other.declarations().definitions().lookup(&path).unwrap();
             let other = independent
                 .queries()
@@ -111,13 +111,13 @@ fn authored_standard_inventory_preserves_every_named_source_site() {
     }
     assert!(!identities.is_empty());
     for kind in Protocol::ALL {
-        let path = protocol_identity(kind);
+        let name = protocol_identity(kind);
         let owner = snapshot
             .files()
-            .find(|file| file.source().module_identity() == &path.module)
+            .find(|file| file.source().module_identity() == name.module())
             .unwrap();
         let id =
-            DeclarationId::Definition(owner.declarations().definitions().lookup(&path).unwrap());
+            DeclarationId::Definition(owner.declarations().definitions().lookup(&name).unwrap());
         let doc = snapshot.queries().documentation(&id).unwrap();
         assert_eq!(
             doc.declaration.source_location().unwrap().file,
@@ -181,10 +181,11 @@ impl Items for Values {
             .definitions()
             .resolve(*identity)
             .unwrap()
-            .to_path();
-        assert_eq!(path.path[0].kind, owner);
+            .to_name();
+        let segments = path.segments();
+        assert_eq!(segments[0].kind, owner);
         assert_eq!(
-            path.path[1].kind,
+            segments[1].kind,
             kagari_common::identity::DefinitionKind::AssociatedType
         );
         assert!(identities.insert(*identity));
@@ -303,7 +304,7 @@ fn installed_native_docs_are_owned_by_the_snapshot() {
             .find(|file| {
                 file.source().module_identity()
                     == &if name == "Iterator" {
-                        protocol_identity(Protocol::Iterator).module
+                        Protocol::Iterator.module()
                     } else {
                         kagari_stdlib::namespaces::type_owner(name)
                     }
@@ -422,7 +423,7 @@ fn authored_native_docs_and_navigation_keep_snapshot_owned_locations() {
             file.definitions()
                 .resolve(target.declaration)
                 .unwrap()
-                .to_path(),
+                .to_name(),
             echo
         );
         let docs = queries.documentation_at(root, offset).unwrap();

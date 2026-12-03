@@ -38,18 +38,7 @@ fn inline_module_queries_use_physical_offsets_and_stable_child_identity() {
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
     let child = identity("root::child");
-    let child_id = first
-        .module_graph()
-        .node(
-            &first
-                .module_graph()
-                .catalog
-                .definitions()
-                .lookup_module(&child)
-                .unwrap(),
-        )
-        .unwrap()
-        .file;
+    let child_id = first.module_graph().node(&child).unwrap().file;
     let reference = text.rfind("value()").unwrap();
     let target = first.queries().definition_at(root, reference).unwrap();
     assert_eq!(target.source_location().unwrap().file, root);
@@ -62,21 +51,7 @@ fn inline_module_queries_use_physical_offsets_and_stable_child_identity() {
     let second = analysis
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
-    assert_eq!(
-        second
-            .module_graph()
-            .node(
-                &second
-                    .module_graph()
-                    .catalog
-                    .definitions()
-                    .lookup_module(&child)
-                    .unwrap()
-            )
-            .unwrap()
-            .file,
-        child_id
-    );
+    assert_eq!(second.module_graph().node(&child).unwrap().file, child_id);
     assert_eq!(
         first.file(child_id).unwrap().source().text().find("42"),
         text.find("42")
@@ -97,23 +72,8 @@ fn cycles_are_reachable_without_invalidating_dependents() {
     let graph = snapshot.module_graph();
     assert_eq!(
         graph
-            .reachable_order(
-                &graph
-                    .catalog
-                    .definitions()
-                    .lookup_module(&identity("caller"))
-                    .unwrap(),
-                &Default::default()
-            )
-            .unwrap()
-            .iter()
-            .map(|module| graph
-                .catalog
-                .definitions()
-                .module_identity(*module)
-                .unwrap()
-                .clone())
-            .collect::<Vec<_>>(),
+            .reachable_order(&identity("caller"), &Default::default())
+            .unwrap(),
         ["a", "b", "caller"].map(identity)
     );
     assert!(
@@ -177,10 +137,10 @@ fn cycles_are_reachable_without_invalidating_dependents() {
         .unwrap();
     assert!(
         matches!(&types.target, ResolvedTarget::Namespace(NamespaceId::Module(unit))
-        if solved.module_graph().catalog.definitions().module_identity(unit.module).unwrap() == &identity("a"))
+        if solved.module_graph().catalog.module_for_unit(unit).unwrap() == &identity("a"))
     );
     assert!(matches!(&values.target, ResolvedTarget::Source(source)
-        if solved.module_graph().catalog.definitions().module_identity(source.unit.module).unwrap() == &identity("a")
+        if solved.module_graph().catalog.module_for_unit(&source.unit).unwrap() == &identity("a")
             && matches!(source.item, SourceItem::Function(_))));
     for hit in &hits {
         assert!(
@@ -300,15 +260,9 @@ fn dependency_overlay_updates_import_locations_and_preserves_old_snapshot() {
             .any(|d| matches!(d.kind, DiagnosticKind::ImportNotPublic { .. }))
     );
     assert!(matches!(
-        private.module_graph().reachable_order(
-            &private
-                .module_graph()
-                .catalog
-                .definitions()
-                .lookup_module(&identity("root"))
-                .unwrap(),
-            &Default::default()
-        ),
+        private
+            .module_graph()
+            .reachable_order(&identity("root"), &Default::default()),
         Err(ModuleOrderError::InvalidImports(_))
     ));
     db.close_overlay("mem://library").unwrap();

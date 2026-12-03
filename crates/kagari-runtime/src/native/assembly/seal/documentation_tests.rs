@@ -11,7 +11,8 @@ use crate::native::{
     types::Type,
 };
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, map::DefinitionContext,
+    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
+    map::DefinitionContext,
 };
 use kagari_types::declaration::module::ModuleDecl;
 
@@ -19,20 +20,16 @@ fn owner(name: &str) -> ModuleIdentity {
     ModuleIdentity::single_file(name)
 }
 
-fn contract_path(name: &str) -> DefinitionPath {
-    DefinitionPath {
-        module: owner(name),
-        path: vec![DefinitionPathSegment {
-            kind: DefinitionKind::Trait,
-            name: "Read".into(),
-            occurrence: 0,
-        }],
-    }
+fn contract_path(name: &str) -> DeclarationName {
+    DeclarationName::root(owner(name))
+        .unwrap()
+        .child(DefinitionKind::Trait, "Read", 0)
+        .unwrap()
 }
 
 fn contract(name: &'static str, text: &'static str) -> ModuleDefinition {
     ModuleDefinition::new(owner(name), move |module| {
-        let reference = module.reference_trait(contract_path(name), 0)?;
+        let reference = module.reference_trait(&contract_path(name), 0)?;
         let mut methods = Vec::new();
         for name in ["get", "explicit", "undocumented"] {
             let member = module.reference_method(&reference, name, 0)?;
@@ -55,7 +52,7 @@ fn contract(name: &'static str, text: &'static str) -> ModuleDefinition {
 fn implementation() -> ModuleDefinition {
     ModuleDefinition::new(owner("implementation"), |module| {
         for name in ["left", "right"] {
-            let interface = module.reference_trait(contract_path(name), 0)?;
+            let interface = module.reference_trait(&contract_path(name), 0)?;
             let mut entries = Vec::new();
             for member in ["get", "explicit", "undocumented"] {
                 let reference = module.reference_method(&interface, member, 0)?;
@@ -162,7 +159,7 @@ fn authored_documentation_rejects_foreign_scope_and_owner() {
         let local = module.define_trait("Read", 0, |_, _| Ok(()))?;
         module.document(local.id(), "Local prose.")?;
         assert!(module.document(foreign_id, "Foreign scope").is_err());
-        let reference = module.reference_trait(contract_path("left"), 0)?;
+        let reference = module.reference_trait(&contract_path("left"), 0)?;
         assert!(module.document(reference.id(), "Foreign owner").is_err());
         Ok(())
     }))

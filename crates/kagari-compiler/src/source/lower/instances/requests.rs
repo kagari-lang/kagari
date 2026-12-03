@@ -21,7 +21,7 @@ impl InstancePlanner<'_> {
         }
         for request in requests.functions.iter().chain(&requests.constructions) {
             self.check()?;
-            if self.module_handle(request.declaration) != self.owner_handle() {
+            if !self.owns(request.declaration) {
                 return Err(MirLoweringError::MissingBinding("requested instance owner"));
             }
             if let Some(bridge) = self.interface_bridges.iter().find(|bridge| {
@@ -58,7 +58,7 @@ impl InstancePlanner<'_> {
         for application in &requests.shared {
             self.check()?;
             let body = &application.body;
-            if self.module_handle(body.declaration) != self.owner_handle() {
+            if !self.owns(body.declaration) {
                 return Err(MirLoweringError::MissingBinding(
                     "requested shared body owner",
                 ));
@@ -125,7 +125,7 @@ impl InstancePlanner<'_> {
             limits,
             &self.options.cancel,
         )? {
-            if self.module_handle(declaration) != self.owner_handle() {
+            if !self.owns(declaration) {
                 return Err(invalid());
             }
             self.record_interface(&declaration, &arguments, span)?;

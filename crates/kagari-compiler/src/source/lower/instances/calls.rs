@@ -64,8 +64,7 @@ impl InstancePlanner<'_> {
         }
 
         let module = self
-            .modules
-            .get(&self.module_handle(declaration))
+            .declaration_module(declaration)
             .ok_or(MirLoweringError::MissingBinding("direct function module"))?;
         if let Some(ResolvedName::Function(id)) = module
             .environment()
@@ -91,7 +90,7 @@ impl InstancePlanner<'_> {
                 "direct function declaration",
             ));
         }
-        if self.module_handle(declaration) == self.owner_handle() {
+        if self.owns(declaration) {
             Ok(CallTarget::Function(self.enqueue_declaration(
                 &declaration,
                 arguments,
@@ -120,10 +119,7 @@ impl InstancePlanner<'_> {
         span: Span,
     ) -> Result<SharedCall, MirLoweringError> {
         let invalid = || MirLoweringError::MissingBinding("shared function declaration");
-        let module = self
-            .modules
-            .get(&self.module_handle(*declaration))
-            .ok_or_else(invalid)?;
+        let module = self.declaration_module(*declaration).ok_or_else(invalid)?;
         let (parameters, bounds) = if let Some(ResolvedName::Function(id)) = module
             .environment()
             .declarations()
@@ -205,7 +201,7 @@ impl InstancePlanner<'_> {
                     import.receiver_access,
                 )
             } else {
-                if self.module_handle(*declaration) == self.owner_handle() {
+                if self.owns(*declaration) {
                     self.enqueue_declaration(declaration, canonical, span)?;
                 }
                 (

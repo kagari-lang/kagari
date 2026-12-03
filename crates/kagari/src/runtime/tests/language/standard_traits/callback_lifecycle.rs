@@ -76,7 +76,7 @@ pub fn make()->(Test,HashSet<Key>) {
         .definitions()
         .resolve(declaration)
         .unwrap()
-        .to_path();
+        .to_name();
     let mut config = RuntimeConfig::default();
     config.gc.collection_threshold = Some(1);
     let mut runtime = {

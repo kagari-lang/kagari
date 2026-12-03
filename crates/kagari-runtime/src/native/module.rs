@@ -15,7 +15,8 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, DefinitionPath,
+        DefinitionKind,
+        definition::DefinitionId as DeclarationName,
         map::DefinitionMap,
         metadata::DefinitionMetadata,
         table::{DefinitionId, DefinitionTable},
@@ -40,10 +41,10 @@ pub struct NativeModule {
     catalog: DeclarationCatalog,
     installed_required: DeclarationCatalog,
     authored_required: Option<DeclarationCatalog>,
-    required_source_traits: Arc<BTreeSet<DefinitionPath>>,
+    required_source_traits: Arc<BTreeSet<DeclarationName>>,
     // An explicit pin also constrains that owner if loaded without this importer.
     // Inferred uses constrain only programs containing the importing provider.
-    explicit_owner_pins: Arc<BTreeSet<DefinitionPath>>,
+    explicit_owner_pins: Arc<BTreeSet<DeclarationName>>,
     pub(super) authored_seed: Option<DeclarationCatalog>,
     storage: Arc<DefinitionMap<NativeStorage>>,
     path_bindings: Arc<DefinitionMap<Vec<HostPathAdapter>>>,
@@ -55,7 +56,7 @@ impl NativeModule {
         bindings: Vec<(DefinitionId, NativeBinding)>,
         storage: BTreeMap<DefinitionId, NativeStorage>,
         path_bindings: Vec<(HostPathDeclaration, HostPathAdapter)>,
-        explicit_owner_pins: BTreeSet<DefinitionPath>,
+        explicit_owner_pins: BTreeSet<DeclarationName>,
         providers: &DeclarationCatalog,
     ) -> NativeResult<Self> {
         let context = providers.types.context();
@@ -246,19 +247,19 @@ impl NativeModule {
         self.declaration.as_ref().clone()
     }
 
-    /// Canonical trait paths that this importer's executable must carry, even without calls.
+    /// Canonical trait names that this importer's executable must carry, even without calls.
     /// Pass identities, not the installation's expected ABIs, to compiler contract emission.
-    pub fn required_source_traits(&self) -> &BTreeSet<DefinitionPath> {
+    pub fn required_source_traits(&self) -> &BTreeSet<DeclarationName> {
         &self.required_source_traits
     }
 
-    /// Return the independently verified owner ABI for a mandatory importer path.
+    /// Return the independently verified owner ABI for a mandatory imported trait.
     ///
-    /// The returned definition table scopes all identities in the ABI. Paths outside
+    /// The returned definition table scopes all identities in the ABI. Names outside
     /// `required_source_traits()` are rejected, even if present in the authoring catalog.
     pub fn required_source_trait_contract(
         &self,
-        path: &DefinitionPath,
+        path: &DeclarationName,
     ) -> NativeResult<DefinitionMetadata<TraitDef>> {
         if !self.required_source_traits.contains(path) {
             return Err(RuntimeError::metadata_conflict(format!(
@@ -326,7 +327,7 @@ impl NativeModule {
         registry: &mut NativeRegistry,
         imports: &mut CatalogImports,
     ) -> NativeResult<()> {
-        if self.declaration().identity == future_declaration().module {
+        if &self.declaration().identity == future_declaration().module() {
             return Err(RuntimeError::metadata_conflict(
                 "core Future belongs to authored core source",
             ));
@@ -484,7 +485,7 @@ impl NativeModule {
 
 fn retained_source_trait<'a>(
     required: &'a DeclarationCatalog,
-    path: &DefinitionPath,
+    path: &DeclarationName,
 ) -> NativeResult<(DefinitionId, &'a TraitDef)> {
     required
         .traits

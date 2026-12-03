@@ -75,7 +75,7 @@ pub(super) struct Discovery {
 impl Discovery {
     pub fn scan(
         &mut self,
-        states: &[ScheduledModule],
+        states: &[ScheduledModule<'_>],
         sources: &[CheckedModule<'_>],
         definitions: &DefinitionTable,
         requests: &mut RequestQueue,
@@ -90,9 +90,7 @@ impl Discovery {
         for (index, (retained, source)) in states.iter().zip(sources).enumerate() {
             let products = retained.state.products();
             let cursor = self.cursors[index];
-            let owner = definitions
-                .lookup_module(source.source().module_identity())
-                .expect("checked source module");
+            let owner = source.source().module_identity();
             for function in products.functions[cursor.functions..]
                 .iter()
                 .chain(&products.bridge_functions[cursor.bridges..])
@@ -111,8 +109,9 @@ impl Discovery {
                 // A foreign import retained for a local slot does not publish that
                 // callback in its owning module.
                 if definitions
-                    .module_of(native.instance.declaration)
+                    .resolve(native.instance.declaration)
                     .expect("native owner")
+                    .module()
                     == owner
                 {
                     self.materialized.insert(native.instance.clone());
@@ -124,8 +123,9 @@ impl Discovery {
                     .check()
                     .map_err(|_| error(MirLoweringError::Cancelled))?;
                 if definitions
-                    .module_of(instance.declaration)
+                    .resolve(instance.declaration)
                     .expect("interface owner")
+                    .module()
                     == owner
                 {
                     self.interfaces.insert(instance.clone());
@@ -272,7 +272,7 @@ impl Discovery {
 
     pub fn close_constructions(
         &self,
-        states: &[ScheduledModule],
+        states: &[ScheduledModule<'_>],
         sources: &[CheckedModule<'_>],
         definitions: &DefinitionTable,
         requests: &mut RequestQueue,

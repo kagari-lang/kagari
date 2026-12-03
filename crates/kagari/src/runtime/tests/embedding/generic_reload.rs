@@ -442,7 +442,7 @@ fn retained_local_function_values_call_current_bodies_and_clean_up_all_exits() {
         .find(|contract| contract.abi.name == "Run")
         .unwrap();
     let run = ModuleDecl::method_id(contract.declaration, "run", old.definitions()).unwrap();
-    let run_path = old.definitions().resolve(run).unwrap().to_path();
+    let run_path = old.definitions().resolve(run).unwrap().to_name();
     let old_key = old.key();
     let mut vm = runtime;
     vm.collect_garbage().unwrap();
@@ -543,7 +543,7 @@ fn retained_generic_default_and_override_closures_use_current_operations_after_r
     let late_constructed =
         ModuleDecl::method_id(contract.declaration, "late_constructed", old.definitions()).unwrap();
     let method_paths = [run, selected_default, constructed, late_constructed]
-        .map(|id| old.definitions().resolve(id).unwrap().to_path());
+        .map(|id| old.definitions().resolve(id).unwrap().to_name());
     let old_key = old.key();
     let mut vm = runtime;
     let saved = vm
@@ -649,7 +649,7 @@ fn retained_generic_try_calls_use_current_carrier_operations() {
         .find(|contract| contract.abi.name == "Run")
         .unwrap();
     let run = ModuleDecl::method_id(contract.declaration, "run", old.definitions()).unwrap();
-    let run_path = old.definitions().resolve(run).unwrap().to_path();
+    let run_path = old.definitions().resolve(run).unwrap().to_name();
     let old_key = old.key();
     let mut vm = runtime;
     let saved = vm
@@ -867,7 +867,7 @@ fn shared_collection_comparison_selects_current_operations(
     let method =
         ModuleDecl::method_id(contract.declaration, "check", current.definitions()).unwrap();
     let old_method = old_definitions
-        .lookup(&current.definitions().resolve(method).unwrap().to_path())
+        .lookup(&current.definitions().resolve(method).unwrap().to_name())
         .unwrap();
     for (probe, method, expected) in [
         (&old_probe, &old_method, false),

@@ -81,7 +81,7 @@ fn selected_method_receivers_follow_their_lowering_and_keep_nominal_targets() {
     let fresh_declarations = fresh_db
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();
-    let query = original.definitions().resolve(*owner).unwrap().to_path();
+    let query = original.definitions().resolve(*owner).unwrap().to_name();
     let fresh_owner = fresh_declarations
         .file(file)
         .unwrap()

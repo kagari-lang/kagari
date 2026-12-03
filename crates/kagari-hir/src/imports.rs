@@ -9,10 +9,7 @@ use crate::{
     lower::LoweredModule,
     resolver::{resolved::ResolvedName, table::NameTable},
 };
-use kagari_common::identity::{
-    ModuleIdentity, PackageId,
-    table::{DefinitionTable, DefinitionTableError, module::ModuleHandle},
-};
+use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_source::{
     diagnostic::Diagnostic,
     identity::{FileId, FileSpan, Revision},
@@ -38,14 +35,14 @@ pub mod types;
 
 /// Identity of one logical source module in one immutable lowering.
 ///
-/// `module` identifies a context-owned package/path root, `file` identifies the source-database entry,
+/// The catalog resolves this key to its logical module. `file` identifies the source-database entry,
 /// `revision` distinguishes its text version, and the historic `arena` field stores
 /// the lowering identity. Inline modules may share a physical origin while having distinct
 /// logical/source-unit identities. One unit is not the entire source program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SourceUnit {
-    /// Logical module root, resolved through the retained catalog definition table.
-    pub module: ModuleHandle,
+    // Prevent independently owned catalogs from accepting each other’s lowering keys.
+    catalog: catalog::CatalogId,
     /// Source-database identity for this logical source unit.
     pub file: FileId,
     /// Revision of the source used for this lowering.
@@ -55,12 +52,9 @@ pub struct SourceUnit {
 }
 
 impl SourceUnit {
-    /// Captures module/file/revision/arena from one matching lowering.
-    pub(crate) fn of(lowered: &LoweredModule, definitions: &DefinitionTable) -> Self {
+    fn of(lowered: &LoweredModule, catalog: catalog::CatalogId) -> Self {
         Self {
-            module: definitions
-                .lookup_module(lowered.source.module_identity())
-                .expect("registered source module"),
+            catalog,
             file: lowered.source.id(),
             revision: lowered.source.revision(),
             arena: lowered.module.nodes.arena(),
@@ -68,8 +62,8 @@ impl SourceUnit {
     }
 
     /// Checks the complete identity before local IDs may index the supplied lowering.
-    pub fn matches(&self, lowered: &LoweredModule, definitions: &DefinitionTable) -> bool {
-        definitions.lookup_module(lowered.source.module_identity()) == Some(self.module)
+    pub fn matches(&self, lowered: &LoweredModule, catalog: &catalog::NamespaceCatalog) -> bool {
+        catalog.module_for_unit(self) == Some(lowered.source.module_identity())
             && self.file == lowered.source.id()
             && self.revision == lowered.source.revision()
             && self.arena == lowered.module.nodes.arena()
@@ -135,7 +129,7 @@ impl SourceItem {
 /// use pkg::math::sum as add;
 /// app NameTable["add"] -> candidate.target = Source(SourceDeclRef)
 /// SourceDeclRef
-/// +-- unit: { module: pkg::math, file, revision, arena }
+/// +-- unit: { catalog, file, revision, arena }
 /// `-- item: Function(f)
 ///
 /// lookup source unit -> check it matches retained LoweredModule
@@ -171,7 +165,15 @@ pub enum NamespaceId {
     /// Associated members of a canonical source declaration, such as enum variants.
     Associated(SourceDeclRef),
     /// A package/module prefix synthesized from installed inputs, without a source body.
-    InstalledPrefix(ModuleHandle),
+    InstalledPrefix(InstalledPrefixId),
+}
+
+/// Catalog-local key for a source-less prefix. The anchor contributes the
+/// prefix but does not grant access to it. Resolve the key through the catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InstalledPrefixId {
+    anchor: SourceUnit,
+    depth: u8,
 }
 
 /// Canonical lookup destination, without aliases, provenance or embedded member tables.
@@ -299,7 +301,7 @@ pub struct ImportDirective {
     /// Last pass's canonical result; publication has no pending directives.
     pub resolution: DirectiveResolution,
     /// Syntactic facade/module edges and resolved-target dependencies, including unresolved path prefixes.
-    pub direct_dependencies: BTreeSet<ModuleHandle>,
+    pub direct_dependencies: BTreeSet<ModuleIdentity>,
 }
 
 /// Why a candidate exists; distinct from the declaration it ultimately targets.
@@ -334,7 +336,7 @@ pub struct BindingCandidate {
     /// Declaration/import/implicit input that introduced the binding.
     pub origin: BindingOrigin,
     /// Module whose access boundary applies to this binding.
-    pub owner: ModuleHandle,
+    pub owner: SourceUnit,
     /// Visibility checked against the lookup importer.
     pub visibility: Visibility,
     /// Physical declaration/use site when available; implicit bindings may have none.
@@ -371,7 +373,7 @@ pub struct ModuleImportFacts {
     /// Import/namespace conflicts and unresolved/inaccessible import diagnostics.
     pub diagnostics: Vec<Diagnostic>,
     /// Deduplicated module dependencies used for reachability and cache checks.
-    pub dependencies: Vec<ModuleHandle>,
+    pub dependencies: Vec<ModuleIdentity>,
 }
 
 /// A logical module graph node pointing to its source revision and import facts.
@@ -386,8 +388,8 @@ pub struct ModuleNode {
 }
 
 impl ModuleNode {
-    /// Borrows module handles scoped to the graph catalog definition table.
-    pub fn dependencies(&self) -> &[ModuleHandle] {
+    /// Borrows the direct edges of this graph node.
+    pub fn dependencies(&self) -> &[ModuleIdentity] {
         &self.imports.dependencies
     }
 }
@@ -409,8 +411,7 @@ impl ModuleNode {
 #[derive(Debug, Clone, Default)]
 pub struct ModuleGraph {
     /// One representative node per logical identity, with duplicates diagnosed.
-    nodes: BTreeMap<ModuleHandle, ModuleNode>,
-    order: Vec<ModuleHandle>,
+    nodes: BTreeMap<ModuleIdentity, ModuleNode>,
     /// Facts retained separately for every exact source unit.
     source_facts: HashMap<SourceUnit, Arc<ModuleImportFacts>>,
     /// Shared canonical namespace tables used by all lookup consumers.
@@ -424,8 +425,6 @@ pub struct ModuleGraph {
 pub enum ModuleOrderError {
     /// The root or a dependency has no graph node.
     Missing(ModuleIdentity),
-    /// The module handle does not belong to the retained graph table.
-    Identity(DefinitionTableError),
     /// A reachable module has import diagnostics.
     InvalidImports(ModuleIdentity),
     /// Cooperative cancellation interrupted traversal.

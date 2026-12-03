@@ -37,9 +37,8 @@ impl KbcArtifact {
             .records()
             .remap_definitions(&mut DefinitionMapper::new(
                 &mut |id| {
-                    let path = source.definitions().resolve(*id)?.to_path();
                     definitions
-                        .lookup(&path)
+                        .lookup_view(source.definitions().resolve(*id)?)
                         .ok_or(DefinitionMappingError::InvalidContract)
                 },
                 &definitions,

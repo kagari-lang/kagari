@@ -2,8 +2,7 @@ use crate::tests::common;
 
 use kagari_bytecode::{program::verify_program, verifier::BytecodeVerificationError};
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, map::DefinitionContext,
-    table::DefinitionId,
+    DefinitionKind, ModuleIdentity, map::DefinitionContext, table::DefinitionId,
 };
 use kagari_contract::types::PublicItem;
 use kagari_types::{
@@ -14,22 +13,11 @@ use kagari_types::{
 fn owner(
     context: &DefinitionContext,
     module: &ModuleIdentity,
-    parent: &[DefinitionPathSegment],
     kind: DefinitionKind,
     name: &str,
 ) -> DefinitionId {
-    let mut path = parent.to_vec();
-    path.push(DefinitionPathSegment {
-        kind,
-        name: name.into(),
-        occurrence: 0,
-    });
-    context
-        .intern(&DefinitionPath {
-            module: module.clone(),
-            path,
-        })
-        .unwrap()
+    let root = context.intern_root(module).unwrap();
+    context.intern_child(root, kind, name, 0).unwrap()
 }
 
 #[test]
@@ -95,10 +83,12 @@ fn interface_tables_require_distinct_local_impl_identities() {
         else {
             unreachable!()
         };
-        common::edit_definition(&context, &mut table.declaration, |path| match corruption {
-            0 => path.module = ModuleIdentity::new("foreign", path.module.segments()).unwrap(),
-            1 => path.path[0].kind = DefinitionKind::Trait,
-            _ => path.path[0].name = "fabricated".into(),
+        common::edit_definition(&context, &mut table.declaration, |module, segments| {
+            match corruption {
+                0 => *module = ModuleIdentity::new("foreign", module.segments()).unwrap(),
+                1 => segments[0].kind = DefinitionKind::Trait,
+                _ => segments[0].name = "fabricated",
+            }
         });
         assert!(matches!(
             verify_program(&module, &context.snapshot(), &Default::default()),
@@ -131,8 +121,8 @@ fn interface_tables_require_distinct_local_impl_identities() {
     let Ty::Trait(reference) = &mut table.trait_type else {
         unreachable!()
     };
-    common::edit_definition(&context, &mut reference.declaration, |path| {
-        path.path[0].occurrence = 1
+    common::edit_definition(&context, &mut reference.declaration, |_, segments| {
+        segments[0].occurrence = 1
     });
     assert!(matches!(
         verify_program(&wrong_trait, &context.snapshot(), &Default::default()),
@@ -192,9 +182,7 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
             0 => common::edit_definition(
                 &context,
                 &mut interface.methods[0].generic_params[0].owner,
-                |path| {
-                    path.module = ModuleIdentity::new("foreign", path.module.segments()).unwrap()
-                },
+                |module, _| *module = ModuleIdentity::new("foreign", module.segments()).unwrap(),
             ),
             1 => {
                 if let Ty::Parameter { position, .. } = &mut interface.methods[0].params[1].ty {
@@ -205,7 +193,6 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
                 function.return_type = Ty::SelfType(owner(
                     &context,
                     &identity,
-                    &[],
                     DefinitionKind::Trait,
                     "Identity",
                 ))
@@ -222,12 +209,12 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
             4 => {
                 function.return_type = Ty::Struct(NominalTy {
                     associated_types: Default::default(),
-                    declaration: owner(&context, &identity, &[], DefinitionKind::Trait, "Identity"),
+                    declaration: owner(&context, &identity, DefinitionKind::Trait, "Identity"),
                     arguments: vec![],
                 })
             }
             5 => function.generic_params.push(GenericParam {
-                owner: owner(&context, &identity, &[], DefinitionKind::Function, "plain"),
+                owner: owner(&context, &identity, DefinitionKind::Function, "plain"),
                 position: 0,
             }),
             6 => interface.methods[0].bounds[0].constraints.reverse(),
@@ -252,13 +239,8 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
     else {
         panic!("public trait")
     };
-    interface.methods[0].return_type = Ty::SelfType(owner(
-        &context,
-        &identity,
-        &[],
-        DefinitionKind::Trait,
-        "Other",
-    ));
+    interface.methods[0].return_type =
+        Ty::SelfType(owner(&context, &identity, DefinitionKind::Trait, "Other"));
     assert!(matches!(
         verify_program(&module, &context.snapshot(), &Default::default()),
         Err(BytecodeVerificationError::InvalidPublicAbi)

@@ -106,7 +106,7 @@ pub(super) fn lower(
                             definitions
                                 .resolve(declaration)
                                 .expect("admitted Host identity")
-                                .to_path(),
+                                .to_name(),
                         )
                     })?;
                 schema.definition.clone()

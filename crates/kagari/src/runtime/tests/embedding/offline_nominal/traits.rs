@@ -51,15 +51,11 @@ fn owner_catalog(baseline: &VerifiedBytecodeProgram) -> DeclarationCatalog {
         .unwrap()
 }
 
-fn trait_path(owner: &ModuleIdentity, name: &str) -> DefinitionPath {
-    DefinitionPath {
-        module: owner.clone(),
-        path: vec![DefinitionPathSegment {
-            kind: DefinitionKind::Trait,
-            name: name.into(),
-            occurrence: 0,
-        }],
-    }
+fn trait_path(owner: &ModuleIdentity, name: &str) -> DeclarationName {
+    DeclarationName::root(owner.clone())
+        .unwrap()
+        .child(DefinitionKind::Trait, name, 0)
+        .unwrap()
 }
 
 #[test]

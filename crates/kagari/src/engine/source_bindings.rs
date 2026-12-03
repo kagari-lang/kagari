@@ -9,7 +9,8 @@ use crate::declaration_export::ModuleDecl;
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
     identity::{
-        DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
+        DefinitionKind, ModuleIdentity,
+        definition::{DefinitionId as DeclarationName, DefinitionIdError},
         map::DefinitionContext,
         mapping::{DefinitionMapper, DefinitionMappingError},
         metadata::DefinitionMetadata,
@@ -74,7 +75,7 @@ pub enum NativeTarget<'a> {
 pub struct NativeBindings<'a> {
     declaration: &'a ModuleDecl,
     entries: Vec<PendingTarget>,
-    storage: Vec<(DefinitionPath, NativeStorage)>,
+    storage: Vec<(DeclarationName, NativeStorage)>,
 }
 
 impl fmt::Debug for NativeBindings<'_> {
@@ -124,17 +125,14 @@ impl<'a> NativeBindings<'a> {
     /// Register a real storage descriptor for a locally declared managed `native type`.
     /// The descriptor supplies no names, signatures, or permission to run code.
     pub fn bind_storage(&mut self, name: &str, storage: NativeStorage) -> Result<(), BindingError> {
-        let target = DefinitionPath {
-            module: self.declaration.identity().clone(),
-            path: vec![DefinitionPathSegment {
-                kind: DefinitionKind::NativeType,
-                name: name.into(),
-                occurrence: 0,
-            }],
-        };
+        let target = DeclarationName::root(self.declaration.identity().clone())?.child(
+            DefinitionKind::NativeType,
+            name,
+            0,
+        )?;
         if self.storage.iter().any(|(existing, _)| existing == &target) {
             return Err(BindingError::DuplicateTarget {
-                module: target.module,
+                module: target.module().clone(),
                 target: name.into(),
             });
         }
@@ -142,7 +140,7 @@ impl<'a> NativeBindings<'a> {
         Ok(())
     }
 
-    pub(super) fn take_storage(&mut self) -> Vec<(DefinitionPath, NativeStorage)> {
+    pub(super) fn take_storage(&mut self) -> Vec<(DeclarationName, NativeStorage)> {
         mem::take(&mut self.storage)
     }
 
@@ -300,6 +298,8 @@ pub enum BindingError {
     Analysis(#[from] AnalysisError),
     #[error(transparent)]
     Identity(#[from] DefinitionMappingError),
+    #[error(transparent)]
+    DeclarationName(#[from] DefinitionIdError),
     #[error(transparent)]
     Contract(#[from] Box<RuntimeError>),
 }

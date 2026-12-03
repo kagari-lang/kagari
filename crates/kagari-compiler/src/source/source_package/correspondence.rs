@@ -27,9 +27,8 @@ pub(super) fn validate(
             .records()
             .remap_definitions(&mut DefinitionMapper::new(
                 &mut |id| {
-                    let path = contract.definitions().resolve(*id)?.to_path();
                     definitions
-                        .lookup(&path)
+                        .lookup_view(contract.definitions().resolve(*id)?)
                         .ok_or(DefinitionMappingError::InvalidContract)
                 },
                 definitions,

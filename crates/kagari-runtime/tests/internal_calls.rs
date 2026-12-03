@@ -43,7 +43,7 @@ pub(super) fn string_catalog() -> DeclarationCatalog {
     DeclarationCatalog::default()
         .with_verified_modules(
             core_library::verified().unwrap(),
-            [&NativeTypeConstructor::String.declaration().module],
+            [NativeTypeConstructor::String.declaration().module()],
         )
         .unwrap()
 }

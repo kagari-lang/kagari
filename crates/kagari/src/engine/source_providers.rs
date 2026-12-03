@@ -518,10 +518,7 @@ impl SourceProviders {
                 .evidence
                 .binary_search_by(|record| record.records().identity.cmp(owner))
             {
-                let handle = module.definitions().lookup_module(owner).ok_or(
-                    AdmissionError::InvalidModule("missing checked provider module"),
-                )?;
-                evidence.push((handle, &self.evidence[index]));
+                evidence.push((owner, &self.evidence[index]));
             }
         }
         CheckedCompilation::from_program_with_provider_evidence(program, &evidence, cancel)

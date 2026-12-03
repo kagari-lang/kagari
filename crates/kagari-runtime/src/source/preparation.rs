@@ -45,19 +45,8 @@ impl ProgramSourceSnapshot {
                 .definitions()
                 .resolve(id)
                 .map_err(|error| RuntimeError::module_validation(error.to_string()))?
-                .to_path();
-            let owner = scope
-                .definitions()
-                .parent(id)
-                .map_err(|error| RuntimeError::module_validation(error.to_string()))?
-                .map(|parent| {
-                    scope
-                        .definitions()
-                        .resolve(parent)
-                        .map(|view| view.to_path())
-                })
-                .transpose()
-                .map_err(|error| RuntimeError::module_validation(error.to_string()))?;
+                .to_name();
+
             let change = previous
                 .and_then(|old| {
                     let old_index = (*old.data.indices.get(&stable)?)?;
@@ -86,7 +75,6 @@ impl ProgramSourceSnapshot {
                     index,
                     ambiguous: indices[&stable].is_none(),
                     path,
-                    owner,
                     kind,
                 }),
             });

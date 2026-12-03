@@ -156,13 +156,13 @@ fn generate() -> (Vec<u8>, String) {
                 .definitions()
                 .resolve(declaration.declaration)
                 .unwrap()
-                .to_path();
-            assert_eq!(path.module, identity);
+                .to_name();
+            assert_eq!(path.module(), &identity);
             assert!(
                 projected.remove(&path).is_some(),
                 "missing or repeated image target {path:?}"
             );
-            match (binding.target, path.path.as_slice()) {
+            match (binding.target, path.segments().as_slice()) {
                 (Target::Function(name), [function])
                     if function.kind == DefinitionKind::Function && function.name == name =>
                 {

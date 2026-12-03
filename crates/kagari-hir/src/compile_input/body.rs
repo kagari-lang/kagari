@@ -3,6 +3,7 @@
 use crate::{
     CheckedAnalysis,
     compile_input::{environment::CheckedEnvironment, program::AdmissionError},
+    declarations::AnalysisId,
     hir::{
         expr::{ClosureParam, ExprData, ExprKind},
         ids::{
@@ -22,25 +23,41 @@ pub mod bindings;
 pub mod facts;
 pub mod flow;
 
-use kagari_common::{
-    identity::table::{DefinitionTable, module::ModuleHandle},
-    span::Span,
-};
+use kagari_common::{identity::table::DefinitionTable, span::Span};
 
-/// Identity of a source body in one admitted module and lowering.
+use kagari_source::identity::{FileId, Revision};
+
+/// Identity of a source body in one admitted analysis and lowering.
 ///
 /// The fields form a lookup key, not compilation authority. Fresh source lowering
 /// changes the lowering identity even if the declaration keeps the same function slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BodyKey {
-    /// Checked semantic module identity, independent of source path spelling.
-    pub module: ModuleHandle,
+    /// Analysis instance that produced the admitted body facts.
+    pub analysis: AnalysisId,
+    /// Source file of this logical source unit.
+    pub file: FileId,
+    /// Source revision used by the lowering.
+    pub revision: Revision,
     /// Lowering identity that qualifies every node used by this body.
     pub arena: LoweringId,
     /// Function or initializer declaration within that lowering.
     pub owner: BodyOwner,
     /// Nested closure/async expression within that owner, or `None` for its root.
     pub closure: Option<ExprId>,
+}
+
+impl BodyKey {
+    pub(super) fn for_owner(module: &CheckedAnalysis, owner: BodyOwner) -> Self {
+        Self {
+            analysis: module.declarations.analysis_id(),
+            file: module.lowered.source.id(),
+            revision: module.lowered.source.revision(),
+            arena: module.lowered.module.nodes.arena(),
+            owner,
+            closure: None,
+        }
+    }
 }
 
 /// Structural entry of a function or initializer; no execution has occurred.
@@ -79,17 +96,11 @@ pub struct CheckedBodyInput<'a> {
 impl<'a> CheckedBodyInput<'a> {
     pub(super) fn new(
         module: &'a CheckedAnalysis,
-        handle: ModuleHandle,
         owner: BodyOwner,
         root: BodyRoot,
     ) -> Result<Self, AdmissionError> {
         let body = Self {
-            key: BodyKey {
-                module: handle,
-                arena: module.lowered.module.nodes.arena(),
-                owner,
-                closure: None,
-            },
+            key: BodyKey::for_owner(module, owner),
             root,
             nodes: &module.lowered.module.nodes,
             types: module.typed.type_table(),
@@ -124,7 +135,7 @@ impl<'a> CheckedBodyInput<'a> {
         Ok(body)
     }
 
-    /// Returns the source module/arena/owner key retained by this input.
+    /// Returns the analysis-qualified source and owner key retained by this input.
     pub fn key(self) -> BodyKey {
         self.key
     }

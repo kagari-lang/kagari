@@ -241,10 +241,9 @@ impl TypeCatalog<'_> {
                 .modules
                 .get(&source.unit.file)
                 .filter(|owner| {
-                    source.unit.matches(
-                        &owner.lowered,
-                        &owner.record.names.facts.catalog.definitions,
-                    )
+                    source
+                        .unit
+                        .matches(&owner.lowered, &owner.record.names.facts.catalog)
                 })
                 .and_then(|owner| {
                     owner

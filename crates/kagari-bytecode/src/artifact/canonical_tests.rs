@@ -5,8 +5,7 @@ use crate::{
     program::{BytecodeProgram, ModuleRef},
 };
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, MAX_IDENTITY_PATH_SEGMENTS,
-    map::DefinitionContext, table::DefinitionTableError,
+    DefinitionKind, MAX_IDENTITY_PATH_SEGMENTS, map::DefinitionContext, table::DefinitionTableError,
 };
 use kagari_contract::{
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
@@ -248,15 +247,7 @@ fn oversized_memory_identity_paths_reject_before_fingerprinting() {
         context.intern_root(&oversized_identity),
         Err(DefinitionTableError::PathLimit)
     );
-    let host = DefinitionPath {
-        module: oversized_identity.clone(),
-        path: vec![DefinitionPathSegment {
-            kind: DefinitionKind::Struct,
-            name: "Player".into(),
-            occurrence: 0,
-        }],
-    };
-    assert_eq!(context.intern(&host), Err(DefinitionTableError::PathLimit));
+
     let mut program = valid.clone();
     program.modules[0].identity = oversized_identity.clone();
     assert!(matches!(
@@ -651,18 +642,8 @@ fn nested_layout_and_host_path_counts_are_bounded_on_all_artifact_routes() {
         root: ModuleRef::new(0),
         modules: vec![BytecodeModule::default()],
     };
-    let id = |kind| {
-        context
-            .intern(&DefinitionPath {
-                module: valid.modules[0].identity.clone(),
-                path: vec![DefinitionPathSegment {
-                    kind,
-                    name: "item".into(),
-                    occurrence: 0,
-                }],
-            })
-            .unwrap()
-    };
+    let root = context.intern_root(&valid.modules[0].identity).unwrap();
+    let id = |kind| context.intern_child(root, kind, "item", 0).unwrap();
     let field_id = id(DefinitionKind::Field);
 
     let mut structure = valid.clone();

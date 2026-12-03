@@ -11,7 +11,7 @@ use kagari_hir::{
 
 impl InstancePlanner<'_> {
     pub fn constant(&self, declaration: &DefinitionId) -> Option<ScalarValue> {
-        let module = self.modules.get(&self.module_handle(*declaration))?;
+        let module = self.declaration_module(*declaration)?;
         let ResolvedName::Const(id) = module
             .environment()
             .declarations()

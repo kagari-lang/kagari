@@ -14,6 +14,7 @@ use crate::{
         item::{Item, function::FunctionImplementation as HirImplementation},
         origin::NodeOrigin,
     },
+    imports::{SourceUnit, catalog::NamespaceCatalog},
     lower::LoweredModule,
     program::{CheckedProgram, exports::ProgramExports},
     semantic::signatures::FunctionImplementation,
@@ -22,11 +23,8 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionPath,
-        map::DefinitionContext,
-        mapping::DefinitionMappingError,
-        metadata::DefinitionMetadata,
-        table::{DefinitionId, module::ModuleHandle},
+        ModuleIdentity, definition::DefinitionId as DeclarationName, map::DefinitionContext,
+        mapping::DefinitionMappingError, metadata::DefinitionMetadata, table::DefinitionId,
     },
     span::Span,
 };
@@ -48,11 +46,11 @@ pub enum AdmissionError {
     /// The checked envelope lacks a required module/signature invariant.
     InvalidModule(&'static str),
     /// A source-declared Host type has no independent executable schema.
-    MissingHostSchema(DefinitionPath),
+    MissingHostSchema(DeclarationName),
     /// A source-declared Native type has no independent executable storage evidence.
-    MissingNativeStorage(DefinitionPath),
+    MissingNativeStorage(DeclarationName),
     /// An authored Native implementation has no independent executable declaration.
-    MissingNativeEvidence(DefinitionPath),
+    MissingNativeEvidence(DeclarationName),
     /// Static provenance exceeded its shared budget or contained an invalid scoped fact.
     Provenance(DefinitionMappingError),
     /// A source body lacks matching ownership or positive completion evidence.
@@ -76,7 +74,6 @@ impl AdmissionError {
 pub struct CheckedModule<'a> {
     provider: ProviderEvidence,
     admitted_natives: Option<Arc<HashMap<DefinitionId, NativeDeclaration>>>,
-    handle: ModuleHandle,
     lowered: &'a LoweredModule,
     implementations: HashMap<ImplId, ImplementationInput<'a>>,
     environment: CheckedEnvironment<'a>,
@@ -108,10 +105,17 @@ impl<'a> CheckedModule<'a> {
 
     fn admit(
         module: &'a CheckedAnalysis,
-        evidence: &HashMap<ModuleHandle, &DefinitionMetadata<ExecutableModule>>,
+        evidence: Option<&DefinitionMetadata<ExecutableModule>>,
         cancel: &CancellationToken,
         budget: &mut SourceBudget<'_>,
     ) -> Result<Self, AdmissionError> {
+        cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+        let unit = module.names.items.source_unit().copied();
+        if unit != module.names.catalog.unit_for_lowering(&module.lowered) || unit.is_none() {
+            return Err(AdmissionError::InvalidModule(
+                "missing checked module source unit",
+            ));
+        }
         for declaration in &module.lowered.module.native_types {
             cancel.check().map_err(|_| AdmissionError::Cancelled)?;
             if !declaration.fields.is_empty() && !declaration.is_host {
@@ -120,17 +124,10 @@ impl<'a> CheckedModule<'a> {
                 ));
             }
         }
-        let handle = module
-            .definitions()
-            .lookup_module(module.lowered.source.module_identity())
-            .ok_or(AdmissionError::InvalidModule(
-                "module identity missing from checked scope",
-            ))?;
-        let provider = ProviderEvidence::admit(module, evidence.get(&handle).copied(), cancel)?;
+        let provider = ProviderEvidence::admit(module, evidence, cancel)?;
         let mut result = Self {
             provider,
             admitted_natives: None,
-            handle,
             lowered: &module.lowered,
             implementations: HashMap::default(),
             environment: CheckedEnvironment::new(module),
@@ -233,18 +230,13 @@ impl<'a> CheckedModule<'a> {
             if let Some(root) = function.implementation.script_body() {
                 if !module.typed.valid_bodies.contains(&function.id) {
                     return Err(AdmissionError::InvalidBody {
-                        key: BodyKey {
-                            module: self.handle,
-                            arena: module.lowered.module.nodes.arena(),
-                            owner,
-                            closure: None,
-                        },
+                        key: BodyKey::for_owner(module, owner),
                         reason: "function has no positive completion evidence",
                     });
                 }
                 self.bodies.insert(
                     owner,
-                    CheckedBodyInput::new(module, self.handle, owner, BodyRoot::Block(root))?,
+                    CheckedBodyInput::new(module, owner, BodyRoot::Block(root))?,
                 );
             }
         }
@@ -261,23 +253,13 @@ impl<'a> CheckedModule<'a> {
             let owner = BodyOwner::Static(item.id);
             if !module.typed.valid_static_initializers.contains(&item.id) {
                 return Err(AdmissionError::InvalidBody {
-                    key: BodyKey {
-                        module: self.handle,
-                        arena: module.lowered.module.nodes.arena(),
-                        owner,
-                        closure: None,
-                    },
+                    key: BodyKey::for_owner(module, owner),
                     reason: "static initializer has no positive completion evidence",
                 });
             }
             self.bodies.insert(
                 owner,
-                CheckedBodyInput::new(
-                    module,
-                    self.handle,
-                    owner,
-                    BodyRoot::Expression(item.initializer),
-                )?,
+                CheckedBodyInput::new(module, owner, BodyRoot::Expression(item.initializer))?,
             );
         }
         for item in &module.lowered.module.consts {
@@ -289,31 +271,16 @@ impl<'a> CheckedModule<'a> {
                 .is_none_or(|constant| constant.ty.is_unresolved())
             {
                 return Err(AdmissionError::InvalidBody {
-                    key: BodyKey {
-                        module: self.handle,
-                        arena: module.lowered.module.nodes.arena(),
-                        owner,
-                        closure: None,
-                    },
+                    key: BodyKey::for_owner(module, owner),
                     reason: "constant has no checked type and evaluated value",
                 });
             }
             self.bodies.insert(
                 owner,
-                CheckedBodyInput::new(
-                    module,
-                    self.handle,
-                    owner,
-                    BodyRoot::Expression(item.initializer),
-                )?,
+                CheckedBodyInput::new(module, owner, BodyRoot::Expression(item.initializer))?,
             );
         }
         Ok(())
-    }
-
-    /// Returns this module's checked definition identity.
-    pub fn handle(&self) -> ModuleHandle {
-        self.handle
     }
 
     /// Borrows the authored source retained by this checked module.
@@ -457,10 +424,12 @@ impl<'a> CheckedModule<'a> {
 /// this input. Node lookups through an admitted body reject IDs from foreign owners
 /// and lowerings instead of interpreting their numeric slots in the current module.
 pub struct CheckedCompilation<'a> {
+    catalog: &'a NamespaceCatalog,
     context: DefinitionContext,
     modules: Vec<CheckedModule<'a>>,
-    root: ModuleHandle,
-    dependencies: HashMap<ModuleHandle, &'a [ModuleHandle]>,
+    root: &'a ModuleIdentity,
+    by_identity: HashMap<&'a ModuleIdentity, usize>,
+    dependencies: HashMap<&'a ModuleIdentity, &'a [ModuleIdentity]>,
     exports: &'a ProgramExports,
 }
 
@@ -489,7 +458,7 @@ impl<'a> CheckedCompilation<'a> {
 
     /// Admit a checked program against independent, callback-free provider evidence.
     ///
-    /// Each key must be a unique source module handle in `program`'s checked closure.
+    /// Each key must be a unique source module identity in `program`'s checked closure.
     /// The record must name that canonical module and cover its authored Native
     /// implementations and Host schemas. References may come from an independent
     /// definition table. Trait defaults have one record, regardless of inheriting impls.
@@ -502,14 +471,14 @@ impl<'a> CheckedCompilation<'a> {
     /// owners, mismatched signatures/schemas, and invalid callable or path contracts.
     pub fn from_program_with_provider_evidence(
         program: &'a CheckedProgram,
-        evidence: &[(ModuleHandle, &DefinitionMetadata<ExecutableModule>)],
+        evidence: &[(&ModuleIdentity, &DefinitionMetadata<ExecutableModule>)],
         cancel: &CancellationToken,
     ) -> Result<Self, AdmissionError> {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
         let mut providers = HashMap::default();
         for &(owner, provider) in evidence {
             cancel.check().map_err(|_| AdmissionError::Cancelled)?;
-            if program.dependencies(&owner).is_none() {
+            if program.dependencies(owner).is_none() {
                 return Err(AdmissionError::InvalidModule(
                     "provider owner outside checked closure",
                 ));
@@ -520,21 +489,44 @@ impl<'a> CheckedCompilation<'a> {
         }
         let mut modules = Vec::with_capacity(program.modules().len());
         let mut dependencies = HashMap::default();
+        let mut by_identity = HashMap::default();
         let mut root = None;
         let mut budget = SourceBudget::new(cancel);
         for module in program.modules() {
-            let admitted = CheckedModule::admit(module, &providers, cancel, &mut budget)?;
-            if module.lowered.source.id() == program.root().lowered.source.id() {
-                root = Some(admitted.handle);
+            let identity = module.lowered.source.module_identity();
+            if module.definitions().lookup_root(identity).is_none() {
+                return Err(AdmissionError::InvalidModule(
+                    "module identity missing from checked scope",
+                ));
             }
-            dependencies.insert(
-                admitted.handle,
-                program
-                    .dependencies(&admitted.handle)
-                    .ok_or(AdmissionError::InvalidModule(
-                        "dependency directory missing module",
-                    ))?,
-            );
+            let edges = program
+                .dependencies(identity)
+                .ok_or(AdmissionError::InvalidModule(
+                    "dependency directory missing module",
+                ))?;
+            for edge in edges {
+                cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+                if program.dependencies(edge).is_none() {
+                    return Err(AdmissionError::InvalidModule(
+                        "dependency outside checked closure",
+                    ));
+                }
+            }
+            if by_identity.insert(identity, modules.len()).is_some() {
+                return Err(AdmissionError::InvalidModule(
+                    "duplicate checked module identity",
+                ));
+            }
+            dependencies.insert(identity, edges);
+            let admitted = CheckedModule::admit(
+                module,
+                providers.get(identity).copied(),
+                cancel,
+                &mut budget,
+            )?;
+            if module.lowered.source.id() == program.root().lowered.source.id() {
+                root = Some(identity);
+            }
             modules.push(admitted);
         }
         source_paths::validate(&modules, cancel)?;
@@ -557,9 +549,11 @@ impl<'a> CheckedCompilation<'a> {
         }
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
         Ok(Self {
+            catalog: &program.root().names.catalog,
             context: program.root().definition_context(),
             modules,
             root: root.ok_or(AdmissionError::InvalidModule("root absent from closure"))?,
+            by_identity,
             dependencies,
             exports: program.exports(),
         })
@@ -574,13 +568,20 @@ impl<'a> CheckedCompilation<'a> {
         self.context.clone()
     }
 
-    /// Looks up a module in this checked closure by its scoped identity.
-    pub fn module(&self, handle: ModuleHandle) -> Option<&CheckedModule<'a>> {
-        self.modules.iter().find(|module| module.handle == handle)
+    /// Looks up a logical module only among the admitted members of this closure.
+    pub fn module(&self, identity: &ModuleIdentity) -> Option<&CheckedModule<'a>> {
+        self.modules.get(*self.by_identity.get(identity)?)
+    }
+
+    /// Looks up a source unit, rejecting stale or foreign source addresses before
+    /// callers use its local declaration slots.
+    pub fn source_module(&self, unit: SourceUnit) -> Option<&CheckedModule<'a>> {
+        let module = self.module(self.catalog.module_for_unit(&unit)?)?;
+        unit.matches(module.lowered, self.catalog).then_some(module)
     }
 
     /// Returns the root module's identity in this fixed closure.
-    pub fn root(&self) -> ModuleHandle {
+    pub fn root(&self) -> &'a ModuleIdentity {
         self.root
     }
 
@@ -590,8 +591,8 @@ impl<'a> CheckedCompilation<'a> {
     }
 
     /// Looks up direct dependency edges; foreign module identities return `None`.
-    pub fn dependencies(&self, module: ModuleHandle) -> Option<&'a [ModuleHandle]> {
-        self.dependencies.get(&module).copied()
+    pub fn dependencies(&self, module: &ModuleIdentity) -> Option<&'a [ModuleIdentity]> {
+        self.dependencies.get(module).copied()
     }
 
     /// Borrows checked public bindings and the separately selected root entry point.

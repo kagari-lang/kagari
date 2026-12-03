@@ -60,11 +60,7 @@ fn core_only_client_imports_the_authored_traits_selected_by_language_roles() {
             owner.lowered.source.name(),
             format!("kagari-core:///core/{module}.kgr")
         );
-        assert!(
-            target
-                .unit
-                .matches(&owner.lowered, owner.declarations.definitions())
-        );
+        assert!(target.unit.matches(&owner.lowered, &owner.names.catalog));
         assert_eq!(owner.lowered.source.module_identity(), &identity(module));
         assert_eq!(&owner.lowered.module.traits[id.index()].name, name);
         let definition = owner
@@ -209,17 +205,10 @@ fn packaged_core_checks_point_and_navigates_to_authored_trait() {
 
     assert_eq!(core.files().count(), packaged_modules().len());
     let graph = core.declaration_snapshot().module_graph();
-    let module = |name| {
-        graph
-            .catalog
-            .definitions()
-            .lookup_module(&identity(name))
-            .unwrap()
-    };
-    let future = graph.node(&module("future")).unwrap();
-    assert!(!future.dependencies().contains(&module("string")));
-    let fmt = graph.node(&module("fmt")).unwrap();
-    assert!(fmt.dependencies().contains(&module("string")));
+    let future = graph.node(&identity("future")).unwrap();
+    assert!(!future.dependencies().contains(&identity("string")));
+    let fmt = graph.node(&identity("fmt")).unwrap();
+    assert!(fmt.dependencies().contains(&identity("string")));
 
     let point = Arc::new(SourceFile::new(
         "/client/cmp.kgr",

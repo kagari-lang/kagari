@@ -159,12 +159,49 @@ fn type_exports_roundtrip_without_source_functions_or_public_owner_navigation() 
 }
 
 #[test]
+fn type_exports_require_exact_public_declaration_in_consumed_closure() {
+    let (context, mut program, _) = fixture();
+    let root = context.intern_root(&program.modules[0].identity).unwrap();
+    let owner = context.intern_root(&program.modules[1].identity).unwrap();
+    let declared = context
+        .intern_child(owner, DefinitionKind::Trait, "Marker", 0)
+        .unwrap();
+    let unbacked = context
+        .intern_child(root, DefinitionKind::Trait, "Marker", 0)
+        .unwrap();
+    program.modules[1]
+        .public_items
+        .push(PublicItem::Trait(marker_trait("Marker")));
+    let definitions = context.snapshot();
+    let cancel = CancellationToken::default();
+
+    replace(&mut program, TypeExport::Declaration(declared));
+    verify_program(&program, &definitions, &cancel).unwrap();
+
+    // A well-formed name in an admitted module cannot borrow the other module's ABI.
+    replace(&mut program, TypeExport::Declaration(unbacked));
+    assert!(matches!(
+        verify_program(&program, &definitions, &cancel),
+        Err(BytecodeVerificationError::InvalidProgramExports)
+    ));
+
+    // Keep the actual declaration's name in the same table, but stop consuming its owner.
+    replace(&mut program, TypeExport::Declaration(declared));
+    program.modules.pop().unwrap();
+    program.modules[0].dependencies.clear();
+    assert!(matches!(
+        verify_program(&program, &definitions, &cancel),
+        Err(BytecodeVerificationError::InvalidProgramExports)
+    ));
+}
+
+#[test]
 fn type_exports_reject_nonpublic_wrong_kind_arity_and_nonconcrete_targets() {
     let (context, program, id) = fixture();
     verify_program(&program, &context.snapshot(), &Default::default()).unwrap();
     let owner = context.intern_root(&program.modules[1].identity).unwrap();
-    let private = context
-        .intern_child(owner, DefinitionKind::Struct, "Private", 0)
+    let unbacked = context
+        .intern_child(owner, DefinitionKind::Struct, "Missing", 0)
         .unwrap();
     let occurrence = context
         .intern_child(owner, DefinitionKind::Struct, "Cell", 1)
@@ -182,10 +219,9 @@ fn type_exports_reject_nonpublic_wrong_kind_arity_and_nonconcrete_targets() {
     let mut associated = application(id, vec![int.clone()]);
     associated.associated_types.insert(member, int.clone());
     let forged = [
-        TypeExport::Declaration(private),
         TypeExport::Declaration(occurrence),
         TypeExport::Declaration(nested),
-        TypeExport::Closed(Ty::Struct(application(private, vec![]))),
+        TypeExport::Closed(Ty::Struct(application(unbacked, vec![]))),
         TypeExport::Closed(Ty::Enum(application(id, vec![int.clone()]))),
         TypeExport::Closed(Ty::Struct(application(id, vec![]))),
         TypeExport::Closed(Ty::Struct(application(id, vec![int.clone(), int.clone()]))),

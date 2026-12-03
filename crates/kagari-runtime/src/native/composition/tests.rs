@@ -44,9 +44,9 @@ impl PairPolicy for Unused {
 
 fn fixture(runtime: &mut Runtime) -> (ExecutableModule, Vec<TypeArgument>, VariantRef, VariantRef) {
     let definitions = DefinitionContext::new().unwrap();
-    let path = binding::result_declaration();
-    let declared = definitions.intern(&path).unwrap();
-    let identity = path.module;
+    let name = binding::result_declaration();
+    let declared = definitions.intern(&name).unwrap();
+    let identity = name.module().clone();
     let root = definitions.intern_root(&identity).unwrap();
     let ok = definitions
         .intern_child(declared, DefinitionKind::Variant, "Ok", 0)

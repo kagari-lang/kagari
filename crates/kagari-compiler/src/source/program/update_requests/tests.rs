@@ -173,13 +173,11 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
         slice::from_ref(&construction)
     );
     assert_eq!(batch.layouts.as_slice(), slice::from_ref(&layout));
-    let mut queue = RequestQueue::default();
     let context = checked.root().definition_context();
     let input = compilation(&checked);
     let module = input.module(input.root()).unwrap();
-    let owner = definitions
-        .lookup_module(module.source().module_identity())
-        .unwrap();
+    let owner = input.root();
+    let mut queue = RequestQueue::new(&input);
     assert!(
         queue
             .apply(
@@ -274,6 +272,50 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
 }
 
 #[test]
+fn requests_reject_unadmitted_modules_and_same_named_foreign_declarations() {
+    let program = checked("fn main() -> i32 { 1 }");
+    let input = compilation(&program);
+    let mut queue = RequestQueue::new(&input);
+    let context = input.definition_context();
+    let foreign = DefinitionContext::new().unwrap();
+    let define_main = |context: &DefinitionContext, module: &ModuleIdentity| {
+        let root = context.intern_root(module).unwrap();
+        context
+            .intern_child(root, DefinitionKind::Function, "main", 0)
+            .unwrap()
+    };
+    let outside = ModuleIdentity::new("outside", ["not_admitted"]).unwrap();
+    let request = |declaration| ConcreteFunctionIdentity {
+        declaration,
+        arguments: vec![],
+    };
+    let outside_id = define_main(&context, &outside);
+    let definitions = context.snapshot();
+    assert_eq!(definitions.resolve(outside_id).unwrap().module(), &outside);
+    assert!(input.module(&outside).is_none());
+    assert!(matches!(
+        queue.function(request(outside_id), &definitions),
+        Err(MirLoweringError::MissingBinding("requested output module"))
+    ));
+
+    let foreign_id = define_main(&foreign, input.root());
+    let foreign_definitions = foreign.snapshot();
+    assert_eq!(
+        foreign_definitions.resolve(foreign_id).unwrap().module(),
+        input.root()
+    );
+    for table in [&definitions, &foreign_definitions] {
+        assert!(matches!(
+            queue.function(request(foreign_id), table),
+            Err(MirLoweringError::Identity(
+                DefinitionMappingError::Identity(DefinitionTableError::ForeignTable)
+            ))
+        ));
+    }
+    assert!(!queue.has_pending());
+}
+
+#[test]
 fn shared_receiver_and_method_binder_identity_remains_exact() {
     let checked = checked(include_str!(
         "../../../../tests/fixtures/updates/shared-binders.kgr"
@@ -285,12 +327,11 @@ fn shared_receiver_and_method_binder_identity_remains_exact() {
                 .root()
                 .definitions()
                 .resolve(record.declaration)
-                .unwrap()
-                .to_path();
-            path.path
-                .first()
+                .unwrap();
+            path.segments()
+                .next()
                 .is_some_and(|part| part.kind == DefinitionKind::Impl)
-                && path.path.last().is_some_and(|part| part.name == "read")
+                && path.last().is_some_and(|part| part.name == "read")
         })
         .unwrap()
         .declaration;
@@ -344,8 +385,8 @@ fn retained_impl_members_follow_semantic_headers_after_reordering() {
     let old = named(&before, "keep");
     let new = named(&after, "keep");
     assert_ne!(
-        before.root().definitions().resolve(old).unwrap().to_path(),
-        after.root().definitions().resolve(new).unwrap().to_path()
+        before.root().definitions().resolve(old).unwrap().to_name(),
+        after.root().definitions().resolve(new).unwrap().to_name()
     );
     let history = DefinitionMetadata::checked(
         before.root().definitions().clone(),

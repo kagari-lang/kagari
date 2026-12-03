@@ -1349,42 +1349,24 @@ offsets. Equality and ordering use package and segment values, not addresses.
 A cached hash accelerates in-memory map lookups; it is not a persistent
 fingerprint. See [module identity and limits](spec/module-loading.md#module-identity-and-package-roots).
 
-`DefinitionPath` is the exact owned package/module/kind/name/occurrence locator
-used by authoring inputs, fingerprints, debugging and explicit cross-context
-queries. Published native declarations, HIR snapshots, checked MIR/bytecode and
-runtime metadata use `identity::table::DefinitionId`: an eight-byte Copy handle
-with private process-local table and node indices. Bare handles have no Serde
-codec. Owners retain immutable checked `DefinitionTable` snapshots; builders
-append without changing existing indices. Independent tables reject each other's
-handles, even when the paths are equal. Import resolves exact paths once and maps
-all referenced ancestors into the destination context.
+`identity::definition::DefinitionId` is an exact declaration name for authoring,
+lookups and diagnostics. It shares immutable parent nodes, compares by value, and
+cannot grant declaration membership. During FA01, published native declarations,
+HIR snapshots, checked MIR/bytecode and runtime metadata still use
+`identity::table::DefinitionId`: an eight-byte Copy handle with private process-local
+table and node indices. Neither bare ID has a Serde codec. Scoped owners still
+retain checked table prefixes and explicitly import identity-bearing records.
 
-`identity::table::module::ModuleHandle` is a checked Copy wrapper around a
-module-root `DefinitionId`, with the same context owner. The definition table
-indexes interned package roots and lexical module children; registering
-`game::combat::damage` also interns its prefixes. `module_child`, `module_parent`
-and `module_of` borrow that owner without constructing copied paths. Lexical
-module ancestry does not change definition-node ancestry: a module root still
-has no definition parent. A registered prefix grants neither module existence
-nor visibility.
+Graph nodes, namespace owners, dependency edges, checked source exports and
+compiler request/instance indexes use `ModuleIdentity`. `NamespaceCatalog` owns the
+association from source units to logical owners; a module name alone cannot resolve
+a foreign unit, establish a module's existence or grant access to its members.
+Source references require the matching file, revision and HIR arena. Definition
+roots do not register lexical module prefixes; the namespace catalog owns the
+actual hierarchy. Module order and reachability use the exact logical identities.
 
-Source graph construction receives the analysis context, registers source and
-Native dependency paths, then freezes the table retained by `NamespaceCatalog`.
-Source units, namespace/binding owners, dependency edges, checked source exports
-and compiler request/instance indexes carry handles. Lookup never extends the
-writer. An independent context rejects raw handles even for the same lowering;
-old tables reject later appended handles. Portable acquisition and Native
-metadata enter through explicit registration/adoption. Source graphs are rebuilt
-in the destination context, not reused by comparing table contents or silently
-remapping their source arenas.
-
-Metadata publication visits the local module root and dependency handles and
-checks that the local source unit belongs to its retained catalog. The catalog
-owns its namespace records; source references additionally require file, revision
-and HIR arena matches at lookup.
-Module graph iteration/reachability sorts exact portable identities; executable
-exports and dependencies materialize portable paths at MIR lowering. Canonical
-MIR/KBC codecs retain their existing representation and version identifiers.
+`identity::wire` owns the canonical identity records and file-local references.
+MIR and KBC retain their existing representation and version identifiers.
 Compiler specialization rounds, source evaluation order and runtime generation
 pins are independent of this logical-module representation.
 

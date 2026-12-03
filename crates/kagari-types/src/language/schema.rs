@@ -8,7 +8,7 @@ use crate::{
     ty::GenericParam,
 };
 use kagari_common::identity::{
-    DefinitionPath,
+    definition::DefinitionId as DeclarationName,
     table::{DefinitionId, DefinitionTable},
 };
 
@@ -57,7 +57,7 @@ impl CoreEnum {
     pub const COMPARISON: [Self; 2] = [Self::Option, Self::Ordering];
     pub const OPERATIONS: [Self; 3] = [Self::Result, Self::Bound, Self::ControlFlow];
 
-    pub fn declaration(self) -> DefinitionPath {
+    pub fn declaration(self) -> DeclarationName {
         match self {
             Self::Option => binding::option_declaration(),
             Self::Ordering => binding::ordering_declaration(),
@@ -88,7 +88,7 @@ impl CoreEnum {
         actual: &TypeDef,
         table: &DefinitionTable,
     ) -> bool {
-        let path = self.declaration();
+        let declaration = self.declaration();
         let (arity, variants): (_, &[(&str, Option<usize>)]) = match self {
             Self::Option => (1, &[("Some", Some(0)), ("None", None)]),
             Self::Ordering => (0, &[("Less", None), ("Equal", None), ("Greater", None)]),
@@ -104,8 +104,8 @@ impl CoreEnum {
             Self::ControlFlow => (2, &[("Break", Some(0)), ("Continue", Some(1))]),
         };
         let parameter = |position| GenericParam { owner, position };
-        table.lookup(&path) == Some(owner)
-            && actual.name == path.path[0].name
+        binding::matches(&owner, &declaration, table)
+            && Some(actual.name.as_str()) == declaration.name()
             && actual.kind == TypeDefKind::Enum
             && actual.bounds.is_empty()
             && actual.fields.is_empty()

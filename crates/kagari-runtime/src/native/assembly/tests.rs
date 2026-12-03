@@ -12,7 +12,7 @@ use crate::native::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, DefinitionPath, DefinitionPathSegment},
+    identity::{DefinitionKind, definition::DefinitionId as DeclarationName},
 };
 use kagari_types::{
     declaration::{
@@ -35,15 +35,11 @@ fn string_module() -> ModuleIdentity {
     ModuleIdentity::new("kagari-std", ["string"]).unwrap()
 }
 
-fn path(module: &str, kind: DefinitionKind, name: &str) -> DefinitionPath {
-    DefinitionPath {
-        module: owner(module),
-        path: vec![DefinitionPathSegment {
-            kind,
-            name: name.into(),
-            occurrence: 0,
-        }],
-    }
+fn path(module: &str, kind: DefinitionKind, name: &str) -> DeclarationName {
+    DeclarationName::root(owner(module))
+        .unwrap()
+        .child(kind, name, 0)
+        .unwrap()
 }
 
 fn empty_binding() -> PendingBinding {
@@ -332,7 +328,8 @@ fn unresolved_category_arity_and_missing_exports_reject_before_preparation() {
                     enumeration(module, "Node")?;
                 }
                 2 => {
-                    module.reference_trait(path("references", DefinitionKind::Trait, "Node"), 0)?;
+                    module
+                        .reference_trait(&path("references", DefinitionKind::Trait, "Node"), 0)?;
                     enumeration(module, "Node")?;
                 }
                 _ => {

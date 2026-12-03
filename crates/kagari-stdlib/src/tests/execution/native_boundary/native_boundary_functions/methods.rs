@@ -30,7 +30,7 @@ fn prepared_methods_and_associated_functions_enforce_receiver_and_access() {
         .definitions()
         .resolve(declaration.declaration())
         .unwrap()
-        .to_path();
+        .to_name();
     assert_eq!(
         player_type
             .method_declaration(&query)

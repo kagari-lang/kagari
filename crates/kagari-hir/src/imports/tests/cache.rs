@@ -42,7 +42,7 @@ fn selected_body_follows_the_current_transitive_alias_target() {
         .definitions()
         .resolve(id)
         .unwrap()
-        .to_path();
+        .to_name();
     let first = analysis
         .body(sources.snapshot(), &id, &Default::default())
         .unwrap()

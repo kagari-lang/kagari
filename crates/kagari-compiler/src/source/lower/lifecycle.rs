@@ -18,19 +18,20 @@ use kagari_hir::{
     semantic::signatures::FunctionImplementation,
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
-use std::{collections::HashSet, mem};
+use std::{collections::HashSet, mem, ptr};
 
-impl ModuleLowering {
+impl<'a> ModuleLowering<'a> {
     /// Register roots and declaration obligations once, without generating bodies.
     ///
     /// `available` is the original limit less preceding modules' output debits.
     /// Only its instruction/generic allowance may change between processing steps.
     pub fn initialize(
-        module: &CheckedModule<'_>,
+        module: &'a CheckedModule<'a>,
         inputs: &ModuleLoweringInputs<'_>,
         available: &MirLoweringOptions,
         bridge_identities: &mut BridgeIdentities,
     ) -> Result<Self, MirLoweringError> {
+        Self::check_owner(module, inputs)?;
         identity::collect_language(inputs.context, &available.cancel)?;
         #[cfg(test)]
         crate::source::work_metrics::initialize();
@@ -43,9 +44,8 @@ impl ModuleLowering {
         );
         planner.check()?;
         seed(module, &mut planner)?;
-        let owner = planner.owner_handle();
         Ok(Self {
-            owner,
+            owner: module,
             instances: planner.into_state(),
             functions: Vec::new(),
             layouts: Default::default(),
@@ -74,10 +74,8 @@ impl ModuleLowering {
         bridge_identities: &mut BridgeIdentities,
     ) -> Result<ModuleLoweringUsage, MirLoweringError> {
         self.check_budget(available)?;
-        let module = *inputs
-            .modules_by_handle
-            .get(&self.owner)
-            .ok_or(MirLoweringError::MissingBinding("lowering source module"))?;
+        let module = self.owner;
+        Self::check_owner(module, inputs)?;
         let mut planner = InstancePlanner::new(
             module,
             available,
@@ -93,6 +91,21 @@ impl ModuleLowering {
         }
         self.ready = true;
         Ok(self.usage())
+    }
+
+    pub(super) fn check_owner(
+        module: &CheckedModule<'_>,
+        inputs: &ModuleLoweringInputs<'_>,
+    ) -> Result<(), MirLoweringError> {
+        if inputs
+            .compilation
+            .module(module.source().module_identity())
+            .is_some_and(|admitted| ptr::eq(module, admitted))
+        {
+            Ok(())
+        } else {
+            Err(MirLoweringError::MissingBinding("lowering source module"))
+        }
     }
 
     fn process_pending(
@@ -128,8 +141,8 @@ impl ModuleLowering {
     fn drain_bodies(&mut self, planner: &mut InstancePlanner<'_>) -> Result<(), MirLoweringError> {
         while let Some(instance) = planner.instances.get(self.functions.len()).cloned() {
             planner.check()?;
-            planner.span_origin = instance.origin;
-            let origin = planner.origin(&instance);
+            planner.span_origin = instance.origin.clone();
+            let origin = planner.origin(&instance)?;
             let identity = instance.lower(
                 planner.catalog,
                 planner.options,
@@ -186,7 +199,7 @@ impl ModuleLowering {
                 }
             };
             planner.check()?;
-            planner.span_origin = planner.owner_handle();
+            planner.span_origin = planner.owner_identity().clone();
             debug_assert_eq!(function.id.index(), self.functions.len());
             self.classifications
                 .push((identity.clone(), classification));

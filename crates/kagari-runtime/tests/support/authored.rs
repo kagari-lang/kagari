@@ -98,20 +98,12 @@ pub(crate) fn admit<'a>(
                     definition: ty.clone(),
                 });
             }
-            let handle = checked
-                .root()
-                .definitions()
-                .lookup_module(&module.identity)
-                .unwrap();
-            (
-                handle,
-                DefinitionMetadata::checked(definitions.clone(), records, &cancel).unwrap(),
-            )
+            DefinitionMetadata::checked(definitions.clone(), records, &cancel).unwrap()
         })
         .collect::<Vec<_>>();
     let evidence = evidence
         .iter()
-        .map(|(handle, records)| (*handle, records))
+        .map(|records| (&records.records().identity, records))
         .collect::<Vec<_>>();
     CheckedCompilation::from_program_with_provider_evidence(checked, &evidence, &cancel).unwrap()
 }

@@ -7,7 +7,7 @@ use crate::native::{
     types::Type,
 };
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
+    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
 };
 use kagari_types::{declaration::TypeDefKind, ty::Ty};
 use std::{
@@ -24,15 +24,11 @@ fn owner(name: &str) -> ModuleIdentity {
     ModuleIdentity::single_file(name)
 }
 
-fn contract_path() -> DefinitionPath {
-    DefinitionPath {
-        module: owner("contracts"),
-        path: vec![DefinitionPathSegment {
-            kind: DefinitionKind::Trait,
-            name: "Measure".into(),
-            occurrence: 0,
-        }],
-    }
+fn contract_path() -> DeclarationName {
+    DeclarationName::root(owner("contracts"))
+        .unwrap()
+        .child(DefinitionKind::Trait, "Measure", 0)
+        .unwrap()
 }
 
 #[test]
@@ -43,7 +39,7 @@ fn configured_function_adopts_forward_facts_and_transfers_only_pending_preparati
         let factories = Arc::new(AtomicUsize::new(0));
         let prepared = factories.clone();
         let function = ModuleDefinition::new(owner("functions"), move |module| {
-            let interface = module.reference_trait(contract_path(), 0)?;
+            let interface = module.reference_trait(&contract_path(), 0)?;
             let measure = module.reference_method(&interface, "measure", 0)?;
             module.define_function(
                 FunctionDecl::new("measure")

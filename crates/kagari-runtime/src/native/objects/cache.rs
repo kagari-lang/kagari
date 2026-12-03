@@ -14,7 +14,9 @@ use crate::{
 };
 
 use kagari_bytecode::instruction::StructId;
-use kagari_common::identity::{DefinitionKind, DefinitionPath, table::DefinitionId};
+use kagari_common::identity::{
+    DefinitionKind, definition::DefinitionId as DeclarationName, table::DefinitionId,
+};
 use kagari_contract::{
     exports::{
         TypeExport,
@@ -86,7 +88,7 @@ impl Runtime {
     pub fn bind_type_declaration(
         &mut self,
         owner: &Module,
-        declaration: &DefinitionPath,
+        declaration: &DeclarationName,
         arguments: &[TypeArgument],
     ) -> NativeResult<ObjectType> {
         let snapshot = self.capture_module(owner)?;
@@ -301,7 +303,7 @@ mod tests {
             .definitions()
             .resolve(nominal.declaration)
             .unwrap()
-            .to_path();
+            .to_name();
         let advanced = runtime
             .bind_type_declaration(&program.root(), &declaration, &[])
             .unwrap();

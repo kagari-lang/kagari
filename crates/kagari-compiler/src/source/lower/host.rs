@@ -1,17 +1,17 @@
 use crate::source::lower::{MirLoweringError, ModuleLoweringInputs};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::table::{DefinitionId, DefinitionTable, module::ModuleHandle},
+    identity::table::{DefinitionId, DefinitionTable},
 };
 use kagari_contract::host as module_host;
-use kagari_hir::compile_input::program::CheckedModule;
+use kagari_hir::compile_input::program::CheckedCompilation;
 use kagari_mir::function::MirModule;
 use kagari_types::declaration::{
     TypeDeclaration,
     path::{HostPathDeclaration, HostPathSegmentDeclaration},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     iter,
 };
 
@@ -94,7 +94,7 @@ pub(super) fn collect(
             path_roots(path, &mut pending, &definitions, cancel)?;
         }
     }
-    schema_closure(&inputs.modules_by_handle, pending, &definitions, cancel)
+    schema_closure(inputs.compilation, pending, &definitions, cancel)
 }
 
 fn path_roots(
@@ -135,7 +135,7 @@ fn path_roots(
 }
 
 pub(super) fn schema_closure(
-    modules: &HashMap<ModuleHandle, &CheckedModule<'_>>,
+    compilation: &CheckedCompilation<'_>,
     mut pending: Vec<DefinitionId>,
     definitions: &DefinitionTable,
     cancel: &CancellationToken,
@@ -146,10 +146,10 @@ pub(super) fn schema_closure(
         if shared.contains_key(&id) {
             continue;
         }
-        let owner = definitions
-            .module_of(id)
+        let declaration = definitions
+            .resolve(id)
             .map_err(|error| MirLoweringError::Identity(error.into()))?;
-        let schema = modules.get(&owner).and_then(|module| {
+        let schema = compilation.module(declaration.module()).and_then(|module| {
             module
                 .registered_host_schemas()
                 .iter()
@@ -167,10 +167,9 @@ pub(super) fn schema_closure(
             shared.insert(id, schema.clone());
             continue;
         }
-        return Err(definitions
-            .resolve(id)
-            .map(|view| MirLoweringError::MissingHostDeclaration(view.to_path()))
-            .unwrap_or_else(|error| MirLoweringError::Identity(error.into())));
+        return Err(MirLoweringError::MissingHostDeclaration(
+            declaration.to_name(),
+        ));
     }
     // IDs deduplicate the closure, but allocation history must not order emitted contracts.
     cancel.check().map_err(|_| MirLoweringError::Cancelled)?;

@@ -333,14 +333,7 @@ fn wildcard_import_expands_authored_native_module_declarations() {
         .unwrap();
     let imports = &snapshot
         .module_graph()
-        .node(
-            &snapshot
-                .module_graph()
-                .catalog
-                .definitions
-                .lookup_module(&identity("root"))
-                .unwrap(),
-        )
+        .node(&identity("root"))
         .unwrap()
         .imports;
     assert!(matches!(
@@ -384,22 +377,14 @@ fn diamond_has_deterministic_reachable_order() {
         .snapshot(with_foundation_sources(db.snapshot()), &Default::default())
         .unwrap();
     let graph = snapshot.module_graph();
-    let module = |id: &ModuleIdentity| graph.catalog.definitions.lookup_module(id).unwrap();
-    let reachable = |id: &ModuleIdentity| {
-        graph
-            .reachable_order(&module(id), &Default::default())
-            .unwrap()
-            .into_iter()
-            .map(|module| graph.catalog.identity(module).clone())
-            .collect::<Vec<_>>()
-    };
+    let reachable = |id: &ModuleIdentity| graph.reachable_order(id, &Default::default()).unwrap();
     assert_eq!(
         reachable(&identity("root")),
         ["left", "right", "root", "shared"].map(identity)
     );
     // Foundation sources are indexed, but this file's self import reaches none of them.
     let foundation = packaged_modules()[0].module_identity();
-    assert!(graph.node(&module(foundation)).is_some());
+    assert!(graph.node(foundation).is_some());
     let unrelated = snapshot.file(unrelated).unwrap().source().module_identity();
     assert_eq!(reachable(unrelated), slice::from_ref(unrelated));
     assert!(
@@ -521,16 +506,9 @@ fn package_projection_resolves_rootless_imports_and_only_links_used_packages() {
     )
     .unwrap();
     let catalog = &graph.catalog;
-    let module = |package: &PackageId, name: &str| {
-        catalog
-            .definitions()
-            .lookup_module_path(package, [name])
-            .unwrap()
-    };
-    let inventory_root = catalog
-        .definitions()
-        .lookup_module_path::<&str>(&inventory, [])
-        .unwrap();
+    let module =
+        |package: &PackageId, name: &str| ModuleIdentity::new(package.clone(), [name]).unwrap();
+    let inventory_root = ModuleIdentity::root(inventory.clone());
     assert!(graph.node(&inventory_root).is_none());
     assert!(
         graph
@@ -544,7 +522,7 @@ fn package_projection_resolves_rootless_imports_and_only_links_used_packages() {
     else {
         panic!("expected re-exported Token");
     };
-    assert_eq!(token.unit.module, api);
+    assert_eq!(catalog.module_for_unit(&token.unit), Some(&api));
 
     let qualified = graph.node(&module(&app, "qualified")).unwrap();
     let resolved = catalog
@@ -578,7 +556,7 @@ fn package_projection_resolves_rootless_imports_and_only_links_used_packages() {
     assert!(matches!(
         catalog
             .lookup_member(
-                &LookupContext::new(&api),
+                &LookupContext::new(&catalog.source_unit(&api).unwrap()),
                 &NamespaceId::Module(catalog.modules[&facade][0]),
                 "items",
                 NameNamespace::Type,
@@ -691,14 +669,7 @@ fn graph_traversal_is_cancellable_and_uses_an_explicit_stack() {
     .unwrap();
     assert_eq!(
         graph
-            .reachable_order(
-                &graph
-                    .catalog
-                    .definitions
-                    .lookup_module(&identity("m0"))
-                    .unwrap(),
-                &Default::default()
-            )
+            .reachable_order(&identity("m0"), &Default::default())
             .unwrap()
             .len(),
         1024
@@ -706,14 +677,7 @@ fn graph_traversal_is_cancellable_and_uses_an_explicit_stack() {
     let cancel = CancellationToken::default();
     cancel.cancel();
     assert_eq!(
-        graph.reachable_order(
-            &graph
-                .catalog
-                .definitions
-                .lookup_module(&identity("m0"))
-                .unwrap(),
-            &cancel
-        ),
+        graph.reachable_order(&identity("m0"), &cancel),
         Err(ModuleOrderError::Cancelled)
     );
 }
@@ -738,18 +702,8 @@ fn cycles_are_reachable_without_invalidating_dependents() {
     let graph = snapshot.module_graph();
     assert_eq!(
         graph
-            .reachable_order(
-                &graph
-                    .catalog
-                    .definitions
-                    .lookup_module(&identity("caller"))
-                    .unwrap(),
-                &Default::default()
-            )
-            .unwrap()
-            .iter()
-            .map(|module| graph.catalog.identity(*module).clone())
-            .collect::<Vec<_>>(),
+            .reachable_order(&identity("caller"), &Default::default())
+            .unwrap(),
         ["a", "b", "caller"].map(identity)
     );
     assert!(
@@ -804,9 +758,46 @@ fn cycles_are_reachable_without_invalidating_dependents() {
     let forward = ModuleGraph::build(&lowered, &definitions, &Default::default()).unwrap();
     let reverse =
         ModuleGraph::build(lowered.iter().rev(), &definitions, &Default::default()).unwrap();
-    assert_eq!(forward.catalog.modules, reverse.catalog.modules);
-    assert_eq!(forward.catalog.namespaces, reverse.catalog.namespaces);
-    assert_eq!(forward.source_facts, reverse.source_facts);
+    // Catalog-local addresses differ; compare the settled graph and canonical targets.
+    let project = |graph: &ModuleGraph| {
+        graph
+            .modules()
+            .map(|(identity, node)| {
+                let targets = node
+                    .imports
+                    .directives
+                    .iter()
+                    .flat_map(|directive| {
+                        directive
+                            .resolution
+                            .targets()
+                            .map(|target| match target {
+                                ResolvedTarget::Namespace(namespace) => (
+                                    graph
+                                        .catalog
+                                        .module_for_namespace(namespace)
+                                        .unwrap()
+                                        .clone(),
+                                    None,
+                                ),
+                                ResolvedTarget::Source(source) => (
+                                    graph.catalog.module_for_unit(&source.unit).unwrap().clone(),
+                                    Some(source.item),
+                                ),
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>();
+                (
+                    identity.clone(),
+                    node.dependencies().to_vec(),
+                    node.imports.diagnostics.clone(),
+                    targets,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(project(&forward), project(&reverse));
 }
 
 #[test]
@@ -827,12 +818,7 @@ fn package_prefixes_seed_type_slot_alongside_same_named_value() {
     snapshot.check_program(caller, &Default::default()).unwrap();
 
     let graph = snapshot.module_graph();
-    let api_handle = graph
-        .catalog
-        .definitions
-        .lookup_module(&identity("api"))
-        .unwrap();
-    let api_unit = graph.catalog.modules[&api_handle][0];
+    let api_unit = graph.catalog.source_unit(&identity("api")).unwrap();
     let api_names = &graph.catalog.namespaces[&NamespaceId::Module(api_unit)].names;
     assert!(
         api_names

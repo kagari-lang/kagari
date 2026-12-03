@@ -39,9 +39,11 @@ impl<'a> InstancePlanner<'a> {
         arguments: Vec<TypeId>,
         span: Span,
     ) -> Result<InstanceId, MirLoweringError> {
-        let source = *self.modules.get(&self.module_handle(declaration)).ok_or(
-            MirLoweringError::MissingBinding("local function source module"),
-        )?;
+        let source =
+            self.declaration_module(declaration)
+                .ok_or(MirLoweringError::MissingBinding(
+                    "local function source module",
+                ))?;
         let Some(ResolvedName::Function(function)) = source
             .environment()
             .declarations()
@@ -49,7 +51,7 @@ impl<'a> InstancePlanner<'a> {
         else {
             return Err(MirLoweringError::MissingBinding("local callable identity"));
         };
-        let placement = if self.module_handle(declaration) == self.owner_handle() {
+        let placement = if self.owns(declaration) {
             None
         } else if let Some(placement) = self.local_function_placements.get(&declaration) {
             Some(*placement)

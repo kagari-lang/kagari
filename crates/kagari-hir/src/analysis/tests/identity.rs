@@ -109,7 +109,7 @@ fn supplied_foundation_resolves_without_replacing_client_source_identity() {
     let canonical = binding::option_declaration();
     let authored = packaged_modules()
         .iter()
-        .find(|input| input.module_identity() == &canonical.module)
+        .find(|input| input.module_identity() == canonical.module())
         .unwrap();
     let start = authored.text().find("enum Option<T>").unwrap() + "enum ".len();
     let site = authored

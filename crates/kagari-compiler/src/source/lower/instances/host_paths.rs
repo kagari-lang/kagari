@@ -17,10 +17,7 @@ impl InstancePlanner<'_> {
         write: bool,
     ) -> Result<(HostPathDeclaration, u64), MirLoweringError> {
         let missing = || MirLoweringError::MissingBinding("registered Host root");
-        let module = self
-            .modules
-            .get(&self.module_handle(owner))
-            .ok_or_else(missing)?;
+        let module = self.declaration_module(owner).ok_or_else(missing)?;
         let mut selected = None;
         for path in module.registered_host_paths() {
             self.check()?;
@@ -40,7 +37,7 @@ impl InstancePlanner<'_> {
         let definitions = self.definitions();
         // Every step is a field: its type is reachable from the root schema, even across modules.
         let schemas = host::schema_closure(
-            self.modules,
+            self.compilation,
             vec![owner],
             &definitions,
             &self.options.cancel,

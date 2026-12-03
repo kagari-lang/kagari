@@ -227,9 +227,9 @@ fn interface_source_targets_distinguish_unbound_members_from_observed_implementa
         assert_eq!(info.reason, SourceUnavailableReason::NoObservedBody);
         let declaration = info.declaration.unwrap();
         let names: Vec<_> = declaration
-            .path
-            .iter()
-            .map(|segment| segment.name.as_str())
+            .segments()
+            .into_iter()
+            .map(|segment| segment.name)
             .collect();
         assert_eq!(names, ["Inspect", name]);
         assert!(info.application.is_none());

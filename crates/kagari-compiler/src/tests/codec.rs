@@ -86,11 +86,11 @@ fn portable_program_codec_rebuilds_seals_and_preserves_canonical_lowering() {
                     a.definitions()
                         .resolve(function.instance.declaration)
                         .unwrap()
-                        .to_path(),
+                        .to_name(),
                     b.definitions()
                         .resolve(recreated.instance.declaration)
                         .unwrap()
-                        .to_path(),
+                        .to_name(),
                 );
                 let facts = b.analysis(function.id).unwrap();
                 assert_eq!(facts.block(function.entry).unwrap().start_offset(), 0);
@@ -111,14 +111,14 @@ fn portable_program_codec_rebuilds_seals_and_preserves_canonical_lowering() {
             .definitions()
             .resolve(declaration)
             .unwrap()
-            .to_path();
+            .to_name();
         drop(decoded);
         assert_eq!(
             retained
                 .definitions()
                 .resolve(declaration)
                 .unwrap()
-                .to_path(),
+                .to_name(),
             expected
         );
         let cancelled = CancellationToken::default();

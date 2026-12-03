@@ -10,7 +10,7 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_common::identity::map::DefinitionContext;
+use kagari_common::identity::{DefinitionKind, map::DefinitionContext};
 use kagari_types::{
     declaration::TypeDefKind,
     scalar::BuiltinType,
@@ -197,13 +197,17 @@ fn declared_native_enum_signatures_reject_missing_provider_contracts() {
         panic!("nominal enum");
     };
     let context = DefinitionContext::new().unwrap();
-    let mut path = event
+    let name = event
         .definitions()
         .resolve(nominal.declaration)
         .unwrap()
-        .to_path();
-    path.path[0].name = "Missing".into();
-    nominal.declaration = context.intern(&path).unwrap();
+        .to_name();
+    let missing = name
+        .parent()
+        .unwrap()
+        .child(DefinitionKind::Enum, "Missing", 0)
+        .unwrap();
+    nominal.declaration = context.intern(&missing).unwrap();
     let function = module
         .define_function(FunctionDecl::new("missing").parameter(
             "value",

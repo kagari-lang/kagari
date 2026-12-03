@@ -8,7 +8,7 @@ use kagari_common::{
     },
 };
 use kagari_types::{
-    conversion as numeric, language,
+    conversion as numeric,
     language::Protocol,
     scalar::BuiltinType,
     ty::{
@@ -24,8 +24,8 @@ pub fn applied(
     definitions: &DefinitionTable,
 ) -> Result<NominalTy, TypeTransformError> {
     Ok(NominalTy {
-        declaration: definitions
-            .lookup(&language::identity(kind))
+        declaration: kind
+            .definition(definitions)
             .ok_or(TypeTransformError::InvalidContract)?,
         arguments,
         associated_types: BTreeMap::new(),

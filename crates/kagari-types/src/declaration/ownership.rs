@@ -54,8 +54,10 @@ pub fn trait_impl_orphan_error(
         {
             return Some("uncovered impl parameter before the first local type");
         }
-        if receiver_owner(input, definitions, |kind| Some(kind.declaration().module))
-            .is_some_and(|owner| owner.package() == module.package())
+        if receiver_owner(input, definitions, |kind| {
+            Some(kind.declaration().module().clone())
+        })
+        .is_some_and(|owner| owner.package() == module.package())
         {
             return None;
         }
@@ -174,7 +176,8 @@ mod tests {
         let left = ModuleDecl::new(
             NativeTypeConstructor::Range(crate::range::RangeKind::Exclusive)
                 .declaration()
-                .module,
+                .module()
+                .clone(),
         );
         let right = ModuleDecl::new(ModuleIdentity::single_file("right.kgr"));
         let context = DefinitionContext::new().unwrap();
@@ -227,7 +230,7 @@ mod tests {
             Some(module)
         );
         let foreign = DefinitionContext::new().unwrap();
-        let path = retained.resolve(id).unwrap().to_path();
+        let path = retained.resolve(id).unwrap().to_name();
         let foreign_id = foreign.intern(&path).unwrap();
         assert_ne!(id, foreign_id);
         assert_eq!(owners.owner(&receiver, &foreign.snapshot()), None);

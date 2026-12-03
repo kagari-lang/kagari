@@ -9,7 +9,8 @@ use kagari_bytecode::{artifact::KbcArtifact, program::verified::VerifiedBytecode
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
+        DefinitionKind, ModuleIdentity,
+        definition::{DefinitionId as DeclarationName, DefinitionSegment},
         map::DefinitionContext,
     },
 };
@@ -156,7 +157,7 @@ fn verify_image(
 struct ImageMap {
     core: BTreeSet<ModuleIdentity>,
     providers: BTreeSet<ModuleIdentity>,
-    bindings: BTreeMap<(ModuleIdentity, Target), DefinitionPath>,
+    bindings: BTreeMap<(ModuleIdentity, Target), DeclarationName>,
 }
 
 impl ImageMap {
@@ -192,7 +193,7 @@ impl ImageMap {
                     let target = Target::Function((*name).into());
                     let function =
                         segment(DefinitionKind::Function, name, occurrence).ok_or_else(invalid)?;
-                    map.bind(owner, target, vec![function])
+                    map.bind(owner, target, [function])
                 }
                 ("method", [header, method, occurrence, member])
                     if map.providers.contains(&owner) =>
@@ -205,7 +206,7 @@ impl ImageMap {
                         segment(DefinitionKind::Impl, "", occurrence).ok_or_else(invalid)?;
                     let method =
                         segment(DefinitionKind::Method, method, member).ok_or_else(invalid)?;
-                    map.bind(owner, target, vec![implementation, method])
+                    map.bind(owner, target, [implementation, method])
                 }
                 _ => false,
             };
@@ -216,28 +217,27 @@ impl ImageMap {
         Ok((fingerprint, map))
     }
 
-    fn bind(
+    fn bind<'a>(
         &mut self,
         owner: ModuleIdentity,
         target: Target,
-        path: Vec<DefinitionPathSegment>,
+        segments: impl IntoIterator<Item = DefinitionSegment<'a>>,
     ) -> bool {
-        self.bindings
-            .insert(
-                (owner.clone(), target),
-                DefinitionPath {
-                    module: owner,
-                    path,
-                },
-            )
-            .is_none()
+        let Ok(declaration) = DeclarationName::from_segments(owner.clone(), segments) else {
+            return false;
+        };
+        self.bindings.insert((owner, target), declaration).is_none()
     }
 }
 
-fn segment(kind: DefinitionKind, name: &str, occurrence: &str) -> Option<DefinitionPathSegment> {
-    Some(DefinitionPathSegment {
+fn segment<'a>(
+    kind: DefinitionKind,
+    name: &'a str,
+    occurrence: &str,
+) -> Option<DefinitionSegment<'a>> {
+    Some(DefinitionSegment {
         kind,
-        name: name.into(),
+        name,
         occurrence: occurrence.parse().ok()?,
     })
 }

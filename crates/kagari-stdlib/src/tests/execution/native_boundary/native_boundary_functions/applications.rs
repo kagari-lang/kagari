@@ -21,7 +21,7 @@ use kagari_runtime::{
     value::view::ValueView,
 };
 
-use kagari_common::identity::{DefinitionKind, DefinitionPath, DefinitionPathSegment};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId as DeclarationName};
 
 use std::{
     slice,
@@ -60,14 +60,10 @@ fn generic_function_binding_uses_closed_witnesses_and_rejects_missing_applicatio
         vm.bind_function::<(i32,), i32>(&_owner_program.root(), "identity")
             .is_err()
     );
-    let hidden = DefinitionPath {
-        module: owner.bytecode.identity.clone(),
-        path: vec![DefinitionPathSegment {
-            kind: DefinitionKind::Function,
-            name: "hidden".into(),
-            occurrence: 0,
-        }],
-    };
+    let hidden = DeclarationName::root(owner.bytecode.identity.clone())
+        .unwrap()
+        .child(DefinitionKind::Function, "hidden", 0)
+        .unwrap();
 
     assert!(
         vm.bind_function_application_declaration::<(String,), String>(
@@ -316,7 +312,7 @@ fn bound_native_application_uses_the_compilers_selected_trait_operation() {
     let repeat = builder
         .define_function(FunctionDecl::new("repeat").returns(Type::i32()))
         .unwrap();
-    let declaration = repeat.definitions().resolve(repeat.id()).unwrap().to_path();
+    let declaration = repeat.definitions().resolve(repeat.id()).unwrap().to_name();
     let selected = builder
         .function(&repeat, |function| {
             let item = function.type_parameter("T")?.ty();
@@ -390,7 +386,7 @@ fn admitted_native_retains_its_frame_while_selected_callbacks_use_current_code()
     let invoke = builder
         .define_function(FunctionDecl::new("invoke").returns(Type::i32()))
         .unwrap();
-    let declaration = invoke.definitions().resolve(invoke.id()).unwrap().to_path();
+    let declaration = invoke.definitions().resolve(invoke.id()).unwrap().to_name();
     let selected = builder
         .function(&invoke, |function| {
             let item = function.type_parameter("T")?.ty();

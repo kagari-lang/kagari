@@ -81,7 +81,7 @@ fn struct_update_facts_remap_rebase_and_invalidate_with_their_base_and_fields() 
             &Default::default(),
         )
         .unwrap();
-    let path = body.definitions().resolve(owner).unwrap().to_path();
+    let path = body.definitions().resolve(owner).unwrap().to_name();
     let fresh_owner = declarations
         .file(file)
         .unwrap()
@@ -214,7 +214,7 @@ fn independent_body_queries_rebase_constructor_targets_and_invalidate_payload_ch
             &Default::default(),
         )
         .unwrap();
-    let query = body.definitions().resolve(*owner).unwrap().to_path();
+    let query = body.definitions().resolve(*owner).unwrap().to_name();
     let fresh_owner = fresh_declarations
         .file(file)
         .unwrap()

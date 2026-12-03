@@ -23,7 +23,7 @@ fn portable_collection_view_preserves_concrete_iterator_proofs() {
     let cancel = CancellationToken::default();
     let list_path = library::trait_id("List");
     let owners = [
-        list_path.module.clone(),
+        list_path.module().clone(),
         Protocol::Index.module(),
         Protocol::Iterable.module(),
         Protocol::Iterator.module(),

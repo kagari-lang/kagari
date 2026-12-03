@@ -45,12 +45,12 @@ fn checked_analysis_retains_compact_named_and_generic_metadata() {
     assert_ne!(owner, other.generic_params[0].owner);
     assert!(second.definitions().resolve(owner).is_err());
     assert_eq!(
-        first.definitions().resolve(owner).unwrap().to_path(),
+        first.definitions().resolve(owner).unwrap().to_name(),
         second
             .definitions()
             .resolve(other.generic_params[0].owner)
             .unwrap()
-            .to_path()
+            .to_name()
     );
     assert_eq!(
         lower_type(&function.return_type),
@@ -64,12 +64,12 @@ fn checked_analysis_retains_compact_named_and_generic_metadata() {
     let DeclarationId::Definition(field) = field.id else {
         panic!("field definition");
     };
-    let field_path = first.definitions().resolve(field).unwrap().to_path();
+    let field_path = first.definitions().resolve(field).unwrap().to_name();
     assert_eq!(
         field_path
-            .path
-            .iter()
-            .map(|segment| segment.name.as_str())
+            .segments()
+            .into_iter()
+            .map(|segment| segment.name)
             .collect::<Vec<_>>(),
         ["Player", "hp"]
     );
@@ -96,7 +96,7 @@ fn checked_analysis_retains_compact_named_and_generic_metadata() {
     drop(source);
     drop(second);
     assert_eq!(
-        first.definitions().resolve(field).unwrap().to_path(),
+        first.definitions().resolve(field).unwrap().to_name(),
         field_path
     );
 }
@@ -143,7 +143,7 @@ fn published_cache_scopes_retain_prefixes_and_reject_foreign_queries() {
     let DeclarationId::Definition(owner) = declaration.id else {
         panic!("function owner");
     };
-    let path = analysis.definitions().resolve(owner).unwrap().to_path();
+    let path = analysis.definitions().resolve(owner).unwrap().to_name();
     let body = database
         .body(sources.snapshot(), &owner, &Default::default())
         .unwrap()
@@ -198,11 +198,11 @@ fn published_cache_scopes_retain_prefixes_and_reject_foreign_queries() {
     drop(second);
     drop(sources);
     assert_eq!(
-        body.definitions().resolve(*body.owner()).unwrap().to_path(),
+        body.definitions().resolve(*body.owner()).unwrap().to_name(),
         path
     );
     assert_eq!(
-        analysis.definitions().resolve(owner).unwrap().to_path(),
+        analysis.definitions().resolve(owner).unwrap().to_name(),
         path
     );
     validate(signature.signatures().as_ref(), signature.definitions());

@@ -3,7 +3,7 @@ use crate::{
     analysis::{AnalysisDatabase, error::AnalysisError},
     collections::HashSet,
     imports::{
-        DirectiveResolution, LocalName, ModuleGraph, NamespaceId, SourceUnit,
+        DirectiveResolution, LocalName, ModuleGraph, NamespaceId,
         bindings::LookupOutcome,
         catalog::{LookupContext, LookupResult},
         resolve::{ResolutionInputs, resolve_imports},
@@ -97,18 +97,13 @@ fn failed_solves_preserve_retained_imports_and_allow_recovery() {
         .declarations(old_input, &Default::default())
         .unwrap();
     for snapshot in [&old, &retained] {
-        let catalog = &snapshot.module_graph().catalog;
         let seed_file = snapshot.file(seed).unwrap();
         assert_eq!(seed_file.source().text(), "pub fn value() {}");
         assert!(snapshot.file(a).unwrap().diagnostics().is_empty());
         let importer = snapshot.file(b).unwrap();
         assert!(importer.diagnostics().is_empty());
         let dependencies = &importer.names().imports.dependencies;
-        assert!(
-            dependencies
-                .iter()
-                .any(|module| catalog.identity(*module) == seed_file.source().module_identity())
-        );
+        assert!(dependencies.contains(seed_file.source().module_identity()));
     }
     sources
         .set(
@@ -144,7 +139,7 @@ fn pending_glob_only_defers_weak_lookups_for_importers_that_can_see_it() {
     let module = |id| lowered.iter().find(|m| m.source.id() == id).unwrap();
     let cancel = CancellationToken::default();
     let graph = ModuleGraph::build(&lowered, &DefinitionContext::new().unwrap(), &cancel).unwrap();
-    let unit = |id| SourceUnit::of(module(id), graph.catalog.definitions());
+    let unit = |id| graph.catalog.unit_for_lowering(module(id)).unwrap();
     let ns = NamespaceId::Module(unit(facade));
     let mut draft = (*graph.catalog).clone();
     // Replay the two glob imports while late's named export is still reserved. A fully
@@ -193,7 +188,7 @@ fn pending_glob_only_defers_weak_lookups_for_importers_that_can_see_it() {
     let lookup = |importer, name| {
         draft
             .lookup_member(
-                &LookupContext::draft(&unit(importer).module, &observations, &pending_globs),
+                &LookupContext::draft(&unit(importer), &observations, &pending_globs),
                 &ns,
                 name,
                 NameNamespace::Value,
@@ -277,10 +272,9 @@ fn failed_relative_imports_observe_access_to_successful_prefixes() {
         observations.into_inner(),
         [
             Observation::InputUniverse,
-            Observation::Namespace(NamespaceId::Module(SourceUnit::of(
-                parent,
-                graph.catalog.definitions()
-            ))),
+            Observation::Namespace(NamespaceId::Module(
+                graph.catalog.unit_for_lowering(parent).unwrap()
+            )),
         ]
         .into_iter()
         .collect::<HashSet<_>>()

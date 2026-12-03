@@ -68,7 +68,7 @@ impl InstalledScript {
                         .lexical_id(*id)
                         .or_else(|| {
                             let installed = admission.target().resolve(*id).ok()?;
-                            admission.source().lookup(&installed.to_path())
+                            admission.source().lookup(&installed.to_name())
                         })
                         .ok_or(DefinitionMappingError::InvalidContract)
                 },

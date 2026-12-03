@@ -77,7 +77,7 @@ pub(super) fn validate_installed_values(
     let definitions = installed.definitions();
     let source = admission.source();
     let future = future_declaration();
-    if module.identity == future.module
+    if &module.identity == future.module()
         && !source.lookup(&future).is_some_and(|id| {
             type_contract(&module.identity, &module.public_items, &id, source)
                 .is_some_and(|ty| future_shape_valid(id, ty, source))
@@ -88,7 +88,7 @@ pub(super) fn validate_installed_values(
         ));
     }
     if module.identity == Protocol::PartialOrd.module()
-        && reachable_owner(module, &CoreEnum::Option.declaration().module, program).is_none()
+        && reachable_owner(module, CoreEnum::Option.declaration().module(), program).is_none()
     {
         return Err(RuntimeError::module_validation(
             "comparison requires the reachable public Option declaration",
@@ -100,8 +100,8 @@ pub(super) fn validate_installed_values(
     if authored {
         if module.identity == Protocol::From.module() {
             let required = CoreEnum::Result;
-            let path = required.declaration();
-            let owner = reachable_owner(module, &path.module, program).ok_or_else(|| {
+            let name = required.declaration();
+            let owner = reachable_owner(module, name.module(), program).ok_or_else(|| {
                 RuntimeError::module_validation(format!(
                     "{} requires the reachable {required:?} owner",
                     module.identity
@@ -110,7 +110,7 @@ pub(super) fn validate_installed_values(
             // An installed owner may legitimately be partial. When another module
             // uses the source operation, its signature still needs this public type.
             if installed.contains_module(&owner.identity)
-                && (installed.types.get(&path).is_none()
+                && (!installed.types.contains_key(&name)
                     || !public_enum_valid(required, owner, source))
             {
                 return Err(RuntimeError::module_validation(format!(
@@ -122,7 +122,7 @@ pub(super) fn validate_installed_values(
             for kind in RangeKind::ALL {
                 validate_constructor(NativeTypeConstructor::Range(kind), module, source)?;
             }
-        } else if module.identity == NativeTypeConstructor::String.declaration().module {
+        } else if &module.identity == NativeTypeConstructor::String.declaration().module() {
             validate_constructor(NativeTypeConstructor::String, module, source)?;
         }
     }
@@ -130,14 +130,14 @@ pub(super) fn validate_installed_values(
         .into_iter()
         .chain(CoreEnum::OPERATIONS.into_iter().filter(|_| authored))
     {
-        let path = required.declaration();
-        if path.module != module.identity {
+        let name = required.declaration();
+        if name.module() != &module.identity {
             continue;
         }
-        if installed.contains_module(&path.module) && installed.types.get(&path).is_none() {
+        if installed.contains_module(name.module()) && !installed.types.contains_key(&name) {
             return Err(RuntimeError::module_validation(format!(
                 "installed owner lacks the required comparison enum in {}",
-                path.module
+                name.module()
             )));
         }
         if !public_enum_valid(required, module, source) {
@@ -169,7 +169,7 @@ pub(super) fn validate_installed_values(
         if owner.module() != &module.identity {
             continue;
         }
-        let actual = source.lookup(&owner.to_path()).and_then(|product| {
+        let actual = source.lookup(&owner.to_name()).and_then(|product| {
             type_contract(&module.identity, &module.public_items, &product, source).or_else(|| {
                 if !source_storage {
                     return None;
@@ -700,15 +700,15 @@ mod tests {
     #[test]
     fn source_option_requires_a_public_schema_with_the_canonical_payload() {
         let context = DefinitionContext::new().unwrap();
-        let path = binding::option_declaration();
-        let owner = context.intern(&path).unwrap();
+        let name = binding::option_declaration();
+        let owner = context.intern(&name).unwrap();
         let mut option = option_schema(owner);
         let load = |public_items, private_types| {
             let program = ProgramFixture {
                 root: ModuleRef::new(0),
                 exports: Default::default(),
                 modules: vec![BytecodeModule {
-                    identity: path.module.clone(),
+                    identity: name.module().clone(),
                     public_items,
                     private_types,
                     ..Default::default()
@@ -802,8 +802,8 @@ mod tests {
     #[test]
     fn comparison_requires_option_in_its_own_dependency_closure() {
         let context = DefinitionContext::new().unwrap();
-        let path = binding::option_declaration();
-        let option = context.intern(&path).unwrap();
+        let name = binding::option_declaration();
+        let option = context.intern(&name).unwrap();
         let mut cmp = comparison_fixture(&context, option);
         cmp.dependencies.push(ModuleRef::new(2));
         let mut modules = vec![
@@ -819,7 +819,7 @@ mod tests {
                 ..Default::default()
             },
             BytecodeModule {
-                identity: path.module,
+                identity: name.module().clone(),
                 public_items: vec![PublicItem::Type(option_schema(option))],
                 ..Default::default()
             },

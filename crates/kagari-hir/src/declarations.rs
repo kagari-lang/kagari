@@ -12,7 +12,7 @@ use crate::{
         ty::TypeKind,
     },
     imports::{
-        NamespaceId, SourceItem,
+        NamespaceId, SourceItem, SourceUnit,
         catalog::{LookupContext, LookupResult, NamespaceCatalog},
         types::ImportedTypes,
     },
@@ -27,7 +27,8 @@ use crate::{
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
     identity::{
-        DefinitionKind, DefinitionPath,
+        DefinitionKind,
+        definition::DefinitionId as DeclarationName,
         map::DefinitionContext,
         mapping::DefinitionMappingError,
         table::{DefinitionId, DefinitionTable},
@@ -698,6 +699,13 @@ impl Declarations {
             .map(|hit| hit.target.resolved(self.names.unit.as_ref()))
     }
 
+    pub(crate) fn source_unit(&self, lowered: &LoweredModule) -> Option<SourceUnit> {
+        self.names
+            .source_unit()
+            .copied()
+            .filter(|unit| unit.matches(lowered, &self.catalog))
+    }
+
     /// Distinguish denied access from a missing or malformed written trait path.
     pub(crate) fn trait_path_inaccessible(
         &self,
@@ -717,11 +725,11 @@ impl Declarations {
     /// Resolve an implicit Native type from this request, not just the append-only identity table.
     pub(crate) fn language_native(
         &self,
-        path: &DefinitionPath,
+        name: &DeclarationName,
         cancel: &CancellationToken,
     ) -> Option<DefinitionId> {
-        self.catalog.language_native_source(path, cancel).ok()??;
-        self.definitions.lookup(path)
+        self.catalog.language_native_source(name, cancel).ok()??;
+        self.definitions.lookup(name)
     }
 
     /// Check a type identity supplied by portable Native evidence against this source scope.
@@ -736,12 +744,12 @@ impl Declarations {
         else {
             return Ok(None);
         };
-        if self.definitions.module_of(declaration) == Ok(unit.module) {
+        if self.catalog.module_for_unit(unit) == Some(view.module()) {
             let Some(member) = view.last() else {
                 return Ok(None);
             };
             let hit = self.catalog.lookup_member(
-                &LookupContext::new(&unit.module),
+                &LookupContext::new(unit),
                 &NamespaceId::Module(*unit),
                 member.name,
                 namespace,

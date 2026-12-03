@@ -19,7 +19,8 @@ use crate::{
 use kagari_bytecode::source_package::VerifiedSourcePackage;
 use kagari_common::{
     identity::{
-        DefinitionPath, ModuleIdentity,
+        ModuleIdentity,
+        definition::DefinitionId as DeclarationName,
         table::{DefinitionId, DefinitionTable},
     },
     span::Span,
@@ -45,36 +46,33 @@ struct DeclarationInfo {
     stable: StableDeclarationId,
     index: usize,
     ambiguous: bool,
-    path: DefinitionPath,
-    owner: Option<DefinitionPath>,
+    path: DeclarationName,
     kind: Option<AuthoredKind>,
 }
 
 impl SourceDeclaration {
     /// Exact authored kind when a source package was retained. Stripped products
-    /// retain declaration paths but cannot distinguish every authored body form.
+    /// retain declaration names but cannot distinguish every authored body form.
     pub fn kind(&self) -> Option<AuthoredKind> {
         self.info.kind
     }
 
     pub fn name(&self) -> &str {
-        self.info
-            .path
-            .path
-            .last()
-            .map_or("", |part| part.name.as_str())
+        self.info.path.name().unwrap_or_default()
     }
 
     pub fn module(&self) -> &ModuleIdentity {
-        &self.info.path.module
+        self.info.path.module()
     }
 
-    pub fn path(&self) -> &DefinitionPath {
+    /// The exact declaration name, independent of this locator's publication.
+    pub fn path(&self) -> &DeclarationName {
         &self.info.path
     }
 
-    pub fn owner(&self) -> Option<&DefinitionPath> {
-        self.info.owner.as_ref()
+    /// The immediate declaration parent, or the module root for a top-level item.
+    pub fn owner(&self) -> Option<&DeclarationName> {
+        self.info.path.parent()
     }
 
     pub fn publication(&self) -> PublicationToken {
@@ -109,7 +107,10 @@ pub struct FunctionSourceTarget {
 
 impl FunctionSourceTarget {
     /// Preserve a checked member identity without claiming an implementation body.
-    pub(crate) fn unobserved_member(owner: &ExecutableModule, declaration: DefinitionPath) -> Self {
+    pub(crate) fn unobserved_member(
+        owner: &ExecutableModule,
+        declaration: DeclarationName,
+    ) -> Self {
         let snapshot = owner.source_snapshot();
         let mut query = snapshot.unavailable(SourceUnavailableReason::NoObservedBody);
         if let SourceQuery::Unavailable(unavailable) = &mut query {
@@ -167,7 +168,7 @@ pub enum SourceQuery {
 pub struct SourceUnavailable {
     /// Known declaration without implying a selected executable application.
     /// For an unbound interface member, this path includes its declaring trait.
-    pub declaration: Option<DefinitionPath>,
+    pub declaration: Option<DeclarationName>,
     pub application: Option<ConcreteFunctionIdentity>,
     pub reason: SourceUnavailableReason,
     pub publication: Option<PublicationToken>,

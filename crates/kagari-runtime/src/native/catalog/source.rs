@@ -262,7 +262,7 @@ fn adopt_id(
     definitions: &DefinitionTable,
     context: &DefinitionContext,
 ) -> NativeResult<DefinitionId> {
-    let path = definitions.resolve(id).map_err(conflict)?.to_path();
+    let path = definitions.resolve(id).map_err(conflict)?.to_name();
     context.intern(&path).map_err(conflict)
 }
 

@@ -164,7 +164,7 @@ fn evidence(modules: &mut [BytecodeModule], context: &DefinitionContext) -> Upda
         definitions
             .resolve(initializer.declaration)
             .unwrap()
-            .to_path()
+            .to_name()
     });
     updates::build(
         modules,

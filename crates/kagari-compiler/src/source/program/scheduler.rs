@@ -29,8 +29,8 @@ use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 #[cfg(test)]
 mod tests;
 
-pub(super) struct ScheduledModule {
-    pub state: ModuleLowering,
+pub(super) struct ScheduledModule<'a> {
+    pub state: ModuleLowering<'a>,
     pub usage: ModuleLoweringUsage,
 }
 
@@ -47,7 +47,7 @@ pub(super) struct Scheduler<'a> {
     root: &'a ModuleIdentity,
     options: &'a MirLoweringOptions,
     inputs: ModuleLoweringInputs<'a>,
-    states: Vec<ScheduledModule>,
+    states: Vec<ScheduledModule<'a>>,
     requests: RequestQueue,
     bridges: BridgeIdentities,
     discovery: Discovery,
@@ -129,12 +129,10 @@ impl<'a> Scheduler<'a> {
         let mut processed = false;
         for (index, module) in self.modules.iter().enumerate() {
             let identity = module.source().module_identity();
-            let handle = self
-                .context
-                .snapshot()
-                .lookup_module(identity)
-                .expect("checked source module");
-            let delta = self.requests.take_pending(handle);
+            let delta = self
+                .requests
+                .take_pending(identity)
+                .map_err(|error| lowering_error(identity, error, self.options))?;
             if index == self.states.len() {
                 let mut state =
                     ModuleLowering::initialize(module, &self.inputs, &available, &mut self.bridges)
@@ -171,15 +169,12 @@ impl<'a> Scheduler<'a> {
         batch: DemandRequests,
         definitions: &DefinitionTable,
     ) -> Result<bool, SourceProgramError> {
-        let owner = definitions
-            .lookup_module(self.root)
-            .expect("checked root module");
         self.requests
             .apply(
                 batch,
                 self.catalog,
                 definitions,
-                owner,
+                self.root,
                 &self.options.cancel,
             )
             .map_err(|error| lowering_error(self.root, error, self.options))

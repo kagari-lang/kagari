@@ -1,7 +1,7 @@
 use crate::tests::support::bytecode::load_bytecode;
 use crate::{authored_standard, test_library};
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
+    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
 };
 use kagari_runtime::{
     Runtime, RuntimeConfig,
@@ -590,15 +590,11 @@ impl FromKagari for NodeView {
     }
 }
 
-fn node_identity() -> DefinitionPath {
-    DefinitionPath {
-        module: ModuleIdentity::new("fixture", ["conversion"]).unwrap(),
-        path: vec![DefinitionPathSegment {
-            kind: DefinitionKind::Enum,
-            name: "Node".into(),
-            occurrence: 0,
-        }],
-    }
+fn node_identity() -> DeclarationName {
+    DeclarationName::root(ModuleIdentity::new("fixture", ["conversion"]).unwrap())
+        .unwrap()
+        .child(DefinitionKind::Enum, "Node", 0)
+        .unwrap()
 }
 
 impl KagariType for Node {

@@ -70,33 +70,33 @@ fn authored_facades_preserve_independent_type_and_value_namespace_slots() {
                 let id = declarations
                     .definition(target.resolved(Some(&source.unit)))
                     .unwrap();
-                let definition = declarations.definitions().resolve(*id).unwrap().to_path();
+                let definition = declarations.definitions().resolve(*id).unwrap().to_name();
                 assert!(selected.insert(namespace, definition).is_none());
             }
         }
         let ty = selected.remove(&NameNamespace::Type);
         assert_eq!(
-            ty.as_ref().map(|ty| ty.module.package().as_str()),
+            ty.as_ref().map(|ty| ty.module().package().as_str()),
             type_owner
         );
         if let Some(ty) = ty {
-            let item = ty.path.last().unwrap();
             assert_eq!(
-                (item.kind, item.name.as_str()),
-                (DefinitionKind::Struct, "Token")
+                (ty.kind(), ty.name()),
+                (Some(DefinitionKind::Struct), Some("Token"))
             );
         }
         let value = selected.remove(&NameNamespace::Value).unwrap();
-        assert_eq!(value.module.package().as_str(), "left");
-        let [enumeration, variant] = value.path.as_slice() else {
+        assert_eq!(value.module().package().as_str(), "left");
+        let segments = value.segments();
+        let [enumeration, variant] = segments.as_slice() else {
             panic!("expected enum variant owner")
         };
         assert_eq!(
-            (enumeration.kind, enumeration.name.as_str()),
+            (enumeration.kind, enumeration.name),
             (DefinitionKind::Enum, "Kind")
         );
         assert_eq!(
-            (variant.kind, variant.name.as_str()),
+            (variant.kind, variant.name),
             (DefinitionKind::Variant, "Token")
         );
         assert!(selected.is_empty());

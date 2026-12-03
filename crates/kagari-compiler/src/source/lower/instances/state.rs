@@ -2,7 +2,7 @@
 
 use crate::source::lower::instances::{Instance, InstanceKey, InterfaceBridgeRequest};
 use kagari_common::{
-    identity::table::{DefinitionId, module::ModuleHandle},
+    identity::{ModuleIdentity, table::DefinitionId},
     span::Span,
 };
 use kagari_contract::{
@@ -24,7 +24,7 @@ pub(in crate::source::lower) struct InstanceState {
     pub interface_instances: Vec<ConcreteFunctionIdentity>,
     pub keys: HashMap<InstanceKey, InstanceId>,
     pub local_function_placements: HashMap<DefinitionId, DefinitionId>,
-    pub static_lexical_tokens: HashMap<(ModuleHandle, StaticId), Vec<Span>>,
+    pub static_lexical_tokens: HashMap<(ModuleIdentity, StaticId), Vec<Span>>,
     pub generic_count: usize,
     pub closed_bridge_instances: HashSet<usize>,
     pub interfaces: HashSet<(DefinitionId, Vec<TypeId>)>,

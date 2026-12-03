@@ -7,7 +7,8 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity,
+        DefinitionKind, ModuleIdentity,
+        definition::{DefinitionId as DeclarationName, DefinitionIdError},
         table::{DefinitionId, DefinitionTable},
     },
 };
@@ -29,15 +30,12 @@ pub mod result;
 
 /// An installed declaration names an entry within its module's binding namespace.
 /// The name does not select compiler/verifier policy or grant registration authority.
-pub fn binding_id(module: &ModuleIdentity, name: &str) -> DefinitionPath {
-    DefinitionPath {
-        module: module.clone(),
-        path: vec![DefinitionPathSegment {
-            kind: DefinitionKind::Function,
-            name: name.into(),
-            occurrence: 0,
-        }],
-    }
+/// Returns an error if the module path exceeds the identity limit.
+pub fn binding_id(
+    module: &ModuleIdentity,
+    name: &str,
+) -> Result<DeclarationName, DefinitionIdError> {
+    DeclarationName::root(module.clone())?.child(DefinitionKind::Function, name, 0)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

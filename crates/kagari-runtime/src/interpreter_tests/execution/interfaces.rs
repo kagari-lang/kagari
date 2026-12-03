@@ -25,6 +25,7 @@ use crate::{
     },
     module::{ExecutableModule, entry::ProgramEntry},
 };
+use kagari_common::identity::DefinitionKind;
 use kagari_contract::{ids::FunctionRef, types::PublicItem};
 use kagari_types::ty::{NominalTy, Ty};
 use std::{collections::HashSet, slice};
@@ -157,13 +158,17 @@ fn interface_method_slots_follow_trait_order_even_when_impl_order_differs() {
             .is_err()
     );
     let mut wrong = interface.clone();
-    let mut path = loaded
+    let name = loaded
         .definitions()
         .resolve(wrong.declaration)
         .unwrap()
-        .to_path();
-    path.path.last_mut().unwrap().name = "Other".into();
-    wrong.declaration = loaded.definitions().lookup(&path).unwrap();
+        .to_name();
+    let other = name
+        .parent()
+        .unwrap()
+        .child(DefinitionKind::Trait, "Other", 0)
+        .unwrap();
+    wrong.declaration = loaded.definitions().lookup(&other).unwrap();
     assert!(
         runtime
             .resolve_interface_method_slot(&boxed, &wrong, 0, &[])

@@ -167,12 +167,8 @@ pub(crate) fn compile_capture(
     let mut evidence = Vec::new();
     for record in installation.executable_modules().iter().chain(&custom) {
         let owner = &record.records().identity;
-        if let Some(module) = checked
-            .modules()
-            .iter()
-            .find(|module| module.lowered.source.module_identity() == owner)
-        {
-            evidence.push((module.definitions().lookup_module(owner).unwrap(), record));
+        if checked.dependencies(owner).is_some() {
+            evidence.push((owner, record));
         }
     }
     let compilation =

@@ -160,8 +160,8 @@ fn manifest_bounds_identity_authorities_wire_and_cancellation() {
             .table
             .resolve(decoded.declarations[0].declaration)
             .unwrap()
-            .to_path(),
-        definitions.resolve(declaration).unwrap().to_path()
+            .to_name(),
+        definitions.resolve(declaration).unwrap().to_name()
     );
     let empty = definitions.encode([]).unwrap().table.decode().unwrap();
     assert!(
@@ -271,8 +271,8 @@ fn portable_source_records_remap_identity_and_reject_missing_references_and_coun
             .table
             .resolve(decoded.declarations[0].declaration)
             .unwrap()
-            .to_path(),
-        definitions.resolve(declaration).unwrap().to_path()
+            .to_name(),
+        definitions.resolve(declaration).unwrap().to_name()
     );
     let empty_encoding = definitions.encode([]).unwrap();
     let record: SourcePackageRecord = codec().deserialize(&bytes).unwrap();

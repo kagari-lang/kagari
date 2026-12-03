@@ -27,8 +27,8 @@ use kagari_bytecode::{
     program::{BytecodeProgram, ModuleRef},
 };
 use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, map::DefinitionContext,
-    metadata::DefinitionMetadata,
+    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
+    map::DefinitionContext, metadata::DefinitionMetadata,
 };
 use kagari_contract::{
     ids::FunctionRef,
@@ -689,14 +689,10 @@ fn scoped_programs_import_exact_identities_without_replacing_versions_or_epochs(
         .import_into(&context, &Default::default())
         .unwrap()
         .into_records();
-    let path = DefinitionPath {
-        module: raw.modules[0].identity.clone(),
-        path: vec![DefinitionPathSegment {
-            kind: DefinitionKind::Struct,
-            name: "Record".into(),
-            occurrence: 0,
-        }],
-    };
+    let path = DeclarationName::root(raw.modules[0].identity.clone())
+        .unwrap()
+        .child(DefinitionKind::Struct, "Record", 0)
+        .unwrap();
     raw.modules[0].structures.push(StructLayout {
         declaration: context.intern(&path).unwrap(),
         arguments: vec![],
@@ -735,8 +731,8 @@ fn scoped_programs_import_exact_identities_without_replacing_versions_or_epochs(
         .unwrap()
         .remove(0);
     assert!(first_argument.validate_for(&second, &b).is_err());
-    assert_eq!(a.definitions().resolve(a_id).unwrap().to_path(), path);
-    assert_eq!(b.definitions().resolve(b_id).unwrap().to_path(), path);
+    assert_eq!(a.definitions().resolve(a_id).unwrap().to_name(), path);
+    assert_eq!(b.definitions().resolve(b_id).unwrap().to_name(), path);
     assert!(a.verified_program().same_version(b.verified_program()));
     assert!(a.verified_program().same_version(&verified));
     let imported_program = second
@@ -769,7 +765,7 @@ fn scoped_programs_import_exact_identities_without_replacing_versions_or_epochs(
             .same_version(a.verified_program())
     );
     drop(verified);
-    assert_eq!(a.definitions().resolve(a_id).unwrap().to_path(), path);
+    assert_eq!(a.definitions().resolve(a_id).unwrap().to_name(), path);
     assert!(a.verified_program().same_version(b.verified_program()));
     let ty = Ty::Struct(NominalTy {
         declaration: b_id,
@@ -784,7 +780,7 @@ fn scoped_programs_import_exact_identities_without_replacing_versions_or_epochs(
             .definitions()
             .resolve(b_runtime_id)
             .unwrap()
-            .to_path(),
+            .to_name(),
         path
     );
 }

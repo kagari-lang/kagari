@@ -71,27 +71,19 @@ fn type_hits(
                 .is_some_and(|declaration| declaration.id == DeclarationId::Definition(*expected)),
             (ResolvedTypeTarget::Struct(expected), ResolvedTarget::Source(source)) => {
                 matches!(source.item, SourceItem::Struct(actual) if actual == *expected)
-                    && source
-                        .unit
-                        .matches(&facts.lowered, facts.names.catalog.definitions())
+                    && source.unit.matches(&facts.lowered, &facts.names.catalog)
             }
             (ResolvedTypeTarget::Enum(expected), ResolvedTarget::Source(source)) => {
                 matches!(source.item, SourceItem::Enum(actual) if actual == *expected)
-                    && source
-                        .unit
-                        .matches(&facts.lowered, facts.names.catalog.definitions())
+                    && source.unit.matches(&facts.lowered, &facts.names.catalog)
             }
             (ResolvedTypeTarget::Trait(expected), ResolvedTarget::Source(source)) => {
                 matches!(source.item, SourceItem::Trait(actual) if actual == *expected)
-                    && source
-                        .unit
-                        .matches(&facts.lowered, facts.names.catalog.definitions())
+                    && source.unit.matches(&facts.lowered, &facts.names.catalog)
             }
             (ResolvedTypeTarget::NativeType(expected), ResolvedTarget::Source(source)) => {
                 matches!(source.item, SourceItem::NativeType(actual) if actual == *expected)
-                    && source
-                        .unit
-                        .matches(&facts.lowered, facts.names.catalog.definitions())
+                    && source.unit.matches(&facts.lowered, &facts.names.catalog)
             }
             _ => false,
         };
@@ -204,8 +196,7 @@ fn import_hits(
                 } else {
                     namespace
                 };
-                let ctx =
-                    LookupContext::new(&directive.id.unit.module).excluding(directive.id, excluded);
+                let ctx = LookupContext::new(&directive.id.unit).excluding(directive.id, excluded);
                 let LookupResult::Found(mut hit) =
                     names.catalog.absolute(&ctx, prefix, namespace, cancel)?
                 else {

@@ -283,19 +283,13 @@ fn type_alias_rejects_native_only_attributes() {
         let lowered = Arc::new(lowered);
         let context = DefinitionContext::new().unwrap();
         let graph = ModuleGraph::build([lowered.as_ref()], &context, &cancel).unwrap();
-        let unit = graph
-            .catalog
-            .definitions
-            .lookup_module(lowered.source.module_identity())
-            .unwrap();
-        let declared = declare_analysis(
-            lowered,
-            graph.node(&unit).unwrap().imports.clone(),
-            graph.catalog.clone(),
-            &context,
-            &cancel,
-        )
-        .unwrap();
+        let imports = graph
+            .node(lowered.source.module_identity())
+            .unwrap()
+            .imports
+            .clone();
+        let declared =
+            declare_analysis(lowered, imports, graph.catalog.clone(), &context, &cancel).unwrap();
         let types = TypeCatalog::new([&declared])
             .bindings(&declared.record.names.facts, &cancel)
             .unwrap();

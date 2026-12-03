@@ -38,7 +38,7 @@ pub(super) fn binding(entry: FoundationNative) -> NativeBinding {
 fn forward_err_origin<'call>(call: &mut NativeCall<'call>) -> NativeResult<ValueView<'call>> {
     let invalid = || RuntimeError::module_validation("invalid Result origin transfer");
     let result = binding::result_declaration();
-    if call.owner().bytecode.identity != result.module {
+    if &call.owner().bytecode.identity != result.module() {
         return Err(invalid());
     }
     let definitions = call.owner().identity_admission().target();

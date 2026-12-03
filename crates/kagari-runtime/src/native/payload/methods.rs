@@ -7,7 +7,7 @@ use crate::native::{
     storage::NativePayload,
     typed::NativeContext,
 };
-use kagari_common::identity::DefinitionPath;
+use kagari_common::identity::definition::DefinitionId as DeclarationName;
 
 impl<T: NativePayload> NativeType<T> {
     fn method_receiver(&self) -> AppliedReceiver {
@@ -22,7 +22,10 @@ impl<T: NativePayload> NativeType<T> {
         self.method_receiver().method(name)
     }
 
-    pub fn method_declaration(&self, declaration: &DefinitionPath) -> NativeResult<InherentMember> {
+    pub fn method_declaration(
+        &self,
+        declaration: &DeclarationName,
+    ) -> NativeResult<InherentMember> {
         self.method_receiver().method_declaration(declaration)
     }
 }

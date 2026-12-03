@@ -39,9 +39,8 @@ use crate::{
     },
     hir::ids::BodySelection,
     imports::{
-        ModuleGraph, ModuleImportFacts, SourceUnit, catalog::NamespaceCatalog,
-        constants::ImportedConstants, functions::ImportedFunctions, statics::ImportedStatics,
-        types::ImportedTypes,
+        ModuleGraph, ModuleImportFacts, catalog::NamespaceCatalog, constants::ImportedConstants,
+        functions::ImportedFunctions, statics::ImportedStatics, types::ImportedTypes,
     },
     language::{items as language_items, types::validate_constructors},
     resolver::{
@@ -387,11 +386,12 @@ fn declare_analysis(
     let (imports, catalog) =
         if imports.scope.unit.is_none() && lowered.source.module_identity().within_path_limit() {
             let graph = ModuleGraph::build([lowered.as_ref()], definitions, cancel)?;
+            let unit = graph
+                .catalog
+                .unit_for_lowering(&lowered)
+                .expect("indexed source module");
             (
-                graph
-                    .imports_for(&SourceUnit::of(&lowered, &graph.catalog.definitions))
-                    .expect("module node")
-                    .clone(),
+                graph.imports_for(&unit).expect("module node").clone(),
                 graph.catalog,
             )
         } else {
