@@ -552,8 +552,8 @@ Each [`SourceSnapshot`](../crates/kagari-source/src/source_database.rs) pairs th
 documents with one `PackageEnvironment`; there are no per-module overrides. The
 [import builder](../crates/kagari-hir/src/imports/builder.rs) consumes ordinary
 lowered modules and the effective package environment. Library documents and
-default imports enter the snapshot before HIR; see the pending
-[library source input ownership](#library-source-input-ownership) split. An alias
+default imports enter the snapshot before HIR; see
+[library source input ownership](#library-source-input-ownership). An alias
 makes a path available; reachability never grants private member access.
 [AnalysisInputs](../crates/kagari-hir/src/analysis/inputs.rs) retains analysis settings;
 replay also requires the frozen complete snapshot, including all library documents

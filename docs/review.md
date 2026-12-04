@@ -71,6 +71,8 @@ lifetime safety remain required.
 - [Map callback representation](#map-callback-representation): open decision on the iterator API before comparing callback types.
 - [Native expansion gates](#native-expansion-gates): requirements for future native
   coverage, not defects caused by the intentionally limited backend.
+- [Package ownership and documentation consistency](#package-ownership-and-documentation-consistency):
+  provider identity and alias ownership, reserved library packages, and relocation.
 - Historical timings, allocation data and reproduction details are retained under
   [performance measurements](performance-baseline.md#architecture-review-measurements-2026-10-03).
 
@@ -2501,3 +2503,45 @@ use the current [collection contracts](spec/collection-access.md) rather than
 historical type spellings. Preserve once-only evaluation, trap order, completed
 effects and pinned generations. The [contract/common responsibility review](architecture.md#contract-and-common-responsibility-cleanup)
 remains separate; renaming a mixed crate alone does not fix ownership.
+
+## Package ownership and documentation consistency
+
+Reviewed at `a82c7afd9` and reconciled with the source assembly and package ID
+changes through `d4f43d292`. These findings do not activate implementation work.
+
+- **One `host` dependency names two different things.** Strict acquisition uses
+  the manifest's `host` string as a catalog key, then uses the canonical
+  `PackageId` derived from `PackageFamily::host` to match the authored provider.
+  Editor analysis looks up that same manifest string as the exact exported
+  `PackageId`. Clarify how one manifest and one authored declaration batch can
+  serve both [strict acquisition](spec/packages.md#authored-native-provider-captures)
+  and [editor exports](spec/packages.md#editor-declaration-exports) without
+  requiring a catalog key equal to the derived identity.
+- **Split library packages need an explicit ownership rule.** The
+  [export contract](spec/packages.md#editor-declaration-exports) permits
+  supplemental core/alloc modules without allowing baseline replacements. Specify
+  which inputs may extend `kagari-core`, `kagari-alloc`, and `kagari-std`, and which
+  identity namespaces are reserved. Membership affects package visibility and
+  trait coherence even when no existing module is replaced. In particular,
+  [`Default for String`](../library/std/alloc/string_defaults.kgr) is supplied in
+  `kagari-alloc`, while [inherent `String` methods](../library/std/std/string.kgr)
+  are supplied in `kagari-std`. Document the ownership rule for both forms, rather
+  than inferring the inherent rule from the [trait orphan rule](spec/traits.md#coherence-guidance).
+- **Local package identity and checkout relocation disagree.**
+  [Package identity](spec/packages.md#package-identity) derives local filesystem
+  identity from the canonical absolute manifest path, but the
+  [module loading acceptance criteria](spec/module-loading.md#acceptance-criteria)
+  still require identities to survive checkout relocation. Decide whether relocation
+  intentionally changes artifact/reload identity or local packages need a stable
+  logical origin; keep the source/artifact agreement requirement distinct.
+- **Exported provider aliases belong to the consumer's manifest today.** Each
+  project supplies another provider's alias edges through `[declaration_imports]`
+  because the export tree carries no scope metadata. Strict provider captures
+  instead carry their own package scopes. Revisit the ownership if sharing
+  multi-package exports makes consumers repeatedly reconstruct the same alias graph.
+- **Remaining wording drift.** The [language server foundation](architecture.md#language-server-foundation)
+  says there is no project discovery despite `DiskProject` and export watching.
+  [Trait coherence](spec/traits.md#coherence-guidance) says conflicts include
+  unused sibling dependencies, while the [package rules](spec/packages.md#checking-and-host-entries)
+  include sibling modules within participating packages, not unreferenced
+  dependency packages.

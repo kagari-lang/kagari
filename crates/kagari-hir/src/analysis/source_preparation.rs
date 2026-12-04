@@ -74,29 +74,9 @@ impl ParsedModule {
     }
 }
 
-/// One owned logical source entry, independent of any HIR lowering or arena.
-pub(super) struct PreparedSyntax {
-    pub(super) source: Arc<SourceFile>,
-    pub(super) parsed: ParsedModule,
-}
-
 pub(super) struct PreparedSource {
     pub(super) parsed: ParsedModule,
     pub(super) lowered: Arc<LoweredModule>,
-}
-
-impl PreparedSyntax {
-    /// Lowers this logical view from its physical parse.
-    fn lower(self, cancel: &CancellationToken) -> Result<PreparedSource, AnalysisError> {
-        cancel.check()?;
-        let syntax = self.parsed.syntax();
-        let lowered = lower_module_controlled(self.source, &syntax, cancel);
-        cancel.check()?;
-        Ok(PreparedSource {
-            parsed: self.parsed,
-            lowered: Arc::new(lowered),
-        })
-    }
 }
 
 struct LogicalSource {
@@ -105,32 +85,18 @@ struct LogicalSource {
     diagnostics: Vec<usize>,
 }
 
+/// Discovers and lowers logical modules one supplied document at a time.
+///
+/// Each document's logical modules share its parse and retain their original byte
+/// coordinates and assigned parser diagnostics.
+///
+/// Cancellation and invalid supplied inline ranges always abort. An unrepresentable
+/// child aborts unless the diagnostics-only caller retains its declaration error.
 pub(super) fn prepare(
     mut preparer: SourcePreparer<'_>,
     sources: &SourceSnapshot,
     cancel: &CancellationToken,
 ) -> Result<BTreeMap<FileId, PreparedSource>, AnalysisError> {
-    let syntax = prepare_syntax(&mut preparer, sources, cancel)?;
-    let files = syntax
-        .into_iter()
-        .map(|(id, input)| Ok((id, input.lower(cancel)?)))
-        .collect::<Result<_, AnalysisError>>()?;
-    cancel.check()?;
-    Ok(files)
-}
-
-/// Prepares an owned manifest of supplied sources and their discovered inline modules.
-///
-/// Physical parses are shared; logical sources retain original byte coordinates and
-/// their assigned parser diagnostics. No HIR is constructed.
-///
-/// Cancellation and invalid supplied inline ranges always abort. An unrepresentable
-/// child aborts unless the diagnostics-only caller retains its declaration error.
-pub(super) fn prepare_syntax(
-    preparer: &mut SourcePreparer<'_>,
-    sources: &SourceSnapshot,
-    cancel: &CancellationToken,
-) -> Result<BTreeMap<FileId, PreparedSyntax>, AnalysisError> {
     let mut files = BTreeMap::new();
     for source in sources.files() {
         cancel.check()?;
@@ -138,19 +104,23 @@ pub(super) fn prepare_syntax(
             limits: preparer.limits,
         };
         let physical = Arc::new(parse(source, options, cancel)?);
-        for logical in discover_modules(source, &physical, preparer, cancel)? {
+        for logical in discover_modules(source, &physical, &mut preparer, cancel)? {
             cancel.check()?;
             let file = logical.source.id();
+            let lowered = lower_module_controlled(logical.source, &logical.syntax, cancel);
+            cancel.check()?;
             let parsed = ParsedModule {
                 physical: physical.clone(),
                 location: logical.syntax.location(),
                 diagnostics: logical.diagnostics.into(),
             };
-            let prepared = PreparedSyntax {
-                source: logical.source,
-                parsed,
-            };
-            files.insert(file, prepared);
+            files.insert(
+                file,
+                PreparedSource {
+                    parsed,
+                    lowered: Arc::new(lowered),
+                },
+            );
         }
     }
     cancel.check()?;

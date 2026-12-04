@@ -777,7 +777,7 @@ fn cycles_are_reachable_without_invalidating_dependents() {
 }
 
 #[test]
-fn package_prefixes_seed_type_slot_alongside_same_named_value() {
+fn package_prefixes_fill_only_vacant_type_slots() {
     let mut db = SourceDatabase::default();
     insert(&mut db, "api", "pub fn child() -> i32 { 42 }");
     insert(
@@ -790,6 +790,8 @@ fn package_prefixes_seed_type_slot_alongside_same_named_value() {
         "caller",
         "use pkg::api::child;\nuse pkg::api::child::Token;\nfn main() -> i32 { val t: Token = Token { id: child() }; t.id }\n",
     );
+    insert(&mut db, "typed", "pub struct Child {}");
+    insert(&mut db, "typed::Child", "pub struct Token {}");
     let snapshot = analyze(&db);
     snapshot.check_program(caller, &Default::default()).unwrap();
 
@@ -802,4 +804,19 @@ fn package_prefixes_seed_type_slot_alongside_same_named_value() {
             .is_some()
     );
     assert!(api_names.candidates("child", NameNamespace::Type).is_some());
+
+    let typed_unit = graph.catalog.source_unit(&identity("typed")).unwrap();
+    let typed_names = &graph.catalog.namespaces[&NamespaceId::Module(typed_unit)].names;
+    let child = LocalName::new("Child").unwrap();
+    let slot = &typed_names.entries[&child][NameNamespace::Type];
+    let [binding] = slot.strong.as_slice() else {
+        panic!("expected the declared Child type");
+    };
+    assert!(matches!(
+        binding.resolution.target(),
+        Some(ResolvedTarget::Source(source))
+            if source.unit == typed_unit && matches!(source.item, SourceItem::Struct(_))
+    ));
+    // A strong lookup would hide an incorrectly seeded implicit prefix.
+    assert!(slot.implicit.is_empty());
 }

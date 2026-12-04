@@ -54,7 +54,9 @@ flowchart TD
   into its target's canonical `PackageId`, and records `PackageSelection::fingerprint()` in
   `PackageScope.selection_fingerprint`. For each physical module, it records the package ID and logical path
   in `CapturedSource.module`, keeps the original display origin, and supplies the exact text.
-  It skips inline entries here: HIR will discover them from their containing text.
+  Module discovery descends into inline declarations to locate external children and
+  counts inline paths for limits and duplicate checks. It retains only physical
+  bindings; HIR discovers inline module views from the containing text.
 - **`PackageEnvironment`** in [kagari-source](../../crates/kagari-source/src/package.rs) is
   `PackageId → PackageScope { dependency_aliases, prelude, selection_fingerprint }`.
   In the package loader's snapshot, app can have `rules → rules_id`, no prelude and

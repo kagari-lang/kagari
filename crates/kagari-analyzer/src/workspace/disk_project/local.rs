@@ -111,9 +111,6 @@ impl PhysicalTree {
             ModuleDiscovery::load(input, root, *limits, cancel).map_err(display_error)?;
         let mut modules = BTreeMap::new();
         for (path, module) in discovery.modules() {
-            if module.inline_range.is_some() {
-                continue;
-            }
             let Some(file) = discovery.files().get(&module.file) else {
                 continue;
             };
@@ -155,7 +152,7 @@ impl PhysicalTree {
         }
         Ok(Self {
             modules,
-            logical_count: discovery.modules().len().max(1),
+            logical_count: discovery.logical_module_count().max(1),
         })
     }
 }

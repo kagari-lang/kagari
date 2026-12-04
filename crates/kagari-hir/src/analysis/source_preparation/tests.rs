@@ -292,10 +292,6 @@ fn cancelled_source_preparation_returns_no_partial_result() {
     let cancel = CancellationToken::default();
     cancel.cancel();
     assert!(matches!(
-        prepare_syntax(&mut source_preparer(&mut db), &sources, &cancel),
-        Err(AnalysisError::Cancelled)
-    ));
-    assert!(matches!(
         prepare(source_preparer(&mut db), &sources, &cancel),
         Err(AnalysisError::Cancelled)
     ));
@@ -316,8 +312,8 @@ fn cancelled_source_preparation_returns_no_partial_result() {
 fn syntax_diagnostics_use_the_supplied_copy_mapping_even_for_the_same_revision() {
     let original = Arc::new(SourceFile::new("generated.kgr", "@"));
     let mut db = AnalysisDatabase::default();
-    let first = prepare_syntax(
-        &mut source_preparer(&mut db),
+    let first = prepare(
+        source_preparer(&mut db),
         &SourceSnapshot::single_file(original.clone()),
         &Default::default(),
     )
@@ -330,8 +326,7 @@ fn syntax_diagnostics_use_the_supplied_copy_mapping_even_for_the_same_revision()
     assert_eq!(mapped.revision(), original.revision());
     let mapped = Arc::new(mapped);
     let sources = SourceSnapshot::single_file(mapped);
-    let second =
-        prepare_syntax(&mut source_preparer(&mut db), &sources, &Default::default()).unwrap();
+    let second = prepare(source_preparer(&mut db), &sources, &Default::default()).unwrap();
     let old = first[&original.id()].parsed.physical();
     let new = second[&original.id()].parsed.physical();
     assert_eq!(old.diagnostics(), new.diagnostics());

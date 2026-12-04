@@ -101,9 +101,6 @@ impl ProgramInputs {
             );
             for (module, location) in &package.tree.modules {
                 cancel.check()?;
-                if location.inline_range.is_some() {
-                    continue;
-                }
                 let name = format!("package://{}/{}", id, module.join("/"));
                 let name = format!("{name}/source.kgr");
                 let file = &package.tree.files[&location.file];
@@ -202,7 +199,7 @@ impl ResolvedGraph {
             };
             remaining.max_modules = remaining
                 .max_modules
-                .saturating_sub(discovery.modules().len());
+                .saturating_sub(discovery.logical_module_count());
             remaining.max_total_bytes = remaining.max_total_bytes.saturating_sub(
                 discovery
                     .files()

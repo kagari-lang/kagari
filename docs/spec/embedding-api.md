@@ -131,8 +131,12 @@ missing selected documents only from a batch installed by `install_source_provid
 Strict `compile_package` never injects or replaces a project-selected source.
 The standard bundle convenience API supplies authored library sources and
 selects defaults for client packages, separately from preparing Rust execution
-bindings. A caller can also supply the source and selected prelude without Rust
-implementations. Neither route publishes editor files. Use
+bindings. Use `prepare_session_snapshot` for a session's editable sources or
+`prepare_snapshot` for explicitly chosen client packages. General snapshot
+queries (`analyze`, `compile_snapshot`, `declarations`, `signatures`, `body`)
+use the supplied scopes without selecting standard defaults. A caller can also
+supply the source and selected prelude without Rust implementations. Neither
+route publishes editor files. Use
 `install_standard_and_providers` to seal a manifest-free batch with the standard
 library. Other providers use their own authored scopes, including explicit imports
 or any explicitly selected prelude, not the client's implicit defaults. Provider

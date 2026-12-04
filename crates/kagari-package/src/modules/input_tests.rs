@@ -14,7 +14,7 @@ use std::{fs, sync::Arc};
 use support::{link_directory, scratch};
 
 #[test]
-fn declared_module_tree_has_unnamed_root_and_one_owner_for_inline_and_external_sources() {
+fn declared_module_tree_retains_physical_bindings_and_counts_inline_modules() {
     let input = support::sources(&[
         (
             "src/lib.kgr",
@@ -26,23 +26,19 @@ fn declared_module_tree_has_unnamed_root_and_one_owner_for_inline_and_external_s
         ("src/storage/child.kgr", "fn helper() {}"),
         ("src/unused.kgr", "not valid syntax"),
     ]);
-    let tree = ModuleTree::load(
+    let discovery = ModuleDiscovery::load(
         &input,
         "src/lib.kgr",
         ModuleLimits::default(),
         &CancellationToken::default(),
     )
     .unwrap();
-    assert_eq!(tree.modules.len(), 6);
+    assert_eq!(discovery.logical_module_count(), 6);
+    let tree = discovery.into_complete().unwrap();
+    assert_eq!(tree.modules.len(), 5);
     assert_eq!(tree.files.len(), 5);
     assert_eq!(tree.modules[&Vec::<String>::new()].file, "src/lib.kgr");
-    let api = &tree.modules[&vec!["api".into()]];
-    assert_eq!(api.file, "src/lib.kgr");
-    let range = api.inline_range.clone().unwrap();
-    assert_eq!(
-        &tree.files["src/lib.kgr"].text[range],
-        "pub mod api { mod details; }"
-    );
+    assert!(!tree.modules.contains_key(["api".to_owned()].as_slice()));
     assert_eq!(
         tree.modules[&vec!["api".into(), "details".into(), "leaf".into()]].file,
         "src/api/details/leaf/mod.kgr"
@@ -55,6 +51,10 @@ fn declared_module_tree_has_unnamed_root_and_one_owner_for_inline_and_external_s
     "ambiguous module child"
 )]
 #[case::duplicate(&[("lib.kgr", "mod child {} mod child {}")], "duplicate module child")]
+#[case::duplicate_inline_and_external(
+    &[("lib.kgr", "mod child {} mod child;"), ("child.kgr", "")],
+    "duplicate module child"
+)]
 #[case::missing(&[("lib.kgr", "mod child;")], "missing module child")]
 #[case::invalid_syntax(&[("lib.kgr", "fn broken(")], "lib.kgr")]
 fn module_discovery_rejections(#[case] files: &[(&str, &str)], #[case] expected: &str) {
@@ -225,7 +225,10 @@ fn filesystem_rejects_escaped_links_and_duplicate_physical_module_sources() {
 #[test]
 fn recovery_retains_invalid_text_and_independent_siblings_without_complete_evidence() {
     let input = support::sources(&[
-        ("lib.kgr", "mod broken; mod absent; mod healthy;"),
+        (
+            "lib.kgr",
+            "mod broken; mod absent; mod healthy; mod inline_child {}",
+        ),
         ("broken.kgr", "mod hidden; fn broken("),
         ("broken/hidden.kgr", "fn hidden() {}"),
         ("healthy.kgr", "mod leaf;"),
@@ -239,6 +242,8 @@ fn recovery_retains_invalid_text_and_independent_siblings_without_complete_evide
     )
     .unwrap();
     assert!(!discovery.is_complete());
+    assert_eq!(discovery.modules().len(), 4);
+    assert_eq!(discovery.logical_module_count(), 5);
     assert_eq!(
         discovery.files()["broken.kgr"].text.as_ref(),
         "mod hidden; fn broken("

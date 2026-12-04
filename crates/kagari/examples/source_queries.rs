@@ -19,10 +19,9 @@ use kagari_types::declaration::names::NameNamespace;
 use std::sync::Arc;
 
 fn main() -> kagari::CompileResult<()> {
+    let cancel = Default::default();
     let mut builder = KagariEngine::builder().unwrap();
-    builder
-        .install_standard_library(None, &Default::default())
-        .unwrap();
+    builder.install_standard_library(None, &cancel).unwrap();
     let engine = builder.build().unwrap();
     // Bound parser recovery for incomplete editor input. A limit error prevents
     // compilation while retaining the parsed prefix for navigation.
@@ -44,8 +43,9 @@ fn main() -> kagari::CompileResult<()> {
         "{text}\r\nimpl Show for Point {{ fn show(self) -> i32 {{ self.x }} }}\r\nfn broken_target(p: Point) {{ missing[p.x] = 1; p.x = 2; }}\r\nfn readonly_target(p: Point) {{ p = Point {{ x: 2 }}; }}\r\nfn broken_index(items: [Point]) {{ items[true].x; items[true].x = 1; }}"
     );
     let file = engine.set_source(source_name, text.into(), SourceLayer::Overlay)?;
+    let source = engine.prepare_session_snapshot(&cancel)?;
     // Declaration discovery does not resolve bodies or evaluate constants.
-    let headers = engine.declarations(engine.source_snapshot(), &Default::default())?;
+    let headers = engine.declarations(source.clone(), &cancel)?;
     let header = headers.file(file).expect("source declarations");
     assert!(header.diagnostics().is_empty());
     let variant = header
@@ -61,7 +61,7 @@ fn main() -> kagari::CompileResult<()> {
         "module name lookup: {:?}",
         header.names().items.lookup("Point", NameNamespace::Type)
     );
-    let signatures = engine.signatures(engine.source_snapshot(), &Default::default())?;
+    let signatures = engine.signatures(source.clone(), &cancel)?;
     let signature = signatures.file(file).expect("source signatures");
     assert!(signature.diagnostics().is_empty());
     let inspect = signature
@@ -106,7 +106,7 @@ fn main() -> kagari::CompileResult<()> {
         panic!("function has a definition identity");
     };
     let body = engine
-        .body(engine.source_snapshot(), good, &Default::default())?
+        .body(source.clone(), good, &cancel)?
         .expect("function body");
     let selected = body
         .lowered()
@@ -129,7 +129,7 @@ fn main() -> kagari::CompileResult<()> {
         body.queries()
             .type_at(text.rfind("answer }").expect("reference"))
     );
-    let snapshot = engine.analyze(engine.source_snapshot(), &Default::default())?;
+    let snapshot = engine.analyze(source, &cancel)?;
     let analysis = snapshot.file(file).expect("source belongs to snapshot");
     assert_eq!(
         analysis.queries().definition_at(payload_point),
@@ -373,7 +373,7 @@ fn main() -> kagari::CompileResult<()> {
         text.replace("value + 1", "value + 2"),
         SourceLayer::Overlay,
     )?;
-    let edited = engine.analyze(engine.source_snapshot(), &Default::default())?;
+    let edited = engine.analyze(engine.prepare_session_snapshot(&cancel)?, &cancel)?;
     assert!(edited.declaration(&target.id).is_none());
     let old_facts = analysis.result().facts();
     let old_expr = old_facts
@@ -395,7 +395,7 @@ fn main() -> kagari::CompileResult<()> {
         format!("{text}\r\nenum Point {{ Origin }}"),
         SourceLayer::Overlay,
     )?;
-    let ambiguous = engine.analyze(engine.source_snapshot(), &Default::default())?;
+    let ambiguous = engine.analyze(engine.prepare_session_snapshot(&cancel)?, &cancel)?;
     let ambiguous_file = ambiguous.file(file).expect("edited source");
     assert!(
         ambiguous_file
@@ -415,7 +415,7 @@ fn main() -> kagari::CompileResult<()> {
     );
     let applied_text = format!("{text}\r\nfn applied<T>(value: T<>) {{}}");
     engine.set_source(source_name, applied_text.clone(), SourceLayer::Overlay)?;
-    let applied = engine.analyze(engine.source_snapshot(), &Default::default())?;
+    let applied = engine.analyze(engine.prepare_session_snapshot(&cancel)?, &cancel)?;
     let applied_file = applied.file(file).expect("edited source");
     let application = applied_text.find("T<>").expect("empty type application");
     assert_eq!(
@@ -445,7 +445,8 @@ fn main() -> kagari::CompileResult<()> {
         "use std::hash::{{Hash}};\n{text}\r\nstruct Key<T: Eq + Hash> {{ val value: T }}\r\nfn invalid_key(value: Key<f32>) {{}}"
     );
     engine.set_source(source_name, bounded, SourceLayer::Overlay)?;
-    let bounded = engine.signatures(engine.source_snapshot(), &Default::default())?;
+    let source = engine.prepare_session_snapshot(&cancel)?;
+    let bounded = engine.signatures(source.clone(), &cancel)?;
     let signature = bounded.file(file).expect("signature query");
     assert_eq!(signature.diagnostics().len(), 2);
     for (diagnostic, expected_trait) in signature.diagnostics().iter().zip(["Eq", "Hash"]) {
@@ -459,9 +460,7 @@ fn main() -> kagari::CompileResult<()> {
         assert_eq!(type_name, "f32");
         assert_eq!(trait_name, expected_trait);
     }
-    let good_body = engine
-        .body(engine.source_snapshot(), good, &Default::default())?
-        .expect("good body");
+    let good_body = engine.body(source, good, &cancel)?.expect("good body");
     assert!(good_body.diagnostics().is_empty());
     println!(
         "applied generic bounds are checked by signatures; the neighboring good body stays queryable"
@@ -469,7 +468,7 @@ fn main() -> kagari::CompileResult<()> {
 
     let incomplete = "struct Damaged { val : i32, val intact: i32 } enum State { (i32), Ready }";
     engine.set_source(source_name, incomplete.into(), SourceLayer::Overlay)?;
-    let headers = engine.declarations(engine.source_snapshot(), &Default::default())?;
+    let headers = engine.declarations(engine.prepare_session_snapshot(&cancel)?, &cancel)?;
     let header = headers.file(file).expect("incomplete declarations");
     assert!(
         header

@@ -1465,22 +1465,35 @@ locally; full workspace tests and exhaustive matrices remain CI-only.
    or closing the root overlay revokes ownership while keeping `FileId`s and retained
    snapshots valid.
 
-**Deferred cleanup, not required for those fixes:**
+**Source preparation cleanup:**
 
-- [Package discovery](../crates/kagari-package/src/modules.rs) must walk into
-  `mod a { mod b; }` to locate `b`, and must retain duplicate checks, discovery
-  errors and budgets. But both [SDK capture](../crates/kagari-package/src/snapshot.rs)
-  and editor capture discard the recorded inline ranges before HIR rediscovers them.
-  Share thin syntax-level declaration traversal where the rules agree; return only
-  physical bindings, necessary counts and errors from acquisition. HIR owns inline
-  views and their source positions. Do not add a cross-layer parse cache.
+- [Package discovery](../crates/kagari-package/src/modules.rs) retains only
+  physical module bindings. It still walks into `mod a { mod b; }` to locate `b`
+  and counts inline paths toward the same budgets and duplicate checks. SDK and
+  editor capture consume the physical bindings; HIR owns inline views and their
+  source positions.
 - [HIR source preparation](../crates/kagari-hir/src/analysis/source_preparation.rs)
-  can emit `PreparedSource` per physical file instead of collecting the whole
-  `PreparedSyntax` batch and then lowering it. Retain `ParsedModule` for the shared
-  physical parse, exact logical location and diagnostic ownership. Pair each
-  `LoweredModule` with its `SourceUnit` when indexing the graph and reuse the pair
-  within that graph; keep conflict sources distinct and never share local IDs
-  across lowerings. No second HIR or identity model is needed.
+  emits `PreparedSource` per physical file without an intermediate whole-snapshot
+  `PreparedSyntax` batch. `ParsedModule` retains the shared physical parse, exact
+  logical location and diagnostic ownership.
+- The [SDK source query example](../crates/kagari/examples/source_queries.rs)
+  prepares a snapshot once per edited revision before querying types and bodies.
+  The bounded Host trait test explicitly selects standard defaults for the authored
+  contract scope and reuses it for provider and caller checks. General snapshot
+  queries still consume the supplied scopes as-is.
+
+Validation on the FA01 baseline passed 28 focused tests: package discovery and
+capture (including recovery and inline path limits), HIR preparation and prefix
+precedence, editor overlay refresh and diagnostic publication, and SDK default
+selection and bounded Host traits. The `source_queries` example ran successfully.
+Workspace Clippy, formatting, structure and diff checks passed. Full workspace
+tests and backend/platform matrices remain CI-only.
+
+**Deferred:** Share thin syntax-level declaration traversal only where acquisition
+and HIR rules agree; do not add a cross-layer parse cache. Pair each
+`LoweredModule` with its `SourceUnit` at graph indexing and reuse the pair inside
+that graph, keeping conflict sources distinct and local IDs scoped to their
+lowering.
 
 ### Prior validation and related checkpoints
 

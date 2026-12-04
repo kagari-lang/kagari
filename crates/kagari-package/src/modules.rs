@@ -10,7 +10,10 @@ use kagari_syntax::{
     ast::{borrow::Ast, item::ModuleDef, views::ItemView},
     parser::{ParseOptions, parse},
 };
-use std::{collections::BTreeMap, ops::Range, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// One immutable source acquired from an approved input root.
 #[derive(Debug, Clone)]
@@ -129,19 +132,18 @@ impl Default for ModuleLimits {
     }
 }
 
-/// A module's source location. Inline ranges cover the complete `mod name { ... }`.
+/// A physical module's source location. HIR derives inline views from the containing file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleSource {
     /// Key into [`ModuleTree::files`]; a portable input-root-relative source path.
     pub file: String,
-    pub inline_range: Option<Range<usize>>,
 }
 
 /// A complete declared module tree, with the unnamed root at `Vec::new()`.
 ///
 /// `mod foo;` loads `foo.kgr` or `foo/mod.kgr` relative to the module directory.
 /// Both present is an error. `mod foo { mod bar; }` searches `foo/bar.kgr` and
-/// `foo/bar/mod.kgr`. Inline nodes reuse their containing file's immutable text.
+/// `foo/bar/mod.kgr`, but only physical locations are retained in `modules`.
 #[derive(Debug, Clone)]
 pub struct ModuleTree {
     pub modules: BTreeMap<Vec<String>, ModuleSource>,
@@ -152,6 +154,7 @@ pub struct ModuleTree {
 #[derive(Debug, Clone)]
 pub struct ModuleDiscovery {
     tree: ModuleTree,
+    logical_count: usize,
     /// Syntax diagnostics paired with the exact captured source that owns their ranges.
     diagnostics: Vec<(SourceFile, Vec<Diagnostic>)>,
     /// Unavailable, ambiguous or otherwise invalid module inputs.
@@ -164,9 +167,14 @@ impl ModuleDiscovery {
         &self.tree.files
     }
 
-    /// Discovered module locations; missing children may remain undiscovered.
+    /// Discovered physical module locations; missing children may remain undiscovered.
     pub fn modules(&self) -> &BTreeMap<Vec<String>, ModuleSource> {
         &self.tree.modules
+    }
+
+    /// Number of distinct module paths reserved during discovery, including inline modules.
+    pub fn logical_module_count(&self) -> usize {
+        self.logical_count
     }
 
     pub fn diagnostics(&self) -> &[(SourceFile, Vec<Diagnostic>)] {
@@ -217,9 +225,11 @@ impl ModuleDiscovery {
                     modules: BTreeMap::new(),
                     files: BTreeMap::new(),
                 },
+                logical_count: 0,
                 diagnostics: Vec::new(),
                 errors: Vec::new(),
             },
+            seen: BTreeSet::new(),
             physical: BTreeMap::new(),
             total_bytes: 0,
         };
@@ -228,6 +238,7 @@ impl ModuleDiscovery {
             loader.file(Vec::new(), &root, path::parent(&root), source)
         });
         loader.retain(result)?;
+        loader.discovery.logical_count = loader.seen.len();
         cancel.check()?;
         Ok(loader.discovery)
     }
@@ -250,6 +261,7 @@ struct Loader<'a, T> {
     limits: ModuleLimits,
     cancel: &'a CancellationToken,
     discovery: ModuleDiscovery,
+    seen: BTreeSet<Vec<String>>,
     physical: BTreeMap<String, String>,
     total_bytes: usize,
 }
@@ -266,23 +278,17 @@ impl<T: SourceInput> Loader<'_, T> {
         )
     }
 
-    fn register(&mut self, module: Vec<String>, source: ModuleSource) -> Result<(), PackageError> {
+    fn reserve(&mut self, module: &[String], file: &str) -> Result<(), PackageError> {
         self.cancel.check()?;
-        if module.len() > MAX_IDENTITY_PATH_SEGMENTS
-            || self.discovery.tree.modules.len() >= self.limits.max_modules
-        {
-            return Err(PackageError::input(
-                &source.file,
-                "module tree exceeds limit",
-            ));
+        if module.len() > MAX_IDENTITY_PATH_SEGMENTS || self.seen.len() >= self.limits.max_modules {
+            return Err(PackageError::input(file, "module tree exceeds limit"));
         }
-        if self.discovery.tree.modules.contains_key(&module) {
+        if !self.seen.insert(module.to_vec()) {
             return Err(PackageError::input(
-                &source.file,
+                file,
                 format!("duplicate module {}", module.join("::")),
             ));
         }
-        self.discovery.tree.modules.insert(module, source);
         Ok(())
     }
 
@@ -293,13 +299,11 @@ impl<T: SourceInput> Loader<'_, T> {
         directory: &str,
         source: SourceText,
     ) -> Result<(), PackageError> {
-        self.register(
-            module.clone(),
-            ModuleSource {
-                file: file.into(),
-                inline_range: None,
-            },
-        )?;
+        self.reserve(&module, file)?;
+        self.discovery
+            .tree
+            .modules
+            .insert(module.clone(), ModuleSource { file: file.into() });
         if let Some(previous) = self.physical.insert(source.key.clone(), file.into()) {
             return Err(PackageError::input(
                 &source.origin,
@@ -380,14 +384,7 @@ impl<T: SourceInput> Loader<'_, T> {
         module.push(name.clone());
         let child_directory = path::join(directory, &name, file)?;
         if let Some(block) = declaration.body() {
-            let range = declaration.body_span();
-            self.register(
-                module.clone(),
-                ModuleSource {
-                    file: file.into(),
-                    inline_range: Some(range.start..range.end),
-                },
-            )?;
+            self.reserve(&module, file)?;
             self.items(block.items(), &module, file, &child_directory)?;
         } else {
             let flat = format!("{child_directory}.kgr");

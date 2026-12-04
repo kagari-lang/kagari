@@ -28,9 +28,13 @@ use kagari_stdlib::portable;
 use kagari_types::callable::CallableImplementation;
 use std::sync::{Arc, Mutex};
 
-fn verified_owner(engine: &KagariEngine, file: FileId) -> VerifiedBytecodeProgram {
+fn verified_owner(
+    engine: &KagariEngine,
+    source: SourceSnapshot,
+    file: FileId,
+) -> VerifiedBytecodeProgram {
     let checked = engine
-        .compile_snapshot(engine.source_snapshot(), file, &Default::default())
+        .compile_snapshot(source, file, &Default::default())
         .unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     artifact
@@ -66,7 +70,12 @@ fn source_trait_dependency_aliases_remain_scoped_to_the_provider() {
         &[],
         include_str!("../../../../../tests/fixtures/embedding/host/trait-scoped-provider.kgr"),
     );
-    let engine = trait_engine(contract, NativeBindings::new(&provider)).unwrap();
+    let engine = trait_engine(
+        contract,
+        NativeBindings::new(&provider),
+        trait_packages(false),
+    )
+    .unwrap();
     let (file, snapshot) = trait_client(
         &engine,
         "use demo::Counter; use pkg::scope::Visible; fn take<T: Visible>(value: T) {} pub fn check(value: Counter) { take(value); }",
@@ -113,7 +122,7 @@ fn source_trait_reference_uses_explicit_binding_and_portable_abi() {
     author
         .set_source("mem://readable", original.into(), SourceLayer::Base)
         .unwrap();
-    let baseline = verified_owner(&author, file);
+    let baseline = verified_owner(&author, author.source_snapshot(), file);
     // The Runtime consumer independently pins the exact public ABI in its registration.
     let mut runtime_pin = ModuleBuilder::new("client", &owner_catalog(&baseline)).unwrap();
     runtime_pin.reference_trait(&trait_path).unwrap();
@@ -161,12 +170,12 @@ fn source_trait_reference_uses_explicit_binding_and_portable_abi() {
     };
     let mut missing_binding = NativeBindings::new(&provider);
     bind_counter_make(&mut missing_binding, Default::default());
-    let error = trait_engine(contract(original), missing_binding)
+    let error = trait_engine(contract(original), missing_binding, trait_packages(false))
         .err()
         .unwrap();
     assert!(format!("{error:?}").contains("binding"), "{error:?}");
 
-    let engine = trait_engine(contract(original), bind()).unwrap();
+    let engine = trait_engine(contract(original), bind(), trait_packages(false)).unwrap();
     let (main, capture) = trait_client(&engine, source);
     let checked = engine
         .compile_snapshot(capture, main, &Default::default())
@@ -252,7 +261,8 @@ fn source_trait_reference_uses_explicit_binding_and_portable_abi() {
         "{error:?}"
     );
 
-    let changed_engine = trait_engine(contract(changed_source), bind()).unwrap();
+    let changed_engine =
+        trait_engine(contract(changed_source), bind(), trait_packages(false)).unwrap();
     let (main, capture) = trait_client(&changed_engine, source);
     let changed = changed_engine
         .emit_artifact(
@@ -316,7 +326,17 @@ fn host_trait_table_is_checked_against_script_trait_signatures() {
             SourceLayer::Base,
         )
         .unwrap();
-    let providers = owner_catalog(&verified_owner(&author, file));
+    let cancel = Default::default();
+    // The authored contract uses the std alias for Hash and the prelude for Eq.
+    let source = author
+        .prepare_snapshot(
+            author.source_snapshot().with_packages(trait_packages(true)),
+            [identity.package()],
+            &cancel,
+        )
+        .unwrap();
+    let packages = source.packages().clone();
+    let providers = owner_catalog(&verified_owner(&author, source, file));
     let build_module = |ty: Type| {
         let mut builder = ModuleBuilder::new("demo", &providers).unwrap();
         let readable = builder.reference_trait(&trait_path).unwrap();
@@ -456,18 +476,20 @@ fn host_trait_table_is_checked_against_script_trait_signatures() {
     let engine = trait_engine(
         contract(source),
         bind_trait_table(&provider, "impl Readable<i32> for Counter"),
+        packages.clone(),
     )
     .unwrap();
     let (file, snapshot) = trait_client(&engine, "use demo::Counter; fn accept(value: Counter) {}");
     assert!(
         engine
-            .compile_snapshot(snapshot, file, &Default::default())
+            .compile_snapshot(snapshot.with_packages(packages.clone()), file, &cancel)
             .is_ok()
     );
 
     let error = trait_engine(
         contract(source),
         bind_trait_table(&unbounded, "impl Readable<f32> for Counter"),
+        packages.clone(),
     )
     .err()
     .unwrap();
@@ -494,10 +516,8 @@ fn host_trait_table_is_checked_against_script_trait_signatures() {
     }
     let signatures = analyzer
         .signatures(
-            analyzer
-                .source_snapshot()
-                .with_packages(trait_packages(false)),
-            &Default::default(),
+            analyzer.source_snapshot().with_packages(packages.clone()),
+            &cancel,
         )
         .unwrap();
     let diagnostics = signatures
@@ -513,6 +533,7 @@ fn host_trait_table_is_checked_against_script_trait_signatures() {
     let error = trait_engine(
         contract(changed),
         bind_trait_table(&provider, "impl Readable<i32> for Counter"),
+        packages,
     )
     .err()
     .unwrap();
@@ -614,13 +635,17 @@ fn bind_counter_make(bindings: &mut NativeBindings<'_>, trace: Arc<Mutex<Vec<&'s
     );
 }
 
-fn trait_engine(contract: ModuleDecl, bindings: NativeBindings<'_>) -> CompileResult<KagariEngine> {
+fn trait_engine(
+    contract: ModuleDecl,
+    bindings: NativeBindings<'_>,
+    packages: PackageEnvironment,
+) -> CompileResult<KagariEngine> {
     let mut builder = KagariEngine::builder().unwrap();
     let provider = bindings.declaration();
     builder.install_standard_and_providers(
         None,
         &[provider.clone(), contract],
-        trait_packages(false),
+        packages,
         vec![bindings],
         HostRegistrations {
             types: vec![counter_type(provider)],
@@ -684,7 +709,9 @@ fn host_trait_bound_calls_use_bound_methods_across_execution_routes() {
         }
         bindings
     };
-    let error = trait_engine(contract(private), bind()).err().unwrap();
+    let error = trait_engine(contract(private), bind(), trait_packages(false))
+        .err()
+        .unwrap();
     assert!(
         format!("{error:?}").contains("ImportNotPublic"),
         "{error:?}"
@@ -700,7 +727,12 @@ fn host_trait_bound_calls_use_bound_methods_across_execution_routes() {
         bind_counter_make(&mut bindings, calls.clone());
         bindings
     };
-    let private_engine = trait_engine(contract(private), unimplemented_bindings()).unwrap();
+    let private_engine = trait_engine(
+        contract(private),
+        unimplemented_bindings(),
+        trait_packages(false),
+    )
+    .unwrap();
     let (foreign, snapshot) = trait_client(&private_engine, "use pkg::host_trait::Readable;");
     let signatures = private_engine
         .signatures(snapshot, &Default::default())
@@ -710,7 +742,7 @@ fn host_trait_bound_calls_use_bound_methods_across_execution_routes() {
         matches!(diagnostics, [d] if matches!(&d.kind, DiagnosticKind::ImportNotPublic { path } if path == "pkg::host_trait::Readable")),
         "{diagnostics:?}"
     );
-    let engine = trait_engine(contract(public), bind()).unwrap();
+    let engine = trait_engine(contract(public), bind(), trait_packages(false)).unwrap();
     let (file, snapshot) = trait_client(&engine, source);
     let checked = engine
         .compile_snapshot(snapshot, file, &Default::default())
@@ -778,14 +810,23 @@ fn host_trait_bound_calls_use_bound_methods_across_execution_routes() {
         &[],
         include_str!("../../../../../tests/fixtures/embedding/host/trait-bound-overlap.kgr"),
     );
-    let error = trait_engine(contract(public), NativeBindings::new(&overlap))
-        .err()
-        .unwrap();
+    let error = trait_engine(
+        contract(public),
+        NativeBindings::new(&overlap),
+        trait_packages(false),
+    )
+    .err()
+    .unwrap();
     assert!(
         format!("{error:?}").to_lowercase().contains("overlap"),
         "{error:?}"
     );
-    let engine = trait_engine(contract(public), unimplemented_bindings()).unwrap();
+    let engine = trait_engine(
+        contract(public),
+        unimplemented_bindings(),
+        trait_packages(false),
+    )
+    .unwrap();
     let (file, snapshot) = trait_client(&engine, source);
     let error = engine
         .compile_snapshot(snapshot, file, &Default::default())
