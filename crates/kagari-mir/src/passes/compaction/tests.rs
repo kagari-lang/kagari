@@ -1,7 +1,7 @@
 use kagari_abi::representation::ValueType;
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
 use kagari_contract::types::ConcreteFunctionIdentity;
@@ -36,9 +36,8 @@ fn block(size: usize, origin: usize) -> BasicBlock {
 }
 
 fn module() -> MirModule {
-    let context = DefinitionContext::new().unwrap();
     let identity = ModuleIdentity::single_file("compaction");
-    let root = context.intern_root(&identity).unwrap();
+    let root = DefinitionId::root(identity.clone()).unwrap();
     MirModule {
         native_targets: vec![],
         interface_instances: vec![],
@@ -55,8 +54,8 @@ fn module() -> MirModule {
                 semantic: Default::default(),
                 id: InstanceId::new(index),
                 instance: ConcreteFunctionIdentity {
-                    declaration: context
-                        .intern_child(root, DefinitionKind::Function, &format!("f{index}"), 0)
+                    declaration: root
+                        .child(DefinitionKind::Function, &format!("f{index}"), 0)
                         .unwrap(),
                     arguments: vec![],
                 },

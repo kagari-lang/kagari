@@ -5,7 +5,7 @@ use crate::{
     module::{BytecodeDebugMetadata, BytecodeModule, RootSlotLayout},
     native_input::PortableMir,
     program::{
-        BytecodeProgram, identity, updates as program_updates,
+        BytecodeProgram, updates as program_updates,
         verified::{ProgramVerification, VerifiedBytecodeProgram},
         verify_graph,
     },
@@ -20,8 +20,8 @@ use kagari_abi::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        ModuleIdentity, map::DefinitionContext, mapping::DefinitionMappingError,
-        metadata::DefinitionMetadata, scoped::DefinitionReferences, table::DefinitionTable,
+        ModuleIdentity,
+        references::{DefinitionReferenceError, check_cancel},
     },
 };
 use kagari_contract::{
@@ -35,7 +35,7 @@ use kagari_contract::{
     updates::limits::{Budget, Limits},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, io, io::Write};
+use std::{io, io::Write};
 
 mod limits;
 mod source;
@@ -68,17 +68,16 @@ fn exceeds_encoded_size(value: &impl Serialize) -> bool {
 /// Apply the artifact's in-memory resource budget before hashing or linking code.
 pub fn validate_program_resource_limits(
     program: &BytecodeProgram,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<(), ArtifactValidationError> {
-    if let Some(reason) = program_count_limit(program, definitions) {
+    if let Some(reason) = program_count_limit(program) {
         return Err(ArtifactValidationError::ResourceLimit(reason));
     }
     let mut budget =
-        Budget::new(Limits::default(), cancel).map_err(program_updates::mapping_error)?;
-    program_updates::preflight(&program.update_evidence, definitions, cancel, &mut budget)
-        .map_err(program_updates::mapping_error)?;
-    let portable = wire::encode_program(program, definitions, cancel)?;
+        Budget::new(Limits::default(), cancel).map_err(program_updates::reference_error)?;
+    program_updates::preflight(&program.update_evidence, cancel, &mut budget)
+        .map_err(program_updates::reference_error)?;
+    let portable = wire::encode_program(program, cancel)?;
     if exceeds_encoded_size(&portable) {
         return Err(ArtifactValidationError::ResourceLimit(
             "artifact encoded size limit exceeded",
@@ -87,7 +86,7 @@ pub fn validate_program_resource_limits(
     Ok(())
 }
 
-/// Encode complete scoped program facts for exact native-input comparison.
+/// Encode complete canonical program facts for exact native-input comparison.
 ///
 /// Canonical bytes preserve every field and floating-point payload while excluding
 /// process-local identity numbers. This carries neither an artifact header nor
@@ -97,21 +96,19 @@ pub fn validate_program_resource_limits(
 /// model instantiated with file references is exposed to the caller.
 pub fn encode_program_facts(
     program: &BytecodeProgram,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, ArtifactCodecError> {
     cancel.check().map_err(|_| ArtifactCodecError {
         message: "program encoding cancelled".into(),
     })?;
-    if let Some(reason) = program_count_limit(program, definitions) {
+    if let Some(reason) = program_count_limit(program) {
         return Err(ArtifactCodecError {
             message: reason.into(),
         });
     }
-    let records =
-        wire::encode_program(program, definitions, cancel).map_err(|error| ArtifactCodecError {
-            message: error.to_string(),
-        })?;
+    let records = wire::encode_program(program, cancel).map_err(|error| ArtifactCodecError {
+        message: error.to_string(),
+    })?;
     let bytes = codec()
         .serialize(&records)
         .map_err(ArtifactCodecError::from)?;
@@ -125,7 +122,7 @@ pub const KAGARI_LANGUAGE_VERSION: &str = "kagari-language-v3";
 pub const KAGARI_COMPILER_FINGERPRINT: &str =
     concat!("kagari-compiler/", env!("CARGO_PKG_VERSION"));
 
-/// Editable artifact facts with fixed scoped identities and untrusted summaries.
+/// Editable artifact facts with portable names and untrusted summaries.
 ///
 /// File conversion uses the private wire records through to_bytes/from_bytes.
 /// Verification and runtime adoption must retain and validate the enclosing scope.
@@ -187,24 +184,13 @@ impl KbcArtifact {
     pub fn into_verified(
         self,
         requirements: &ArtifactCompatibility,
-        context: &DefinitionContext,
         cancel: &CancellationToken,
     ) -> Result<VerifiedArtifact, ArtifactValidationError> {
-        let verification = self.validate_execution(requirements, context, cancel)?;
-        let bytecode = VerifiedBytecodeProgram::from_verified(
-            self.program,
-            verification,
-            context.snapshot(),
-            cancel,
-        )?;
-        let source = self
-            .source
-            .map(|source| {
-                DefinitionMetadata::checked(context.snapshot(), source, cancel).map(|metadata| {
-                    VerifiedSourcePackage::from_validated(metadata, bytecode.product_identity())
-                })
-            })
-            .transpose()?;
+        let verification = self.validate_execution(requirements, cancel)?;
+        let bytecode = VerifiedBytecodeProgram::from_verified(self.program, verification, cancel)?;
+        let source = self.source.map(|source| {
+            VerifiedSourcePackage::from_validated(source, bytecode.product_identity())
+        });
         Ok(VerifiedArtifact {
             bytecode,
             portable_mir: self.portable_mir,
@@ -216,11 +202,10 @@ impl KbcArtifact {
     pub fn from_program(
         program: BytecodeProgram,
         options: ArtifactBuildOptions,
-        context: &DefinitionContext,
         cancel: &CancellationToken,
     ) -> Result<Self, ArtifactValidationError> {
-        let program = VerifiedBytecodeProgram::new(program, context, cancel)?;
-        Self::from_verified(program, options, cancel).map(DefinitionMetadata::into_records)
+        let program = VerifiedBytecodeProgram::new(program, cancel)?;
+        Self::from_verified(program, options, cancel)
     }
 
     /// Export an exact sealed program without repeating its executable proof.
@@ -232,11 +217,11 @@ impl KbcArtifact {
         program: VerifiedBytecodeProgram,
         options: ArtifactBuildOptions,
         cancel: &CancellationToken,
-    ) -> Result<DefinitionMetadata<Self>, ArtifactValidationError> {
+    ) -> Result<Self, ArtifactValidationError> {
         cancel
             .check()
-            .map_err(|_| ArtifactValidationError::Identity(DefinitionMappingError::Cancelled))?;
-        let (definitions, program) = program.into_unverified().into_parts();
+            .map_err(|_| ArtifactValidationError::Identity(DefinitionReferenceError::Cancelled))?;
+        let program = program.into_unverified();
         if options
             .portable_mir
             .as_ref()
@@ -246,7 +231,7 @@ impl KbcArtifact {
                 "portable MIR byte limit exceeded",
             ));
         }
-        if let Some(reason) = program_count_limit(&program, &definitions) {
+        if let Some(reason) = program_count_limit(&program) {
             return Err(ArtifactValidationError::ResourceLimit(reason));
         }
         if let Some(reason) =
@@ -259,7 +244,7 @@ impl KbcArtifact {
                 "artifact encoded size limit exceeded",
             ));
         }
-        let verification = VerificationMetadata::build(&program, &options, &definitions)?;
+        let verification = VerificationMetadata::build(&program, &options)?;
         let module = &program.modules[program.root.index()];
         let debug = options.debug;
         let signatures = options.signatures;
@@ -292,28 +277,25 @@ impl KbcArtifact {
             portable_mir,
             source: None,
         };
-        artifact.validate_resource_limits(&definitions, cancel)?;
-        artifact.header.content_hash = artifact.compute_content_hash(&definitions)?;
-        DefinitionMetadata::checked(definitions, artifact, cancel)
-            .map_err(ArtifactValidationError::Identity)
+        artifact.validate_resource_limits(cancel)?;
+        artifact.header.content_hash = artifact.compute_content_hash()?;
+        check_cancel(cancel)?;
+        Ok(artifact)
     }
 
-    /// Bound the complete editable envelope and check its reference scope.
+    /// Bound the complete editable envelope and its portable identity dictionary.
     /// This does not establish compatibility, graph validity or executable evidence.
     pub fn validate_resource_limits(
         &self,
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
     ) -> Result<(), ArtifactValidationError> {
         if let Some(source) = &self.source {
             source.validate_limits(cancel)?;
         }
-        if let Some(reason) = artifact_count_limit(self, definitions) {
+        if let Some(reason) = artifact_count_limit(self) {
             return Err(ArtifactValidationError::ResourceLimit(reason));
         }
-        // Check every envelope reference against the input prefix before verification
-        // collects implicit declaration names in the append-only context.
-        let portable = wire::encode_artifact(self, definitions, cancel)?;
+        let portable = wire::encode_artifact(self, cancel)?;
         if exceeds_encoded_size(&portable) {
             return Err(ArtifactValidationError::ResourceLimit(
                 "artifact encoded size limit exceeded",
@@ -325,30 +307,21 @@ impl KbcArtifact {
     pub fn validate_for_loader(
         &self,
         requirements: &ArtifactCompatibility,
-        context: &DefinitionContext,
         cancel: &CancellationToken,
     ) -> Result<(), ArtifactValidationError> {
-        self.validate_execution(requirements, context, cancel)
-            .map(|_| ())
+        self.validate_execution(requirements, cancel).map(|_| ())
     }
 
     fn validate_execution(
         &self,
         requirements: &ArtifactCompatibility,
-        context: &DefinitionContext,
         cancel: &CancellationToken,
     ) -> Result<ProgramVerification, ArtifactValidationError> {
-        self.validate_resource_limits(&context.snapshot(), cancel)?;
+        self.validate_resource_limits(cancel)?;
         self.validate_header(requirements)?;
-        let definitions = identity::collect(
-            &self.program.modules.iter().collect::<Vec<_>>(),
-            context,
-            cancel,
-        )
-        .map_err(ArtifactValidationError::Bytecode)?;
-        let verification = verify_graph(&self.program, &definitions, cancel)
-            .map_err(ArtifactValidationError::Bytecode)?;
-        if self.header.content_hash != self.compute_content_hash(&definitions)? {
+        let verification =
+            verify_graph(&self.program, cancel).map_err(ArtifactValidationError::Bytecode)?;
+        if self.header.content_hash != self.compute_content_hash()? {
             return Err(ArtifactValidationError::ContentHashMismatch);
         }
         let module = &self.program.modules[self.program.root.index()];
@@ -390,8 +363,7 @@ impl KbcArtifact {
         if !self.verification.bytecode_verified {
             return Err(ArtifactValidationError::UnverifiedBytecode);
         }
-        if self.verification.dependency_fingerprints
-            != self.program.dependency_fingerprints(&definitions)?
+        if self.verification.dependency_fingerprints != self.program.dependency_fingerprints()?
             || self.verification.loader.dependency_fingerprints
                 != self.verification.dependency_fingerprints
             || requirements
@@ -416,10 +388,8 @@ impl KbcArtifact {
             &ArtifactBuildOptions {
                 runtime_abi_version: self.header.runtime_abi_version.clone(),
                 runtime_helper_abi_version: self.header.runtime_helper_abi_version.clone(),
-
                 ..Default::default()
             },
-            &definitions,
         )?;
         if self.verification != derived {
             return Err(ArtifactValidationError::VerificationMetadataMismatch);
@@ -436,20 +406,23 @@ impl KbcArtifact {
             return Err(ArtifactValidationError::TableMismatch);
         }
         if let Some(source) = &self.source {
-            source_package::validate_records(source, &self.program, &definitions, cancel)?;
+            source_package::validate_records(source, &self.program, cancel)?;
         }
+        check_cancel(cancel)?;
         Ok(verification)
     }
 
-    pub fn to_bytes(&self, definitions: &DefinitionTable) -> Result<Vec<u8>, ArtifactCodecError> {
-        if let Some(reason) = artifact_count_limit(self, definitions) {
+    pub fn to_bytes(&self) -> Result<Vec<u8>, ArtifactCodecError> {
+        if let Some(reason) = artifact_count_limit(self) {
             return Err(ArtifactCodecError {
                 message: reason.into(),
             });
         }
-        let portable = wire::encode_artifact(self, definitions, &CancellationToken::default())
-            .map_err(|error| ArtifactCodecError {
-                message: error.to_string(),
+        let portable =
+            wire::encode_artifact(self, &CancellationToken::default()).map_err(|error| {
+                ArtifactCodecError {
+                    message: error.to_string(),
+                }
             })?;
         if exceeds_encoded_size(&portable) {
             return Err(ArtifactCodecError {
@@ -461,7 +434,7 @@ impl KbcArtifact {
             .map_err(ArtifactCodecError::from)
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<DefinitionMetadata<Self>, ArtifactCodecError> {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ArtifactCodecError> {
         if bytes.len() as u64 > MAX_ARTIFACT_BYTES {
             return Err(ArtifactCodecError {
                 message: "artifact exceeds size limit".into(),
@@ -483,7 +456,7 @@ impl KbcArtifact {
             .map_err(|error| ArtifactCodecError {
                 message: error.to_string(),
             })?;
-        if let Some(reason) = artifact_count_limit(artifact.records(), artifact.definitions()) {
+        if let Some(reason) = artifact_count_limit(&artifact) {
             return Err(ArtifactCodecError {
                 message: reason.into(),
             });
@@ -533,13 +506,10 @@ impl KbcArtifact {
         Ok(())
     }
 
-    fn compute_content_hash(
-        &self,
-        definitions: &DefinitionTable,
-    ) -> Result<ArtifactFingerprint, DefinitionMappingError> {
+    fn compute_content_hash(&self) -> Result<ArtifactFingerprint, DefinitionReferenceError> {
         let mut content = self.clone();
         content.header.content_hash = ArtifactFingerprint::empty();
-        ArtifactFingerprint::of_artifact(&content, definitions)
+        ArtifactFingerprint::of_artifact(&content)
     }
 }
 
@@ -570,68 +540,45 @@ pub struct ArtifactFingerprint(pub u64);
 
 impl ArtifactFingerprint {
     /// Hash public ABI facts through their codec-owned records and reference table.
-    /// Scope validation does not grant ABI verification or reload compatibility.
-    pub fn of_public_item(
-        item: &PublicItem,
-        definitions: &DefinitionTable,
-    ) -> Result<Self, DefinitionMappingError> {
+    /// Encoding does not grant ABI verification or reload compatibility.
+    pub fn of_public_item(item: &PublicItem) -> Result<Self, DefinitionReferenceError> {
         let cancel = CancellationToken::default();
-        let mut references = HashSet::new();
-        item.visit_definition_ids(
-            &mut |id| {
-                references.insert(*id);
-                Ok(())
-            },
-            &cancel,
-        )?;
-        let encoding = definitions.encode(references)?;
+        let encoding = wire::encoding(item, &cancel)?;
         let record = PublicItemRecord::encode(item, &encoding, &cancel)?;
         Ok(Self::of_serialized(&(record, encoding.table)))
     }
 
     pub(crate) fn checked_program(
         program: &BytecodeProgram,
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         cancel
             .check()
-            .map_err(|_| DefinitionMappingError::Cancelled)?;
-        let fingerprint = Self::of_serialized(&wire::encode_program(program, definitions, cancel)?);
+            .map_err(|_| DefinitionReferenceError::Cancelled)?;
+        let fingerprint = Self::of_serialized(&wire::encode_program(program, cancel)?);
         cancel
             .check()
-            .map_err(|_| DefinitionMappingError::Cancelled)?;
+            .map_err(|_| DefinitionReferenceError::Cancelled)?;
         Ok(fingerprint)
     }
 
     /// Hash an executable program's canonical referenced closure.
-    pub fn of_program(
-        program: &BytecodeProgram,
-        definitions: &DefinitionTable,
-    ) -> Result<Self, DefinitionMappingError> {
-        Self::checked_program(program, definitions, &CancellationToken::default())
+    pub fn of_program(program: &BytecodeProgram) -> Result<Self, DefinitionReferenceError> {
+        Self::checked_program(program, &CancellationToken::default())
     }
 
     /// Hash an executable module's canonical referenced closure.
-    pub fn of_module(
-        module: &BytecodeModule,
-        definitions: &DefinitionTable,
-    ) -> Result<Self, DefinitionMappingError> {
+    pub fn of_module(module: &BytecodeModule) -> Result<Self, DefinitionReferenceError> {
         Ok(Self::of_serialized(&wire::encode_module(
             module,
-            definitions,
             &CancellationToken::default(),
         )?))
     }
 
     /// Hash an artifact envelope's canonical referenced closure, including its header.
-    pub fn of_artifact(
-        artifact: &KbcArtifact,
-        definitions: &DefinitionTable,
-    ) -> Result<Self, DefinitionMappingError> {
+    pub fn of_artifact(artifact: &KbcArtifact) -> Result<Self, DefinitionReferenceError> {
         Ok(Self::of_serialized(&wire::encode_artifact(
             artifact,
-            definitions,
             &CancellationToken::default(),
         )?))
     }
@@ -841,8 +788,7 @@ impl VerificationMetadata {
     fn build(
         program: &BytecodeProgram,
         options: &ArtifactBuildOptions,
-        definitions: &DefinitionTable,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         let module = &program.modules[program.root.index()];
         let typed_path_fingerprints = module
             .paths
@@ -862,11 +808,11 @@ impl VerificationMetadata {
             .iter()
             .map(|item| {
                 Ok(PublicAbiFingerprint {
-                    name: item.fingerprint_name(definitions)?,
-                    fingerprint: ArtifactFingerprint::of_public_item(item, definitions)?,
+                    name: item.fingerprint_name().map_err(wire::definition_error)?,
+                    fingerprint: ArtifactFingerprint::of_public_item(item)?,
                 })
             })
-            .collect::<Result<Vec<_>, DefinitionMappingError>>()?;
+            .collect::<Result<Vec<_>, DefinitionReferenceError>>()?;
 
         Ok(Self {
             bytecode_verified: true,
@@ -900,13 +846,12 @@ impl VerificationMetadata {
                 .collect(),
             typed_path_fingerprints: typed_path_fingerprints.clone(),
             public_abi_fingerprints: public_abi_fingerprints.clone(),
-            dependency_fingerprints: program.dependency_fingerprints(definitions)?,
-
+            dependency_fingerprints: program.dependency_fingerprints()?,
             loader: LoaderValidationMetadata {
                 module_identity: module.identity.clone(),
                 runtime_abi_version: options.runtime_abi_version.clone(),
                 runtime_helper_abi_version: options.runtime_helper_abi_version.clone(),
-                dependency_fingerprints: program.dependency_fingerprints(definitions)?,
+                dependency_fingerprints: program.dependency_fingerprints()?,
                 typed_path_fingerprints,
                 public_abi_fingerprints,
             },
@@ -973,7 +918,6 @@ pub struct ArtifactBuildOptions {
     pub module_epoch: Option<ModuleEpoch>,
     pub runtime_abi_version: String,
     pub runtime_helper_abi_version: String,
-
     pub debug: Option<DebugMetadata>,
     pub signatures: Option<ArtifactSignatures>,
     pub portable_mir: Option<PortableMir>,
@@ -985,7 +929,6 @@ impl Default for ArtifactBuildOptions {
             module_epoch: None,
             runtime_abi_version: KAGARI_RUNTIME_ABI_VERSION.to_owned(),
             runtime_helper_abi_version: KAGARI_RUNTIME_HELPER_ABI_VERSION.to_owned(),
-
             debug: None,
             signatures: None,
             portable_mir: None,
@@ -1062,8 +1005,8 @@ pub struct ArtifactSignature {
 pub enum ArtifactValidationError {
     #[error("invalid exact source package: {0}")]
     Source(SourcePackageError),
-    #[error("artifact identity conversion failed: {0}")]
-    Identity(#[from] DefinitionMappingError),
+    #[error("artifact definition reference error: {0}")]
+    Identity(#[from] DefinitionReferenceError),
     #[error("invalid KBC magic bytes {0:?}")]
     InvalidMagic([u8; 4]),
     #[error("artifact format version mismatch: expected {expected}, found {found}")]
@@ -1091,7 +1034,6 @@ pub enum ArtifactValidationError {
     ResourceLimit(&'static str),
     #[error("artifact dependency fingerprints mismatch")]
     DependencyFingerprintMismatch,
-
     #[error("artifact typed path fingerprints mismatch")]
     PathFingerprintMismatch,
     #[error("artifact public ABI fingerprints mismatch")]
@@ -1137,7 +1079,6 @@ impl ArtifactValidationError {
             Self::TableMismatch => "KG_ARTIFACT_TABLE_MISMATCH",
             Self::ResourceLimit(_) => "KG_ARTIFACT_RESOURCE_LIMIT",
             Self::DependencyFingerprintMismatch => "KG_ARTIFACT_DEPENDENCY_FINGERPRINT_MISMATCH",
-
             Self::PathFingerprintMismatch => "KG_ARTIFACT_PATH_FINGERPRINT_MISMATCH",
             Self::PublicAbiFingerprintMismatch => "KG_ARTIFACT_PUBLIC_ABI_FINGERPRINT_MISMATCH",
             Self::Bytecode(error) => error.code(),
@@ -1166,7 +1107,7 @@ pub type DependencyFingerprintBuffer = Vec<DependencyFingerprint>;
 #[cfg(test)]
 mod canonical_tests;
 
-mod mapping;
+mod references;
 
 #[cfg(test)]
 mod identity_tests;

@@ -5,7 +5,7 @@ use crate::{
     error::RuntimeError,
     host::{HostPathAdapter, HostPathDescriptorId, HostPathSegment, HostRegistry},
     metadata::{TypeId, TypeRegistry},
-    module::{LinkedHostBindings, admission::DefinitionAdmission},
+    module::LinkedHostBindings,
 };
 use kagari_abi::representation::ValueType;
 use kagari_bytecode::{instruction::BytecodeInstruction, module::BytecodeModule};
@@ -41,21 +41,20 @@ impl HostRegistry {
         &'a self,
         module: &'a BytecodeModule,
         types: &TypeRegistry,
-        admission: &DefinitionAdmission,
     ) -> Result<(LinkedHostBindings, AdmittedPaths<'a>), RuntimeError> {
         let mut admitted = AdmittedPaths::default();
-        let definitions = admission.source();
         for (required, contract) in module
-            .path_contracts(definitions)
+            .path_contracts()
             .map_err(|error| RuntimeError::typed_path_validation(error.to_string()))?
         {
             let fingerprint = contract
-                .fingerprint(definitions)
+                .fingerprint()
                 .map_err(|error| RuntimeError::typed_path_validation(error.to_string()))?;
-            let adopted = admission.runtime(required, &Default::default())?;
             let mut candidates = self
                 .path_descriptors()
-                .filter(|path| path.abi_fingerprint.0 == fingerprint && path.declaration == adopted)
+                .filter(|path| {
+                    path.abi_fingerprint.0 == fingerprint && &path.declaration == required
+                })
                 .filter_map(|path| Some((path.id, self.path_adapters.get(&path.id)?)));
             let mismatch = || {
                 RuntimeError::typed_path_validation(
@@ -70,16 +69,18 @@ impl HostRegistry {
         }
         let mut host_types = HashMap::new();
         for required in &module.external_types {
-            let registered = admission.runtime(required, &Default::default())?;
             let id = types
-                .external_type(&registered)
-                .filter(|id| self.matches_type(*id, &registered.declaration))
+                .external_type(required)
+                .filter(|id| self.matches_type(*id, &required.declaration))
                 .ok_or_else(|| {
                     RuntimeError::module_validation(
                         "external type lacks its exact installed metadata slot",
                     )
                 })?;
-            if host_types.insert(required.declaration, id).is_some() {
+            if host_types
+                .insert(required.declaration.clone(), id)
+                .is_some()
+            {
                 return Err(RuntimeError::module_validation(
                     "external type has duplicate metadata owners",
                 ));
@@ -89,9 +90,10 @@ impl HostRegistry {
             .paths
             .iter()
             .map(|required| {
-                let mut candidates = self
-                    .path_descriptors()
-                    .filter(|path| path.abi_fingerprint.0 == required.contract_fingerprint);
+                let mut candidates = admitted.entries.values().filter_map(|(id, _)| {
+                    let path = self.path_descriptor(*id)?;
+                    (path.abi_fingerprint.0 == required.contract_fingerprint).then_some(path)
+                });
                 let actual = candidates.next().ok_or_else(|| {
                     RuntimeError::typed_path_validation("required path contract is not registered")
                 })?;
@@ -172,7 +174,7 @@ impl HostRegistry {
         types: &TypeRegistry,
     ) -> Result<HostPathContract, RuntimeError> {
         declaration
-            .contract(&types.external_declarations(), &self.definitions())
+            .contract(&types.external_declarations())
             .map_err(|error| RuntimeError::typed_path_validation(error.to_string()))
     }
 
@@ -187,7 +189,9 @@ impl HostRegistry {
         let portable_type = |id| {
             self.type_declarations
                 .iter()
-                .find_map(|(declaration, actual)| (*actual == id).then_some(Ty::Host(*declaration)))
+                .find_map(|(declaration, actual)| {
+                    (*actual == id).then(|| Ty::Host(declaration.clone()))
+                })
                 .or_else(|| types.path_value_type(id))
                 .ok_or_else(|| {
                     RuntimeError::typed_path_validation("path type has no portable contract")

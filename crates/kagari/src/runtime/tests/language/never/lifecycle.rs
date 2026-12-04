@@ -44,10 +44,7 @@ fn never_preserves_effects_and_releases_resources_on_traps_and_cancellation() {
         portable::installation(Some(output(effects.clone())), &Default::default()).unwrap();
     for encoded in [false, true] {
         let artifact = if encoded {
-            BytecodeArtifact::from_bytes(
-                &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-            )
-            .unwrap()
+            BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
             artifact.clone()
         };

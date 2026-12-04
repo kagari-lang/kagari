@@ -88,7 +88,6 @@ fn module_with_executable_function() -> BytecodeModule {
 
 #[test]
 fn load_rejects_missing_function_terminator_before_publication() {
-    let context = DefinitionContext::new().unwrap();
     let mut module = module_with_executable_function();
     module.functions[0].instructions.clear();
     let mut runtime = Runtime::default();
@@ -100,15 +99,14 @@ fn load_rejects_missing_function_terminator_before_publication() {
             root: ModuleRef::new(0),
             modules: vec![module],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
     assert_eq!(runtime.modules().loaded_count(), 0);
 }
 
-fn artifact_with_loader_fingerprints(context: &DefinitionContext) -> KbcArtifact {
+fn artifact_with_loader_fingerprints() -> KbcArtifact {
     let dependency = BytecodeModule {
         identity: kagari_common::identity::ModuleIdentity::single_file("pkg/dependency"),
         ..Default::default()
@@ -121,11 +119,10 @@ fn artifact_with_loader_fingerprints(context: &DefinitionContext) -> KbcArtifact
             root: ModuleRef::new(1),
             modules: vec![dependency, root],
         }
-        .build(context),
+        .build(),
         ArtifactBuildOptions {
             ..Default::default()
         },
-        context,
         &Default::default(),
     )
     .unwrap()
@@ -142,7 +139,6 @@ fn compatibility_for_artifact(artifact: &KbcArtifact) -> ArtifactCompatibility {
 
 #[test]
 fn reload_publishes_valid_candidate_after_validation() {
-    let context = DefinitionContext::new().unwrap();
     let mut runtime = Runtime::default();
     let loaded_program = load_bytecode(
         &mut runtime,
@@ -152,8 +148,7 @@ fn reload_publishes_valid_candidate_after_validation() {
             root: ModuleRef::new(0),
             modules: vec![module_with_public_function(BuiltinType::I32)],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .expect("module should load");
     let loaded = runtime.select_program(&loaded_program).unwrap();
@@ -167,8 +162,7 @@ fn reload_publishes_valid_candidate_after_validation() {
                 root: ModuleRef::new(0),
                 modules: vec![module_with_public_function(BuiltinType::I32)],
             }
-            .metadata(context.snapshot(), &Default::default())
-            .unwrap(),
+            .build(),
         )
         .and_then(|candidate| runtime.publish_staged_reload(candidate))
         .expect("compatible module should reload");
@@ -199,7 +193,6 @@ fn reload_publishes_valid_candidate_after_validation() {
 
 #[test]
 fn reload_rejects_public_abi_changes_before_publication() {
-    let context = DefinitionContext::new().unwrap();
     let mut runtime = Runtime::default();
     let loaded_program = load_bytecode(
         &mut runtime,
@@ -209,8 +202,7 @@ fn reload_rejects_public_abi_changes_before_publication() {
             root: ModuleRef::new(0),
             modules: vec![module_with_public_function(BuiltinType::I32)],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .expect("module should load");
     let loaded = runtime.select_program(&loaded_program).unwrap();
@@ -225,8 +217,7 @@ fn reload_rejects_public_abi_changes_before_publication() {
                 root: ModuleRef::new(0),
                 modules: vec![module_with_public_function(BuiltinType::String)],
             }
-            .metadata(context.snapshot(), &Default::default())
-            .unwrap(),
+            .build(),
         )
         .and_then(|candidate| runtime.publish_staged_reload(candidate))
         .expect_err("public ABI change should reject reload");
@@ -245,7 +236,6 @@ fn reload_rejects_public_abi_changes_before_publication() {
 
 #[test]
 fn pure_reload_validation_rejects_stale_active_epoch() {
-    let context = DefinitionContext::new().unwrap();
     let mut runtime = Runtime::default();
     let first_program = load_bytecode(
         &mut runtime,
@@ -255,8 +245,7 @@ fn pure_reload_validation_rejects_stale_active_epoch() {
             root: ModuleRef::new(0),
             modules: vec![module_with_public_function(BuiltinType::I32)],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .expect("module should load");
     let first = runtime.select_program(&first_program).unwrap();
@@ -269,8 +258,7 @@ fn pure_reload_validation_rejects_stale_active_epoch() {
                 root: ModuleRef::new(0),
                 modules: vec![module_with_public_function(BuiltinType::I32)],
             }
-            .metadata(context.snapshot(), &Default::default())
-            .unwrap(),
+            .build(),
         )
         .and_then(|candidate| runtime.publish_staged_reload(candidate))
         .expect("compatible module should reload");
@@ -285,9 +273,9 @@ fn pure_reload_validation_rejects_stale_active_epoch() {
             root: ModuleRef::new(0),
             modules: vec![module_with_public_function(BuiltinType::I32)],
         }
-        .build(&context),
+        .build(),
         Some(&second),
-        &context,
+        &Default::default(),
     )
     .expect_err("stale active epoch should reject reload");
 
@@ -309,20 +297,10 @@ fn pure_reload_validation_rejects_stale_active_epoch() {
 
 #[test]
 fn reload_artifact_validates_loader_compatibility_before_publication() {
-    let context = DefinitionContext::new().unwrap();
-    let artifact = artifact_with_loader_fingerprints(&context);
+    let artifact = artifact_with_loader_fingerprints();
     let mut runtime = Runtime::default();
-    let loaded_program = load_bytecode(
-        &mut runtime,
-        "reloadable",
-        DefinitionMetadata::checked(
-            context.snapshot(),
-            artifact.program.clone(),
-            &Default::default(),
-        )
-        .unwrap(),
-    )
-    .expect("module should load");
+    let loaded_program = load_bytecode(&mut runtime, "reloadable", artifact.program.clone())
+        .expect("module should load");
     let loaded = runtime.select_program(&loaded_program).unwrap();
     let before_count = runtime.modules().loaded_count();
 
@@ -330,7 +308,7 @@ fn reload_artifact_validates_loader_compatibility_before_publication() {
         .stage_reload_artifact(
             &loaded_program,
             None,
-            DefinitionMetadata::checked(context.snapshot(), artifact, &Default::default()).unwrap(),
+            artifact,
             &ArtifactCompatibility {
                 dependency_fingerprints: Some(Vec::new()),
                 ..Default::default()
@@ -353,30 +331,15 @@ fn reload_artifact_validates_loader_compatibility_before_publication() {
 
 #[test]
 fn reload_artifact_publishes_after_loader_and_reload_validation() {
-    let context = DefinitionContext::new().unwrap();
-    let artifact = artifact_with_loader_fingerprints(&context);
+    let artifact = artifact_with_loader_fingerprints();
     let compatibility = compatibility_for_artifact(&artifact);
     let mut runtime = Runtime::default();
-    let loaded_program = load_bytecode(
-        &mut runtime,
-        "reloadable",
-        DefinitionMetadata::checked(
-            context.snapshot(),
-            artifact.program.clone(),
-            &Default::default(),
-        )
-        .unwrap(),
-    )
-    .expect("module should load");
+    let loaded_program = load_bytecode(&mut runtime, "reloadable", artifact.program.clone())
+        .expect("module should load");
     let loaded = runtime.select_program(&loaded_program).unwrap();
 
     runtime
-        .stage_reload_artifact(
-            &loaded_program,
-            None,
-            DefinitionMetadata::checked(context.snapshot(), artifact, &Default::default()).unwrap(),
-            &compatibility,
-        )
+        .stage_reload_artifact(&loaded_program, None, artifact, &compatibility)
         .and_then(|candidate| runtime.publish_staged_reload(candidate))
         .expect("compatible artifact should reload");
 
@@ -392,36 +355,17 @@ fn reload_artifact_publishes_after_loader_and_reload_validation() {
 
 #[test]
 fn staged_reload_failure_and_stale_publication_preserve_the_active_entry() {
-    let context = DefinitionContext::new().unwrap();
-    let artifact = artifact_with_loader_fingerprints(&context);
+    let artifact = artifact_with_loader_fingerprints();
     let mut runtime = Runtime::default();
-    let baseline_program = load_bytecode(
-        &mut runtime,
-        "reloadable",
-        DefinitionMetadata::checked(
-            context.snapshot(),
-            artifact.program.clone(),
-            &Default::default(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    let baseline_program =
+        load_bytecode(&mut runtime, "reloadable", artifact.program.clone()).unwrap();
     let baseline = runtime.select_program(&baseline_program).unwrap();
     let stage = |runtime: &mut Runtime| {
         let prepared = runtime
             .prepare_reload(
                 &baseline_program,
                 None,
-                VerifiedProgram::new(
-                    DefinitionMetadata::checked(
-                        context.snapshot(),
-                        artifact.program.clone(),
-                        &Default::default(),
-                    )
-                    .unwrap(),
-                    &context,
-                )
-                .unwrap(),
+                VerifiedProgram::new(artifact.program.clone(), &Default::default()).unwrap(),
             )
             .unwrap();
         runtime.stage_prepared_reload(prepared).unwrap()
@@ -465,20 +409,10 @@ fn staged_reload_failure_and_stale_publication_preserve_the_active_entry() {
 
 #[test]
 fn prepared_reload_is_inert_and_rejects_a_stale_publication() {
-    let context = DefinitionContext::new().unwrap();
-    let artifact = artifact_with_loader_fingerprints(&context);
+    let artifact = artifact_with_loader_fingerprints();
     let mut runtime = Runtime::default();
-    let baseline_program = load_bytecode(
-        &mut runtime,
-        "reloadable",
-        DefinitionMetadata::checked(
-            context.snapshot(),
-            artifact.program.clone(),
-            &Default::default(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    let baseline_program =
+        load_bytecode(&mut runtime, "reloadable", artifact.program.clone()).unwrap();
     let baseline = runtime.select_program(&baseline_program).unwrap();
     let before_count = runtime.modules().loaded_count();
     let before_resources = runtime.resources().counters();
@@ -487,16 +421,7 @@ fn prepared_reload_is_inert_and_rejects_a_stale_publication() {
             .prepare_reload(
                 &baseline_program,
                 None,
-                VerifiedProgram::new(
-                    DefinitionMetadata::checked(
-                        context.snapshot(),
-                        artifact.program.clone(),
-                        &Default::default(),
-                    )
-                    .unwrap(),
-                    &context,
-                )
-                .unwrap(),
+                VerifiedProgram::new(artifact.program.clone(), &Default::default()).unwrap(),
             )
             .unwrap()
     };
@@ -533,7 +458,6 @@ fn prepared_reload_is_inert_and_rejects_a_stale_publication() {
 
 #[test]
 fn reload_preserves_independent_installation_caches_despite_matching_dependency_metadata() {
-    let context = DefinitionContext::new().unwrap();
     let dependency_v1 = KbcArtifact::from_program(
         ProgramFixture {
             exports: Default::default(),
@@ -543,9 +467,8 @@ fn reload_preserves_independent_installation_caches_despite_matching_dependency_
                 1,
             )],
         }
-        .build(&context),
+        .build(),
         ArtifactBuildOptions::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
@@ -558,27 +481,17 @@ fn reload_preserves_independent_installation_caches_despite_matching_dependency_
                 2,
             )],
         }
-        .build(&context),
+        .build(),
         ArtifactBuildOptions::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
-    let dependency_v1_snapshot =
-        ReloadDependencySnapshot::from_artifact(&dependency_v1, &context.snapshot()).unwrap();
+    let dependency_v1_snapshot = ReloadDependencySnapshot::from_artifact(&dependency_v1).unwrap();
     let dependency_v2_compatibility = compatibility_for_artifact(&dependency_v2);
     let mut runtime = Runtime::default();
-    let dependency_program = load_bytecode(
-        &mut runtime,
-        "dependency",
-        DefinitionMetadata::checked(
-            context.snapshot(),
-            dependency_v1.program.clone(),
-            &Default::default(),
-        )
-        .unwrap(),
-    )
-    .expect("dependency should load");
+    let dependency_program =
+        load_bytecode(&mut runtime, "dependency", dependency_v1.program.clone())
+            .expect("dependency should load");
     let dependency = runtime.select_program(&dependency_program).unwrap();
     let consumer_program = load_bytecode(
         &mut runtime,
@@ -588,15 +501,14 @@ fn reload_preserves_independent_installation_caches_despite_matching_dependency_
             root: ModuleRef::new(0),
             modules: vec![module_with_public_function(BuiltinType::I32)],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .expect("consumer should load");
     let consumer = runtime.select_program(&consumer_program).unwrap();
     assert_ne!(dependency.installation_id(), consumer.installation_id());
     let mut consumer_snapshot = {
-        let metadata = consumer.to_unverified(&Default::default()).unwrap();
-        ReloadDependencySnapshot::from_bytecode(metadata.records(), metadata.definitions()).unwrap()
+        let metadata = consumer.to_unverified();
+        ReloadDependencySnapshot::from_bytecode(&metadata).unwrap()
     };
     consumer_snapshot
         .dependency_fingerprints
@@ -626,8 +538,7 @@ fn reload_preserves_independent_installation_caches_despite_matching_dependency_
         .stage_reload_artifact(
             &dependency_program,
             None,
-            DefinitionMetadata::checked(context.snapshot(), dependency_v2, &Default::default())
-                .unwrap(),
+            dependency_v2,
             &dependency_v2_compatibility,
         )
         .and_then(|candidate| runtime.publish_staged_reload(candidate))
@@ -648,7 +559,6 @@ fn reload_preserves_independent_installation_caches_despite_matching_dependency_
 
 #[test]
 fn reload_invalidates_interpreter_cache_for_new_epoch_even_when_public_abi_is_stable() {
-    let context = DefinitionContext::new().unwrap();
     let mut runtime = Runtime::default();
     let loaded_program = load_bytecode(
         &mut runtime,
@@ -661,16 +571,14 @@ fn reload_invalidates_interpreter_cache_for_new_epoch_even_when_public_abi_is_st
                 1,
             )],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .expect("module should load");
     let loaded = runtime.select_program(&loaded_program).unwrap();
     let artifact = runtime
         .register_interpreter_cache(loaded.key(), None, {
-            let metadata = loaded.to_unverified(&Default::default()).unwrap();
-            ReloadDependencySnapshot::from_bytecode(metadata.records(), metadata.definitions())
-                .unwrap()
+            let metadata = loaded.to_unverified();
+            ReloadDependencySnapshot::from_bytecode(&metadata).unwrap()
         })
         .expect("function cache should register");
 
@@ -695,8 +603,7 @@ fn reload_invalidates_interpreter_cache_for_new_epoch_even_when_public_abi_is_st
                     2,
                 )],
             }
-            .metadata(context.snapshot(), &Default::default())
-            .unwrap(),
+            .build(),
         )
         .and_then(|candidate| runtime.publish_staged_reload(candidate))
         .expect("implementation-only reload should publish a new epoch");
@@ -718,26 +625,16 @@ fn reload_invalidates_interpreter_cache_for_new_epoch_even_when_public_abi_is_st
 
 #[test]
 fn failed_reload_does_not_invalidate_interpreter_caches() {
-    let context = DefinitionContext::new().unwrap();
-    let dependency_v1 = artifact_with_loader_fingerprints(&context);
-    let dependency_v1_snapshot =
-        ReloadDependencySnapshot::from_artifact(&dependency_v1, &context.snapshot()).unwrap();
+    let dependency_v1 = artifact_with_loader_fingerprints();
+    let dependency_v1_snapshot = ReloadDependencySnapshot::from_artifact(&dependency_v1).unwrap();
     let mut dependency_v2 = dependency_v1.clone();
     dependency_v2.program.modules[dependency_v2.program.root.index()]
         .constants
         .push(ConstantOperand::I32(2));
     let mut runtime = Runtime::default();
-    let dependency_program = load_bytecode(
-        &mut runtime,
-        "dependency",
-        DefinitionMetadata::checked(
-            context.snapshot(),
-            dependency_v1.program.clone(),
-            &Default::default(),
-        )
-        .unwrap(),
-    )
-    .expect("dependency should load");
+    let dependency_program =
+        load_bytecode(&mut runtime, "dependency", dependency_v1.program.clone())
+            .expect("dependency should load");
     let consumer_program = load_bytecode(
         &mut runtime,
         "consumer",
@@ -746,14 +643,13 @@ fn failed_reload_does_not_invalidate_interpreter_caches() {
             root: ModuleRef::new(0),
             modules: vec![module_with_public_function(BuiltinType::I32)],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .expect("consumer should load");
     let consumer = runtime.select_program(&consumer_program).unwrap();
     let mut consumer_snapshot = {
-        let metadata = consumer.to_unverified(&Default::default()).unwrap();
-        ReloadDependencySnapshot::from_bytecode(metadata.records(), metadata.definitions()).unwrap()
+        let metadata = consumer.to_unverified();
+        ReloadDependencySnapshot::from_bytecode(&metadata).unwrap()
     };
     consumer_snapshot
         .dependency_fingerprints
@@ -770,8 +666,7 @@ fn failed_reload_does_not_invalidate_interpreter_caches() {
         .stage_reload_artifact(
             &dependency_program,
             None,
-            DefinitionMetadata::checked(context.snapshot(), dependency_v2, &Default::default())
-                .unwrap(),
+            dependency_v2,
             &ArtifactCompatibility::default(),
         )
         .and_then(|candidate| runtime.publish_staged_reload(candidate))

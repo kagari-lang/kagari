@@ -19,7 +19,7 @@ use crate::{
         properties::ValueProperties,
     },
 };
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_gc::{
     access::Scope,
     error::GcError,
@@ -260,7 +260,7 @@ impl DeclarationCatalog {
                 "ambiguous task storage role",
             ));
         }
-        self.type_reference(&id)
+        self.type_reference(id)
     }
 
     pub fn task_type(&self) -> NativeResult<TypeRef> {
@@ -274,13 +274,12 @@ impl DeclarationCatalog {
 
 impl Runtime {
     pub(crate) fn task_role(&self, layout: NativeStorageLayout) -> NativeResult<DefinitionId> {
-        let mut ids = self.native_entries.catalog.types.ids().filter(|id| {
-            self.native_entries
-                .catalog
-                .types
-                .get_id(*id)
-                .is_some_and(|ty| ty.kind == TypeDefKind::NativeStorage(layout))
-        });
+        let mut ids = self
+            .native_entries
+            .catalog
+            .types
+            .iter()
+            .filter_map(|(id, ty)| (ty.kind == TypeDefKind::NativeStorage(layout)).then_some(id));
         let id = ids
             .next()
             .ok_or_else(|| RuntimeError::metadata_conflict("missing task storage role"))?;
@@ -289,7 +288,7 @@ impl Runtime {
                 "ambiguous task storage role",
             ));
         }
-        Ok(id)
+        Ok(id.clone())
     }
 
     pub(crate) fn allocate_task_payload<S: GcObject + Debug>(
@@ -304,7 +303,7 @@ impl Runtime {
         let storage = self
             .native_entries
             .storage
-            .get_id(nominal.declaration)
+            .get(&nominal.declaration)
             .cloned()
             .ok_or_else(|| RuntimeError::module_validation("task storage binding"))?;
         let mut conversion = ConversionContext::new(self, owner)?;

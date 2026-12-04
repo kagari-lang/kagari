@@ -45,13 +45,7 @@ fn type_alias_definition_scope_imports_reexports_and_navigation() {
     let TypeId::Struct(nominal) = &signature.return_type else {
         panic!("normalized struct");
     };
-    assert!(
-        file.definitions()
-            .resolve(nominal.declaration)
-            .unwrap()
-            .module()
-            .path_eq(&["library"])
-    );
+    assert!(nominal.declaration.module().path_eq(&["library"]));
 }
 
 #[test]

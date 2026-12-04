@@ -85,11 +85,12 @@ impl SourceAnalysis {
             .map_err(|error| match error {
                 ProgramCheckError::Cancelled => EmbeddingError::Cancelled,
                 ProgramCheckError::Exports(message) => EmbeddingError::Source { message },
-                ProgramCheckError::Identity(error) => EmbeddingError::Source {
-                    message: format!("invalid analysis definition metadata: {error}"),
-                },
+
                 ProgramCheckError::MissingFile(file) => EmbeddingError::Source {
                     message: format!("missing source file {file:?}"),
+                },
+                ProgramCheckError::InvalidSourceUnit(file) => EmbeddingError::Source {
+                    message: format!("invalid source unit for file {file:?}"),
                 },
                 ProgramCheckError::Diagnostics(records) => EmbeddingError::Diagnostics {
                     diagnostics: records

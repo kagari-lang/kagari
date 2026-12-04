@@ -20,7 +20,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::table::{DefinitionId, DefinitionTable},
+    identity::definition::DefinitionId,
     span::Span,
 };
 use kagari_source::{
@@ -29,7 +29,7 @@ use kagari_source::{
 };
 use kagari_types::{
     declaration::names::NameNamespace,
-    language::{self, requirements, role::LangRole, schema::CoreEnum},
+    language::{self, Protocol, requirements, role::LangRole, schema::CoreEnum},
     visibility::Visibility,
 };
 use std::collections::{BTreeMap, btree_map::Entry};
@@ -89,10 +89,7 @@ pub(crate) fn collect(
             unreachable!("trait declaration identity")
         };
         if item.visibility != Visibility::Public
-            || declarations
-                .definitions()
-                .lookup(&language::identity(role.protocol()))
-                != Some(*id)
+            || Protocol::from_definition(id) != Some(role.protocol())
         {
             report(
                 &name,
@@ -103,7 +100,7 @@ pub(crate) fn collect(
         }
         match items.entry(role) {
             Entry::Vacant(entry) => {
-                entry.insert(*id);
+                entry.insert(id.clone());
             }
             Entry::Occupied(_) => report(&name, "duplicate role", attribute.span),
         }
@@ -122,11 +119,11 @@ pub(crate) fn collect(
 }
 
 /// Both declaration routes arrive here with resolved payloads and member IDs.
-pub(crate) fn derive_failure_origin(actual: &mut EnumSignature, definitions: &DefinitionTable) {
+pub(crate) fn derive_failure_origin(actual: &mut EnumSignature) {
     let schema = CoreEnum::Result;
-    if definitions.lookup(&schema.declaration()) == Some(actual.id)
-        && projection::enumeration(actual, definitions)
-            .is_some_and(|record| schema.declaration_shape_valid(actual.id, &record, definitions))
+    if schema.declaration() == actual.id
+        && projection::enumeration(actual)
+            .is_some_and(|record| schema.declaration_shape_valid(&actual.id, &record))
     {
         actual.variants[1].reports_failure = true;
     }
@@ -141,18 +138,20 @@ pub(crate) fn validate_shapes(
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) {
-    let definitions = declarations.definitions();
     for required in CoreEnum::COMPARISON.into_iter().chain([CoreEnum::Result]) {
         let declaration = required.declaration();
         if declaration.module() != lowered.source.module_identity() {
             continue;
         }
-        let valid = definitions.lookup(&declaration).is_some_and(|owner| {
-            matches!(declarations.definition_target(&owner), Some(ResolvedName::Enum(id)) if lowered.module.enums[id.index()].visibility == Visibility::Public)
-                && aggregates.enumeration(&owner)
-                    .and_then(|actual| projection::enumeration(actual, definitions))
-                    .is_some_and(|record| required.shape_valid(owner, &record, definitions))
-        });
+        let public = matches!(
+            declarations.definition_target(&declaration),
+            Some(ResolvedName::Enum(id)) if lowered.module.enums[id.index()].visibility == Visibility::Public
+        );
+        let valid = public
+            && aggregates
+                .enumeration(&declaration)
+                .and_then(projection::enumeration)
+                .is_some_and(|record| required.shape_valid(&declaration, &record));
         if !valid {
             diagnostics.push(Diagnostic::error(DiagnosticKind::InvalidLanguageRole {
                 role: declaration.name().expect("core enum name").into(),
@@ -164,16 +163,16 @@ pub(crate) fn validate_shapes(
         if cancel.check().is_err() {
             return;
         }
-        if !aggregates.trait_(id).is_some_and(|actual| {
-            shapes::valid(actual, role.protocol(), declarations.definitions())
-        }) {
+        if !aggregates
+            .trait_(id)
+            .is_some_and(|actual| shapes::valid(actual, role.protocol()))
+        {
             diagnostics.push(Diagnostic::error(DiagnosticKind::InvalidLanguageRole {
                 role: role.name().into(),
                 reason: "declaration binders, parents or member shapes differ from language requirements".into(),
             }));
         }
     }
-    let try_from = conversion::try_from(definitions);
     for item in &lowered.module.traits {
         if cancel.check().is_err() {
             return;
@@ -184,7 +183,7 @@ pub(crate) fn validate_shapes(
         else {
             continue;
         };
-        let canonical = Some(actual.id) == try_from;
+        let canonical = conversion::is_try_from(&actual.id);
         if !canonical && actual.conversion_adapter.is_none() {
             continue;
         }
@@ -200,7 +199,7 @@ pub(crate) fn validate_shapes(
                     .is_none_or(|supplied| actual.conversion_adapter.as_ref() == Some(supplied)));
         if !exposed
             || !canonical_shape
-            || !conversion_valid(actual, definitions, canonical)
+            || !conversion_valid(actual, canonical)
             || !shapes::conversion_targets_valid(actual, aggregates)
         {
             diagnostics.push(Diagnostic::error(DiagnosticKind::InvalidLanguageRole {
@@ -220,25 +219,21 @@ fn conversion_exposed(
         return Ok(true);
     };
     Ok(declarations
-        .resolve_definition(adapter.result, NameNamespace::Type, cancel)?
+        .resolve_definition(&adapter.result, NameNamespace::Type, cancel)?
         .is_some())
 }
 
-fn conversion_valid(
-    actual: &TraitSignature,
-    definitions: &DefinitionTable,
-    canonical: bool,
-) -> bool {
-    projection::simple_trait(actual, definitions).is_some_and(|record| {
+fn conversion_valid(actual: &TraitSignature, canonical: bool) -> bool {
+    projection::simple_trait(actual).is_some_and(|record| {
         if canonical {
-            requirements::trait_shape_valid(actual.id, &record, definitions)
+            requirements::trait_shape_valid(&actual.id, &record)
         } else {
             record.supertraits.is_empty()
                 && record.methods.iter().all(|method| method.bounds.is_empty())
                 && record
                     .conversion_adapter
                     .as_ref()
-                    .is_some_and(|adapter| adapter.valid_in(&actual.id, &record, definitions))
+                    .is_some_and(|adapter| adapter.valid_in(&actual.id, &record))
         }
     })
 }

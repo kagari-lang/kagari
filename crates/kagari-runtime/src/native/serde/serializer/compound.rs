@@ -33,7 +33,7 @@ pub(crate) fn check_standard_enum(
     cx.owner()
         .conversion_catalog()
         .type_reference(&declaration)?;
-    if matches!(expected.ty(), Ty::Enum(nominal) if binding::matches(&nominal.declaration, &declaration, expected.definitions()) && nominal.arguments.len() == if result { 2 } else { 1 })
+    if matches!(expected.ty(), Ty::Enum(nominal) if binding::matches(&nominal.declaration, &declaration) && nominal.arguments.len() == if result { 2 } else { 1 })
     {
         Ok(())
     } else {

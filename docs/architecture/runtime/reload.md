@@ -42,7 +42,7 @@ Runtime. Sharing does not transfer Rust callback captures, heap objects, statics
 scheduler state or execution authority. Portable inputs still require independent
 verification at their process boundary.
 
-The Runtime stages installation-local records without remapping the entire code,
+The Runtime stages installation-local records without rewriting the verified code,
 export or source image. Fallible correspondence, layout/type admission and final
 call-table allocation precede visibility. Low-level staged initialization remains
 an explicit separate operation; ordinary SDK replacement executes no initializer
@@ -104,9 +104,9 @@ current installation only to reach the existing one-shot rejection, even after
 A has been collected; it never runs the body again.
 
 Associated-output lookup compares admitted Runtime identities, then looks up the
-member in the supplying fact's lexical identity scope. Transport changes those
-lookup keys to the recipient publication without changing the output value's
-original type provenance. This keeps an old generic body's projection usable
+member by its declaration name in the supplying fact. Checked publication
+correspondence can translate lookup keys without changing the output value's
+original installation or generation provenance. This keeps an old generic body's projection usable
 when an ordinary call selects a new implementation.
 
 Both candidate and retained records receive final generational target entries.

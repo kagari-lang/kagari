@@ -9,7 +9,7 @@ use crate::{
     native_import::callables::normalize_requirement,
     types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
 };
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionTable};
+use kagari_common::cancellation::CancellationToken;
 use kagari_types::{
     callable::{CallableImplementation, Signature},
     declaration::verify::types_in_scope,
@@ -38,12 +38,11 @@ impl SharedCall {
         &self,
         parameters: &[GenericParam],
         cancel: &CancellationToken,
-        definitions: &DefinitionTable,
     ) -> bool {
         access_valid(self.receiver_access, &self.signature.params)
             && (self.receiver_access.is_none()
                 || matches!(self.implementation, CallableImplementation::Native(_)))
-            && definitions.resolve(self.instance.declaration).is_ok()
+            && !(self.instance.declaration).is_root()
             && self.instance.arguments.len() <= 4096
             && self.instance.arguments.iter().all(Ty::within_wire_limits)
             && !self.arguments.is_empty()
@@ -52,7 +51,7 @@ impl SharedCall {
             && self
                 .constructions
                 .iter()
-                .all(|witness| witness.structurally_valid(parameters, definitions, cancel))
+                .all(|witness| witness.structurally_valid(parameters, cancel))
             && self.operations.len() <= 4096
             && self.signature.params.len() <= 4096
             && matches!(
@@ -66,12 +65,11 @@ impl SharedCall {
                     .chain([&self.signature.result]),
                 parameters,
                 cancel,
-                definitions,
             )
             && self
                 .operations
                 .iter()
-                .all(|operation| operation.structurally_valid(parameters, definitions))
+                .all(|operation| operation.structurally_valid(parameters))
     }
 
     pub fn check(
@@ -83,18 +81,17 @@ impl SharedCall {
         assumptions: &[GenericBound],
         cancel: &CancellationToken,
     ) -> Result<bool, TypeTransformError> {
-        let definitions = catalog.definitions();
-        if !self.structurally_valid(parameters, cancel, definitions)
-            || !body.valid(&self.instance, cancel, definitions)
+        if !self.structurally_valid(parameters, cancel)
+            || !body.valid(&self.instance, cancel)
             || body.parameters.len() != self.arguments.len()
         {
             return Ok(false);
         }
-        if let CallableImplementation::Native(binding) = self.implementation
+        if let CallableImplementation::Native(ref binding) = self.implementation
             && catalog
-                .native_declaration(self.instance.declaration)
+                .native_declaration(self.instance.declaration.clone())
                 .is_none_or(|declaration| {
-                    declaration.function.implementation != CallableImplementation::Native(binding)
+                    !matches!(&declaration.function.implementation, CallableImplementation::Native(id) if id == binding)
                         || declaration.function.method_policy.receiver_access
                             != self.receiver_access
                 })
@@ -113,7 +110,7 @@ impl SharedCall {
         {
             return Ok(false);
         }
-        let bounds = substitution.apply_bounds(&body.bounds, catalog.definitions(), cancel)?;
+        let bounds = substitution.apply_bounds(&body.bounds, cancel)?;
         for bound in &bounds {
             if !catalog.constraints_hold(&bound.ty, &bound.constraints, assumptions, cancel)? {
                 return Ok(false);
@@ -129,15 +126,10 @@ impl SharedCall {
         )? {
             return Ok(false);
         }
-        let required = required_operations(
-            &bounds,
-            &|id| catalog.trait_contract(id),
-            cancel,
-            definitions,
-        )?
-        .iter()
-        .map(|required| normalize_requirement(required, catalog, cancel))
-        .collect::<Result<Vec<_>, _>>()?;
+        let required = required_operations(&bounds, &|id| catalog.trait_contract(id), cancel)?
+            .iter()
+            .map(|required| normalize_requirement(required, catalog, cancel))
+            .collect::<Result<Vec<_>, _>>()?;
         let required = required
             .into_iter()
             .fold(Vec::new(), |mut unique, required| {
@@ -174,4 +166,4 @@ impl SharedCall {
     }
 }
 
-mod mapping;
+mod references;

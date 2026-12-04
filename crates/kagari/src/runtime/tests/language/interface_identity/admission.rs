@@ -6,7 +6,6 @@ use kagari_bytecode::{
     program::verify_program,
     verifier::BytecodeVerificationError,
 };
-use kagari_common::identity::map::DefinitionContext;
 use kagari_contract::types::{InterfaceBridge, PublicItem};
 use kagari_source::source::SourceFile;
 use kagari_types::ty::Ty;
@@ -37,13 +36,7 @@ fn main() -> bool { val a: Read = Item { value: 1 }; a.read() == a.read() }
             Default::default(),
         )
         .unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let decoded =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap()
-            .import_into(&context, &Default::default())
-            .unwrap()
-            .into_records();
+    let decoded = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     for (identity, concrete) in [(true, false), (false, false), (false, true)] {
         let mut program = decoded.program.clone();
         let function = program
@@ -85,8 +78,7 @@ fn main() -> bool { val a: Read = Item { value: 1 }; a.read() == a.read() }
         *lhs = operand;
         *rhs = operand;
         assert!(
-            KbcArtifact::from_program(program, Default::default(), &context, &Default::default())
-                .is_err(),
+            KbcArtifact::from_program(program, Default::default(), &Default::default()).is_err(),
             "identity={identity}, concrete={concrete}"
         );
     }
@@ -149,22 +141,15 @@ fn main() -> bool { val a: Read = Item { value: 1 }; a.read() == a.read() }
         };
         let mut forged = decoded.clone();
         forged.program = program;
-        let wire = KbcArtifact::from_bytes(&forged.to_bytes(&context.snapshot()).unwrap())
-            .unwrap()
-            .import_into(&context, &Default::default())
-            .unwrap();
+        let wire = KbcArtifact::from_bytes(&forged.to_bytes().unwrap()).unwrap();
         for (route, result) in [
             (
                 "direct",
-                verify_program(&forged.program, &context.snapshot(), &Default::default()),
+                verify_program(&forged.program, &Default::default()),
             ),
             (
                 "decoded",
-                verify_program(
-                    &wire.records().program,
-                    wire.definitions(),
-                    &Default::default(),
-                ),
+                verify_program(&wire.program, &Default::default()),
             ),
         ] {
             match result {
@@ -189,19 +174,10 @@ fn portable_unused_signatures_require_dynamic_compatibility() {
             Default::default(),
         )
         .unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let mut records = artifact
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+    let mut records = artifact;
     // Populate all implicit references before mutating the declared trait surface.
-    records = KbcArtifact::from_program(
-        records.program,
-        Default::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
+    records = KbcArtifact::from_program(records.program, Default::default(), &Default::default())
+        .unwrap();
     let contract = records
         .program
         .modules
@@ -212,29 +188,21 @@ fn portable_unused_signatures_require_dynamic_compatibility() {
             _ => None,
         })
         .unwrap();
-    let Ty::SelfType(owner) = contract.methods[0].params[0].ty else {
+    let Ty::SelfType(owner) = &contract.methods[0].params[0].ty else {
         panic!("trait receiver")
     };
-    contract.methods[0].return_type = Ty::SelfType(owner);
+    contract.methods[0].return_type = Ty::SelfType(owner.clone());
     assert!(
         KbcArtifact::from_program(
             records.program.clone(),
             Default::default(),
-            &context,
             &Default::default()
         )
         .is_err()
     );
-    let bytes = records.to_bytes(&context.snapshot()).unwrap();
+    let bytes = records.to_bytes().unwrap();
     let decoded = KbcArtifact::from_bytes(&bytes).unwrap();
-    assert!(
-        verify_program(
-            &decoded.records().program,
-            decoded.definitions(),
-            &Default::default()
-        )
-        .is_err()
-    );
+    assert!(verify_program(&decoded.program, &Default::default()).is_err());
     assert!(matches!(
         engine.compile_to_artifact(
             SourceFile::new(
@@ -263,12 +231,7 @@ fn main() -> String { val view: Debug = 42; view.debug() }
             Default::default(),
         )
         .unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let mut program = artifact
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records()
-        .program;
+    let mut program = artifact.program;
     let module = program.modules.iter_mut().find(|module| module.public_items.iter().any(|item| matches!(item, PublicItem::InterfaceTable(table) if table.bridge == Some(InterfaceBridge::Intrinsic)))).unwrap();
     let forged = module
         .functions
@@ -283,19 +246,19 @@ fn main() -> String { val view: Debug = 42; view.debug() }
             PublicItem::InterfaceTable(table)
                 if table.bridge == Some(InterfaceBridge::Intrinsic) =>
             {
-                Some(table.declaration)
+                Some(table.declaration.clone())
             }
             _ => None,
         })
         .unwrap();
-    let definitions = context.snapshot();
     let function = module
         .functions
         .iter_mut()
         .find(|function| {
-            function.identity.as_ref().is_some_and(|identity| {
-                definitions.parent(identity.declaration) == Ok(Some(bridge))
-            })
+            function
+                .identity
+                .as_ref()
+                .is_some_and(|identity| identity.declaration.parent() == Some(&bridge))
         })
         .unwrap();
     let instruction = function
@@ -307,8 +270,5 @@ fn main() -> String { val view: Debug = 42; view.debug() }
         unreachable!()
     };
     *callee = CallTarget::Function(forged);
-    assert!(
-        KbcArtifact::from_program(program, Default::default(), &context, &Default::default())
-            .is_err()
-    );
+    assert!(KbcArtifact::from_program(program, Default::default(), &Default::default()).is_err());
 }

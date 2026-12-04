@@ -20,17 +20,17 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        metadata::DefinitionMetadata,
-        scoped::DefinitionReferences,
-        table::{DefinitionTable, wire::DefinitionEncoding},
-        wire::PortableDefinitionTable,
+        references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
+        wire::{
+            DefinitionEncoding, MAX_PORTABLE_IDENTITY_RECORDS, PortableDefinitionError,
+            PortableDefinitionTable,
+        },
     },
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-/// Exact identity scope plus unverified artifact facts; no execution seal is encoded.
+/// File-local identity dictionary plus unverified artifact facts.
 #[derive(Serialize, Deserialize)]
 pub(super) struct ArtifactEnvelope {
     records: KbcArtifactRecord,
@@ -41,37 +41,37 @@ impl ArtifactEnvelope {
     pub(super) fn decode(
         self,
         cancel: &CancellationToken,
-    ) -> Result<DefinitionMetadata<KbcArtifact>, DefinitionMappingError> {
+    ) -> Result<KbcArtifact, DefinitionReferenceError> {
         check_cancel(cancel)?;
-        let decoding = self.definitions.decode()?;
-        let records = self.records.decode(&decoding, cancel)?;
-        DefinitionMetadata::checked(decoding.table, records, cancel)
+        let decoding = self.definitions.decode().map_err(definition_error)?;
+        self.records.decode(&decoding, cancel)
     }
 }
 
-fn encoding(
+pub(super) fn encoding(
     record: &impl DefinitionReferences,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
-) -> Result<DefinitionEncoding, DefinitionMappingError> {
+) -> Result<DefinitionEncoding, DefinitionReferenceError> {
     check_cancel(cancel)?;
     let mut references = HashSet::new();
     record.visit_definition_ids(
         &mut |id| {
-            references.insert(*id);
+            references.insert(id.clone());
+            if references.len() > MAX_PORTABLE_IDENTITY_RECORDS {
+                return Err(DefinitionReferenceError::LimitExceeded);
+            }
             Ok(())
         },
         cancel,
     )?;
-    Ok(definitions.encode(references)?)
+    PortableDefinitionTable::encode(&references).map_err(definition_error)
 }
 
 pub(super) fn encode_artifact(
     artifact: &KbcArtifact,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
-) -> Result<ArtifactEnvelope, DefinitionMappingError> {
-    let encoding = encoding(artifact, definitions, cancel)?;
+) -> Result<ArtifactEnvelope, DefinitionReferenceError> {
+    let encoding = encoding(artifact, cancel)?;
     let records = KbcArtifactRecord::encode(artifact, &encoding, cancel)?;
     Ok(ArtifactEnvelope {
         records,
@@ -81,22 +81,31 @@ pub(super) fn encode_artifact(
 
 pub(super) fn encode_program(
     program: &BytecodeProgram,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
-) -> Result<(BytecodeProgramRecord, PortableDefinitionTable), DefinitionMappingError> {
-    let encoding = encoding(program, definitions, cancel)?;
+) -> Result<(BytecodeProgramRecord, PortableDefinitionTable), DefinitionReferenceError> {
+    let encoding = encoding(program, cancel)?;
     let records = BytecodeProgramRecord::encode(program, &encoding, cancel)?;
     Ok((records, encoding.table))
 }
 
 pub(super) fn encode_module(
     module: &BytecodeModule,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
-) -> Result<(BytecodeModuleRecord, PortableDefinitionTable), DefinitionMappingError> {
-    let encoding = encoding(module, definitions, cancel)?;
+) -> Result<(BytecodeModuleRecord, PortableDefinitionTable), DefinitionReferenceError> {
+    let encoding = encoding(module, cancel)?;
     let records = BytecodeModuleRecord::encode(module, &encoding, cancel)?;
     Ok((records, encoding.table))
+}
+
+pub(crate) fn definition_error(error: PortableDefinitionError) -> DefinitionReferenceError {
+    match error {
+        PortableDefinitionError::RecordLimit | PortableDefinitionError::InvalidIdentity(_) => {
+            DefinitionReferenceError::LimitExceeded
+        }
+        PortableDefinitionError::InvalidRecord | PortableDefinitionError::InvalidReference => {
+            DefinitionReferenceError::InvalidContract
+        }
+    }
 }
 
 mod slots;

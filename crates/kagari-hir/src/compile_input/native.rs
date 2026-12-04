@@ -15,13 +15,7 @@ use crate::{
         semantic::{lower_nominal_type, lower_type},
     },
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{
-        metadata::DefinitionMetadata,
-        table::{DefinitionId, DefinitionTable},
-    },
-};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_source::diagnostic::Severity;
 use kagari_types::{
     callable::CallableImplementation,
@@ -41,9 +35,9 @@ use kagari_types::{
 /// Returns an error for a foreign, non-Native or incomplete declaration, or on cancellation.
 pub fn checked_native_signature(
     file: &FileSignatures,
-    declaration: DefinitionId,
+    declaration: &DefinitionId,
     cancel: &CancellationToken,
-) -> Result<DefinitionMetadata<FnDecl>, AdmissionError> {
+) -> Result<FnDecl, AdmissionError> {
     cancel.check().map_err(|_| AdmissionError::Cancelled)?;
     if file
         .diagnostics()
@@ -60,22 +54,19 @@ pub fn checked_native_signature(
         file.signatures().facts(),
         declaration,
     )?;
-    let signature = project_declared_signature(declaration, typed, file.definitions(), cancel)?;
-
-    DefinitionMetadata::checked(file.definitions().clone(), signature, cancel)
-        .map_err(AdmissionError::evidence_mapping)
+    project_declared_signature(declaration, typed, cancel)
 }
 
 pub(super) fn authored_native<'a>(
     lowered: &'a LoweredModule,
     declarations: &Declarations,
     signatures: &'a ModuleSignatures,
-    id: DefinitionId,
+    id: &DefinitionId,
 ) -> Result<(&'a Function, &'a TypedFunction), AdmissionError> {
     let invalid = || {
         AdmissionError::InvalidModule("provider callable is not an authored Native implementation")
     };
-    let Some(ResolvedName::Function(function)) = declarations.definition_target(&id) else {
+    let Some(ResolvedName::Function(function)) = declarations.definition_target(id) else {
         return Err(invalid());
     };
     let header = lowered
@@ -113,18 +104,25 @@ pub(super) fn authored_native<'a>(
 }
 
 pub(super) fn project_declared_signature(
-    declaration: DefinitionId,
+    declaration: &DefinitionId,
     typed: &TypedFunction,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<FnDecl, AdmissionError> {
     let unresolved = || AdmissionError::InvalidModule("unresolved callable signature");
+    typed
+        .return_type
+        .check_resource_limits(cancel)
+        .map_err(AdmissionError::invalid_evidence)?;
     if typed.return_type.is_unresolved() {
         return Err(unresolved());
     }
     let mut params = Vec::with_capacity(typed.params.len());
     for param in &typed.params {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+        param
+            .ty
+            .check_resource_limits(cancel)
+            .map_err(AdmissionError::invalid_evidence)?;
         if param.ty.is_unresolved() {
             return Err(unresolved());
         }
@@ -140,6 +138,8 @@ pub(super) fn project_declared_signature(
         if constraints.is_empty() {
             continue;
         }
+        ty.check_resource_limits(cancel)
+            .map_err(AdmissionError::invalid_evidence)?;
         if ty.is_unresolved()
             || constraints.iter().any(|constraint| {
                 constraint
@@ -158,11 +158,11 @@ pub(super) fn project_declared_signature(
     }
     Ok(FnDecl {
         name: typed.name.clone(),
-        implementation: CallableImplementation::Native(declaration),
+        implementation: CallableImplementation::Native(declaration.clone()),
         host_policy: None,
         method_policy: Default::default(),
         generic_params: abi_parameters(&typed.generic_params),
-        bounds: normalize_bounds(bounds, definitions, cancel)?,
+        bounds: normalize_bounds(bounds, cancel)?,
         params,
         return_type: lower_type(&typed.return_type),
     })
@@ -170,14 +170,13 @@ pub(super) fn project_declared_signature(
 
 pub(super) fn project_signature(
     module: &CheckedAnalysis,
-    declaration: DefinitionId,
+    declaration: &DefinitionId,
     header: &Function,
     typed: &TypedFunction,
     cancel: &CancellationToken,
 ) -> Result<FnDecl, AdmissionError> {
     let catalog = &module.aggregates;
-    let definitions = module.definitions();
-    let method = catalog.trait_method(&declaration);
+    let method = catalog.trait_method(declaration);
     if header.kind == FunctionKind::TraitMethod && method.is_none() {
         return Err(AdmissionError::InvalidModule(
             "missing checked trait method",
@@ -199,22 +198,27 @@ pub(super) fn project_signature(
             )
         },
     );
-    let value = |ty: &TypeId| lower_type(&catalog.canonical_value_type(definitions, ty));
+    let value = |ty: &TypeId| lower_type(&catalog.canonical_value_type(ty));
     let call_type = |ty: &TypeId| {
         // Trait headers retain declared associated projections; other callables
         // use the same normalized surface as body type checking.
         if method.is_some() {
             value(ty)
         } else {
-            value(&catalog.normalize_type(definitions, ty))
+            value(&catalog.normalize_type(ty))
         }
     };
     let unresolved = || AdmissionError::InvalidModule("unresolved callable signature");
+    result
+        .check_resource_limits(cancel)
+        .map_err(AdmissionError::invalid_evidence)?;
     if result.is_unresolved() {
         return Err(unresolved());
     }
     let lower_param = |name: &str, ty: &TypeId, mutable| {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+        ty.check_resource_limits(cancel)
+            .map_err(AdmissionError::invalid_evidence)?;
         if ty.is_unresolved() {
             return Err(unresolved());
         }
@@ -243,18 +247,15 @@ pub(super) fn project_signature(
             constraints: constraints
                 .iter()
                 .map(|constraint| {
-                    lower_nominal_type(
-                        &catalog.canonical_interface_application(definitions, constraint),
-                    )
+                    lower_nominal_type(&catalog.canonical_interface_application(constraint))
                 })
                 .collect(),
         }),
-        definitions,
         cancel,
     )?;
     Ok(FnDecl {
         name: name.clone(),
-        implementation: CallableImplementation::Native(declaration),
+        implementation: CallableImplementation::Native(declaration.clone()),
         host_policy: None,
         method_policy: Default::default(),
         generic_params: abi_parameters(generic_params),
@@ -268,7 +269,7 @@ fn abi_parameters(parameters: &[GenericParameterType]) -> Vec<GenericParam> {
     parameters
         .iter()
         .map(|param| GenericParam {
-            owner: param.owner,
+            owner: param.owner.clone(),
             position: param.position,
         })
         .collect()
@@ -276,10 +277,9 @@ fn abi_parameters(parameters: &[GenericParameterType]) -> Vec<GenericParam> {
 
 fn normalize_bounds(
     bounds: impl IntoIterator<Item = GenericBound>,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<Vec<GenericBound>, AdmissionError> {
-    let bounds = GenericBound::normalize(bounds, definitions, cancel).map_err(|_| {
+    let bounds = GenericBound::normalize(bounds, cancel).map_err(|_| {
         if cancel.check().is_err() {
             AdmissionError::Cancelled
         } else {

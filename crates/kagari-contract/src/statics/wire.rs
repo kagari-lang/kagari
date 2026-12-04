@@ -1,12 +1,12 @@
 //! Portable static records use the enclosing artifact's bounded identity table.
 use crate::statics::{StaticContract, StaticDescriptor};
+use crate::types::identity::wire_error;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         ModuleIdentity,
-        mapping::DefinitionMappingError,
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
-        wire::PortableDefinitionRef,
+        references::DefinitionReferenceError,
+        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
 use kagari_types::{ty::wire::WireType, visibility::Visibility};
@@ -27,9 +27,9 @@ impl StaticContractRecord {
         value: &StaticContract,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         Ok(Self {
-            declaration: encoding.reference(value.declaration)?,
+            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             supplier: value.supplier.clone(),
             name: value.name.clone(),
             ty: WireType::encode(&value.ty, encoding, cancel)?,
@@ -42,9 +42,9 @@ impl StaticContractRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<StaticContract, DefinitionMappingError> {
+    ) -> Result<StaticContract, DefinitionReferenceError> {
         Ok(StaticContract {
-            declaration: decoding.resolve(self.declaration)?,
+            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             supplier: self.supplier,
             name: self.name,
             ty: self.ty.decode(decoding, cancel)?,
@@ -65,7 +65,7 @@ impl<I: Clone> StaticDescriptorRecord<I> {
         value: &StaticDescriptor<I>,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         Ok(Self {
             contract: StaticContractRecord::encode(&value.contract, encoding, cancel)?,
             initializer: value.initializer.clone(),
@@ -76,7 +76,7 @@ impl<I: Clone> StaticDescriptorRecord<I> {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<StaticDescriptor<I>, DefinitionMappingError> {
+    ) -> Result<StaticDescriptor<I>, DefinitionReferenceError> {
         Ok(StaticDescriptor {
             contract: self.contract.decode(decoding, cancel)?,
             initializer: self.initializer,

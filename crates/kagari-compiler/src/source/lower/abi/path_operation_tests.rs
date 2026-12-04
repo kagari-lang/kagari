@@ -4,6 +4,7 @@ use crate::{
     tests::{common, provider},
 };
 use kagari_bytecode::instruction::{BytecodeInstruction, CallTarget};
+use kagari_common::identity::definition::DefinitionId;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::native::checked_native_signature};
 use kagari_mir::codec::{decode_program, encode_program};
@@ -51,29 +52,28 @@ fn native_path_calls_require_only_the_selected_path_and_its_schema_closure() {
     let mut database = AnalysisDatabase::default();
     let signatures = database.signatures(source.clone(), &cancel).unwrap();
     let file = signatures.file(api).unwrap();
-    let defs = file.definitions();
-    let declaration = defs.lookup_root(&owner).unwrap();
-    let child = |parent, kind, name| defs.lookup_child(parent, kind, name, 0).unwrap();
-    let [player, stats, spare] =
-        ["Player", "Stats", "Spare"].map(|name| child(declaration, DefinitionKind::HostType, name));
-    let read = child(declaration, DefinitionKind::Function, "score");
-    let set = child(declaration, DefinitionKind::Function, "reset");
+    let declaration = DefinitionId::root(owner.clone()).unwrap();
+    let child = |parent: &DefinitionId, kind, name: &str| parent.child(kind, name, 0).unwrap();
+    let [player, stats, spare] = ["Player", "Stats", "Spare"]
+        .map(|name| child(&declaration, DefinitionKind::HostType, name));
+    let read = child(&declaration, DefinitionKind::Function, "score");
+    let set = child(&declaration, DefinitionKind::Function, "reset");
     let add = child(
-        child(declaration, DefinitionKind::Impl, ""),
+        &child(&declaration, DefinitionKind::Impl, ""),
         DefinitionKind::Method,
         "score",
     );
-    let indexed = |name: &str, collection| HostPathDeclaration {
-        root: player,
+    let indexed = |name: &str, collection: &DefinitionId| HostPathDeclaration {
+        root: player.clone(),
         segments: vec![
             HostPathSegmentDeclaration::Virtual(HostVirtualSegmentDeclaration {
                 name: name.into(),
-                result: Ty::Host(collection),
+                result: Ty::Host(collection.clone()),
                 access: PathAccess::ReadWrite,
             }),
             HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
                 slot: 0,
-                collection: Ty::Host(collection),
+                collection: Ty::Host(collection.clone()),
                 index: Ty::Builtin(BuiltinType::U64),
                 result: Ty::Builtin(BuiltinType::I32),
                 access: PathAccess::ReadWrite,
@@ -82,22 +82,24 @@ fn native_path_calls_require_only_the_selected_path_and_its_schema_closure() {
         access: PathAccess::ReadWrite,
         schema_epoch: 7,
     };
-    let path = indexed("stats", stats);
-    let other = indexed("other", spare);
-    let expected =
-        [(read, Read, &path), (add, Add, &path), (set, Set, &other)].map(|(id, kind, path)| {
-            (
-                id,
-                NativePathOperation {
-                    kind,
-                    path: path.clone(),
-                },
-            )
-        });
+    let path = indexed("stats", &stats);
+    let other = indexed("other", &spare);
+    let expected = [
+        (&read, Read, &path),
+        (&add, Add, &path),
+        (&set, Set, &other),
+    ]
+    .map(|(id, kind, path)| {
+        (
+            id,
+            NativePathOperation {
+                kind,
+                path: path.clone(),
+            },
+        )
+    });
     let bindings = expected.iter().map(|(id, operation)| {
-        let mut function = checked_native_signature(file, *id, &cancel)
-            .unwrap()
-            .into_records();
+        let mut function = checked_native_signature(file, id, &cancel).unwrap();
         function.host_policy = Some(HostCallPolicy {
             passing: vec![HostPassingStyle::Owned; function.params.len()],
             effects: HostFunctionEffects {
@@ -107,39 +109,33 @@ fn native_path_calls_require_only_the_selected_path_and_its_schema_closure() {
             },
         });
         (
-            provider::scoped(
-                defs,
-                NativeDeclaration {
-                    declaration: *id,
-                    function,
-                    callable_requirements: vec![],
-                    concrete_result: None,
-                    path_operation: Some(operation.clone()),
-                },
-            ),
+            NativeDeclaration {
+                declaration: (*id).clone(),
+                function,
+                callable_requirements: vec![],
+                concrete_result: None,
+                path_operation: Some(operation.clone()),
+            },
             PendingBinding::path_operation(),
         )
     });
     let schemas =
-        [("Stats", stats), ("Spare", spare), ("Player", player)].map(|(name, declaration)| {
-            provider::scoped(
-                defs,
-                TypeDeclaration {
-                    declaration,
-                    definition: TypeDef {
-                        name: name.into(),
-                        kind: TypeDefKind::Host(HostTypePolicy {
-                            ownership: HostTypeOwnership::HostRoot,
-                            reflection: HostReflectionPolicy::Metadata,
-                            path_access: PathAccess::ReadWrite,
-                        }),
-                        fields: vec![],
-                        variants: vec![],
-                        generic_params: vec![],
-                        bounds: vec![],
-                    },
+        [("Stats", &stats), ("Spare", &spare), ("Player", &player)].map(|(name, declaration)| {
+            TypeDeclaration {
+                declaration: declaration.clone(),
+                definition: TypeDef {
+                    name: name.into(),
+                    kind: TypeDefKind::Host(HostTypePolicy {
+                        ownership: HostTypeOwnership::HostRoot,
+                        reflection: HostReflectionPolicy::Metadata,
+                        path_access: PathAccess::ReadWrite,
+                    }),
+                    fields: vec![],
+                    variants: vec![],
+                    generic_params: vec![],
+                    bounds: vec![],
                 },
-            )
+            }
         });
     let installation = NativeInstallation::prepare_checked_source(
         &[],
@@ -148,12 +144,7 @@ fn native_path_calls_require_only_the_selected_path_and_its_schema_closure() {
         HostRegistrations {
             types: schemas.into(),
             paths: [&other, &path]
-                .map(|path| {
-                    (
-                        provider::scoped(defs, path.clone()),
-                        provider::i32_path(true),
-                    )
-                })
+                .map(|path| (path.clone(), provider::i32_path(true)))
                 .into(),
         },
         &cancel,
@@ -165,13 +156,12 @@ fn native_path_calls_require_only_the_selected_path_and_its_schema_closure() {
         .check_program(root, &cancel)
         .unwrap();
     let input = common::compilation_with(&checked, installation.executable_modules());
-    let context = input.definition_context();
     let mir = lower_program_to_mir(&input, &Default::default()).unwrap();
     // Bytecode selection must need no HIR or registration lookup after MIR was exported.
     let bytes = encode_program(&mir, &Default::default()).unwrap();
     let restored = decode_program(&bytes, &Default::default()).unwrap();
     let bytecode = lower_program_to_bytecode(&restored, &Default::default()).unwrap();
-    let program = common::adopt_bytecode(&context, bytecode.into_unverified());
+    let program = bytecode.into_unverified();
     let provider = program
         .modules
         .iter()
@@ -181,7 +171,7 @@ fn native_path_calls_require_only_the_selected_path_and_its_schema_closure() {
         let decl = provider
             .native_declarations
             .iter()
-            .find(|d| d.declaration == id)
+            .find(|d| &d.declaration == id)
             .unwrap();
         assert_eq!(decl.path_operation.as_ref(), Some(&operation));
     }
@@ -191,9 +181,9 @@ fn native_path_calls_require_only_the_selected_path_and_its_schema_closure() {
         caller
             .external_types
             .iter()
-            .map(|ty| ty.declaration)
+            .map(|ty| ty.declaration.clone())
             .collect::<Vec<_>>(),
-        [player, stats]
+        [player.clone(), stats.clone()]
     );
     assert!(
         caller.paths.is_empty(),
@@ -221,15 +211,15 @@ fn native_path_calls_require_only_the_selected_path_and_its_schema_closure() {
     };
     assert_eq!(
         [
-            read_call.instance.declaration,
-            add_call.instance.declaration
+            &read_call.instance.declaration,
+            &add_call.instance.declaration
         ],
-        [read, add]
+        [&read, &add]
     );
     for slot in [read_root, add_root] {
         assert_eq!(
             relay.metadata.semantic.slots.get(&slot.index()),
-            Some(&Ty::Host(player))
+            Some(&Ty::Host(player.clone()))
         );
     }
     for slot in [read_key, add_key] {

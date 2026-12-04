@@ -1,10 +1,14 @@
 use crate::AnalyzerQueries;
-use kagari_common::identity::map::*;
-use kagari_common::identity::metadata::*;
-use kagari_hir::analysis::*;
-// Retained identity prefixes, fixed-ID remapping and analysis-local binding ownership.
 use kagari_common::identity::ModuleIdentity;
-use kagari_hir::declarations::DeclarationId;
+use kagari_hir::{
+    analysis::{AnalysisDatabase, AnalysisSnapshot},
+    compile_input::{
+        body::BodyKey,
+        program::{CheckedCompilation, CheckedModule},
+    },
+    declarations::DeclarationId,
+    hir::ids::BodyOwner,
+};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 fn snapshot(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
@@ -54,52 +58,44 @@ fn definitions_are_module_owned_but_bindings_are_analysis_and_body_owned() {
     let DeclarationId::Definition(owner) = &function_a.id else {
         panic!("function definition")
     };
-    let definitions = first
-        .file(a)
-        .unwrap()
-        .result()
-        .facts()
-        .declarations
-        .definitions();
-    assert_eq!(binding.body, *owner);
-    assert!(definitions.resolve(binding.body).is_ok());
+    assert_eq!(&binding.body, owner);
     let independent = snapshot(&mut AnalysisDatabase::default(), &sources);
-    assert!(independent.definitions().resolve(binding.body).is_err());
-    let binding_metadata = DefinitionMetadata::checked(
-        definitions.clone(),
-        binding_a.id.clone(),
-        &Default::default(),
-    )
-    .unwrap();
-    assert!(
-        DefinitionMetadata::checked(
-            independent.definitions().clone(),
-            binding_a.id.clone(),
-            &Default::default(),
-        )
-        .is_err()
-    );
-    let destination = DefinitionContext::new().unwrap();
-    let imported = binding_metadata
-        .import_into(&destination, &Default::default())
-        .unwrap();
-    let DeclarationId::Binding(imported_binding) = imported.records() else {
-        panic!("imported local binding");
-    };
-    assert_ne!(imported_binding.body, binding.body);
-    assert_eq!(imported_binding.analysis, binding.analysis);
-    assert_eq!(
-        imported
-            .definitions()
-            .resolve(imported_binding.body)
+    assert_eq!(independent.declaration(&function_a.id), Some(&function_a));
+    assert!(independent.declaration(&binding_a.id).is_none());
+
+    let cancel = Default::default();
+    let first_program = first.check_program(a, &cancel).unwrap();
+    let independent_program = independent.check_program(a, &cancel).unwrap();
+    let first_input = CheckedCompilation::from_program(&first_program, &cancel).unwrap();
+    let independent_input =
+        CheckedCompilation::from_program(&independent_program, &cancel).unwrap();
+    let first_module = first_input.module(owner.module()).unwrap();
+    let independent_module = independent_input.module(owner.module()).unwrap();
+    let body_key = |module: &CheckedModule<'_>| {
+        let function = module
+            .headers()
+            .functions
+            .iter()
+            .find(|f| f.name == "same")
+            .unwrap();
+        module
+            .body_for(BodyOwner::Function(function.id))
             .unwrap()
-            .to_name(),
-        definitions.resolve(binding.body).unwrap().to_name()
-    );
-    assert_eq!(
-        first.definitions().resolve(binding.body).unwrap().to_name(),
-        definitions.resolve(*owner).unwrap().to_name()
-    );
+            .key()
+    };
+    let first_key = body_key(first_module);
+    let independent_key = body_key(independent_module);
+    assert_eq!(independent_key.file, first_key.file);
+    assert_eq!(independent_key.revision, first_key.revision);
+    assert_ne!(independent_key.analysis, first_key.analysis);
+    assert!(first_module.body(first_key).is_some());
+    assert!(independent_module.body(independent_key).is_some());
+    assert!(independent_module.body(first_key).is_none());
+    let foreign_analysis = BodyKey {
+        analysis: first_key.analysis,
+        ..independent_key
+    };
+    assert!(independent_module.body(foreign_analysis).is_none());
     assert_eq!(
         first
             .declaration(&function_b.id)

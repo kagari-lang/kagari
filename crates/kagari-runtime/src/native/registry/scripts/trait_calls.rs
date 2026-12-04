@@ -4,10 +4,7 @@ use crate::{module::VerifiedProgram, native::binding::NativeResult};
 use kagari_bytecode::module::BytecodeModule;
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_contract::{
     callable::interface::InterfaceCallContract,
@@ -47,7 +44,6 @@ pub(super) fn proof_scope<'a>(
     module: &'a BytecodeModule,
     program: &'a VerifiedProgram,
 ) -> NativeResult<ProofCatalog<'a>> {
-    let definitions = program.definitions();
     let mut pending = vec![module];
     let mut visited = HashSet::new();
     let mut implementations = Vec::new();
@@ -72,20 +68,17 @@ pub(super) fn proof_scope<'a>(
             module
                 .trait_contracts
                 .iter()
-                .map(|contract| (contract.declaration, &contract.abi)),
+                .map(|contract| (contract.declaration.clone(), &contract.abi)),
         );
-        let root = definitions
-            .lookup_root(&module.identity)
-            .ok_or_else(invalid)?;
+        let root = DefinitionId::root(module.identity.clone()).map_err(|_| invalid())?;
         for item in &module.public_items {
             match item {
                 PublicItem::InterfaceTable(table) => {
                     implementations.push(Implementation::Interface(table))
                 }
                 PublicItem::Trait(contract) => contracts.push((
-                    definitions
-                        .lookup_child(root, DefinitionKind::Trait, &contract.name, 0)
-                        .ok_or_else(invalid)?,
+                    root.child(DefinitionKind::Trait, &contract.name, 0)
+                        .map_err(|_| invalid())?,
                     contract,
                 )),
                 _ => (),
@@ -97,7 +90,6 @@ pub(super) fn proof_scope<'a>(
         enumerations,
         contracts,
         natives,
-        definitions,
         &Default::default(),
     )
     .map_err(|_| invalid())
@@ -114,7 +106,6 @@ impl QualifiedMethod {
     pub(super) fn checked_slot(
         call: &InterfaceCallContract,
         owner: &BytecodeModule,
-        definitions: &DefinitionTable,
     ) -> NativeResult<(Self, Signature)> {
         let interface = &call.interface;
         let contract = trait_contract(
@@ -122,23 +113,18 @@ impl QualifiedMethod {
             &owner.public_items,
             &owner.trait_contracts,
             &interface.declaration,
-            definitions,
         )
         .ok_or_else(invalid)?;
         let method = contract
             .methods
             .get(call.method_slot as usize)
             .ok_or_else(invalid)?;
-        let member = definitions
-            .lookup_child(
-                interface.declaration,
-                DefinitionKind::Method,
-                &method.name,
-                0,
-            )
-            .ok_or_else(invalid)?;
+        let member = interface
+            .declaration
+            .child(DefinitionKind::Method, &method.name, 0)
+            .map_err(|_| invalid())?;
         let signature = call
-            .signature(contract, &Default::default(), definitions)
+            .signature(contract, &Default::default())
             .map_err(|_| invalid())?;
         Ok((
             Self {
@@ -196,7 +182,7 @@ impl Expression<'_, '_> {
         let cancel = CancellationToken::default();
         for bound in self
             .application
-            .apply_bounds(&self.function.bounds, catalog.definitions(), &cancel)
+            .apply_bounds(&self.function.bounds, &cancel)
             .map_err(|_| invalid())?
         {
             if !catalog
@@ -262,7 +248,7 @@ impl Expression<'_, '_> {
             && arguments.len() == 1
             && type_arguments.is_empty()
         {
-            let method = self.qualified(receiver, interface, *member)?;
+            let method = self.qualified(receiver, interface, member.clone())?;
             if method.receiver.is_concrete()
                 && method.interface.arguments.as_slice() == slice::from_ref(&method.receiver)
                 && method
@@ -284,7 +270,6 @@ impl Expression<'_, '_> {
         expected: Option<&Ty>,
     ) -> NativeResult<()> {
         let catalog = self.proofs.ok_or_else(invalid)?;
-        let definitions = catalog.definitions();
         let contract = catalog
             .trait_contract(&method.interface.declaration)
             .ok_or_else(invalid)?;
@@ -292,12 +277,12 @@ impl Expression<'_, '_> {
             .methods
             .iter()
             .find(|candidate| {
-                definitions.lookup_child(
-                    method.interface.declaration,
-                    DefinitionKind::Method,
-                    &candidate.name,
-                    0,
-                ) == Some(method.member)
+                method
+                    .interface
+                    .declaration
+                    .child(DefinitionKind::Method, &candidate.name, 0)
+                    .as_ref()
+                    == Ok(&method.member)
             })
             .ok_or_else(invalid)?;
         let arguments = method.arguments(self, declared, explicit, values, expected)?;
@@ -310,7 +295,7 @@ impl QualifiedMethod {
         NativeCallableRequirement {
             receiver: self.receiver.clone(),
             interface: self.interface.clone(),
-            member: self.member,
+            member: self.member.clone(),
             arguments,
         }
     }
@@ -320,9 +305,7 @@ impl QualifiedMethod {
         catalog: &ProofCatalog<'_>,
         arguments: Vec<Ty>,
     ) -> NativeResult<Option<Signature>> {
-        if Protocol::from_definition(&self.interface.declaration, catalog.definitions())
-            != Some(Protocol::From)
-        {
+        if Protocol::from_definition(&self.interface.declaration) != Some(Protocol::From) {
             return Ok(None);
         }
         catalog

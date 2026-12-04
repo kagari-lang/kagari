@@ -95,10 +95,7 @@ impl BodyChecker<'_> {
                     .with_span(self.lowered.module.type_ref(*ty).origin.diagnostic_span()),
                 );
             }
-            arguments.push(
-                self.aggregates
-                    .normalize_type(self.declarations.definitions(), &resolved),
-            );
+            arguments.push(self.aggregates.normalize_type(&resolved));
         }
         self.explicit_arguments.insert(callee, arguments);
         self.used_explicit_arguments.remove(&callee);
@@ -290,10 +287,8 @@ impl BodyChecker<'_> {
                     let required = bound;
 
                     pending.push((
-                        self.aggregates.normalize_type(
-                            self.declarations.definitions(),
-                            &target.instantiate(substitution),
-                        ),
+                        self.aggregates
+                            .normalize_type(&target.instantiate(substitution)),
                         required.instantiate(substitution),
                         depth + 1,
                     ));

@@ -5,7 +5,7 @@ use crate::program::native::NativeCompiler;
 use crate::{context::JitPolicy, program::Compilation};
 use kagari_bytecode::{
     artifact::{ArtifactValidationError, KbcArtifact},
-    program::{identity, verify_program},
+    program::verify_program,
     verifier::BytecodeVerificationError,
 };
 use kagari_codegen_cranelift::CraneliftBackend;
@@ -30,7 +30,6 @@ fn source_and_encoded_programs_execute_transitive_calls_and_shared_struct_layout
     );
     let artifact = compile(&engine, root);
     let mut user_modules: Vec<_> = artifact
-        .records()
         .program
         .modules
         .iter()
@@ -41,23 +40,16 @@ fn source_and_encoded_programs_execute_transitive_calls_and_shared_struct_layout
     assert_eq!(user_modules, [["left"], ["right"], ["root"], ["shared"]]);
     assert!(
         artifact
-            .records()
             .program
             .modules
             .iter()
             .any(|module| module.identity.package() == "kagari-core")
     );
     assert_eq!(
-        artifact
-            .records()
-            .verification
-            .dependency_fingerprints
-            .len(),
-        artifact.records().program.modules.len() - 1
+        artifact.verification.dependency_fingerprints.len(),
+        artifact.program.modules.len() - 1
     );
-    let encoded =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
+    let encoded = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     for artifact in [artifact, encoded] {
         let context = ExecutionContext::default();
         let mut runtime = engine.runtime(context.clone());
@@ -104,9 +96,7 @@ fn main() -> i32 {
 "#,
     );
     let artifact = compile(&engine, root);
-    let encoded =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
+    let encoded = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     for artifact in [artifact, encoded] {
         let context = ExecutionContext::default();
         let mut runtime = engine.runtime(context.clone());
@@ -143,23 +133,9 @@ fn imported_applied_trait_impl_runs_through_source_artifact_and_jit() {
     let mut context = ExecutionContext::default();
 
     let artifact = compile(&engine, root);
-    let definitions = DefinitionContext::new().unwrap();
-    let artifact = artifact
-        .import_into(&definitions, &Default::default())
-        .unwrap();
-    let table = identity::collect(
-        &artifact
-            .records()
-            .program
-            .modules
-            .iter()
-            .collect::<Vec<_>>(),
-        &definitions,
-        &Default::default(),
-    )
-    .unwrap();
-    verify_program(&artifact.records().program, &table, &Default::default()).unwrap();
-    let mut wrong_contract = artifact.records().program.clone();
+
+    verify_program(&artifact.program, &Default::default()).unwrap();
+    let mut wrong_contract = artifact.program.clone();
     let api = wrong_contract
         .modules
         .iter_mut()
@@ -171,26 +147,18 @@ fn imported_applied_trait_impl_runs_through_source_artifact_and_jit() {
     });
     method.unwrap().return_type = Ty::Builtin(BuiltinType::Bool);
     assert!(matches!(
-        verify_program(&wrong_contract, &table, &Default::default()),
+        verify_program(&wrong_contract, &Default::default()),
         Err(BytecodeVerificationError::InvalidInterfaceTable)
     ));
     assert!(matches!(
-        KbcArtifact::from_program(
-            wrong_contract,
-            Default::default(),
-            &definitions,
-            &Default::default()
-        ),
+        KbcArtifact::from_program(wrong_contract, Default::default(), &Default::default()),
         Err(ArtifactValidationError::Bytecode(
             BytecodeVerificationError::InvalidInterfaceTable
         ))
     ));
     for (encoded, jit) in [(false, false), (true, false), (true, true)] {
         let artifact = if encoded {
-            BytecodeArtifact::from_bytes(
-                &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-            )
-            .unwrap()
+            BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
             artifact.clone()
         };
@@ -248,10 +216,7 @@ fn imported_generic_trait_method_specializes_across_execution_routes() {
     let artifact = compile(&engine, root);
     for (encoded, jit) in [(false, false), (true, false), (true, true)] {
         let artifact = if encoded {
-            BytecodeArtifact::from_bytes(
-                &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-            )
-            .unwrap()
+            BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
             artifact.clone()
         };
@@ -309,10 +274,7 @@ fn dependency_defined_trait_impl_dispatches_through_bound_call() {
     let artifact = compile(&engine, root);
     for (encoded, jit) in [(false, false), (true, false), (true, true)] {
         let artifact = if encoded {
-            BytecodeArtifact::from_bytes(
-                &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-            )
-            .unwrap()
+            BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
             artifact.clone()
         };
@@ -512,10 +474,7 @@ fn dependency_generic_implementation_is_specialized_for_reachable_calls() {
     let artifact = compile(&engine, root);
     for (encoded, jit) in [(false, false), (true, false), (true, true)] {
         let artifact = if encoded {
-            BytecodeArtifact::from_bytes(
-                &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-            )
-            .unwrap()
+            BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
             artifact.clone()
         };
@@ -665,10 +624,7 @@ fn facade_call_signatures_supply_context_to_nominal_constructors() {
     let artifact = compile(&engine, root);
     for (encoded, jit) in [(false, false), (true, false), (true, true)] {
         let artifact = if encoded {
-            BytecodeArtifact::from_bytes(
-                &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-            )
-            .unwrap()
+            BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
             artifact.clone()
         };
@@ -727,9 +683,7 @@ fn public_generic_inherent_members_execute_across_source_and_artifact_modules() 
     "#,
     );
     let artifact = compile(&engine, root);
-    let encoded =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
+    let encoded = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     for artifact in [artifact, encoded] {
         let context = ExecutionContext::default();
         let mut runtime = engine.runtime(context.clone());

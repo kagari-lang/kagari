@@ -3,10 +3,7 @@ use crate::instruction::BytecodeInstruction;
 use crate::module::BytecodeModule;
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_contract::{
     types::{
@@ -25,7 +22,6 @@ pub(super) struct Creation {
 
 pub(super) struct Context<'a> {
     pub modules: &'a [&'a BytecodeModule],
-    pub definitions: &'a DefinitionTable,
     pub cancel: &'a CancellationToken,
     pub named: HashSet<DefinitionId>,
     pub bodies: HashSet<ConcreteFunctionIdentity>,
@@ -38,13 +34,11 @@ pub(super) struct Context<'a> {
 impl<'a> Context<'a> {
     pub fn new(
         modules: &'a [&'a BytecodeModule],
-        definitions: &'a DefinitionTable,
         cancel: &'a CancellationToken,
         budget: &mut Budget<'_>,
     ) -> Result<Self, UpdateError> {
         let mut value = Self {
             modules,
-            definitions,
             cancel,
             named: HashSet::new(),
             bodies: HashSet::new(),
@@ -58,14 +52,14 @@ impl<'a> Context<'a> {
             for record in &module.named_declarations {
                 budget.visit()?;
                 if matches!(record.contract, NamedContract::Function(_)) {
-                    value.named.insert(record.declaration);
+                    value.named.insert(record.declaration.clone());
                 }
             }
             for origin in &module.function_origins {
                 budget.visit()?;
                 if value
                     .origins
-                    .insert(origin.placement, origin.authored)
+                    .insert(origin.placement.clone(), origin.authored.clone())
                     .is_some()
                 {
                     return Err(UpdateError::InvalidEvidence);
@@ -166,10 +160,10 @@ impl<'a> Context<'a> {
                     if method.implementation != CallableImplementation::Script {
                         continue;
                     }
-                    let declaration = self
-                        .definitions
-                        .lookup_child(table.declaration, DefinitionKind::Method, &method.name, 0)
-                        .ok_or(UpdateError::InvalidEvidence)?;
+                    let declaration = table
+                        .declaration
+                        .child(DefinitionKind::Method, &method.name, 0)
+                        .map_err(|_| UpdateError::InvalidEvidence)?;
                     if table.bridge == Some(InterfaceBridge::Intrinsic) {
                         // Bridge methods are generated bodies, not authored declarations.
                         // Full table/signature/forwarding validation remains with the verifier.
@@ -194,7 +188,6 @@ impl<'a> Context<'a> {
                             &owner.public_items,
                             &owner.trait_contracts,
                             &interface.declaration,
-                            self.definitions,
                         ) {
                             contract = Some(found);
                             break;
@@ -209,21 +202,16 @@ impl<'a> Context<'a> {
                             break;
                         }
                     }
-                    let source = self
-                        .definitions
-                        .lookup_child(
-                            interface.declaration,
-                            DefinitionKind::Method,
-                            &method.name,
-                            0,
-                        )
-                        .ok_or(UpdateError::InvalidEvidence)?;
+                    let source = interface
+                        .declaration
+                        .child(DefinitionKind::Method, &method.name, 0)
+                        .map_err(|_| UpdateError::InvalidEvidence)?;
                     if !has_default || !self.named.contains(&source) {
                         return Err(UpdateError::InvalidEvidence);
                     }
                     // The impl owns current-call selection; the trait owns the source.
                     // This is not an authored function or an imported-local origin.
-                    self.named.insert(declaration);
+                    self.named.insert(declaration.clone());
                     self.default_sources.insert(declaration, source);
                 }
             }
@@ -234,14 +222,14 @@ impl<'a> Context<'a> {
     pub fn source(&self, declaration: DefinitionId) -> DefinitionId {
         self.default_sources
             .get(&declaration)
-            .copied()
+            .cloned()
             .unwrap_or(declaration)
     }
 
     pub fn authored(&self, declaration: DefinitionId) -> DefinitionId {
         self.origins
             .get(&declaration)
-            .copied()
+            .cloned()
             .unwrap_or(declaration)
     }
 }

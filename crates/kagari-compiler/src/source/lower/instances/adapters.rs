@@ -16,8 +16,7 @@ impl InstancePlanner<'_> {
         required: NativeCallableRequirement,
         span: Span,
     ) -> Result<SharedCall, MirLoweringError> {
-        let definitions = self.definitions();
-        let (_, signature) = adapter_contract(&required, &definitions)
+        let (_, signature) = adapter_contract(&required)
             .ok_or(MirLoweringError::MissingBinding("tuple protocol signature"))?;
         let Ty::Tuple(arguments) = &required.receiver else {
             return Err(MirLoweringError::MissingBinding("tuple protocol receiver"));
@@ -46,12 +45,7 @@ impl InstancePlanner<'_> {
             .collect();
         let operations = self.bind_operations(requirements, span)?;
         let constructions = self.bind_constructions(construction_requirements, span)?;
-        let instance = self.instances[function.index()].lower(
-            self.catalog,
-            self.options,
-            &definitions,
-            span,
-        )?;
+        let instance = self.instances[function.index()].lower(self.catalog, self.options, span)?;
         Ok(SharedCall {
             constructions,
             receiver_access: None,

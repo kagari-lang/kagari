@@ -4,14 +4,7 @@ use crate::{
     typeck::table::{ResolvedCall, TypeTable},
     types::TypeId,
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{
-        mapping::{DefinitionMapper, DefinitionMappingError},
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::DefinitionId,
-    },
-};
+use kagari_common::identity::definition::DefinitionId;
 
 /// Checked branch/residual calls and ordinary enum variants selected for one postfix `?`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,34 +31,5 @@ impl TypeTable {
     /// Borrows the recorded propagation contract, or `None` when selection did not publish one.
     pub fn propagation(&self, id: ExprId) -> Option<&ResolvedPropagation> {
         self.propagations.get(&id)
-    }
-}
-
-impl RemapDefinitions for ResolvedPropagation {
-    fn remap_definitions(
-        &self,
-        mapper: &mut DefinitionMapper<'_>,
-    ) -> Result<Self, DefinitionMappingError> {
-        Ok(ResolvedPropagation {
-            branch: self.branch.remap_definitions(mapper)?,
-            from_residual: self.from_residual.remap_definitions(mapper)?,
-            return_type: self.return_type.remap_definitions(mapper)?,
-            break_variant: mapper.reference(&self.break_variant)?,
-            continue_variant: mapper.reference(&self.continue_variant)?,
-        })
-    }
-}
-
-impl DefinitionReferences for ResolvedPropagation {
-    fn visit_definition_ids(
-        &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionMappingError>,
-        cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
-        self.branch.visit_definition_ids(visit, cancel)?;
-        self.from_residual.visit_definition_ids(visit, cancel)?;
-        self.return_type.visit_definition_ids(visit, cancel)?;
-        visit(&self.break_variant)?;
-        visit(&self.continue_variant)
     }
 }

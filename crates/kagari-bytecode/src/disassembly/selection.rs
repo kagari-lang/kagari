@@ -38,13 +38,11 @@ pub(crate) fn selected_slots(
         }
         return Ok(vec![(m, f)]);
     }
-    let context = DisplayContext {
-        definitions: program.definitions(),
-    };
+    let context = DisplayContext;
     let mut slots = Vec::new();
     for (m, module) in modules.iter().enumerate() {
         for (f, function) in module.functions.iter().enumerate() {
-            if selector.is_none_or(|name| qualified_name(&context, module, function) == name) {
+            if selector.is_none_or(|name| qualified_name(module, function) == name) {
                 slots.push((m, f));
             }
         }
@@ -79,16 +77,9 @@ fn module_name(module: &ModuleIdentity) -> String {
     name
 }
 
-fn qualified_name(
-    context: &DisplayContext<'_>,
-    module: &BytecodeModule,
-    function: &BytecodeFunction,
-) -> String {
+fn qualified_name(module: &BytecodeModule, function: &BytecodeFunction) -> String {
     if let Some(identity) = &function.identity {
-        let view = context
-            .definitions
-            .resolve(identity.declaration)
-            .expect("verified function identity belongs to the retained scope");
+        let view = &identity.declaration;
         let mut name = module_name(view.module());
         for segment in view.segments() {
             name.push_str("::");
@@ -108,14 +99,14 @@ fn qualified_name(
 /// Semantic signature facts take precedence; missing facts are explicitly physical.
 /// Concrete identity arguments are not inferred from generated function names.
 pub(crate) fn function_header(
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     module: &BytecodeModule,
     function: &BytecodeFunction,
     m: usize,
     f: usize,
 ) -> String {
     let name = if let Some(identity) = &function.identity {
-        context.definition(identity.declaration)
+        context.definition(&identity.declaration)
     } else {
         context.generated_function(&module.identity, &function.name)
     };

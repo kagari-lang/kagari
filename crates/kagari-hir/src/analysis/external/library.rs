@@ -67,7 +67,7 @@ fn core_only_client_imports_the_authored_traits_selected_by_language_roles() {
             .declarations
             .definition(ResolvedName::Trait(id))
             .unwrap();
-        assert!(imported.insert(name.as_str(), *definition).is_none());
+        assert!(imported.insert(name.as_str(), definition.clone()).is_none());
     }
     assert_eq!(imported.len(), 35);
     for role in LangRole::ALL {
@@ -95,8 +95,8 @@ fn core_only_async_and_explicit_future_share_the_authored_declaration() {
     let file = snapshot.file(root).unwrap();
     let facts = file.result().facts();
     let future = file
-        .definitions()
-        .lookup(&binding::future_declaration())
+        .declarations()
+        .canonical_source_name(&binding::future_declaration())
         .unwrap();
     let signatures = file.signatures().facts();
     let signature = |name| {
@@ -109,7 +109,7 @@ fn core_only_async_and_explicit_future_share_the_authored_declaration() {
     let TypeId::NativeObject(output) = &signature("drive").return_type else {
         panic!("async must produce the canonical Native Future");
     };
-    assert_eq!(output.declaration, future);
+    assert_eq!(&output.declaration, future);
     assert_eq!(output.arguments, [TypeId::Builtin(BuiltinType::I32)]);
     assert!(output.associated_types.is_empty());
     let pending = signature("pending");
@@ -120,7 +120,7 @@ fn core_only_async_and_explicit_future_share_the_authored_declaration() {
     assert_eq!(
         local.declaration,
         definition(
-            file.definitions(),
+            file.declarations(),
             &facts.lowered,
             DefinitionKind::NativeType,
             "Future",
@@ -131,15 +131,15 @@ fn core_only_async_and_explicit_future_share_the_authored_declaration() {
         .return_type
         .unwrap();
     let resolved = signatures.type_table().type_ref(reference).unwrap();
-    let Some(ResolvedTypeTarget::Source(target)) = resolved.target else {
+    let Some(ResolvedTypeTarget::Source(ref target)) = resolved.target else {
         panic!("the qualified reference must retain a source navigation target");
     };
     assert_eq!(target, future);
-    let native = facts.aggregates.native_type(&target).unwrap();
+    let native = facts.aggregates.native_type(target).unwrap();
     assert_eq!(native.generic_params.len(), 1);
     assert!(!native.is_host);
     let declaration = snapshot
-        .declaration(&DeclarationId::Definition(target))
+        .declaration(&DeclarationId::Definition(target.clone()))
         .unwrap();
     let location = declaration.source_location().unwrap();
     let authored = snapshot.source(location.file).unwrap();
@@ -184,7 +184,7 @@ fn core_only_propagation_selects_the_custom_carrier_and_residual() {
         assert_eq!(
             actual.declaration,
             definition(
-                checked.declarations.definitions(),
+                &checked.declarations,
                 &checked.lowered,
                 DefinitionKind::Struct,
                 expected
@@ -302,7 +302,7 @@ fn packaged_core_edit_invalidates_the_client_but_not_its_retained_snapshot() {
     let old = db.snapshot(sources.clone(), &cancel).unwrap();
     let facts = old.file(root).unwrap().result().facts();
     let size = definition(
-        old.definitions(),
+        &facts.declarations,
         &facts.lowered,
         DefinitionKind::Function,
         "size",

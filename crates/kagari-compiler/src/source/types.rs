@@ -1,5 +1,5 @@
 //! Encode checked source types at the compiler boundary.
-use kagari_common::identity::table::{DefinitionId, DefinitionTable};
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::numeric::NumericOperation;
 use kagari_hir::hir::expr::ops::BinaryOp;
 use kagari_types::{
@@ -13,18 +13,15 @@ use kagari_types::{
 };
 
 /// The compiler owns executable representation; HIR carries no storage classification.
-pub(crate) fn native_representation(
-    id: DefinitionId,
-    definitions: &DefinitionTable,
-) -> TypeDefKind {
-    if let Some(constructor) = NativeTypeConstructor::from_definition(id, definitions) {
+pub(crate) fn native_representation(id: &DefinitionId) -> TypeDefKind {
+    if let Some(constructor) = NativeTypeConstructor::from_definition(id) {
         return TypeDefKind::Native(constructor);
     }
-    let layout = if binding::matches(&id, &binding::future_declaration(), definitions) {
+    let layout = if binding::matches(id, &binding::future_declaration()) {
         NativeStorageLayout::Future
-    } else if language_type(id, definitions, "kagari-core", "task", "Task") {
+    } else if language_type(id, "kagari-core", "task", "Task") {
         NativeStorageLayout::Task
-    } else if language_type(id, definitions, "kagari-core", "task", "TaskScope") {
+    } else if language_type(id, "kagari-core", "task", "TaskScope") {
         NativeStorageLayout::TaskScope
     } else {
         NativeStorageLayout::Opaque

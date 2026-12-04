@@ -16,10 +16,7 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_common::identity::{
-    MAX_IDENTITY_PATH_BYTES, ModuleIdentityError, map::DefinitionContext,
-    metadata::DefinitionMetadata,
-};
+use kagari_common::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentityError};
 use kagari_types::{declaration::module::ModuleDecl, scalar::BuiltinType};
 
 fn count(_cx: &mut NativeCall<'_>) -> NativeResult<u64> {
@@ -148,15 +145,10 @@ fn registration_and_raw_catalog_reject_foreign_impls() {
 
     // A raw registration need not pass through the builder. Keep this header's
     // scoped trait identity and substitute only the implementation module.
-    let context = DefinitionContext::new().unwrap();
-    let mut forged = compat
-        .to_declaration()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+
+    let mut forged = compat.to_declaration();
     forged.identity = plugin.finish().unwrap().declaration().identity.clone();
-    let definitions = forged.collect_definitions(&context).unwrap();
-    let forged = DefinitionMetadata::checked(definitions, forged, &Default::default()).unwrap();
+
     let error =
         DeclarationCatalog::from_declarations([&api.to_declaration(), &forged]).unwrap_err();
     assert!(
@@ -278,12 +270,7 @@ fn generic_receiver_groups_emit_independent_impl_binders() {
         second.generic_params[0].as_type()
     );
     let write_method = &second.methods[0];
-    let method_id = ModuleDecl::method_id(
-        second.generic_params[0].owner,
-        "write",
-        module.definitions(),
-    )
-    .unwrap();
+    let method_id = ModuleDecl::method_id(&second.generic_params[0].owner, "write").unwrap();
     assert_eq!(write_method.generic_params[1].owner, method_id);
     assert_eq!(
         write_method.params[2].ty,
@@ -326,7 +313,7 @@ fn full_markdown_survives_builder_completion_and_cross_module_inheritance() {
     let reference = contract.finish().unwrap();
     let provider = provider.finish().unwrap();
     let metadata = provider.to_declaration();
-    let declared = metadata.records();
+    let declared = metadata;
     assert_eq!(declared.documentation[&read.id()], markdown);
     assert_eq!(declared.documentation[&overridden.id()], markdown);
     assert_eq!(
@@ -362,8 +349,8 @@ fn full_markdown_survives_builder_completion_and_cross_module_inheritance() {
         })
         .unwrap();
     let metadata = consumer.finish().unwrap().to_declaration();
-    let declared = metadata.records();
-    let definitions = metadata.definitions();
+    let declared = metadata;
+
     assert!(
         declared
             .documentation
@@ -371,51 +358,29 @@ fn full_markdown_survives_builder_completion_and_cross_module_inheritance() {
             .any(|text| text == "# Value\n\nShared payload.")
     );
     assert_eq!(
-        declared.documentation[&ModuleDecl::method_id(
-            declared.implementation_id(0, definitions).unwrap(),
-            "read",
-            definitions
-        )
-        .unwrap()],
+        declared.documentation
+            [&ModuleDecl::method_id(&declared.implementation_id(0).unwrap(), "read").unwrap()],
         markdown
     );
     assert_eq!(
-        declared.documentation[&ModuleDecl::method_id(
-            declared.implementation_id(0, definitions).unwrap(),
-            "other",
-            definitions
-        )
-        .unwrap()],
+        declared.documentation
+            [&ModuleDecl::method_id(&declared.implementation_id(0).unwrap(), "other").unwrap()],
         "Implementation-specific **override**."
     );
     assert_eq!(
-        declared.documentation[&ModuleDecl::method_id(
-            declared.implementation_id(1, definitions).unwrap(),
-            "own",
-            definitions
-        )
-        .unwrap()],
+        declared.documentation
+            [&ModuleDecl::method_id(&declared.implementation_id(1).unwrap(), "own").unwrap()],
         markdown
     );
 }
 
 #[test]
-fn scoped_type_inputs_preserve_snapshots_and_compare_complete_identity() {
+fn composite_type_inputs_compare_exact_nominal_identities() {
     let mut first = ModuleBuilder::new("scope::one", &DeclarationCatalog::default()).unwrap();
     let first_type = first.define_enum("Item").unwrap().finish().unwrap();
-    let retained = first_type.definitions().clone();
-    let later = first.define_enum("Later").unwrap().finish().unwrap();
-    assert!(Type::from_semantic(later.apply([]).unwrap().abi().clone(), &retained).is_err());
-
     let mut equivalent = ModuleBuilder::new("scope::one", &DeclarationCatalog::default()).unwrap();
     let equivalent_type = equivalent.define_enum("Item").unwrap().finish().unwrap();
-    assert!(
-        Type::from_semantic(
-            first_type.apply([]).unwrap().abi().clone(),
-            equivalent_type.definitions()
-        )
-        .is_err()
-    );
+    assert_eq!(first_type.id(), equivalent_type.id());
 
     let mut foreign = ModuleBuilder::new("scope::other", &DeclarationCatalog::default()).unwrap();
     let foreign_type = foreign.define_enum("Item").unwrap().finish().unwrap();

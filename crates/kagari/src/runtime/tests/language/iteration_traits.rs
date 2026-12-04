@@ -25,7 +25,7 @@ mod resources;
 //     for (encoded, jit) in [(false, false), (true, false), (true, true)] {
 //         let artifact = if encoded {
 //             BytecodeArtifact::from_bytes(
-//                 &artifact.records().to_bytes(artifact.definitions()).unwrap(),
+//                 &artifact.to_bytes().unwrap(),
 //             )
 //             .unwrap()
 //         } else {

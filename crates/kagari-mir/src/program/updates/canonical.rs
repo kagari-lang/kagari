@@ -1,13 +1,14 @@
 //! Complete normalized MIR instructions, not a digest or an edge-only summary.
+use crate::codec::wire::wire_error;
 use crate::{
     codec::wire::instruction::InstructionRecord,
     function::{MirFunction, MirModule},
     ids::{InstanceId, ModuleSlotId},
     instruction::{CallTarget, ConstructionTarget, Instruction, RuntimeHelper},
-    program::updates::{call, context::Context, mapping_error},
+    program::updates::{call, context::Context, reference_error},
 };
 use bincode::{serialize, serialized_size};
-use kagari_common::identity::{mapping::DefinitionMappingError, scoped::DefinitionReferences};
+use kagari_common::identity::{references::DefinitionReferences, wire::PortableDefinitionTable};
 use kagari_contract::{
     callable::construction::evidence::{
         ConstructionRequirement, ConstructionSelection, ConstructionWitness,
@@ -33,7 +34,6 @@ pub(super) fn extract(
     previous: Option<&BodyRecord>,
     budget: &mut Budget<'_>,
 ) -> Result<BodyRecord, UpdateError> {
-    let definitions = context.definitions;
     let cancel = context.cancel;
     budget.records(1)?;
     let signature = Signature {
@@ -124,7 +124,7 @@ pub(super) fn extract(
                         }
                         CallTarget::SourceFunction(contract) => {
                             Some(CallRequirement::Direct(ConcreteFunctionIdentity {
-                                declaration: contract.declaration,
+                                declaration: contract.declaration.clone(),
                                 arguments: contract.arguments.clone(),
                             }))
                         }
@@ -172,7 +172,7 @@ pub(super) fn extract(
                         .ok_or(UpdateError::InvalidEvidence)?;
                     let named = context
                         .named
-                        .contains(&context.authored(target_function.instance.declaration));
+                        .contains(&context.authored(&target_function.instance.declaration));
                     let requirement =
                         if named && matches!(instruction, Instruction::MakeClosure { .. }) {
                             CallRequirement::Direct(named_application(
@@ -200,7 +200,8 @@ pub(super) fn extract(
                         .get(slot.index())
                         .ok_or(UpdateError::InvalidEvidence)?
                         .contract
-                        .declaration;
+                        .declaration
+                        .clone();
                     operands.push(CanonicalOperand::Declaration(declaration));
                     *slot = ModuleSlotId::new(0);
                 }
@@ -250,7 +251,7 @@ pub(super) fn extract(
                             },
                             selection: ConstructionSelection::Declared {
                                 implementation: ConcreteFunctionIdentity {
-                                    declaration: *implementation,
+                                    declaration: implementation.clone(),
                                     arguments: arguments.clone(),
                                 },
                                 operations: operations.clone(),
@@ -290,26 +291,16 @@ pub(super) fn extract(
             let mut references = HashSet::new();
             normalized.visit_definition_ids(
                 &mut |id| {
-                    budget.visit().map_err(mapping_error)?;
-                    references.insert(*id);
+                    budget.visit().map_err(reference_error)?;
+                    references.insert(id.clone());
                     Ok(())
                 },
                 cancel,
             )?;
-            let encoding = definitions
-                .encode(references.iter().copied())
-                .map_err(DefinitionMappingError::from)?;
+            let encoding = PortableDefinitionTable::encode(&references).map_err(wire_error)?;
             let mut references = references
                 .into_iter()
-                .map(|id| {
-                    Ok((
-                        encoding
-                            .reference(id)
-                            .map_err(DefinitionMappingError::from)?
-                            .index(),
-                        id,
-                    ))
-                })
+                .map(|id| Ok((encoding.reference(&id).map_err(wire_error)?.index(), id)))
                 .collect::<Result<Vec<_>, UpdateError>>()?;
             references.sort_by_key(|(index, _)| *index);
             operands.push(CanonicalOperand::Unsigned(references.len() as u64));
@@ -348,7 +339,7 @@ fn named_application(
     instance: &ConcreteFunctionIdentity,
 ) -> ConcreteFunctionIdentity {
     let mut application = instance.clone();
-    application.declaration = context.authored(instance.declaration);
+    application.declaration = context.authored(&instance.declaration);
     application
 }
 
@@ -417,11 +408,7 @@ fn classification_contract(
         // the executable identity, not a retained call or certificate association.
         // Callable adapters use receiver/interface arguments, not inherited ones.
         if !context.bodies.contains(parent)
-            || context
-                .definitions
-                .parent(function.instance.declaration)
-                .map_err(DefinitionMappingError::from)?
-                != Some(parent.declaration)
+            || function.instance.declaration.parent() != Some(&parent.declaration)
             || (!matches!(classification, BodyClassification::Adapter(_))
                 && function.instance.arguments != parent.arguments)
         {
@@ -433,10 +420,9 @@ fn classification_contract(
             slot.contract.supplier == module.identity
                 && slot.contract.declaration == *id
                 && slot.initializer == function.id
-                && slot.contract.accepts_initializer_identity(
-                    function.instance.declaration,
-                    context.definitions,
-                )
+                && slot
+                    .contract
+                    .accepts_initializer_identity(function.instance.declaration.clone())
         })
     {
         return Err(UpdateError::InvalidEvidence);
@@ -452,12 +438,7 @@ fn classification_contract(
     // intrinsic. Only module-owned protocol recipes or verified bridge methods qualify.
     if let BodyClassification::IntrinsicAdapter(identity) = classification
         && !context.bridges.contains(identity)
-        && context
-            .definitions
-            .parent(identity.declaration)
-            .ok()
-            .flatten()
-            != context.definitions.lookup_root(&module.identity)
+        && (identity.declaration.module() != &module.identity || identity.declaration.depth() != 1)
     {
         return Err(UpdateError::InvalidEvidence);
     }

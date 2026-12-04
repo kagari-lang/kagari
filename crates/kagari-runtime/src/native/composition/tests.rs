@@ -15,15 +15,13 @@ use crate::{
 };
 use kagari_abi::representation::ValueType;
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
-use kagari_common::identity::{
-    DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_contract::{
     layout::{EnumLayout, EnumVariantLayout},
     types::PublicItem,
 };
 use kagari_types::{
-    declaration::{TypeDef, TypeDefKind, VariantDef},
+    declaration::{TypeDeclaration, TypeDef, TypeDefKind, VariantDef},
     language::binding,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy},
@@ -43,47 +41,38 @@ impl PairPolicy for Unused {
 }
 
 fn fixture(runtime: &mut Runtime) -> (ExecutableModule, Vec<TypeArgument>, VariantRef, VariantRef) {
-    let definitions = DefinitionContext::new().unwrap();
     let name = binding::result_declaration();
-    let declared = definitions.intern(&name).unwrap();
+    let declared = name.clone();
     let identity = name.module().clone();
-    let root = definitions.intern_root(&identity).unwrap();
-    let ok = definitions
-        .intern_child(declared, DefinitionKind::Variant, "Ok", 0)
-        .unwrap();
-    let foreign = definitions
-        .intern_child(root, DefinitionKind::Enum, "Other", 0)
-        .unwrap();
-    let error = definitions
-        .intern_child(declared, DefinitionKind::Variant, "Err", 0)
-        .unwrap();
-    let other = definitions
-        .intern_child(foreign, DefinitionKind::Variant, "Err", 0)
-        .unwrap();
+    let root = DefinitionId::root(identity.clone()).unwrap();
+    let ok = declared.child(DefinitionKind::Variant, "Ok", 0).unwrap();
+    let foreign = root.child(DefinitionKind::Enum, "Other", 0).unwrap();
+    let error = declared.child(DefinitionKind::Variant, "Err", 0).unwrap();
+    let other = foreign.child(DefinitionKind::Variant, "Err", 0).unwrap();
     let scalar = Ty::Builtin(BuiltinType::I32);
     let boolean = Ty::Builtin(BuiltinType::Bool);
     let pair = Ty::Tuple(vec![scalar.clone(), scalar.clone()]);
     let types = [
-        (declared, scalar.clone(), scalar.clone()),
-        (declared, pair.clone(), scalar.clone()),
-        (declared, pair, boolean.clone()),
-        (foreign, scalar.clone(), scalar),
+        (declared.clone(), scalar.clone(), scalar.clone()),
+        (declared.clone(), pair.clone(), scalar.clone()),
+        (declared.clone(), pair, boolean.clone()),
+        (foreign.clone(), scalar.clone(), scalar),
     ];
     let layouts = types
         .iter()
         .map(|(declaration, success, payload)| EnumLayout {
-            declaration: *declaration,
+            declaration: declaration.clone(),
             arguments: vec![success.clone(), payload.clone()],
             variants: if *declaration == declared {
                 vec![
                     EnumVariantLayout {
-                        declaration: ok,
+                        declaration: ok.clone(),
                         payload: vec![success.clone()],
                         reports_failure: false,
                         shape: Default::default(),
                     },
                     EnumVariantLayout {
-                        declaration: error,
+                        declaration: error.clone(),
                         payload: vec![payload.clone()],
                         reports_failure: true,
                         shape: Default::default(),
@@ -91,7 +80,7 @@ fn fixture(runtime: &mut Runtime) -> (ExecutableModule, Vec<TypeArgument>, Varia
                 ]
             } else {
                 vec![EnumVariantLayout {
-                    declaration: other,
+                    declaration: other.clone(),
                     payload: vec![payload.clone()],
                     reports_failure: false,
                     shape: Default::default(),
@@ -100,7 +89,7 @@ fn fixture(runtime: &mut Runtime) -> (ExecutableModule, Vec<TypeArgument>, Varia
         })
         .collect();
     let params = [0, 1].map(|position| GenericParam {
-        owner: declared,
+        owner: declared.clone(),
         position,
     });
     let result = TypeDef {
@@ -134,11 +123,38 @@ fn fixture(runtime: &mut Runtime) -> (ExecutableModule, Vec<TypeArgument>, Varia
                 identity,
                 enumerations: layouts,
                 public_items: vec![PublicItem::Type(result)],
+                private_types: vec![TypeDeclaration {
+                    declaration: foreign.clone(),
+                    definition: TypeDef {
+                        name: "Other".into(),
+                        kind: TypeDefKind::Enum,
+                        generic_params: [0, 1]
+                            .into_iter()
+                            .map(|position| GenericParam {
+                                owner: foreign.clone(),
+                                position,
+                            })
+                            .collect(),
+                        bounds: vec![],
+                        fields: vec![],
+                        variants: vec![VariantDef {
+                            name: "Err".into(),
+                            payload: vec![
+                                GenericParam {
+                                    owner: foreign,
+                                    position: 1,
+                                }
+                                .as_type(),
+                            ],
+                            reports_failure: false,
+                            shape: Default::default(),
+                        }],
+                    },
+                }],
                 ..Default::default()
             }],
         }
-        .metadata(definitions.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .unwrap();
     let owner = runtime.select_program(&owner_program).unwrap();
@@ -152,23 +168,13 @@ fn fixture(runtime: &mut Runtime) -> (ExecutableModule, Vec<TypeArgument>, Varia
             })
         })
         .collect::<Vec<_>>();
-    let types = DefinitionMetadata::checked(definitions.snapshot(), types, &Default::default())
-        .unwrap()
-        .import_into(runtime.definition_context(), &Default::default())
-        .unwrap()
-        .into_records();
+
     let types = runtime.resolve_type_arguments(&owner, &types).unwrap();
     (
         owner,
         types,
-        VariantRef {
-            id: error,
-            definitions: definitions.snapshot(),
-        },
-        VariantRef {
-            id: other,
-            definitions: definitions.snapshot(),
-        },
+        VariantRef { id: error },
+        VariantRef { id: other },
     )
 }
 

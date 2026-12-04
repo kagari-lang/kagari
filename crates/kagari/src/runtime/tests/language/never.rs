@@ -24,10 +24,7 @@ fn execute_entries(source: &str, entries: &[(ProgramEntry<'_>, i32)]) {
         .unwrap();
     for (encoded, jit) in [(false, false), (true, false), (true, true)] {
         let artifact = if encoded {
-            BytecodeArtifact::from_bytes(
-                &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-            )
-            .unwrap()
+            BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
             artifact.clone()
         };

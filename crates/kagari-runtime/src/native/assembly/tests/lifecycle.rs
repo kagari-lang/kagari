@@ -123,8 +123,7 @@ fn later_factory_failure_discards_prepared_modules_and_remaining_factories_not_s
         .iter()
         .map(|metadata| {
             metadata
-                .records()
-                .compiler_input_bytes(metadata.definitions(), &CancellationToken::default())
+                .compiler_input_bytes(&CancellationToken::default())
                 .unwrap()
         })
         .collect::<Vec<_>>();
@@ -163,8 +162,7 @@ fn later_factory_failure_discards_prepared_modules_and_remaining_factories_not_s
     for (metadata, before) in retained.modules().iter().zip(bytes) {
         assert_eq!(
             metadata
-                .records()
-                .compiler_input_bytes(metadata.definitions(), &CancellationToken::default())
+                .compiler_input_bytes(&CancellationToken::default())
                 .unwrap(),
             before
         );

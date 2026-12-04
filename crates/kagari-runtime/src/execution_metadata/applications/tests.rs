@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::layouts::detached_metadata_owner;
 use crate::{
     RuntimeConfig, error::RuntimeErrorKind, frame::types::EnvironmentRecord,
     module::managed::source::RevisionSource, test_support::update_programs as programs,
@@ -22,12 +23,12 @@ fn application(environment: Option<TypeEnvironment>) -> ApplicationRecord {
 #[test]
 fn rooted_application_keeps_its_actual_environment_edges_until_last_lease() {
     let mut runtime = Runtime::default();
+    let owner = detached_metadata_owner(&mut runtime);
     let execution = runtime.memory.enter_execution(&runtime.resources).unwrap();
     let group = runtime
         .alloc_operation_group(execution, vec![], &[])
         .unwrap();
-    let mut record =
-        EnvironmentRecord::new(&runtime.definition_context().snapshot(), vec![], vec![]).unwrap();
+    let mut record = EnvironmentRecord::new(&owner, vec![], vec![]).unwrap();
     record.add_receiver(group.record()).unwrap();
     let environment = runtime
         .alloc_environment(

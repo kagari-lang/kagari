@@ -9,7 +9,7 @@ use crate::{
         storage::{NativePayload, NativeStorage},
         typed::NativeContext,
     },
-    test_support::update_programs::load_empty,
+    test_support::{bytecode::load_bytecode, native::program::free_function_program},
     value::native::NativeObject,
 };
 use kagari_gc::{
@@ -33,8 +33,14 @@ fn registered_type<T: NativePayload>(
     let mut payload = builder.define_type("Payload").unwrap();
     payload.native_storage(storage).unwrap();
     let payload = payload.finish().unwrap();
-    builder.finish().unwrap().install(runtime).unwrap();
-    let program = load_empty(runtime, "native-provider");
+    let provider = builder.finish().unwrap();
+    provider.install(runtime).unwrap();
+    let program = load_bytecode(
+        runtime,
+        "native-provider",
+        free_function_program(provider.declaration()),
+    )
+    .unwrap();
     let owner = runtime.select_program(&program).unwrap();
     let native_type = runtime
         .bind_native_type::<T>(&program.root(), &payload, &[])

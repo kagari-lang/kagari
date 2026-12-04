@@ -26,14 +26,10 @@ pub(super) fn static_contract(module: &CheckedModule<'_>, id: StaticId) -> Stati
         .definition(ResolvedName::Static(id))
         .expect("admitted static identity");
     StaticContract {
-        declaration,
+        declaration: declaration.clone(),
         supplier: module.source().module_identity().clone(),
         name: item.name.clone(),
-        ty: lower_type(
-            &environment
-                .aggregates()
-                .canonical_value_type(environment.definitions(), ty),
-        ),
+        ty: lower_type(&environment.aggregates().canonical_value_type(ty)),
         mutable: item.writeability == Writeability::Var,
         visibility: item.visibility,
     }

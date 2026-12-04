@@ -12,12 +12,12 @@ impl FunctionLowerer<'_, '_> {
         receiver: &TypeId,
     ) -> Result<CallTarget, MirLoweringError> {
         let span = self.function.debug.source_span;
-        let definitions = self.planner.definitions();
-        let interface = protocol
-            .nominal(&definitions)
-            .ok_or(MirLoweringError::MissingBinding(
-                "tuple protocol declaration",
-            ))?;
+        let interface =
+            protocol
+                .nominal(self.planner.catalog)
+                .ok_or(MirLoweringError::MissingBinding(
+                    "tuple protocol declaration",
+                ))?;
         let member = self.protocol_method(protocol, 0)?;
         let required = NativeCallableRequirement {
             receiver: self.planner.encode_type(receiver),

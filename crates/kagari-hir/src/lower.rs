@@ -18,7 +18,6 @@ use std::sync::Arc;
 mod attribute;
 mod context;
 mod expr;
-mod identity;
 mod item;
 mod stmt;
 mod ty;

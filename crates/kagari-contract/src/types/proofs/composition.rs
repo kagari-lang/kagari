@@ -51,7 +51,7 @@ impl ProofCatalog<'_> {
                     return Ok(false);
                 }
                 Ok(self.holds(
-                    &intrinsic::applied(protocol, vec![], &self.definitions)?,
+                    &intrinsic::applied(protocol, vec![])?,
                     receiver,
                     &[],
                     cancel,
@@ -81,7 +81,7 @@ impl ProofCatalog<'_> {
                 Ty::Trait(_) => return Ok(true),
                 Ty::Array(_) | Ty::NativeObject(_) | Ty::Struct(_) | Ty::Enum(_) => {
                     if self.explicit(
-                        &intrinsic::applied(Protocol::PartialEq, vec![], &self.definitions)?,
+                        &intrinsic::applied(Protocol::PartialEq, vec![])?,
                         ty,
                         &[],
                         &mut search,

@@ -3,7 +3,7 @@ use crate::tests::{
     execution::native_boundary::compile_without_foundation, support::bytecode::reload_bytecode,
 };
 use crate::{namespaces, test_library};
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId as DeclarationName};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_runtime::{
     error::RuntimeErrorKind,
     native::{
@@ -77,7 +77,7 @@ struct ReadonlyInt;
 impl KagariType for ReadonlyInt {
     fn kagari_type(catalog: &DeclarationCatalog) -> NativeResult<Type> {
         let contract = catalog.trait_reference(
-            &DeclarationName::root(namespaces::module("example", "interface_handles").unwrap())
+            &DefinitionId::root(namespaces::module("example", "interface_handles").unwrap())
                 .unwrap()
                 .child(DefinitionKind::Trait, "Readonly", 0)
                 .unwrap(),

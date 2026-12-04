@@ -12,7 +12,7 @@ use crate::native::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, definition::DefinitionId as DeclarationName},
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_types::{
     declaration::{
@@ -35,8 +35,8 @@ fn string_module() -> ModuleIdentity {
     ModuleIdentity::new("kagari-std", ["string"]).unwrap()
 }
 
-fn path(module: &str, kind: DefinitionKind, name: &str) -> DeclarationName {
-    DeclarationName::root(owner(module))
+fn path(module: &str, kind: DefinitionKind, name: &str) -> DefinitionId {
+    DefinitionId::root(owner(module))
         .unwrap()
         .child(kind, name, 0)
         .unwrap()
@@ -51,7 +51,7 @@ fn empty_binding() -> PendingBinding {
 }
 
 fn enumeration(module: &mut ModuleDraft<'_>, name: &str) -> NativeResult<()> {
-    module.define_type(name, TypeDefKind::Enum, 0, |record, _| {
+    module.define_type(name, TypeDefKind::Enum, 0, |record| {
         record.variants.push(VariantDef {
             name: "Value".into(),
             payload: vec![],
@@ -131,11 +131,7 @@ fn declaration_projection_never_prepares_factories_and_native_projection_is_iden
     assert_eq!(recipes.load(Ordering::SeqCst), 1);
     assert_eq!(factories.load(Ordering::SeqCst), 0);
     let before = snapshot.modules()[0]
-        .records()
-        .compiler_input_bytes(
-            snapshot.modules()[0].definitions(),
-            &CancellationToken::default(),
-        )
+        .compiler_input_bytes(&CancellationToken::default())
         .unwrap();
     let modules = assembly.into_modules().unwrap();
     assert_eq!(factories.load(Ordering::SeqCst), 1);
@@ -144,14 +140,11 @@ fn declaration_projection_never_prepares_factories_and_native_projection_is_iden
         before,
         modules[0]
             .declaration()
-            .compiler_input_bytes(modules[0].definitions(), &CancellationToken::default())
+            .compiler_input_bytes(&CancellationToken::default())
             .unwrap()
     );
-    assert_eq!(
-        snapshot.modules()[0].records().module_documentation,
-        "String owner"
-    );
-    assert!(snapshot.modules()[0].records().prelude);
+    assert_eq!(snapshot.modules()[0].module_documentation, "String owner");
+    assert!(snapshot.modules()[0].prelude);
 }
 
 struct LocalPreparation {
@@ -204,12 +197,7 @@ fn direct_and_factory_adapters_can_own_thread_local_preparation_state() {
     let snapshot = assembly.declarations();
     assert_eq!(prepared.load(Ordering::SeqCst), 0);
     assert_eq!(factories.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        snapshot.modules()[0].records().implementations[0]
-            .methods
-            .len(),
-        2
-    );
+    assert_eq!(snapshot.modules()[0].implementations[0].methods.len(), 2);
     assert_eq!(assembly.into_modules().unwrap().len(), 1);
     assert_eq!(prepared.load(Ordering::SeqCst), 2);
     assert_eq!(factories.load(Ordering::SeqCst), 1);
@@ -254,7 +242,7 @@ fn fluent_configuration_composes_once_after_signature_setters() {
     .unwrap();
     let assembly = set.finish().unwrap();
     let snapshot = assembly.declarations();
-    let record = snapshot.modules()[0].records();
+    let record = snapshot.modules()[0].clone();
     let method = &record.implementations[0].methods[0];
     assert_eq!(
         method
@@ -280,7 +268,7 @@ fn reciprocal_type_references_resolve_in_either_recipe_order() {
         ModuleDefinition::new(owner(name), move |module| {
             let reference = module.reference_type(&owner(other), "Node")?;
             let payload = reference.apply([])?;
-            module.define_type("Node", TypeDefKind::Enum, 0, |record, _| {
+            module.define_type("Node", TypeDefKind::Enum, 0, |record| {
                 record.variants.push(VariantDef {
                     name: "Next".into(),
                     payload: vec![payload.abi().clone()],
@@ -308,7 +296,7 @@ fn reciprocal_type_references_resolve_in_either_recipe_order() {
             snapshot
                 .modules()
                 .iter()
-                .all(|module| module.records().dependencies.len() == 1)
+                .all(|module| module.dependencies.len() == 1)
         );
         assert_eq!(assembly.into_modules().unwrap().len(), 2);
     }
@@ -408,7 +396,7 @@ fn duplicate_owners_members_and_foreign_receiver_are_rejected() {
 }
 
 #[test]
-fn external_providers_are_adopted_but_cannot_be_redefined() {
+fn exact_names_can_export_external_providers_but_not_redefine_them() {
     let mut providers = ModuleSetBuilder::new(&DeclarationCatalog::default()).unwrap();
     providers
         .add(ModuleDefinition::new(owner("provider"), |module| {
@@ -427,31 +415,13 @@ fn external_providers_are_adopted_but_cannot_be_redefined() {
         .unwrap()
         .id();
     set.add(ModuleDefinition::new(owner("consumer"), move |module| {
-        assert!(
-            module
-                .export(
-                    ExportName {
-                        namespace: NameNamespace::Type,
-                        name: "ForeignScope".into()
-                    },
-                    foreign
-                )
-                .is_err()
-        );
-        let local = module.reference_type(&owner("provider"), "Node")?;
-        module.export(
-            ExportName {
-                namespace: NameNamespace::Type,
-                name: "Node".into(),
-            },
-            local.id(),
-        )?;
+        module.export(ExportName::new(NameNamespace::Type, "Node"), foreign)?;
         Ok(())
     }))
     .unwrap();
     let assembly = set.finish().unwrap();
     assert_eq!(
-        assembly.declarations().modules()[0].records().dependencies,
+        assembly.declarations().modules()[0].dependencies,
         BTreeSet::from([owner("provider")])
     );
     assert!(assembly.into_modules().is_ok());
@@ -472,7 +442,7 @@ fn signature_mismatch_fails_native_projection_without_invalidating_snapshot() {
     let snapshot = assembly.declarations();
     assert!(assembly.into_modules().is_err());
     assert_eq!(
-        snapshot.modules()[0].records().functions[0].return_type,
+        snapshot.modules()[0].functions[0].return_type,
         Type::bool().abi().clone()
     );
 }

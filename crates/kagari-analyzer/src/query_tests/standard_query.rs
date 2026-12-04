@@ -4,10 +4,7 @@ use crate::query_tests::{
     with_standard_sources,
 };
 // Source query regressions, including native implementations and protocol views.
-use kagari_hir::{
-    analysis::AnalysisDatabase, declarations::DeclarationId,
-    language::semantics::ProtocolSemantics, types::TypeId,
-};
+use kagari_hir::{analysis::AnalysisDatabase, declarations::DeclarationId, types::TypeId};
 use kagari_types::language::Protocol;
 
 #[cfg(test)]
@@ -147,17 +144,15 @@ mod trait_tests {
         assert_eq!(user.declaration.name, "get");
         assert_eq!(user.declaration.source_location().unwrap().file, file);
         assert!(user.documentation.is_empty());
-        let authoring_iterator = analysis.to_unverified(&Default::default()).unwrap();
-        let definitions = authoring_iterator.definitions();
-        let iterator = authoring_iterator
-            .records()
+        let iterator = analysis
+            .result()
             .facts()
             .aggregates
-            .trait_(&Protocol::Iterator.nominal(definitions).unwrap().declaration)
+            .trait_(&Protocol::Iterator.definition())
             .unwrap();
         let member = iterator.associated_types.keys().next().unwrap();
         let declaration = snapshot
-            .declaration(&DeclarationId::Definition(*member))
+            .declaration(&DeclarationId::Definition(member.clone()))
             .unwrap();
         assert_eq!(declaration.name, "Item");
         assert_eq!(

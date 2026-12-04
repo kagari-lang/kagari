@@ -16,14 +16,11 @@ use crate::{
         host::path::LinkedPathOperation,
         primitive::NativePrimitive,
         result::LinkedResultAdapter,
-        types::{Type, same_definition},
+        types::Type,
     },
     value::view::ValueView,
 };
-use kagari_common::identity::{
-    scoped::DefinitionReferences,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::callable::receiver::accepts_owned;
 use kagari_types::{
     callable::Signature,
@@ -53,10 +50,7 @@ pub(crate) type MappingPreparation =
 pub enum Codec {
     Exact(Type),
     Value,
-    Object {
-        declaration: DefinitionId,
-        definitions: DefinitionTable,
-    },
+    Object { declaration: DefinitionId },
 
     Callable,
 }
@@ -66,33 +60,21 @@ impl Codec {
     pub(crate) fn receiver_shape_matches(&self, method: &Self) -> bool {
         match (self, method) {
             (Self::Exact(left), Self::Exact(right)) => left.same_type(right),
-            (
-                Self::Object {
-                    declaration: left,
-                    definitions: left_scope,
-                },
-                Self::Object {
-                    declaration: right,
-                    definitions: right_scope,
-                },
-            ) => same_definition(*left, left_scope, *right, right_scope),
+            (Self::Object { declaration: left }, Self::Object { declaration: right }) => {
+                left == right
+            }
             (Self::Value, Self::Value) | (Self::Callable, Self::Callable) => true,
             _ => false,
         }
     }
 
-    pub(crate) fn accepts(&self, ty: &Ty, definitions: &DefinitionTable) -> bool {
+    pub(crate) fn accepts(&self, ty: &Ty) -> bool {
         match self {
-            Self::Exact(expected) => Type::from_semantic(ty.clone(), definitions)
-                .is_ok_and(|actual| expected.same_type(&actual)),
+            Self::Exact(expected) => expected.abi() == ty,
             Self::Value => true,
-            Self::Object {
-                declaration,
-                definitions: source,
-            } => {
-                matches!(ty, Ty::NativeObject(nominal) if same_definition(*declaration, source, nominal.declaration, definitions))
+            Self::Object { declaration } => {
+                matches!(ty, Ty::NativeObject(nominal) if declaration == &nominal.declaration)
             }
-
             Self::Callable => matches!(ty, Ty::Function { .. }),
         }
     }
@@ -117,7 +99,7 @@ pub struct NativeBinding {
     pub(crate) result: Codec,
     pub(crate) entry: BindingEntry,
     pub(crate) converted_result: bool,
-    pub(crate) requirement_owner: Option<(DefinitionId, DefinitionTable)>,
+    pub(crate) requirement_owner: Option<DefinitionId>,
     pub(crate) receiver_access: Option<ReferenceAccess>,
 }
 
@@ -213,17 +195,7 @@ impl NativeBinding {
         Ok(())
     }
 
-    pub(crate) fn check(
-        &self,
-        signature: &Signature,
-        definitions: &DefinitionTable,
-    ) -> NativeResult<()> {
-        signature
-            .visit_definition_ids(
-                &mut |id| Ok(definitions.resolve(*id).map(|_| ())?),
-                &Default::default(),
-            )
-            .map_err(|cause| RuntimeError::metadata_conflict(cause.to_string()))?;
+    pub(crate) fn check(&self, signature: &Signature) -> NativeResult<()> {
         if let Some(access) = self.receiver_access
             && !signature
                 .params
@@ -239,8 +211,8 @@ impl NativeBinding {
                 .arguments
                 .iter()
                 .zip(&signature.params)
-                .any(|(codec, ty)| !codec.accepts(ty, definitions))
-            || !self.result.accepts(&signature.result, definitions)
+                .any(|(codec, ty)| !codec.accepts(ty))
+            || !self.result.accepts(&signature.result)
         {
             return Err(RuntimeError::metadata_conflict(
                 "native codec does not match the Kagari declaration",
@@ -314,16 +286,13 @@ impl LinkedNativeFunction {
         Ok(())
     }
 
-    pub(crate) fn check_requirement(
-        &self,
-        owner: &ExecutableModule,
-        key: &SelectedCall,
-    ) -> NativeResult<()> {
-        let (declaration, definitions) = match &self.binding.requirement_owner {
-            Some((declaration, definitions)) => (*declaration, definitions),
-            None => (self.declaration, owner.definitions()),
-        };
-        if !same_definition(declaration, definitions, key.declaration, &key.definitions) {
+    pub(crate) fn check_requirement(&self, key: &SelectedCall) -> NativeResult<()> {
+        let declaration = self
+            .binding
+            .requirement_owner
+            .as_ref()
+            .unwrap_or(&self.declaration);
+        if declaration != &key.declaration {
             return Err(RuntimeError::module_validation(
                 "foreign native callable requirement",
             ));
@@ -365,7 +334,7 @@ impl LinkedNativeFunction {
             result: scoped.result.ty().clone(),
         };
         Ok(Self {
-            declaration: self.declaration,
+            declaration: self.declaration.clone(),
             binding: self.binding.clone(),
             path_operation: self.path_operation.clone(),
             signature,
@@ -394,11 +363,6 @@ impl LinkedNativeFunction {
                             RuntimeError::module_validation("native operation receiver identity")
                         })?;
                         let resolved = environment.types.resolve_requirement(required)?;
-                        let resolved = owner.identity_admission().runtime_in(
-                            &resolved,
-                            &runtime.definition_context().snapshot(),
-                            &Default::default(),
-                        )?;
                         let operation = operations
                             .operation(&snapshot.groups, &resolved, &receiver)
                             .ok_or_else(|| {

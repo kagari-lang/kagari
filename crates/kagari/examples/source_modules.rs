@@ -60,10 +60,7 @@ fn main() {
     println!(
         "imported {} -> {}",
         function.signature.name,
-        function
-            .signature
-            .return_type
-            .display_name(file.definitions())
+        function.signature.return_type.display_name()
     );
     assert!(
         file.result().diagnostics().is_empty(),
@@ -98,9 +95,9 @@ fn main() {
             },
         )
         .unwrap();
-    let encoded = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    let encoded = artifact.to_bytes().unwrap();
     let decoded = KbcArtifact::from_bytes(&encoded).unwrap();
-    let decoded_program = &decoded.records().program;
+    let decoded_program = &decoded.program;
     for (slot, module) in decoded_program.modules.iter().enumerate() {
         for function in &module.functions {
             println!(
@@ -124,11 +121,7 @@ fn main() {
     let Ty::Struct(result) = &make.return_type else {
         panic!("nominal return type")
     };
-    let result_owner = decoded
-        .definitions()
-        .resolve(result.declaration)
-        .unwrap()
-        .module();
+    let result_owner = result.declaration.module();
     assert_eq!(result_owner, &identity("shared"));
     println!("public return type belongs to {}", result_owner);
     let context = ExecutionContext::default();

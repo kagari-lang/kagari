@@ -1,8 +1,6 @@
 //! Compilation-owned identities for generated bridges across lowering rounds.
 use crate::source::lower::MirLoweringError;
-use kagari_common::identity::{
-    DefinitionKind, map::DefinitionContext, mapping::DefinitionMappingError, table::DefinitionId,
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_hir::types::{NominalType, TypeId};
 use std::collections::HashMap;
 
@@ -22,16 +20,15 @@ pub(crate) struct BridgeIdentities {
 }
 
 impl BridgeIdentities {
-    pub(super) fn intern(
+    pub(super) fn assign(
         &mut self,
-        context: &DefinitionContext,
-        root: DefinitionId,
+        root: &DefinitionId,
         authored: usize,
         key: BridgeKey,
     ) -> Result<DefinitionId, MirLoweringError> {
-        let entries = self.modules.entry(root).or_default();
+        let entries = self.modules.entry(root.clone()).or_default();
         if let Some(id) = entries.get(&key) {
-            return Ok(*id);
+            return Ok(id.clone());
         }
         let occurrence = authored
             .checked_add(entries.len())
@@ -39,10 +36,8 @@ impl BridgeIdentities {
             .ok_or(MirLoweringError::MissingBinding(
                 "interface bridge identity limit",
             ))?;
-        let id = context
-            .intern_child(root, DefinitionKind::Impl, "", occurrence)
-            .map_err(DefinitionMappingError::from)?;
-        entries.insert(key, id);
+        let id = root.child(DefinitionKind::Impl, "", occurrence)?;
+        entries.insert(key, id.clone());
         Ok(id)
     }
 }

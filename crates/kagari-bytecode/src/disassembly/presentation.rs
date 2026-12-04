@@ -8,34 +8,18 @@ mod tests;
 
 use crate::disassembly::presentation::escaping::{name, push_quoted};
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::{
-    ModuleIdentity,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_contract::effects::EffectSet;
 use std::fmt::Write;
 
-/// Borrows the verified program's retained identity scope for one output operation.
-///
-/// All definition handles, including those nested in types, must belong to this
-/// retained table. Presentation neither imports identities nor reads source files.
-pub(crate) struct DisplayContext<'a> {
-    pub definitions: &'a DefinitionTable,
-}
+/// Source-free rendering of canonical definition names and semantic types.
+pub(crate) struct DisplayContext;
 
-impl DisplayContext<'_> {
-    /// Displays a portable path, preserving nonzero declaration occurrences.
-    ///
-    /// Ordinary path components remain unquoted; other components are quoted and
-    /// escaped independently so artifact text cannot inject output structure.
-    /// Panics if the caller supplies a handle outside the retained verified scope.
-    pub(crate) fn definition(&self, id: DefinitionId) -> String {
-        let view = self
-            .definitions
-            .resolve(id)
-            .expect("disassembly definition belongs to the retained verified scope");
-        let mut output = self.module(view.module());
-        for segment in view.segments() {
+impl DisplayContext {
+    /// Escape path components independently and preserve nonzero occurrences.
+    pub(crate) fn definition(&self, id: &DefinitionId) -> String {
+        let mut output = self.module(id.module());
+        for segment in id.segments() {
             output.push_str("::");
             output.push_str(&name(segment.name));
             if segment.occurrence != 0 {
@@ -45,7 +29,7 @@ impl DisplayContext<'_> {
         output
     }
 
-    /// Displays the package and module path without any process-local table ID.
+    /// Displays the package and module path, escaping each component.
     pub(crate) fn module(&self, module: &ModuleIdentity) -> String {
         let mut output = name(module.package().as_str());
         for component in module.segments() {

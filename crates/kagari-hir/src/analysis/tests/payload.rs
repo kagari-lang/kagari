@@ -1,10 +1,7 @@
+use crate::aggregates::{AggregateCatalog, EnumSignature, VariantSignature};
 use crate::analysis::*;
 use crate::tests::with_standard_sources;
 use crate::types::*;
-use crate::{
-    aggregates::{AggregateCatalog, EnumSignature, VariantSignature},
-    tests::common::import_facts,
-};
 use kagari_common::identity::ModuleIdentity;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{language::binding, scalar::BuiltinType};
@@ -27,12 +24,8 @@ fn body_edits_rebase_payload_references_and_match_fresh_facts() {
         .unwrap();
     let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
-    let authoring_old_facts = old
-        .file(file)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let old_facts = authoring_old_facts.records().facts();
+    let authoring_old_facts = old.file(file).unwrap().to_unverified();
+    let old_facts = authoring_old_facts.facts();
     let old_ty = old_facts.lowered.module.enums[0].variants[0].payload[0];
     sources
         .set(
@@ -43,8 +36,8 @@ fn body_edits_rebase_payload_references_and_match_fresh_facts() {
         .unwrap();
     let new = analyze(&mut db, &sources);
     let new_file = new.file(file).unwrap();
-    let authoring_new_facts = new_file.to_unverified(&Default::default()).unwrap();
-    let new_facts = authoring_new_facts.records().facts();
+    let authoring_new_facts = new_file.to_unverified();
+    let new_facts = authoring_new_facts.facts();
     assert!(new_facts.typed.type_table.type_ref(old_ty).is_none());
     let original_enum = old_facts
         .aggregates
@@ -66,32 +59,22 @@ fn body_edits_rebase_payload_references_and_match_fresh_facts() {
     );
 
     // Independent adoption/lowering must agree semantically without sharing native
-    // graph provenance. Remap definition IDs, not source addresses or HIR maps.
+    // graph provenance. Compare canonical IDs without equating source addresses or HIR maps.
     let mut independent_db = AnalysisDatabase::default();
     let independent = analyze(&mut independent_db, &sources);
     let independent_file = independent.file(file).unwrap();
-    let authoring_independent = independent_file.to_unverified(&Default::default()).unwrap();
-    assert_ne!(
-        authoring_new_facts.definitions().id(),
-        authoring_independent.definitions().id()
-    );
-    let independent_facts = authoring_independent.records().facts();
+    let authoring_independent = independent_file.to_unverified();
+    let independent_facts = authoring_independent.facts();
     assert_ne!(
         new_facts.lowered.module.nodes.arena(),
         independent_facts.lowered.module.nodes.arena()
     );
     new_facts.typed.type_table.assert_same_source_facts(
-        authoring_new_facts.definitions(),
         &independent_facts.typed.type_table,
-        authoring_independent.definitions(),
         new_facts.lowered.module.nodes.arena(),
         independent_facts.lowered.module.nodes.arena(),
     );
-    let independent_aggregates = import_facts(
-        &independent_facts.aggregates,
-        authoring_independent.definitions(),
-        &db.definitions,
-    );
+    let independent_aggregates = &independent_facts.aggregates;
     // Compare enum contracts without navigation sites, and complete independent impls.
     let enum_contracts = |catalog: &AggregateCatalog| {
         catalog
@@ -118,8 +101,8 @@ fn body_edits_rebase_payload_references_and_match_fresh_facts() {
                             declaration: _,
                         } = variant;
                         (
-                            *id,
-                            *owner,
+                            id.clone(),
+                            owner.clone(),
                             *slot,
                             name.clone(),
                             payload.clone(),
@@ -128,20 +111,20 @@ fn body_edits_rebase_payload_references_and_match_fresh_facts() {
                         )
                     })
                     .collect::<Vec<_>>();
-                (*id, (generic_params.clone(), bounds.clone(), variants))
+                (
+                    id.clone(),
+                    (generic_params.clone(), bounds.clone(), variants),
+                )
             })
             .collect::<BTreeMap<_, _>>()
     };
     assert_eq!(
         enum_contracts(&new_facts.aggregates),
-        enum_contracts(independent_aggregates.records())
+        enum_contracts(independent_aggregates)
     );
     assert_eq!(
         new_facts.aggregates.implementations().collect::<Vec<_>>(),
-        independent_aggregates
-            .records()
-            .implementations()
-            .collect::<Vec<_>>()
+        independent_aggregates.implementations().collect::<Vec<_>>()
     );
 }
 
@@ -182,55 +165,31 @@ fn imported_payload_changes_invalidate_consumers_and_keep_nominal_owners() {
         "{:?}",
         old_root.result().diagnostics()
     );
-    let authoring_catalog = old_root.to_unverified(&Default::default()).unwrap();
-    let catalog = &authoring_catalog.records().facts().aggregates;
+    let authoring_catalog = old_root.to_unverified();
+    let catalog = &authoring_catalog.facts().aggregates;
     assert_eq!(
         catalog
             .enumerations()
-            .filter(|item| old
-                .definitions()
-                .resolve(item.id)
-                .unwrap()
-                .module()
-                .package()
-                .as_str()
-                == "pkg")
+            .filter(|item| item.id.module().package().as_str() == "pkg")
             .count(),
         3
     );
     for name in [binding::option_declaration(), binding::result_declaration()] {
-        let id = old.definitions().lookup(&name).unwrap();
-        assert!(catalog.enumeration(&id).is_some(), "{name:?}");
+        assert!(catalog.enumeration(&name).is_some(), "{name:?}");
     }
-    let authoring_a = old
-        .file(left)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
+    let authoring_a = old.file(left).unwrap().to_unverified();
     let a = authoring_a
-        .records()
         .facts()
         .aggregates
         .enumerations()
-        .find(|item| {
-            *old.definitions().resolve(item.id).unwrap().module()
-                == ModuleIdentity::new("pkg", ["left"]).unwrap()
-        })
+        .find(|item| *item.id.module() == ModuleIdentity::new("pkg", ["left"]).unwrap())
         .unwrap();
-    let authoring_b = old
-        .file(right)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
+    let authoring_b = old.file(right).unwrap().to_unverified();
     let b = authoring_b
-        .records()
         .facts()
         .aggregates
         .enumerations()
-        .find(|item| {
-            *old.definitions().resolve(item.id).unwrap().module()
-                == ModuleIdentity::new("pkg", ["right"]).unwrap()
-        })
+        .find(|item| *item.id.module() == ModuleIdentity::new("pkg", ["right"]).unwrap())
         .unwrap();
     assert_ne!(a.variants[0].payload[0], b.variants[0].payload[0]);
     assert_eq!(
@@ -241,19 +200,13 @@ fn imported_payload_changes_invalidate_consumers_and_keep_nominal_owners() {
         catalog.enumeration(&b.id).unwrap().variants[0].payload,
         b.variants[0].payload
     );
-    let authoring_hidden = old
-        .file(unrelated)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
+    let authoring_hidden = old.file(unrelated).unwrap().to_unverified();
     let hidden = authoring_hidden
-        .records()
         .facts()
         .aggregates
         .enumerations()
         .find(|item| {
-            *old.definitions().resolve(item.id).unwrap().module()
-                == ModuleIdentity::new("independent", ["unrelated"]).unwrap()
+            *item.id.module() == ModuleIdentity::new("independent", ["unrelated"]).unwrap()
         })
         .unwrap();
     assert!(catalog.enumeration(&hidden.id).is_none());
@@ -266,8 +219,8 @@ fn imported_payload_changes_invalidate_consumers_and_keep_nominal_owners() {
         .unwrap();
     let new = analyze(&mut db, &sources);
     let new_root = new.file(root).unwrap();
-    let authoring_new = new_root.to_unverified(&Default::default()).unwrap();
-    let new_catalog = &authoring_new.records().facts().aggregates;
+    let authoring_new = new_root.to_unverified();
+    let new_catalog = &authoring_new.facts().aggregates;
     assert_eq!(
         catalog.enumeration(&a.id).unwrap().variants[0].payload[1],
         TypeId::Builtin(BuiltinType::I32)

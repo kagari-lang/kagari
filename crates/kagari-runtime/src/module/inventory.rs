@@ -1,23 +1,30 @@
 //! Complete referenced identity inventory, prepared once per immutable product.
 use crate::{
     error::{RuntimeError, reason::CancellationReason},
-    module::VerifiedProgram,
+    metadata::TypeId,
+    module::{ExecutableModule, VerifiedProgram},
     reload::updates::coverage::CoverageFacts,
 };
 
-use kagari_bytecode::{module::BytecodeModule, source_package::VerifiedSourcePackage};
+use kagari_bytecode::{
+    module::BytecodeModule, program::ModuleRef, source_package::VerifiedSourcePackage,
+};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::DefinitionMappingError, scoped::DefinitionReferences, table::DefinitionId,
+        DefinitionKind,
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
-use kagari_contract::{exports::ProgramExports, updates::UpdateEvidence};
+use kagari_contract::{
+    exports::ProgramExports, types::identity::AbiDeclarations, updates::UpdateEvidence,
+};
 use std::{collections::HashSet, sync::Arc};
 
 impl VerifiedProgram {
-    /// Source-only declarations participate in the same import/publication inventory
-    /// as executable references. The publication owner also includes their ancestors.
+    /// Names for reload correspondence, not admission. References and source-only
+    /// anchors must never populate the lexical declaration set below.
     pub(super) fn prepare_definition_references(
         modules: &[Arc<BytecodeModule>],
         exports: &ProgramExports,
@@ -28,7 +35,7 @@ impl VerifiedProgram {
     ) -> Result<Arc<[DefinitionId]>, RuntimeError> {
         let mut ids = HashSet::new();
         let mut visit = |id: &DefinitionId| {
-            ids.insert(*id);
+            ids.insert(id.clone());
             Ok(())
         };
         for module in modules {
@@ -53,16 +60,109 @@ impl VerifiedProgram {
         }
         cancel
             .check()
-            .map_err(|_| identity_error(DefinitionMappingError::Cancelled))?;
+            .map_err(|_| identity_error(DefinitionReferenceError::Cancelled))?;
         Ok(ids.into_iter().collect::<Vec<_>>().into())
     }
 }
 
-fn identity_error(error: DefinitionMappingError) -> RuntimeError {
+fn identity_error(error: DefinitionReferenceError) -> RuntimeError {
     match error {
-        DefinitionMappingError::Cancelled => {
-            RuntimeError::from(CancellationReason::ProgramIdentityImportCancelled)
+        DefinitionReferenceError::Cancelled => {
+            RuntimeError::from(CancellationReason::ProgramDeclarationInventoryCancelled)
         }
         error => RuntimeError::module_validation(error.to_string()),
+    }
+}
+
+impl VerifiedProgram {
+    pub(super) fn collect_local_definitions(
+        module: &BytecodeModule,
+        cancel: &CancellationToken,
+    ) -> Result<HashSet<DefinitionId>, DefinitionReferenceError> {
+        let mut ids = AbiDeclarations {
+            public_items: &module.public_items,
+            private_types: &module.private_types,
+            named_declarations: &module.named_declarations,
+            trait_contracts: &module.trait_contracts,
+            native_declarations: &module.native_declarations,
+        }
+        .collect(&module.identity, cancel)?;
+        // Compiler-generated body owners have executable records but no authored
+        // ABI declaration. Layout applications and imported statics are not owners.
+        ids.extend(module.functions.iter().filter_map(|function| {
+            function
+                .identity
+                .as_ref()
+                .map(|identity| identity.declaration.clone())
+        }));
+        ids.extend(
+            module
+                .module_slots
+                .iter()
+                .filter(|slot| slot.contract.supplier == module.identity)
+                .map(|slot| slot.contract.declaration.clone()),
+        );
+        Ok(ids)
+    }
+}
+
+/// Resolve literal type names in one exact member's verified dependency closure.
+/// Linked external types contribute only after the registry matched their records.
+pub(crate) struct LexicalDefinitions<'a> {
+    owner: &'a ExecutableModule,
+    dependencies: Option<Vec<ModuleRef>>,
+}
+
+impl<'a> LexicalDefinitions<'a> {
+    pub(crate) fn new(owner: &'a ExecutableModule) -> Self {
+        Self {
+            owner,
+            dependencies: None,
+        }
+    }
+
+    pub(crate) fn contains(&mut self, id: &DefinitionId) -> bool {
+        if id.kind() == Some(DefinitionKind::HostType) {
+            return self.host_type(id).is_some();
+        }
+        let definitions = &self.owner.program.code.local_definitions;
+        definitions[self.owner.slot().index()].contains(id)
+            || self
+                .dependencies()
+                .iter()
+                .any(|slot| definitions[slot.index()].contains(id))
+    }
+
+    /// A Host declaration name alone cannot stand in for a linked external slot.
+    /// Verified executable signatures carry local requirements; runtime-created
+    /// type arguments can also use slots linked by a reachable member of their
+    /// supplying generation.
+    pub(crate) fn host_type(&mut self, id: &DefinitionId) -> Option<TypeId> {
+        let owner = self.owner;
+        owner.host_type(id).or_else(|| {
+            self.dependencies().iter().find_map(|slot| {
+                owner.program.modules[slot.index()]
+                    .host_types
+                    .get(id)
+                    .copied()
+            })
+        })
+    }
+
+    fn dependencies(&mut self) -> &[ModuleRef] {
+        let owner = self.owner;
+        self.dependencies.get_or_insert_with(|| {
+            let program = owner.verified_program();
+            let mut seen = HashSet::from([owner.slot()]);
+            let mut pending = owner.bytecode.dependencies.clone();
+            let mut dependencies = Vec::new();
+            while let Some(slot) = pending.pop() {
+                if seen.insert(slot) {
+                    dependencies.push(slot);
+                    pending.extend_from_slice(&program.modules[slot.index()].dependencies);
+                }
+            }
+            dependencies
+        })
     }
 }

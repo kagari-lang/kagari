@@ -58,13 +58,10 @@ fn authored_host_impl_uses_the_importing_packages_selected_name() {
             .aggregates
             .implementation_signature(implementation)
             .unwrap();
-        let health = file
-            .definitions()
-            .resolve(checked.trait_type.declaration)
-            .unwrap();
+        let health = &checked.trait_type.declaration;
         assert_eq!(health.module().package().as_str(), "health_api");
         assert!(health.module().is_root());
-        assert_eq!(health.last().unwrap().name, "Health");
+        assert_eq!(health.name(), Some("Health"));
         assert!(matches!(checked.for_type, TypeId::Host(_)));
     }
 }

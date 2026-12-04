@@ -1,6 +1,7 @@
 use crate::tests::{bytecode::*, standard};
 use kagari_bytecode::program::{ModuleRef, verify_program};
 use kagari_common::identity::ModuleIdentity;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::types::{named::NamedContract, verify};
 use kagari_types::{
     declaration::{
@@ -16,20 +17,14 @@ mod fixtures;
 
 #[test]
 fn host_imports_are_interned_and_checked_before_execution() {
-    let context = DefinitionContext::new().unwrap();
-    let module = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok_with_io(include_str!("../../../tests/fixtures/native-print.kgr")),
-    );
+    let module =
+        common::bytecode_ok_with_io(include_str!("../../../tests/fixtures/native-print.kgr"));
     let owner = ModuleIdentity::new("kagari-std", ["io"]).unwrap();
-    let declaration = common::adopt(
-        &context,
-        standard::evidence()
-            .iter()
-            .find(|module| module.records().identity == owner)
-            .unwrap()
-            .clone(),
-    );
+    let declaration = standard::evidence()
+        .iter()
+        .find(|module| module.identity == owner)
+        .unwrap()
+        .clone();
     let provider = module
         .modules
         .iter()
@@ -40,10 +35,9 @@ fn host_imports_are_interned_and_checked_before_execution() {
     let [import] = root.native_imports.as_slice() else {
         panic!("both calls must share one native import");
     };
-    let definitions = context.snapshot();
-    let target = definitions.resolve(import.instance.declaration).unwrap();
+    let target = &import.instance.declaration;
     assert_eq!(target.module(), &declaration.identity);
-    assert_eq!(target.last().unwrap().name, "print");
+    assert_eq!(target.name().unwrap(), "print");
     let calls: Vec<_> = root
         .functions
         .iter()
@@ -68,7 +62,7 @@ fn host_imports_are_interned_and_checked_before_execution() {
         module.modules[provider].native_declarations,
         declaration.native_declarations
     );
-    verify_program(&module, &context.snapshot(), &Default::default()).unwrap();
+    verify_program(&module, &Default::default()).unwrap();
     for mode in 0..4 {
         let mut invalid = module.clone();
         let declarations = &mut invalid.modules[provider].native_declarations;
@@ -93,7 +87,7 @@ fn host_imports_are_interned_and_checked_before_execution() {
             _ => declarations.push(declarations[print].clone()),
         }
         assert!(
-            verify_program(&invalid, &context.snapshot(), &Default::default()).is_err(),
+            verify_program(&invalid, &Default::default()).is_err(),
             "mode {mode}"
         );
     }
@@ -101,15 +95,10 @@ fn host_imports_are_interned_and_checked_before_execution() {
 
 #[test]
 fn unsupported_dynamic_calls_fail_before_artifact_execution() {
-    let context = DefinitionContext::new().unwrap();
-    let module = common::adopt_bytecode(&context, common::bytecode_ok("fn main() {}"));
-    let valid = KbcArtifact::from_program(
-        module,
-        ArtifactBuildOptions::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
+    let module = common::bytecode_ok("fn main() {}");
+    let valid =
+        KbcArtifact::from_program(module, ArtifactBuildOptions::default(), &Default::default())
+            .unwrap();
     for callee in [
         CallTarget::Slot(Slot::new(0)),
         CallTarget::RuntimeHelper(RuntimeHelper::DynamicCall),
@@ -126,15 +115,9 @@ fn unsupported_dynamic_calls_fail_before_artifact_execution() {
                 },
             );
 
-        let decoded = KbcArtifact::from_bytes(&forged.to_bytes(&context.snapshot()).unwrap())
-            .map(|metadata| common::adopt(&context, metadata))
-            .unwrap();
+        let decoded = KbcArtifact::from_bytes(&forged.to_bytes().unwrap()).unwrap();
         assert!(matches!(
-            decoded.validate_for_loader(
-                &ArtifactCompatibility::default(),
-                &context,
-                &Default::default()
-            ),
+            decoded.validate_for_loader(&ArtifactCompatibility::default(), &Default::default()),
             Err(ArtifactValidationError::Bytecode(
                 BytecodeVerificationError::InvalidOperation { .. }
             ))
@@ -144,26 +127,18 @@ fn unsupported_dynamic_calls_fail_before_artifact_execution() {
 
 #[test]
 fn public_host_trait_tables_are_rechecked_after_artifact_decode() {
-    let context = DefinitionContext::new().unwrap();
-
-    let module = fixtures::readable_program(
-        "pub trait Readable<T> { fn get(self) -> T; } fn main() {}",
-        &context,
-    );
+    let module =
+        fixtures::readable_program("pub trait Readable<T> { fn get(self) -> T; } fn main() {}");
     assert!(
         module.modules[module.root.index()]
             .trait_contracts
             .is_empty()
     );
-    verify_program(&module, &context.snapshot(), &Default::default()).unwrap();
+    verify_program(&module, &Default::default()).unwrap();
 
-    let valid = KbcArtifact::from_program(
-        module,
-        ArtifactBuildOptions::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
+    let valid =
+        KbcArtifact::from_program(module, ArtifactBuildOptions::default(), &Default::default())
+            .unwrap();
     let provider = valid
         .program
         .modules
@@ -193,7 +168,7 @@ fn public_host_trait_tables_are_rechecked_after_artifact_decode() {
             "method" => host.methods.clear(),
             _ => unreachable!(),
         }
-        let declaration = host.declaration;
+        let declaration = host.declaration.clone();
         let trait_type = host.trait_type.clone();
         for record in &mut forged.program.modules[provider].named_declarations {
             if record.declaration == declaration {
@@ -203,16 +178,10 @@ fn public_host_trait_tables_are_rechecked_after_artifact_decode() {
                 header.trait_type = Some(trait_type.clone());
             }
         }
-        let decoded = KbcArtifact::from_bytes(&forged.to_bytes(&context.snapshot()).unwrap())
-            .map(|metadata| common::adopt(&context, metadata))
-            .unwrap();
+        let decoded = KbcArtifact::from_bytes(&forged.to_bytes().unwrap()).unwrap();
         assert!(
             matches!(
-                decoded.validate_for_loader(
-                    &ArtifactCompatibility::default(),
-                    &context,
-                    &Default::default()
-                ),
+                decoded.validate_for_loader(&ArtifactCompatibility::default(), &Default::default()),
                 Err(ArtifactValidationError::Bytecode(
                     BytecodeVerificationError::InvalidInterfaceTable
                 ))
@@ -228,7 +197,6 @@ fn public_host_trait_tables_are_rechecked_after_artifact_decode() {
         trait_references: owner.trait_references.clone(),
         ..Default::default()
     };
-    context.intern_root(&importer.identity).unwrap();
     let imported = |importer| {
         let mut program = valid.program.clone();
         program.root = ModuleRef::new(program.modules.len());
@@ -236,33 +204,22 @@ fn public_host_trait_tables_are_rechecked_after_artifact_decode() {
         program.modules.push(importer);
         program
     };
-    verify_program(
-        &imported(importer.clone()),
-        &context.snapshot(),
-        &Default::default(),
-    )
-    .unwrap();
+    verify_program(&imported(importer.clone()), &Default::default()).unwrap();
     importer.trait_references[0].abi.methods[0].return_type = Ty::Builtin(BuiltinType::Bool);
     assert!(matches!(
-        verify_program(
-            &imported(importer),
-            &context.snapshot(),
-            &Default::default()
-        ),
+        verify_program(&imported(importer), &Default::default()),
         Err(BytecodeVerificationError::InvalidInterfaceTable)
     ));
 }
 
 #[test]
 fn provider_emits_foreign_trait_references_for_actual_requirements() {
-    let context = DefinitionContext::new().unwrap();
     let program = fixtures::readable_sources_with(
         &[(
             "root",
             include_str!("../../../tests/fixtures/native-reference-requirements.kgr"),
         )],
         include_str!("../../../tests/fixtures/readable-requirements-provider.kgr"),
-        &context,
     );
     let provider = program
         .modules
@@ -279,12 +236,8 @@ fn provider_emits_foreign_trait_references_for_actual_requirements() {
 
 #[test]
 fn private_host_trait_contracts_survive_encoding_and_reject_tampering() {
-    let context = DefinitionContext::new().unwrap();
-
-    let module = fixtures::readable_program(
-        "trait Readable<T> { fn get(self) -> T; } fn main() {}",
-        &context,
-    );
+    let module =
+        fixtures::readable_program("trait Readable<T> { fn get(self) -> T; } fn main() {}");
     assert!(
         !module.modules[module.root.index()]
             .public_items
@@ -292,23 +245,13 @@ fn private_host_trait_contracts_survive_encoding_and_reject_tampering() {
             .any(|item| matches!(item, PublicItem::Trait(_)))
     );
     assert_eq!(module.modules[module.root.index()].trait_contracts.len(), 1);
-    verify_program(&module, &context.snapshot(), &Default::default()).unwrap();
-    let valid = KbcArtifact::from_program(
-        module,
-        ArtifactBuildOptions::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    let decoded = KbcArtifact::from_bytes(&valid.to_bytes(&context.snapshot()).unwrap())
-        .map(|metadata| common::adopt(&context, metadata))
-        .unwrap();
+    verify_program(&module, &Default::default()).unwrap();
+    let valid =
+        KbcArtifact::from_program(module, ArtifactBuildOptions::default(), &Default::default())
+            .unwrap();
+    let decoded = KbcArtifact::from_bytes(&valid.to_bytes().unwrap()).unwrap();
     decoded
-        .validate_for_loader(
-            &ArtifactCompatibility::default(),
-            &context,
-            &Default::default(),
-        )
+        .validate_for_loader(&ArtifactCompatibility::default(), &Default::default())
         .unwrap();
     for corruption in ["missing", "signature"] {
         let mut forged = valid.clone();
@@ -321,21 +264,17 @@ fn private_host_trait_contracts_survive_encoding_and_reject_tampering() {
             }
             _ => unreachable!(),
         }
-        let decoded = KbcArtifact::from_bytes(&forged.to_bytes(&context.snapshot()).unwrap())
-            .map(|metadata| common::adopt(&context, metadata))
-            .unwrap();
+        let decoded = KbcArtifact::from_bytes(&forged.to_bytes().unwrap()).unwrap();
+        let result =
+            decoded.validate_for_loader(&ArtifactCompatibility::default(), &Default::default());
+        let expected = if corruption == "missing" {
+            BytecodeVerificationError::InvalidPublicAbi
+        } else {
+            BytecodeVerificationError::InvalidInterfaceTable
+        };
         assert!(
-            matches!(
-                decoded.validate_for_loader(
-                    &ArtifactCompatibility::default(),
-                    &context,
-                    &Default::default()
-                ),
-                Err(ArtifactValidationError::Bytecode(
-                    BytecodeVerificationError::InvalidInterfaceTable
-                ))
-            ),
-            "{corruption}"
+            matches!(&result, Err(ArtifactValidationError::Bytecode(error)) if error == &expected),
+            "{corruption}: {result:?}"
         );
     }
     let mut duplicate = valid.program.clone();
@@ -344,7 +283,7 @@ fn private_host_trait_contracts_survive_encoding_and_reject_tampering() {
         .trait_contracts
         .push(member.trait_contracts[0].clone());
     assert!(matches!(
-        verify_program(&duplicate, &context.snapshot(), &Default::default()),
+        verify_program(&duplicate, &Default::default()),
         Err(BytecodeVerificationError::InvalidPublicAbi)
     ));
     let mut public_collision = valid.program.clone();
@@ -353,28 +292,24 @@ fn private_host_trait_contracts_survive_encoding_and_reject_tampering() {
         .public_items
         .push(PublicItem::Trait(member.trait_contracts[0].abi.clone()));
     assert!(matches!(
-        verify_program(&public_collision, &context.snapshot(), &Default::default()),
+        verify_program(&public_collision, &Default::default()),
         Err(BytecodeVerificationError::InvalidPublicAbi)
     ));
     let mut foreign_identity = valid.program.clone();
     let member = &mut foreign_identity.modules[foreign_identity.root.index()];
-    common::edit_definition(
-        &context,
-        &mut member.trait_contracts[0].declaration,
-        |module, _| *module = ModuleIdentity::new("foreign", ["api"]).unwrap(),
-    );
+    common::edit_definition(&mut member.trait_contracts[0].declaration, |module, _| {
+        *module = ModuleIdentity::new("foreign", ["api"]).unwrap()
+    });
     assert!(
         verify::validate_trait_contracts(
             &member.trait_contracts,
             &member.public_items,
             &member.identity,
             &Default::default(),
-            &context.snapshot(),
         )
         .is_err()
     );
-    let error =
-        verify_program(&foreign_identity, &context.snapshot(), &Default::default()).unwrap_err();
+    let error = verify_program(&foreign_identity, &Default::default()).unwrap_err();
     // Graph preparation validates every module's own ABI before linked proofs.
     // The forged foreign owner is rejected at that structural boundary.
     assert!(
@@ -385,31 +320,18 @@ fn private_host_trait_contracts_survive_encoding_and_reject_tampering() {
 
 #[test]
 fn host_trait_standard_bounds_are_rechecked_after_decode() {
-    let context = DefinitionContext::new().unwrap();
-
     let module = fixtures::readable_program(
         "use std::hash::{Hash};\ntrait Readable<T: Eq + Hash> { fn get(self) -> T; } fn main() {}",
-        &context,
     );
-    verify_program(&module, &context.snapshot(), &Default::default()).unwrap();
-    let valid = KbcArtifact::from_program(
-        module,
-        ArtifactBuildOptions::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
+    verify_program(&module, &Default::default()).unwrap();
+    let valid =
+        KbcArtifact::from_program(module, ArtifactBuildOptions::default(), &Default::default())
+            .unwrap();
     let mut forged = valid.clone();
     fixtures::replace_readable_result(&mut forged.program, Ty::Builtin(BuiltinType::F32));
-    let decoded = KbcArtifact::from_bytes(&forged.to_bytes(&context.snapshot()).unwrap())
-        .map(|metadata| common::adopt(&context, metadata))
-        .unwrap();
+    let decoded = KbcArtifact::from_bytes(&forged.to_bytes().unwrap()).unwrap();
     assert!(matches!(
-        decoded.validate_for_loader(
-            &ArtifactCompatibility::default(),
-            &context,
-            &Default::default()
-        ),
+        decoded.validate_for_loader(&ArtifactCompatibility::default(), &Default::default()),
         Err(ArtifactValidationError::Bytecode(
             BytecodeVerificationError::InvalidInterfaceTable
         ))
@@ -418,32 +340,23 @@ fn host_trait_standard_bounds_are_rechecked_after_decode() {
 
 #[test]
 fn host_trait_bounds_accept_host_implementation_evidence() {
-    let context = DefinitionContext::new().unwrap();
-
     let mut module = fixtures::readable_sources(
         &[(
             "root",
             "trait Marker { fn mark(self) -> i32; } trait Readable<T: Marker> { fn get(self) -> T; } fn main() {}",
         )],
         true,
-        &context,
     );
-    verify_program(&module, &context.snapshot(), &Default::default()).unwrap();
+    verify_program(&module, &Default::default()).unwrap();
     let artifact = KbcArtifact::from_program(
         module.clone(),
         ArtifactBuildOptions::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
-    KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap())
-        .map(|metadata| common::adopt(&context, metadata))
+    KbcArtifact::from_bytes(&artifact.to_bytes().unwrap())
         .unwrap()
-        .validate_for_loader(
-            &ArtifactCompatibility::default(),
-            &context,
-            &Default::default(),
-        )
+        .validate_for_loader(&ArtifactCompatibility::default(), &Default::default())
         .unwrap();
     let provider = module
         .modules
@@ -454,38 +367,25 @@ fn host_trait_bounds_accept_host_implementation_evidence() {
         PublicItem::InterfaceTable(table) if table.methods.iter().any(|method| method.name == "mark")
     ));
     assert!(matches!(
-        verify_program(&module, &context.snapshot(), &Default::default()),
+        verify_program(&module, &Default::default()),
         Err(BytecodeVerificationError::InvalidInterfaceTable)
     ));
 }
 
 #[test]
 fn host_trait_script_bounds_are_rechecked_after_decode() {
-    let context = DefinitionContext::new().unwrap();
-
     let module = fixtures::readable_program(
         "trait Marker { fn mark(self) -> i32; } impl Marker for i32 { fn mark(self) -> i32 { self } } trait Readable<T: Marker> { fn get(self) -> T; } fn main() {}",
-        &context,
     );
-    verify_program(&module, &context.snapshot(), &Default::default()).unwrap();
-    let valid = KbcArtifact::from_program(
-        module,
-        ArtifactBuildOptions::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
+    verify_program(&module, &Default::default()).unwrap();
+    let valid =
+        KbcArtifact::from_program(module, ArtifactBuildOptions::default(), &Default::default())
+            .unwrap();
     let mut forged = valid.clone();
     fixtures::replace_readable_result(&mut forged.program, Ty::Builtin(BuiltinType::Bool));
-    let decoded = KbcArtifact::from_bytes(&forged.to_bytes(&context.snapshot()).unwrap())
-        .map(|metadata| common::adopt(&context, metadata))
-        .unwrap();
+    let decoded = KbcArtifact::from_bytes(&forged.to_bytes().unwrap()).unwrap();
     assert!(matches!(
-        decoded.validate_for_loader(
-            &ArtifactCompatibility::default(),
-            &context,
-            &Default::default()
-        ),
+        decoded.validate_for_loader(&ArtifactCompatibility::default(), &Default::default()),
         Err(ArtifactValidationError::Bytecode(
             BytecodeVerificationError::InvalidInterfaceTable
         ))
@@ -494,8 +394,6 @@ fn host_trait_script_bounds_are_rechecked_after_decode() {
 
 #[test]
 fn host_trait_bounds_use_imported_script_implementations() {
-    let context = DefinitionContext::new().unwrap();
-
     let program = fixtures::readable_sources(
         &[
             (
@@ -508,9 +406,8 @@ fn host_trait_bounds_use_imported_script_implementations() {
             ),
         ],
         false,
-        &context,
     );
-    verify_program(&program, &context.snapshot(), &Default::default()).unwrap();
+    verify_program(&program, &Default::default()).unwrap();
     // The root only uses the foreign Marker as Readable's type-parameter bound.
     assert!(
         program.modules[program.root.index()]
@@ -521,34 +418,25 @@ fn host_trait_bounds_use_imported_script_implementations() {
     let mut forged = program.clone();
     fixtures::replace_readable_result(&mut forged, Ty::Builtin(BuiltinType::Bool));
     assert!(matches!(
-        verify_program(&forged, &context.snapshot(), &Default::default()),
+        verify_program(&forged, &Default::default()),
         Err(BytecodeVerificationError::InvalidInterfaceTable)
     ));
     let artifact = KbcArtifact::from_program(
         program,
         ArtifactBuildOptions::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
-    KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap())
-        .map(|metadata| common::adopt(&context, metadata))
+    KbcArtifact::from_bytes(&artifact.to_bytes().unwrap())
         .unwrap()
-        .validate_for_loader(
-            &ArtifactCompatibility::default(),
-            &context,
-            &Default::default(),
-        )
+        .validate_for_loader(&ArtifactCompatibility::default(), &Default::default())
         .unwrap();
 }
 
 #[test]
 fn program_rejects_conflicting_host_types_before_linking() {
-    let context = DefinitionContext::new().unwrap();
-    let mut program = fixtures::readable_program(
-        "pub trait Readable<T> { fn get(self) -> T; } fn main() {}",
-        &context,
-    );
+    let mut program =
+        fixtures::readable_program("pub trait Readable<T> { fn get(self) -> T; } fn main() {}");
     let provider = program
         .modules
         .iter()
@@ -564,17 +452,14 @@ fn program_rejects_conflicting_host_types_before_linking() {
             _ => None,
         })
         .unwrap();
-    let owner = context.snapshot().lookup_root(&provider.identity).unwrap();
-    let declaration = context
-        .snapshot()
-        .lookup_child(owner, DefinitionKind::HostType, "Counter", 0)
-        .unwrap();
+    let owner = DefinitionId::root(provider.identity.clone()).unwrap();
+    let declaration = owner.child(DefinitionKind::HostType, "Counter", 0).unwrap();
     let root = program.root.index();
     program.modules[root].external_types.push(TypeDeclaration {
         declaration,
         definition,
     });
-    verify_program(&program, &context.snapshot(), &Default::default()).unwrap();
+    verify_program(&program, &Default::default()).unwrap();
 
     let TypeDefKind::Host(policy) = &mut program.modules[root]
         .external_types
@@ -587,7 +472,7 @@ fn program_rejects_conflicting_host_types_before_linking() {
     };
     policy.ownership = HostTypeOwnership::HostRoot;
     assert!(matches!(
-        verify_program(&program, &context.snapshot(), &Default::default()),
+        verify_program(&program, &Default::default()),
         Err(BytecodeVerificationError::InvalidHostInterface(_))
     ));
 }

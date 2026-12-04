@@ -45,7 +45,7 @@ pub(super) fn constant(
 
 pub(super) fn structure(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     owner: usize,
     slot: usize,
     layout: &StructLayout,
@@ -58,7 +58,7 @@ pub(super) fn structure(
     writeln!(
         writer,
         "  @{owner}:struct#{slot} {} arguments={}",
-        context.definition(*declaration),
+        context.definition(declaration),
         arguments(context, types)
     )?;
     for (index, field) in fields.iter().enumerate() {
@@ -72,7 +72,7 @@ pub(super) fn structure(
         writeln!(
             writer,
             "    field#{index} {} name={} type={} visibility={} mutable={}",
-            context.definition(*declaration),
+            context.definition(declaration),
             quoted(name),
             context.ty(ty),
             visibility(*access),
@@ -84,7 +84,7 @@ pub(super) fn structure(
 
 pub(super) fn enumeration(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     owner: usize,
     slot: usize,
     layout: &EnumLayout,
@@ -97,7 +97,7 @@ pub(super) fn enumeration(
     writeln!(
         writer,
         "  @{owner}:enum#{slot} {} arguments={}",
-        context.definition(*declaration),
+        context.definition(declaration),
         arguments(context, types)
     )?;
     for (index, variant) in variants.iter().enumerate() {
@@ -110,7 +110,7 @@ pub(super) fn enumeration(
         writeln!(
             writer,
             "    variant#{index} {} reports_failure={reports_failure}",
-            context.definition(*declaration)
+            context.definition(declaration)
         )?;
         for (field, ty) in payload.iter().enumerate() {
             write!(writer, "      payload#{field}")?;
@@ -125,7 +125,7 @@ pub(super) fn enumeration(
 
 pub(super) fn static_slot(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     resolution: &Resolution<'_>,
     owner: usize,
     slot: usize,
@@ -136,7 +136,7 @@ pub(super) fn static_slot(
     writeln!(
         writer,
         "  @{owner}:slot#{slot} {} name={} type={} physical={} visibility={} mutable={} supplier=@{supplier} {} initializer=@{supplier}:{} state=runtime-only",
-        context.definition(contract.declaration),
+        context.definition(&contract.declaration),
         quoted(&contract.name),
         context.ty(&contract.ty),
         physical(semantic_representation(&contract.ty)),

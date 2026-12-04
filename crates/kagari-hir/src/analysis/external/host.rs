@@ -99,8 +99,8 @@ fn host_and_opaque_receivers_keep_distinct_protocol_and_identity_rules() {
             let implementation = facts.aggregates.implementation_signature(header).unwrap();
             assert!(matches!(implementation.for_type, TypeId::NativeObject(_)));
             assert_eq!(
-                Some(implementation.trait_type.declaration),
-                Protocol::PartialEq.definition(file.definitions())
+                Some(implementation.trait_type.declaration.clone()),
+                Some(Protocol::PartialEq.definition())
             );
         }
     }
@@ -132,8 +132,10 @@ fn source_host_async_closure_retains_capture_and_await_types() {
     };
     let i32_ty = TypeId::Builtin(BuiltinType::I32);
     assert_eq!(
-        Some(future.declaration),
-        file.definitions().lookup(&binding::future_declaration())
+        Some(future.declaration.clone()),
+        file.declarations()
+            .canonical_source_name(&binding::future_declaration())
+            .cloned()
     );
     assert_eq!(future.arguments, [TypeId::Builtin(BuiltinType::I32)]);
     let nodes = &facts.lowered.module.nodes;
@@ -192,21 +194,13 @@ fn indexing_a_host_array_field_selects_the_array_protocol_not_the_host_owner() {
         .unwrap();
     let types = facts.typed.type_table();
     let scores = types.expr_field(receiver).unwrap();
-    assert_eq!(
-        file.definitions()
-            .resolve(*scores)
-            .unwrap()
-            .last()
-            .unwrap()
-            .name,
-        "scores"
-    );
+    assert_eq!(scores.name().expect("named declaration"), "scores");
     let call = types
         .call_resolution(site)
         .expect("ordinary array index application");
     assert_eq!(call.receiver, Some(receiver));
     assert!(
-        matches!(call.target, CallTarget::TraitMethod { interface, .. } if Some(interface.declaration) == Protocol::Index.definition(file.definitions()))
+        matches!(call.target, CallTarget::TraitMethod { interface, .. } if Some(interface.declaration.clone()) == Some(Protocol::Index.definition()))
     );
 
     let text = include_str!("../../../tests/fixtures/analysis/external/host_invalid.kgr");

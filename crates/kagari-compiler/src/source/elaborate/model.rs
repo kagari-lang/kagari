@@ -15,7 +15,7 @@
 //! stream. Planning/lowering must walk the root, preserve branches and stop at
 //! terminating operands; iterating `operations` is not an execution schedule.
 
-use kagari_common::{identity::table::DefinitionId, span::Span};
+use kagari_common::{identity::definition::DefinitionId, span::Span};
 use kagari_contract::numeric::NumericConversion;
 use kagari_hir::{
     callable::AppliedCallSignature,
@@ -103,7 +103,7 @@ pub enum Conversion {
 /// A runtime value location, with imported statics reduced to their canonical identity.
 /// Constants are emitted as scalar operations; type/function/namespace names cannot
 /// be smuggled into this representation as ordinary reads or mutation roots.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValueBinding {
     Lexical(BindingId),
     Static(DefinitionId),

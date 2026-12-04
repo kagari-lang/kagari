@@ -1,11 +1,9 @@
 use super::MetadataSnapshot;
 use crate::{
     metadata::{MethodOrigin, TypeKind, TypeRegistration, TypeRegistry},
-    native::catalog::{DeclarationCatalog, import::CatalogImports},
+    native::catalog::DeclarationCatalog,
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
     callable::CallableImplementation,
     declaration::{
@@ -23,7 +21,6 @@ use kagari_types::{
 use std::sync::Arc;
 
 fn declarations_in(package: &str) -> DeclarationCatalog {
-    let context = DefinitionContext::new().unwrap();
     let mut module = ModuleDecl::new(ModuleIdentity::new(package, ["roots"]).unwrap());
     let kind = TypeDefKind::Host(HostTypePolicy {
         ownership: HostTypeOwnership::HostRoot,
@@ -44,8 +41,8 @@ fn declarations_in(package: &str) -> DeclarationCatalog {
             variants: vec![],
         });
     }
-    module.collect_definitions(&context).unwrap();
-    let id = |kind, name| module.definition(kind, name, &context.snapshot()).unwrap();
+
+    let id = |kind, name| module.definition(kind, name).unwrap();
     let player = id(DefinitionKind::HostType, "Player");
     let stats = id(DefinitionKind::HostType, "Stats");
     let reward = id(DefinitionKind::Struct, "Reward");
@@ -99,9 +96,8 @@ fn declarations_in(package: &str) -> DeclarationCatalog {
             }),
         });
     }
-    module.collect_definitions(&context).unwrap();
-    let metadata =
-        DefinitionMetadata::checked(context.snapshot(), module, &Default::default()).unwrap();
+
+    let metadata = module;
     DeclarationCatalog::from_declarations([&metadata]).unwrap()
 }
 
@@ -161,7 +157,7 @@ fn rejected_external_metadata_preparation_publishes_no_partial_rows() {
     let before = registry.len();
     let catalog = declarations_in("example");
     let mut incomplete = catalog.clone();
-    Arc::make_mut(&mut incomplete.types).retain_ids(|_, ty| ty.name != "Reward");
+    Arc::make_mut(&mut incomplete.types).retain(|_, ty| ty.name != "Reward");
     assert!(
         registry
             .snapshot()
@@ -189,11 +185,11 @@ fn rejected_external_metadata_preparation_publishes_no_partial_rows() {
 #[test]
 fn external_members_require_explicit_impl_and_keep_installed_slots_stable() {
     let catalog = declarations_in("example");
-    let context = catalog.types.context().clone();
+
     let mut module = ModuleDecl::new(ModuleIdentity::new("example", ["roots"]).unwrap());
     module.types.extend(catalog.types.values().cloned());
     let player = module
-        .definition(DefinitionKind::HostType, "Player", &context.snapshot())
+        .definition(DefinitionKind::HostType, "Player")
         .unwrap();
     module.traits.push(TraitDef {
         name: "HasHp".into(),
@@ -205,10 +201,8 @@ fn external_members_require_explicit_impl_and_keep_installed_slots_stable() {
         methods: vec![],
         conversion_adapter: None,
     });
-    module.collect_definitions(&context).unwrap();
-    let interface = module
-        .definition(DefinitionKind::Trait, "HasHp", &context.snapshot())
-        .unwrap();
+
+    let interface = module.definition(DefinitionKind::Trait, "HasHp").unwrap();
     let method = |name: &str, implementation, receiver| FnDecl {
         name: name.into(),
         host_policy: None,
@@ -226,20 +220,18 @@ fn external_members_require_explicit_impl_and_keep_installed_slots_stable() {
     module.traits[0].methods.push(method(
         "hp",
         CallableImplementation::Required,
-        Ty::SelfType(interface),
+        Ty::SelfType(interface.clone()),
     ));
     module.implementations.push(ImplDecl {
         generic_params: vec![],
         bounds: vec![],
-        for_type: Ty::Host(player),
+        for_type: Ty::Host(player.clone()),
         trait_type: None,
         methods: vec![],
     });
-    module.collect_definitions(&context).unwrap();
-    let owner = module.implementation_id(0, &context.snapshot()).unwrap();
-    let heal = context
-        .intern_child(owner, DefinitionKind::Method, "heal", 0)
-        .unwrap();
+
+    let owner = module.implementation_id(0).unwrap();
+    let heal = owner.child(DefinitionKind::Method, "heal", 0).unwrap();
     let policy = |passing| HostCallPolicy {
         passing: vec![passing],
         effects: HostFunctionEffects {
@@ -250,17 +242,13 @@ fn external_members_require_explicit_impl_and_keep_installed_slots_stable() {
     let mut heal_method = method(
         "heal",
         CallableImplementation::Native(heal),
-        Ty::Host(player),
+        Ty::Host(player.clone()),
     );
     heal_method.host_policy = Some(policy(HostPassingStyle::UniqueBorrow));
     module.implementations[0].methods.push(heal_method);
-    let root = context.snapshot().lookup_root(&module.identity).unwrap();
-    let trait_impl = context
-        .intern_child(root, DefinitionKind::Impl, "", 1)
-        .unwrap();
-    let read = context
-        .intern_child(trait_impl, DefinitionKind::Method, "hp", 0)
-        .unwrap();
+    let root = DefinitionId::root(module.identity.clone()).unwrap();
+    let trait_impl = root.child(DefinitionKind::Impl, "", 1).unwrap();
+    let read = trait_impl.child(DefinitionKind::Method, "hp", 0).unwrap();
     let contract = module.traits[0].clone();
     module
         .implement_trait(
@@ -277,13 +265,11 @@ fn external_members_require_explicit_impl_and_keep_installed_slots_stable() {
                 methods: vec![],
             },
             &[("hp", read)],
-            &context,
         )
         .unwrap();
     module.implementations[1].methods[0].host_policy = Some(policy(HostPassingStyle::SharedBorrow));
     let checked = |module| {
-        let metadata =
-            DefinitionMetadata::checked(context.snapshot(), module, &Default::default()).unwrap();
+        let metadata = module;
         DeclarationCatalog::from_declarations([&metadata]).unwrap()
     };
     let catalog = checked(module.clone());
@@ -311,21 +297,17 @@ fn external_members_require_explicit_impl_and_keep_installed_slots_stable() {
     bonus.name = "Bonus".into();
     bonus.methods.clear();
     extra.traits.push(bonus);
-    extra.collect_definitions(&context).unwrap();
-    let bonus_id = extra
-        .definition(DefinitionKind::Trait, "Bonus", &context.snapshot())
-        .unwrap();
+
+    let bonus_id = extra.definition(DefinitionKind::Trait, "Bonus").unwrap();
     extra.traits[0].methods.push(method(
         "bonus",
         CallableImplementation::Required,
-        Ty::SelfType(bonus_id),
+        Ty::SelfType(bonus_id.clone()),
     ));
-    let extra_root = context.snapshot().lookup_root(&extra.identity).unwrap();
-    let extra_impl = context
-        .intern_child(extra_root, DefinitionKind::Impl, "", 0)
-        .unwrap();
-    let added = context
-        .intern_child(extra_impl, DefinitionKind::Method, "bonus", 0)
+    let extra_root = DefinitionId::root(extra.identity.clone()).unwrap();
+    let extra_impl = extra_root.child(DefinitionKind::Impl, "", 0).unwrap();
+    let added = extra_impl
+        .child(DefinitionKind::Method, "bonus", 0)
         .unwrap();
     let extra_contract = extra.traits[0].clone();
     extra
@@ -343,18 +325,12 @@ fn external_members_require_explicit_impl_and_keep_installed_slots_stable() {
                 methods: vec![],
             },
             &[("bonus", added)],
-            &context,
         )
         .unwrap();
     extra.implementations[0].methods[0].host_policy = Some(policy(HostPassingStyle::SharedBorrow));
-    let original =
-        DefinitionMetadata::checked(context.snapshot(), module, &Default::default()).unwrap();
-    let extra =
-        DefinitionMetadata::checked(context.snapshot(), extra, &Default::default()).unwrap();
+    let original = module;
+    let extra = extra;
     let complete = DeclarationCatalog::from_declarations([&original, &extra]).unwrap();
-    let complete = CatalogImports::new(catalog.types.context().clone())
-        .import(&complete)
-        .unwrap();
     // The new module sorts before the existing module. Its method receives a
     // fresh physical slot while existing member IDs and fingerprints remain fixed.
     let grown = prepared.prepare(&complete).unwrap().runtime_registry();

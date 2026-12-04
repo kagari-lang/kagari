@@ -5,7 +5,7 @@ use kagari::engine::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext},
+    identity::{DefinitionKind, ModuleIdentity},
 };
 use kagari_core_source::packaged_modules;
 use kagari_runtime::{host::HostError, native::catalog::DeclarationCatalog};
@@ -78,7 +78,7 @@ fn generate() -> (Vec<u8>, String) {
             },
         )
         .unwrap();
-    let records = artifact.records();
+    let records = &artifact;
     let modules = source::modules()
         .into_iter()
         .chain([source::output(stdout_bindings())])
@@ -109,14 +109,10 @@ fn generate() -> (Vec<u8>, String) {
         "image must contain only the synthetic root and the selected providers",
     );
     assert!(records.source.is_none() && records.portable_mir.is_none());
-    let bytes = records.to_bytes(artifact.definitions()).unwrap();
+    let bytes = records.to_bytes().unwrap();
     let fingerprint = records.header.content_hash.0;
-    let context = DefinitionContext::new().unwrap();
     let verified = artifact
-        .import_into(&context, &cancel)
-        .unwrap()
-        .into_records()
-        .into_verified(&Default::default(), &context, &cancel)
+        .into_verified(&Default::default(), &cancel)
         .unwrap();
     let (_, mut projected) =
         DeclarationCatalog::from_verified_provider_modules(verified.bytecode(), providers, &cancel)
@@ -132,7 +128,7 @@ fn generate() -> (Vec<u8>, String) {
         .native_installation()
         .executable_modules()
         .iter()
-        .map(|module| (&module.records().identity, module))
+        .map(|module| (&module.identity, module))
         .collect::<BTreeMap<_, _>>();
     for Module {
         identity, bindings, ..
@@ -144,7 +140,7 @@ fn generate() -> (Vec<u8>, String) {
             assert!(bindings.is_empty(), "no executable evidence for {identity}");
             continue;
         };
-        let declarations = &evidence.records().native_declarations;
+        let declarations = &evidence.native_declarations;
         assert_eq!(
             bindings.len(),
             declarations.len(),
@@ -152,14 +148,10 @@ fn generate() -> (Vec<u8>, String) {
         );
         // The source installer submits in binding order; the sealer preserves it per owner.
         for (binding, declaration) in bindings.into_iter().zip(declarations) {
-            let path = evidence
-                .definitions()
-                .resolve(declaration.declaration)
-                .unwrap()
-                .to_name();
+            let path = &declaration.declaration;
             assert_eq!(path.module(), &identity);
             assert!(
-                projected.remove(&path).is_some(),
+                projected.remove(path).is_some(),
                 "missing or repeated image target {path:?}"
             );
             match (binding.target, path.segments().as_slice()) {
@@ -235,7 +227,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+        let bytes = artifact.to_bytes().unwrap();
         let program = Program::from_artifact(
             KbcArtifact::from_bytes(&bytes).unwrap(),
             &Default::default(),

@@ -102,9 +102,7 @@ fn programs(source: &str) -> [(&'static str, Compilation); 2] {
     let artifact = compiler
         .emit_artifact(&checked, Default::default())
         .unwrap();
-    let decoded =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
+    let decoded = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     let encoded =
         Compilation::from_artifact(decoded, &Default::default(), &Default::default()).unwrap();
     [("source", direct), ("encoded", encoded)]

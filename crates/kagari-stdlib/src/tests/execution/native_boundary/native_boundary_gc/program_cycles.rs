@@ -13,10 +13,9 @@ use kagari_runtime::{
 };
 
 use kagari_bytecode::program::BytecodeProgram;
-use kagari_common::identity::metadata::DefinitionMetadata;
 use std::{slice, sync::Arc};
 
-fn program(answer: i32, marker: i32) -> DefinitionMetadata<BytecodeProgram> {
+fn program(answer: i32, marker: i32) -> BytecodeProgram {
     let source = include_str!("../../../../../tests/fixtures/native/program-callback-cycle.kgr");
     assert_eq!(source.matches("42").count(), 1);
     assert_eq!(source.matches("100 + answer()").count(), 1);
@@ -28,7 +27,7 @@ fn program(answer: i32, marker: i32) -> DefinitionMetadata<BytecodeProgram> {
     ))
 }
 
-fn generic_program(cycle: bool) -> DefinitionMetadata<BytecodeProgram> {
+fn generic_program(cycle: bool) -> BytecodeProgram {
     compile_program(
         if cycle {
             include_str!("../../../../../tests/fixtures/native/generic-callback-cycle.kgr")

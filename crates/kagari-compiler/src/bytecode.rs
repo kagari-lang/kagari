@@ -20,7 +20,7 @@ use kagari_bytecode::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, metadata::DefinitionMetadata, table::DefinitionId},
+    identity::{ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
 
@@ -70,12 +70,9 @@ pub enum BytecodeLoweringError {
     Update(UpdateError),
 }
 
-/// Lower and verify an independent MIR module while retaining its identity scope.
-///
-/// The returned editable metadata carries identities, not an execution seal.
-pub fn lower_to_bytecode(
-    ir: &VerifiedMirModule,
-) -> Result<DefinitionMetadata<BytecodeModule>, BytecodeLoweringError> {
+/// Lower and verify an independent MIR module. The returned records are editable,
+/// not an execution seal.
+pub fn lower_to_bytecode(ir: &VerifiedMirModule) -> Result<BytecodeModule, BytecodeLoweringError> {
     if !ir.dependencies.is_empty()
         || ir
             .functions
@@ -90,33 +87,15 @@ pub fn lower_to_bytecode(
                 Instruction::Call {
                     callee: MirCallTarget::InterfaceMethod(contract),
                     ..
-                } => {
-                    ir.definitions()
-                        .resolve(contract.interface.declaration)
-                        .expect("verified interface identity")
-                        .module()
-                        != &ir.identity
-                }
+                } => contract.interface.declaration.module() != &ir.identity,
                 Instruction::Call {
                     callee: MirCallTarget::Shared(contract),
                     ..
-                } => {
-                    ir.definitions()
-                        .resolve(contract.instance.declaration)
-                        .expect("verified callable identity")
-                        .module()
-                        != &ir.identity
-                }
+                } => contract.instance.declaration.module() != &ir.identity,
                 Instruction::MakeInterface {
                     target: MirConstruction::Declared { implementation, .. },
                     ..
-                } => {
-                    ir.definitions()
-                        .resolve(*implementation)
-                        .expect("verified implementation identity")
-                        .module()
-                        != &ir.identity
-                }
+                } => implementation.module() != &ir.identity,
                 _ => false,
             })
     {
@@ -125,11 +104,9 @@ pub fn lower_to_bytecode(
     let cancel = CancellationToken::default();
     let mut module = lower_linked_module(ir, None, Vec::new(), &cancel)?;
     paths::attach(slice::from_mut(&mut module), slice::from_ref(ir), &cancel)?;
-    views::populate(slice::from_mut(&mut module), ir.definitions())?;
-    verify_module(&module, ir.definitions(), &Default::default())
-        .map_err(BytecodeLoweringError::Verification)?;
-    DefinitionMetadata::checked(ir.definitions().clone(), module, &Default::default())
-        .map_err(|_| BytecodeLoweringError::InvalidNativeInterface)
+    views::populate(slice::from_mut(&mut module), &cancel)?;
+    verify_module(&module, &cancel).map_err(BytecodeLoweringError::Verification)?;
+    Ok(module)
 }
 
 fn lower_linked_module(
@@ -261,16 +238,7 @@ impl BytecodeLoweringContext<'_> {
                 .modules()
                 .iter()
                 .enumerate()
-                .find(|(_, owner)| {
-                    &owner.identity
-                        == self
-                            .ir
-                            .expect("lowering owner")
-                            .definitions()
-                            .resolve(*implementation)
-                            .expect("verified implementation")
-                            .module()
-                })
+                .find(|(_, owner)| &owner.identity == implementation.module())
                 .map(|(index, owner)| (ModuleRef::new(index), owner))
                 .expect("verified interface owner")
         } else {
@@ -623,7 +591,7 @@ fn lower_instruction(
                         .program
                         .expect("linked source program")
                         .function(&ConcreteFunctionIdentity {
-                            declaration: contract.declaration,
+                            declaration: contract.declaration.clone(),
                             arguments: contract.arguments.clone(),
                         })
                         .expect("verified source binding");
@@ -679,15 +647,7 @@ fn lower_instruction(
                 }
                 MirCallTarget::Function(id) => CallTarget::Function(FunctionRef::new(id.index())),
                 MirCallTarget::InterfaceMethod(contract) => CallTarget::InterfaceMethod {
-                    module: context.owner_ref(
-                        context
-                            .ir
-                            .expect("lowering module")
-                            .definitions()
-                            .resolve(contract.interface.declaration)
-                            .expect("verified interface identity")
-                            .module(),
-                    ),
+                    module: context.owner_ref(contract.interface.declaration.module()),
                     contract: contract.clone(),
                 },
                 MirCallTarget::Native(contract) => {
@@ -1110,8 +1070,7 @@ pub fn lower_program_to_bytecode(
     cancel: &CancellationToken,
 ) -> Result<VerifiedBytecodeProgram, BytecodeLoweringError> {
     let bytecode = lower_program_for_comparison(program, cancel)?;
-    VerifiedBytecodeProgram::from_metadata(bytecode, cancel)
-        .map_err(BytecodeLoweringError::ProgramValidation)
+    VerifiedBytecodeProgram::new(bytecode, cancel).map_err(BytecodeLoweringError::ProgramValidation)
 }
 
 /// This unsealed result is only suitable for comparison with independently
@@ -1119,7 +1078,7 @@ pub fn lower_program_to_bytecode(
 pub(crate) fn lower_program_for_comparison(
     program: &VerifiedMirProgram,
     cancel: &CancellationToken,
-) -> Result<DefinitionMetadata<BytecodeProgram>, BytecodeLoweringError> {
+) -> Result<BytecodeProgram, BytecodeLoweringError> {
     let indices = program
         .modules()
         .iter()
@@ -1149,14 +1108,9 @@ pub(crate) fn lower_program_for_comparison(
         update_evidence: program.update_evidence().clone(),
     };
     paths::attach(&mut bytecode.modules, program.modules(), cancel)?;
-    views::populate(&mut bytecode.modules, program.definitions())?;
-    bytecode.update_evidence = updates::project(
-        &bytecode.modules,
-        program.update_evidence(),
-        program.definitions(),
-        cancel,
-    )
-    .map_err(BytecodeLoweringError::Update)?;
-    DefinitionMetadata::checked(program.definitions().clone(), bytecode, cancel)
-        .map_err(|_| BytecodeLoweringError::InvalidNativeInterface)
+    views::populate(&mut bytecode.modules, cancel)?;
+    bytecode.update_evidence =
+        updates::project(&bytecode.modules, program.update_evidence(), cancel)
+            .map_err(BytecodeLoweringError::Update)?;
+    Ok(bytecode)
 }

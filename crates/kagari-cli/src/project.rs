@@ -100,8 +100,7 @@ fn run_from(
             .emit_artifact(&checked, ArtifactOptions::default())
             .map_err(|error| print_source_error(&engine, error))?;
         let bytes = artifact
-            .records()
-            .to_bytes(artifact.definitions())
+            .to_bytes()
             .map_err(|error| CliError::message(1, error.to_string()))?;
         let path = if let Some(path) = &args.output {
             let path = cwd.join(path);

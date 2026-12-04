@@ -7,13 +7,11 @@ use kagari_types::{
 };
 use std::fmt::Write;
 
-impl DisplayContext<'_> {
+impl DisplayContext {
     /// Displays one retained semantic type, including scoped generic information.
     ///
     /// Nominal categories and access modes remain explicit. Associated bindings
-    /// are ordered by portable identity, never by process-local handle order.
-    /// The input must have verified depth bounds and use this context's table;
-    /// a foreign or missing definition handle panics instead of guessing a name.
+    /// are ordered by canonical definition name. The input must have verified depth bounds.
     pub(crate) fn ty(&self, ty: &Ty) -> String {
         let mut output = String::new();
         self.push_ty(&mut output, ty);
@@ -33,18 +31,18 @@ impl DisplayContext<'_> {
                 output.push_str(" as ");
                 self.push_nominal(output, interface);
                 output.push_str(">::");
-                output.push_str(&self.definition(*member));
+                output.push_str(&self.definition(member));
                 self.push_arguments(output, arguments);
             }
             Ty::Host(id) => {
                 output.push_str("host ");
-                output.push_str(&self.definition(*id));
+                output.push_str(&self.definition(id));
             }
             Ty::SelfType(owner) => {
-                write!(output, "Self<{}>", self.definition(*owner)).expect("writing to a String");
+                write!(output, "Self<{}>", self.definition(owner)).expect("writing to a String");
             }
             Ty::Parameter { owner, position } => {
-                write!(output, "parameter<{}, {position}>", self.definition(*owner))
+                write!(output, "parameter<{}, {position}>", self.definition(owner))
                     .expect("writing to a String");
             }
             Ty::Builtin(kind) => output.push_str(builtin(*kind)),
@@ -119,24 +117,18 @@ impl DisplayContext<'_> {
             arguments,
             associated_types,
         } = nominal;
-        output.push_str(&self.definition(*declaration));
+        output.push_str(&self.definition(declaration));
         if arguments.is_empty() && associated_types.is_empty() {
             return;
         }
         output.push('<');
         self.push_sequence(output, arguments);
-        // BTreeMap's handle order follows import allocation, not portable identity.
-        let mut bindings: Vec<_> = associated_types.iter().collect();
-        bindings.sort_by(|(left, _), (right, _)| {
-            self.definitions
-                .compare(**left, **right)
-                .expect("disassembly type belongs to the retained verified scope")
-        });
-        for (index, (member, ty)) in bindings.into_iter().enumerate() {
+        let bindings = associated_types.iter();
+        for (index, (member, ty)) in bindings.enumerate() {
             if !arguments.is_empty() || index != 0 {
                 output.push_str(", ");
             }
-            output.push_str(&self.definition(*member));
+            output.push_str(&self.definition(member));
             output.push_str(" = ");
             self.push_ty(output, ty);
         }

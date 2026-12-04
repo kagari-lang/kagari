@@ -2,6 +2,7 @@
 mod native;
 mod requests;
 mod witnesses;
+use crate::types::identity::wire_error;
 
 use crate::{
     callable::{
@@ -20,7 +21,8 @@ use crate::{
     },
 };
 use kagari_common::identity::{
-    mapping::DefinitionMappingError, scoped::DefinitionReferences, table::DefinitionTable,
+    references::DefinitionReferenceError, references::DefinitionReferences,
+    wire::PortableDefinitionTable,
 };
 use kagari_types::{
     callable::CallableImplementation,
@@ -87,7 +89,6 @@ pub fn publication_demands(
 pub fn union_demands(
     previous: &DemandEnvelope,
     candidate: &DemandEnvelope,
-    definitions: &DefinitionTable,
     budget: &mut Budget<'_>,
 ) -> Result<DemandEnvelope, UpdateError> {
     let mut references = HashSet::new();
@@ -96,18 +97,16 @@ pub fn union_demands(
         envelope.visit_definition_ids(
             &mut |id| {
                 budget.visit().map_err(|error| match error {
-                    UpdateError::Cancelled => DefinitionMappingError::Cancelled,
-                    _ => DefinitionMappingError::LimitExceeded,
+                    UpdateError::Cancelled => DefinitionReferenceError::Cancelled,
+                    _ => DefinitionReferenceError::LimitExceeded,
                 })?;
-                references.insert(*id);
+                references.insert(id.clone());
                 Ok(())
             },
             cancel,
         )?;
     }
-    let encoding = definitions
-        .encode(references)
-        .map_err(DefinitionMappingError::from)?;
+    let encoding = PortableDefinitionTable::encode(&references).map_err(wire_error)?;
     let mut result = DemandEnvelope::default();
     let mut applications = HashSet::new();
     for application in previous.applications.iter().chain(&candidate.applications) {
@@ -146,15 +145,14 @@ pub fn union_demands(
 /// `catalog` must contain the candidate's linked proof contracts in the same
 /// correspondence scope as coverage and history. Retained shared calls are checked
 /// against candidate binders/signatures using their historical caller assumptions.
-/// Its identity table must include historical binder owners, even for removed bodies;
-/// its proof facts must come from the candidate, not the historical publication.
+/// Proof facts come from the candidate, not from the historical publication.
 pub fn check_coverage(
     envelope: &DemandEnvelope,
     coverage: &Coverage<'_>,
     catalog: &ProofCatalog<'_>,
     budget: &mut Budget<'_>,
 ) -> Result<(), UpdateError> {
-    walk(envelope, coverage, catalog, None, budget).map(|_| ())
+    walk(envelope, coverage, catalog, false, budget).map(|_| ())
 }
 
 /// Expand a batch of missing candidate products using exactly the admission walker.
@@ -173,20 +171,14 @@ pub fn expand_requests(
     catalog: &ProofCatalog<'_>,
     budget: &mut Budget<'_>,
 ) -> Result<DemandRequests, UpdateError> {
-    walk(
-        envelope,
-        coverage,
-        catalog,
-        Some(catalog.definitions()),
-        budget,
-    )
+    walk(envelope, coverage, catalog, true, budget)
 }
 
 fn walk(
     envelope: &DemandEnvelope,
     coverage: &Coverage<'_>,
     catalog: &ProofCatalog<'_>,
-    definitions: Option<&DefinitionTable>,
+    collect_requests: bool,
     budget: &mut Budget<'_>,
 ) -> Result<DemandRequests, UpdateError> {
     // This immutable candidate view owns every importing witness environment.
@@ -204,7 +196,7 @@ fn walk(
         native_indices,
         coverage,
         catalog,
-        requests: Requests::new(definitions),
+        requests: Requests::new(collect_requests),
         depth: 0,
         current_bodies: HashMap::new(),
         pending: VecDeque::new(),
@@ -294,10 +286,10 @@ fn walk(
     Ok(walker.requests.finish())
 }
 
-struct Walker<'a, 'd> {
+struct Walker<'a> {
     coverage: &'a Coverage<'a>,
     catalog: &'a ProofCatalog<'a>,
-    requests: Requests<'d>,
+    requests: Requests,
     depth: usize,
     current_bodies: HashMap<&'a ConcreteFunctionIdentity, &'a BodyRecord>,
     bodies: HashMap<&'a ConcreteFunctionIdentity, Vec<usize>>,
@@ -309,7 +301,7 @@ struct Walker<'a, 'd> {
     native_validated: HashSet<usize>,
 }
 
-impl Walker<'_, '_> {
+impl Walker<'_> {
     fn enqueue(
         &mut self,
         application: BodyApplication,
@@ -489,7 +481,7 @@ impl Walker<'_, '_> {
                 self.interface(call, bindings, symbolic_scope, envelope, budget)
             }
             CallRequirement::Native(import) => {
-                let natives = self.find_natives(&import.instance, Some(import.binding), budget)?;
+                let natives = self.find_natives(&import.instance, Some(&import.binding), budget)?;
                 if natives.is_empty() {
                     return self
                         .requests
@@ -548,7 +540,7 @@ impl Walker<'_, '_> {
     ) -> Result<(), UpdateError> {
         // Check in the historical caller's binder scope: substituting only type
         // arguments would detach forwarded witnesses from their declared authority.
-        let natives = if let CallableImplementation::Native(binding) = call.implementation {
+        let natives = if let CallableImplementation::Native(ref binding) = call.implementation {
             let natives = self.find_natives(&call.instance, Some(binding), budget)?;
             if natives.is_empty() {
                 self.requests
@@ -764,7 +756,7 @@ fn apply_instance(
     budget: &mut Budget<'_>,
 ) -> Result<ConcreteFunctionIdentity, UpdateError> {
     Ok(ConcreteFunctionIdentity {
-        declaration: instance.declaration,
+        declaration: instance.declaration.clone(),
         arguments: apply(&instance.arguments, bindings, budget)?,
     })
 }

@@ -161,7 +161,7 @@ fn generate_browser_artifact() {
             Default::default(),
         )
         .unwrap();
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let mut session = BrowserSession::new().unwrap();
     let loaded = response(session.load_artifact(&bytes));
     assert_eq!(loaded["status"], "ready", "{loaded}");

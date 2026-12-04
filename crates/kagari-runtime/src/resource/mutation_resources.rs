@@ -9,13 +9,12 @@ use crate::{
     value::{carriers::RootedValue, strings::StringObject},
 };
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
-use kagari_common::identity::map::DefinitionContext;
+
 use kagari_gc::error::GcError;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 fn runtime_with_owner() -> (Runtime, ExecutableModule) {
-    let context = DefinitionContext::new().unwrap();
     let mut runtime = Runtime::default();
     let owner_program = load_bytecode(
         &mut runtime,
@@ -25,8 +24,7 @@ fn runtime_with_owner() -> (Runtime, ExecutableModule) {
             root: ModuleRef::new(0),
             modules: vec![BytecodeModule::default()],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .unwrap();
     let owner = runtime.select_program(&owner_program).unwrap();

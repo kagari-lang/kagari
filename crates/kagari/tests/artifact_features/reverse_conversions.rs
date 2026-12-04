@@ -6,15 +6,10 @@ use kagari_bytecode::{
     artifact::KbcArtifact,
     instruction::{BytecodeInstruction, CallTarget},
     module::{BytecodeFunction, BytecodeModule},
-    program::{BytecodeProgram, ModuleRef, identity, verify_program},
+    program::{BytecodeProgram, ModuleRef, verify_program},
     verifier::BytecodeVerificationError,
 };
-use kagari_common::identity::{
-    DefinitionKind,
-    map::DefinitionContext,
-    metadata::DefinitionMetadata,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_contract::types::{InterfaceTable, PublicItem, named::NamedContract};
 use kagari_runtime::{
     Runtime, RuntimeConfig, error::RuntimeErrorKind, module::entry::ProgramEntry,
@@ -43,7 +38,7 @@ fn fixture_bytes() -> Vec<u8> {
             Default::default(),
         )
         .unwrap();
-    artifact.records().to_bytes(artifact.definitions()).unwrap()
+    artifact.to_bytes().unwrap()
 }
 
 #[cfg(not(feature = "stdlib"))]
@@ -53,7 +48,7 @@ fn fixture_bytes() -> Vec<u8> {
     fs::read(path).expect("emit reverse_conversions.kbc with regenerate_feature_artifact first")
 }
 
-fn artifact() -> DefinitionMetadata<KbcArtifact> {
+fn artifact() -> KbcArtifact {
     static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
     KbcArtifact::from_bytes(BYTES.get_or_init(fixture_bytes)).unwrap()
 }
@@ -120,13 +115,13 @@ fn callee<'a>(
                 _ => return None,
             };
             let f = &program.modules[owner.index()].functions[function.index()];
-            let id = f.identity.as_ref()?.declaration;
+            let id = &f.identity.as_ref()?.declaration;
             let origin = program.modules[owner.index()]
                 .function_origins
                 .iter()
-                .find(|o| o.placement == id)
-                .map_or(id, |o| o.authored);
-            (origin == expected).then_some((owner, f))
+                .find(|o| &o.placement == id)
+                .map_or(id, |o| &o.authored);
+            (origin == &expected).then_some((owner, f))
         })
         .unwrap_or_else(|| {
             panic!(
@@ -136,17 +131,16 @@ fn callee<'a>(
         })
 }
 
-fn interface(defs: &DefinitionTable, name: &str) -> DefinitionId {
-    let owner = defs.lookup_root(&Protocol::From.module()).unwrap();
-    defs.lookup_child(owner, DefinitionKind::Trait, name, 0)
-        .unwrap()
+fn interface(name: &str) -> DefinitionId {
+    let owner = DefinitionId::root(Protocol::From.module().clone()).unwrap();
+    owner.child(DefinitionKind::Trait, name, 0).unwrap()
 }
 
 #[test]
 fn reverse_calls_select_the_core_blanket_then_the_user_method() {
     let artifact = artifact();
-    let defs = artifact.definitions();
-    let program = &artifact.records().program;
+
+    let program = &artifact.program;
     let core = program
         .modules
         .iter()
@@ -157,16 +151,16 @@ fn reverse_calls_select_the_core_blanket_then_the_user_method() {
         ("convert", "Into", "into", "From", "from"),
         ("attempt", "TryInto", "try_into", "TryFrom", "try_from"),
     ] {
-        let blanket = implementation(core, interface(defs, reverse));
-        let user = implementation(root, interface(defs, forward));
+        let blanket = implementation(core, interface(reverse));
+        let user = implementation(root, interface(forward));
         let method = |table: &InterfaceTable, name| {
-            defs.lookup_child(table.declaration, DefinitionKind::Method, name, 0)
+            table
+                .declaration
+                .child(DefinitionKind::Method, name, 0)
                 .unwrap()
         };
-        let owner = defs.lookup_root(&root.identity).unwrap();
-        let caller = defs
-            .lookup_child(owner, DefinitionKind::Function, caller, 0)
-            .unwrap();
+        let owner = DefinitionId::root(root.identity.clone()).unwrap();
+        let caller = owner.child(DefinitionKind::Function, caller, 0).unwrap();
         let main = root.functions.iter().find(|f| f.name == "main").unwrap();
         let (owner, caller) = callee(program, program.root, main, caller);
         let (owner, body) = callee(program, owner, caller, method(blanket, reverse_method));
@@ -176,25 +170,18 @@ fn reverse_calls_select_the_core_blanket_then_the_user_method() {
 
 #[test]
 fn missing_or_replaced_try_into_evidence_is_not_supplied_by_try_from() {
-    let context = DefinitionContext::new().unwrap();
-    let artifact = artifact()
-        .import_into(&context, &Default::default())
-        .unwrap();
-    let program = &artifact.records().program;
-    let definitions = identity::collect(
-        &program.modules.iter().collect::<Vec<_>>(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    let defs = &definitions;
-    verify_program(program, defs, &Default::default()).unwrap();
+    let artifact = artifact();
+    let program = &artifact.program;
+
+    verify_program(program, &Default::default()).unwrap();
     let core = program
         .modules
         .iter()
         .position(|m| m.identity == Protocol::From.module())
         .unwrap();
-    let id = implementation(&program.modules[core], interface(defs, "TryInto")).declaration;
+    let id = implementation(&program.modules[core], interface("TryInto"))
+        .declaration
+        .clone();
     for missing in [true, false] {
         let mut changed = program.clone();
         let owner = &mut changed.modules[core];
@@ -203,8 +190,9 @@ fn missing_or_replaced_try_into_evidence_is_not_supplied_by_try_from() {
             let Ty::Trait(t) = ty else {
                 panic!("trait header")
             };
-            let error = defs
-                .lookup_child(t.declaration, DefinitionKind::AssociatedType, "Error", 0)
+            let error = t
+                .declaration
+                .child(DefinitionKind::AssociatedType, "Error", 0)
                 .unwrap();
             let output = t.associated_types.get_mut(&error).unwrap();
             assert!(matches!(output, Ty::Projection { .. }));
@@ -233,7 +221,7 @@ fn missing_or_replaced_try_into_evidence_is_not_supplied_by_try_from() {
             }
             true
         });
-        let error = verify_program(&changed, defs, &Default::default()).unwrap_err();
+        let error = verify_program(&changed, &Default::default()).unwrap_err();
         assert!(
             matches!(
                 error,

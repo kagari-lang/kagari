@@ -6,7 +6,7 @@ use crate::{
         builder::inherent::InherentMethodsBuilder,
     },
 };
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionId};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::{
     declaration::{module::ImplDecl, requirement::NativeCallableRequirement},
     ty::{GenericBound, GenericParam, Ty, substitution::TypeSubstitution},
@@ -36,7 +36,7 @@ impl InherentMethodsBuilder {
         let parameters = source_parameters
             .iter()
             .map(|parameter| GenericParam {
-                owner: self.owner,
+                owner: self.owner.clone(),
                 position: parameter.position,
             })
             .collect::<Vec<_>>();
@@ -49,12 +49,12 @@ impl InherentMethodsBuilder {
             substitution.bind(&source.owner, source.position, target);
         }
         let cancel = CancellationToken::default();
-        let definitions = self.context.snapshot();
+
         let receiver = substitution
             .apply(self.receiver.abi(), &cancel)
             .map_err(|_| conflict("invalid inherent receiver substitution"))?;
         let bounds = substitution
-            .apply_bounds(bounds, &definitions, &cancel)
+            .apply_bounds(bounds, &cancel)
             .map_err(|_| conflict("invalid inherent group bounds substitution"))?;
         let mut signatures = Vec::new();
         for mut signature in self.methods.into_values() {
@@ -62,7 +62,7 @@ impl InherentMethodsBuilder {
             combined.append(&mut signature.generic_params);
             signature.generic_params = combined;
             signature.bounds = substitution
-                .apply_bounds(&signature.bounds, &definitions, &cancel)
+                .apply_bounds(&signature.bounds, &cancel)
                 .map_err(|_| conflict("invalid inherent bounds substitution"))?;
             for parameter in &mut signature.params {
                 parameter.ty = substitution

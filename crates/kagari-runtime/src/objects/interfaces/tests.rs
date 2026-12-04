@@ -68,7 +68,7 @@ fn fixture() -> (
             table
                 .methods
                 .iter()
-                .any(|method| loaded.definition_name(method.method) == Some("second"))
+                .any(|method| method.method.name() == Some("second"))
         })
         .unwrap();
     let value = runtime
@@ -506,7 +506,8 @@ fn parent_cache_and_prepared_method_keep_views_until_last_root() {
     let inherited = runtime.interface_description(&parent).unwrap().methods[0]
         .as_ref()
         .unwrap()
-        .method;
+        .method
+        .clone();
     for _ in 0..8 {
         assert_eq!(
             runtime
@@ -853,7 +854,14 @@ fn invalid_interface_inspection_preserves_declaration_and_slot_error_kinds() {
     let (mut runtime, _program, _loaded, _table, value) = fixture();
     let description = runtime.interface_description(&value).unwrap();
     let target = description.interface_type().clone();
-    let method = description.methods.iter().flatten().next().unwrap().method;
+    let method = description
+        .methods
+        .iter()
+        .flatten()
+        .next()
+        .unwrap()
+        .method
+        .clone();
     let error = runtime
         .resolve_interface_method(&RootedValue::from(7i32), &method)
         .err()

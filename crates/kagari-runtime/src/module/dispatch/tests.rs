@@ -74,9 +74,9 @@ fn ordinary_binding_survives_alias_retarget_and_old_code_collection() {
         selected.target(),
         runtime.select_call_route(&fresh_alias).unwrap().target()
     );
-    let original = bound.application().unwrap().declaration;
+    let original = bound.application().unwrap().declaration.clone();
     assert_eq!(
-        selected.mapping().map(original).unwrap(),
+        selected.mapping().map(&original).unwrap(),
         current_a.application().unwrap().declaration
     );
     assert!(Runtime::default().select_call_route(&bound).is_err());
@@ -303,20 +303,9 @@ fn semantic_impl_order_and_additions_preserve_original_binder_transport() {
         let selected = runtime.select_call_route(&binding).unwrap();
         let fresh = selected.owner().bind_call_route(selected.target()).unwrap();
         assert_eq!(binding.declaration().unwrap(), fresh.declaration().unwrap());
-        let old_parent = binding
-            .definitions()
-            .definitions()
-            .parent(binding.application().unwrap().declaration)
-            .unwrap();
-        let new_parent = fresh
-            .definitions()
-            .definitions()
-            .parent(fresh.application().unwrap().declaration)
-            .unwrap();
-        assert_eq!(
-            old_parent.map(|id| selected.mapping().map(id).unwrap()),
-            new_parent
-        );
+        let old_parent = binding.application().unwrap().declaration.parent().unwrap();
+        let new_parent = fresh.application().unwrap().declaration.parent().unwrap();
+        assert_eq!(selected.mapping().map(old_parent).unwrap(), *new_parent);
         let old_selected = old
             .program
             .dispatch
@@ -328,7 +317,7 @@ fn semantic_impl_order_and_additions_preserve_original_binder_transport() {
                 .mapping()
                 .remap(generic, &Default::default())
                 .unwrap();
-            assert_eq!(Some(mapped.records()), selected.generic());
+            assert_eq!(Some(&mapped), selected.generic());
         }
     }
 }

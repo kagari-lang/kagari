@@ -28,7 +28,7 @@ use kagari_runtime::{
 };
 
 use kagari_bytecode::program::BytecodeProgram;
-use kagari_common::{cancellation::CancellationToken, identity::metadata::DefinitionMetadata};
+use kagari_common::cancellation::CancellationToken;
 use kagari_gc::heap::HeapStats;
 use kagari_runtime::module::InstalledProgram;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -59,10 +59,7 @@ fn assert_released(runtime: &mut Runtime, program: &InstalledProgram, baseline: 
     assert_eq!(runtime.gc_stats().objects, baseline.objects);
 }
 
-fn route(
-    program: DefinitionMetadata<BytecodeProgram>,
-    encoded: bool,
-) -> DefinitionMetadata<BytecodeProgram> {
+fn route(program: BytecodeProgram, encoded: bool) -> BytecodeProgram {
     if !encoded {
         return program;
     }
@@ -90,7 +87,7 @@ fn host_reentry_keeps_outer_frames_results_and_borrow_scopes_alive() {
             let module = compile_print_test_bytecode(include_str!(
                 "../../../tests/fixtures/execution/session-reentry-storage.kgr"
             ));
-            let make = module.records().modules[module.records().root.index()]
+            let make = module.modules[module.root.index()]
                 .functions
                 .iter()
                 .find(|f| f.name == "make")
@@ -204,7 +201,7 @@ fn host_reentry_cannot_swallow_root_termination_and_releases_borrows() {
                 let module = compile_print_test_bytecode(include_str!(
                     "../../../tests/fixtures/execution/session-reentry-termination.kgr"
                 ));
-                let nested = module.records().modules[module.records().root.index()]
+                let nested = module.modules[module.root.index()]
                     .functions
                     .iter()
                     .find(|f| f.name == "nested")
@@ -327,7 +324,7 @@ fn reentry_rejects_foreign_sources_and_retired_code() {
     let module = compile_print_test_bytecode(include_str!(
         "../../../tests/fixtures/execution/reentry-inputs.kgr"
     ));
-    let echo = module.records().modules[module.records().root.index()]
+    let echo = module.modules[module.root.index()]
         .functions
         .iter()
         .find(|f| f.name == "echo")
@@ -452,7 +449,7 @@ fn reentry_selects_current_code_and_publication_requires_an_idle_boundary() {
             )
         };
         let first = program(7);
-        let function = first.records().modules[first.records().root.index()]
+        let function = first.modules[first.root.index()]
             .functions
             .iter()
             .find(|f| f.name == "value")
@@ -523,7 +520,7 @@ fn reentry_trap_cleans_nested_frames_without_terminating_the_outer_call() {
     let module = compile_print_test_bytecode(include_str!(
         "../../../tests/fixtures/execution/session-reentry-trap.kgr"
     ));
-    let fail = module.records().modules[module.records().root.index()]
+    let fail = module.modules[module.root.index()]
         .functions
         .iter()
         .find(|f| f.name == "fail")
@@ -733,7 +730,7 @@ fn host_created_err_captures_script_site_and_reentry_traps_keep_inner_origin() {
         let module = compile_print_test_bytecode(include_str!(
             "../../../tests/fixtures/execution/session-error-origin.kgr"
         ));
-        let fail = module.records().modules[module.records().root.index()]
+        let fail = module.modules[module.root.index()]
             .functions
             .iter()
             .find(|f| f.name == "fail")

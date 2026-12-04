@@ -26,11 +26,7 @@ fn prepared_methods_and_associated_functions_enforce_receiver_and_access() {
         .bind_type(&_owner_program.root(), "Player", &[])
         .unwrap();
     let declaration = player_type.method("damage").unwrap();
-    let query = declaration
-        .definitions()
-        .resolve(declaration.declaration())
-        .unwrap()
-        .to_name();
+    let query = declaration.declaration();
     assert_eq!(
         player_type
             .method_declaration(&query)

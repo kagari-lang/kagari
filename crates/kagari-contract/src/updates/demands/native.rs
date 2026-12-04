@@ -7,30 +7,30 @@ use crate::{
         limits::{Budget, UpdateError},
     },
 };
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_types::ty::{Ty, substitution::TypeSubstitution};
 
-impl Walker<'_, '_> {
+impl Walker<'_> {
     /// Return every checked importing environment, never an arbitrary representative.
     /// Generated adapter placement is not part of the native application's identity,
     /// but remains part of each exact witness and its executable coverage demand.
     pub(super) fn find_natives(
         &mut self,
         instance: &ConcreteFunctionIdentity,
-        binding: Option<DefinitionId>,
+        binding: Option<&DefinitionId>,
         budget: &mut Budget<'_>,
     ) -> Result<Vec<usize>, UpdateError> {
         let mut found: Vec<usize> = Vec::new();
         for &index in self.native_indices.get(instance).into_iter().flatten() {
             budget.visit()?;
             let native = &self.coverage.natives[index];
-            if binding.is_some_and(|id| native.import.binding != id) {
+            if binding.is_some_and(|id| &native.import.binding != id) {
                 return Err(UpdateError::InvalidEvidence);
             }
             if !self.native_validated.contains(&index) {
                 let declaration = self
                     .catalog
-                    .native_declaration(instance.declaration)
+                    .native_declaration(instance.declaration.clone())
                     .ok_or_else(|| UpdateError::MissingNative(instance.clone()))?;
                 if !native
                     .import

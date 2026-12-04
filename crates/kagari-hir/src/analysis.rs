@@ -20,17 +20,11 @@ use crate::{
     },
     analyze_parsed,
     collections::HashMap,
-    declarations::{Declaration, DeclarationId},
+    declarations::{Declaration, DeclarationId, Declarations},
     imports::ModuleGraph,
     typeck::{ModuleSignatures, const_budget::ConstLimits},
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{
-        map::DefinitionContext, mapping::DefinitionMappingError, metadata::DefinitionMetadata,
-        table::DefinitionTable,
-    },
-};
+use kagari_common::cancellation::CancellationToken;
 use kagari_source::{
     diagnostic::Diagnostic,
     identity::{FileId, Revision},
@@ -48,15 +42,15 @@ pub mod body;
 pub mod eligibility;
 
 pub mod declarations;
-pub(crate) mod ownership;
+pub(crate) mod recovery;
 pub mod signatures;
 
 /// One file's parsed source and completed semantic analysis, retained by a snapshot.
 ///
-/// `result` owns recoverable semantic facts, diagnostics and their definition table;
+/// `result` owns recoverable semantic facts and diagnostics;
 /// completed analysis does not imply error-free source or compilation eligibility.
-/// Local HIR IDs index `result().facts().lowered`; scoped definition IDs resolve through
-/// [`Self::definitions`]. Editor projections are owned by kagari-analyzer.
+/// Local HIR IDs index `result().facts().lowered`; canonical names identify declarations.
+/// Editor projections are owned by kagari-analyzer.
 #[derive(Debug)]
 pub struct FileAnalysis {
     /// Borrows the immutable source revision analyzed by this result.
@@ -64,14 +58,14 @@ pub struct FileAnalysis {
     shared_valid: bool,
 
     parsed: ParsedModule,
-    /// Semantic facts and diagnostics paired with the table owning their definition IDs.
-    result: DefinitionMetadata<AnalysisResult<AnalyzedModule>>,
+    /// Semantic facts and diagnostics of the retained source.
+    result: AnalysisResult<AnalyzedModule>,
 }
 
 impl FileAnalysis {
     /// Borrows the shared signature-stage result used to check this file.
     pub fn signatures(&self) -> &Arc<AnalysisResult<ModuleSignatures>> {
-        &self.result.records().facts().signatures
+        &self.result.facts().signatures
     }
 
     /// Returns the retained AST for this logical module and source revision.
@@ -90,13 +84,18 @@ impl FileAnalysis {
         &diagnostics[..diagnostics.len() - self.parsed.diagnostics().len()]
     }
 
+    /// Borrows the declaration and binding sites from this exact analysis.
+    pub fn declarations(&self) -> &Declarations {
+        &self.result.facts().declarations
+    }
+
     /// Borrows recoverable semantic facts and diagnostics, including body analysis.
     pub fn result(&self) -> &AnalysisResult<AnalyzedModule> {
-        self.result.records()
+        &self.result
     }
 }
 
-/// Mutable owner of analysis inputs and scoped identities.
+/// Mutable owner of analysis inputs.
 ///
 /// Choose the required depth explicitly:
 ///
@@ -112,16 +111,13 @@ impl FileAnalysis {
 /// queries are reads of prepared facts. Analysis errors describe cancellation, import
 /// solver failure or invalid inputs/identity metadata; ordinary source errors are retained as diagnostics.
 ///
-/// Each request computes source facts from its current inputs. Clones share the
-/// definition context, not previous analysis results. Returned
-/// snapshots retain the exact source, records and identity owner.
+/// Each request computes source facts from its current inputs. Returned snapshots
+/// retain the exact source and records.
 #[derive(Debug, Clone)]
 pub struct AnalysisDatabase {
     source_root: String,
     #[cfg(test)]
     pub(crate) import_solver_limits: Option<SolverLimits>,
-    /// Database identity context used to scope portable declaration paths.
-    definitions: DefinitionContext,
     const_limits: ConstLimits,
     parse_limits: ParseLimits,
     max_semantic_diagnostics: usize,
@@ -145,12 +141,10 @@ impl AnalysisDatabase {
     /// relative roots return an error. Supplied snapshots retain their own source names.
     pub fn new(source_root: &str) -> Result<Self, SourceDatabaseError> {
         let sources = SourceDatabase::new(source_root)?;
-        let definitions = DefinitionContext::new().expect("analysis definition context exhausted");
         Ok(Self {
             source_root: sources.root().to_owned(),
             #[cfg(test)]
             import_solver_limits: None,
-            definitions,
             parse_limits: Default::default(),
             const_limits: Default::default(),
             max_semantic_diagnostics: DEFAULT_MAX_SEMANTIC_DIAGNOSTICS,
@@ -196,7 +190,7 @@ impl AnalysisDatabase {
     /// # Errors
     ///
     /// Returns [`AnalysisError`] on cancellation, invalid source inputs, identity
-    /// mapping failure or import solver failure. Failed preparation does not publish
+    /// limits or import solver failure. Failed preparation does not publish
     /// a complete analysis snapshot.
     pub fn snapshot(
         &mut self,
@@ -212,7 +206,6 @@ impl AnalysisDatabase {
         Ok(AnalysisSnapshot {
             inputs: self.inputs(),
             source: source.clone(),
-            definitions: self.definitions.snapshot(),
             graph: signature_snapshot.declarations.graph.clone(),
             signatures: signature_snapshot,
             revision: source.revision(),
@@ -265,9 +258,8 @@ impl AnalysisDatabase {
             .collect::<BTreeMap<_, _>>();
         let mut environments = signature_snapshot.body_environments(self.const_limits, cancel)?;
         let mut files = HashMap::default();
-        for (id, (file, parsed, scoped_prepared)) in signatures {
+        for (id, (file, parsed, prepared)) in signatures {
             cancel.check()?;
-            let prepared = scoped_prepared;
             let environment = environments.remove(&id).expect("prepared body environment");
             let result = analyze_parsed(
                 prepared,
@@ -279,15 +271,6 @@ impl AnalysisDatabase {
                 environment,
                 cancel,
             )?;
-            let metadata = ownership::scope(&result, &self.definitions, cancel)?;
-            let definitions = metadata.definitions().clone();
-            let mut records = metadata.into_records();
-            records
-                .facts
-                .declarations
-                .publish_definitions(definitions.clone());
-
-            let result = DefinitionMetadata::checked(definitions, records, cancel)?;
             let analysis = Arc::new(FileAnalysis {
                 shared_valid,
                 source: file,
@@ -308,7 +291,6 @@ impl AnalysisDatabase {
 ///   graph      --Arc-------------> ModuleGraph
 ///   files      --Arc<HashMap>----> FileId -> Arc<FileAnalysis>
 ///                                            parse + HIR + semantic side tables
-///   definitions ----------------> scoped DefinitionId lookup table
 /// ```
 ///
 /// Created eagerly by [`AnalysisDatabase::snapshot`] without editor indexes.
@@ -320,7 +302,6 @@ impl AnalysisDatabase {
 pub struct AnalysisSnapshot {
     inputs: Arc<AnalysisInputs>,
     source: SourceSnapshot,
-    definitions: DefinitionTable,
     signatures: SignatureSnapshot,
     /// Returns the revision of the input source snapshot.
     revision: Revision,
@@ -337,12 +318,6 @@ impl AnalysisSnapshot {
     /// Exact supplied documents and package bindings, excluding derived inline views.
     pub fn physical_sources(&self) -> &SourceSnapshot {
         &self.source
-    }
-
-    /// An immutable prefix of the database's explicit identity context.
-    /// Local handles additionally retain their analysis/arena ownership.
-    pub fn definitions(&self) -> &DefinitionTable {
-        &self.definitions
     }
 
     /// The declaration query consumed by this complete analysis.
@@ -377,10 +352,9 @@ impl AnalysisSnapshot {
 
     /// Finds a declaration in this snapshot; foreign or absent IDs return `None`.
     pub fn declaration(&self, id: &DeclarationId) -> Option<&Declaration> {
-        let id = ownership::locate(id, self.definitions())?;
         self.files
             .values()
-            .find_map(|file| file.result.records().facts().declarations.get(&id))
+            .find_map(|file| file.result.facts().declarations.get(id))
     }
 
     /// Reads a physical or derived source owned by this analysis.
@@ -390,21 +364,9 @@ impl AnalysisSnapshot {
 }
 
 impl FileAnalysis {
-    /// Borrows the table that owns scoped definition IDs in this file result.
-    pub fn definitions(&self) -> &DefinitionTable {
-        self.result.definitions()
-    }
-
-    /// Copy editable facts while retaining their definition scope and no executable evidence.
-    pub fn to_unverified(
-        &self,
-        cancel: &CancellationToken,
-    ) -> Result<DefinitionMetadata<AnalysisResult<AnalyzedModule>>, DefinitionMappingError> {
-        DefinitionMetadata::checked(
-            self.definitions().clone(),
-            self.result.records().clone(),
-            cancel,
-        )
+    /// Clones recoverable facts without producing executable evidence.
+    pub fn to_unverified(&self) -> AnalysisResult<AnalyzedModule> {
+        self.result.clone()
     }
 }
 

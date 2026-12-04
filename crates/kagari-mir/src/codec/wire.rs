@@ -6,7 +6,7 @@ pub(crate) mod instruction;
 #[cfg(test)]
 mod tests;
 
-use crate::program::updates::mapping_error;
+use crate::program::updates::reference_error;
 use crate::{
     codec::wire::function::MirModuleRecord,
     program::{VerifiedMirProgram, records::MirProgram},
@@ -15,10 +15,8 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         ModuleIdentity,
-        mapping::{DefinitionMappingError, check_cancel},
-        metadata::DefinitionMetadata,
-        scoped::DefinitionReferences,
-        wire::PortableDefinitionTable,
+        references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
+        wire::{PortableDefinitionError, PortableDefinitionTable},
     },
 };
 use kagari_contract::{
@@ -48,13 +46,13 @@ impl ProgramRecord {
     pub(crate) fn encode(
         program: &VerifiedMirProgram,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         let mut references = HashSet::new();
         for module in program.modules() {
             module.visit_definition_ids(
                 &mut |id| {
-                    references.insert(*id);
+                    references.insert(id.clone());
                     Ok(())
                 },
                 cancel,
@@ -62,19 +60,19 @@ impl ProgramRecord {
         }
         program.exports().visit_definition_ids(
             &mut |id| {
-                references.insert(*id);
+                references.insert(id.clone());
                 Ok(())
             },
             cancel,
         )?;
         program.update_evidence().visit_definition_ids(
             &mut |id| {
-                references.insert(*id);
+                references.insert(id.clone());
                 Ok(())
             },
             cancel,
         )?;
-        let encoding = program.definitions().encode(references)?;
+        let encoding = PortableDefinitionTable::encode(&references).map_err(wire_error)?;
         let modules = program
             .modules()
             .iter()
@@ -87,9 +85,9 @@ impl ProgramRecord {
             update_evidence: UpdateEvidenceRecord::encode(
                 program.update_evidence(),
                 &encoding,
-                &mut Budget::new(Limits::default(), cancel).map_err(mapping_error)?,
+                &mut Budget::new(Limits::default(), cancel).map_err(reference_error)?,
             )
-            .map_err(mapping_error)?,
+            .map_err(reference_error)?,
             definitions: encoding.table,
         })
     }
@@ -97,9 +95,9 @@ impl ProgramRecord {
     pub(crate) fn decode(
         self,
         cancel: &CancellationToken,
-    ) -> Result<DefinitionMetadata<MirProgram>, DefinitionMappingError> {
+    ) -> Result<MirProgram, DefinitionReferenceError> {
         check_cancel(cancel)?;
-        let decoding = self.definitions.decode()?;
+        let decoding = self.definitions.decode().map_err(wire_error)?;
         let modules = self
             .modules
             .into_iter()
@@ -110,18 +108,26 @@ impl ProgramRecord {
             .update_evidence
             .decode(
                 &decoding,
-                &mut Budget::new(Limits::default(), cancel).map_err(mapping_error)?,
+                &mut Budget::new(Limits::default(), cancel).map_err(reference_error)?,
             )
-            .map_err(mapping_error)?;
-        DefinitionMetadata::checked(
-            decoding.table,
-            MirProgram {
-                root: self.root,
-                modules,
-                exports,
-                update_evidence,
-            },
-            cancel,
-        )
+            .map_err(reference_error)?;
+        check_cancel(cancel)?;
+        Ok(MirProgram {
+            root: self.root,
+            modules,
+            exports,
+            update_evidence,
+        })
+    }
+}
+
+pub(crate) fn wire_error(error: PortableDefinitionError) -> DefinitionReferenceError {
+    match error {
+        PortableDefinitionError::RecordLimit | PortableDefinitionError::InvalidIdentity(_) => {
+            DefinitionReferenceError::LimitExceeded
+        }
+        PortableDefinitionError::InvalidRecord | PortableDefinitionError::InvalidReference => {
+            DefinitionReferenceError::InvalidContract
+        }
     }
 }

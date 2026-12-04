@@ -193,7 +193,7 @@ impl FrameStack {
         let role = owner
             .conversion_catalog()
             .types
-            .get_id(nominal.declaration)
+            .get(&nominal.declaration)
             .map(|ty| ty.kind);
         let Some(TypeDefKind::NativeStorage(
             role @ (NativeStorageLayout::Future | NativeStorageLayout::Task),

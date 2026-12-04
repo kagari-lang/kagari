@@ -14,8 +14,8 @@ use kagari_abi::representation::ValueType;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
 use kagari_contract::{
@@ -43,7 +43,7 @@ impl BytecodeFunctionRecord {
         value: &BytecodeFunction,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             id: value.id,
@@ -70,7 +70,7 @@ impl BytecodeFunctionRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<BytecodeFunction, DefinitionMappingError> {
+    ) -> Result<BytecodeFunction, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(BytecodeFunction {
             id: self.id,
@@ -122,10 +122,10 @@ impl FunctionMetadataRecord {
         value: &FunctionMetadata,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         if !value.origin_selection_valid() {
-            return Err(DefinitionMappingError::InvalidContract);
+            return Err(DefinitionReferenceError::InvalidContract);
         }
         Ok(Self {
             semantic: BytecodeSemanticSlotsRecord::encode(&value.semantic, encoding, cancel)?,
@@ -149,7 +149,7 @@ impl FunctionMetadataRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<FunctionMetadata, DefinitionMappingError> {
+    ) -> Result<FunctionMetadata, DefinitionReferenceError> {
         check_cancel(cancel)?;
         let metadata = FunctionMetadata {
             semantic: self.semantic.decode(decoding, cancel)?,
@@ -166,7 +166,7 @@ impl FunctionMetadataRecord {
             debug: self.debug,
         };
         if !metadata.origin_selection_valid() {
-            return Err(DefinitionMappingError::InvalidContract);
+            return Err(DefinitionReferenceError::InvalidContract);
         }
         Ok(metadata)
     }
@@ -191,7 +191,7 @@ impl FunctionRecordWire {
         value: &FunctionRecord,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             id: value.id,
@@ -213,7 +213,7 @@ impl FunctionRecordWire {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<FunctionRecord, DefinitionMappingError> {
+    ) -> Result<FunctionRecord, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(FunctionRecord {
             id: self.id,
@@ -232,12 +232,11 @@ impl FunctionRecordWire {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kagari_common::{identity::map::DefinitionContext, span::Span};
+    use kagari_common::{identity::wire::PortableDefinitionTable, span::Span};
 
     #[test]
     fn source_free_wire_rejects_missing_and_forged_instruction_origin_choices() {
-        let context = DefinitionContext::new().unwrap();
-        let encoding = context.snapshot().encode([]).unwrap();
+        let encoding = PortableDefinitionTable::encode([]).unwrap();
         let decoding = encoding.table.decode().unwrap();
         let metadata = FunctionMetadata {
             origins: [0, 0, 1]
@@ -261,7 +260,7 @@ mod tests {
             let decoded: FunctionMetadataRecord = bincode::deserialize(&bytes).unwrap();
             assert!(matches!(
                 decoded.decode(&decoding, &Default::default()),
-                Err(DefinitionMappingError::InvalidContract)
+                Err(DefinitionReferenceError::InvalidContract)
             ));
         }
     }

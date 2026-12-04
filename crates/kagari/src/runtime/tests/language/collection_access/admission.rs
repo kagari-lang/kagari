@@ -1,6 +1,5 @@
 use crate::runtime::tests::language::library_namespaces::standard_engine;
-use kagari_bytecode::program::{identity, verify_program};
-use kagari_common::identity::map::DefinitionContext;
+use kagari_bytecode::program::verify_program;
 use kagari_contract::types::PublicItem;
 use kagari_source::source::SourceFile;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -22,57 +21,42 @@ fn main() { val values = Vec::from([1, 2]); inspect(values); }
             Default::default(),
         )
         .unwrap();
-    let definitions = DefinitionContext::new().unwrap();
-    let artifact = artifact
-        .import_into(&definitions, &Default::default())
-        .unwrap();
-    identity::collect(
-        &artifact
-            .records()
-            .program
-            .modules
-            .iter()
-            .collect::<Vec<_>>(),
-        &definitions,
-        &Default::default(),
-    )
-    .unwrap();
+
     verify_program(
-        &artifact.records().program,
-        &definitions.snapshot(),
+        &artifact.program,
         &Default::default(),
     )
     .unwrap();
-    let root = artifact.records().program.root.index();
-    let index = artifact.records().program.modules[root]
+    let root = artifact.program.root.index();
+    let index = artifact.program.modules[root]
         .functions
         .iter()
         .position(|f| f.name == "inspect")
         .unwrap();
-    let mut forged = artifact.records().program.clone();
+    let mut forged = artifact.program.clone();
     let function = &mut forged.modules[root].functions[index];
     if let Some(Ty::Trait(interface)) = function.metadata.semantic.params.get_mut(&0) {
-        interface.declaration = mutable_list(&definitions, interface.declaration);
+        interface.declaration = mutable_list(&interface.declaration);
     }
-    assert!(verify_program(&forged, &definitions.snapshot(), &Default::default()).is_err());
-    let mut forged = artifact.records().program.clone();
+    assert!(verify_program(&forged, &Default::default()).is_err());
+    let mut forged = artifact.program.clone();
     forged.modules[root].functions[index]
         .metadata
         .semantic
         .params
         .clear();
-    assert!(verify_program(&forged, &definitions.snapshot(), &Default::default()).is_err());
-    let mut forged = artifact.into_records();
+    assert!(verify_program(&forged, &Default::default()).is_err());
+    let mut forged = artifact;
     let table = forged.program.modules.iter_mut().flat_map(|module| &mut module.public_items).find_map(|item| match item {
-        PublicItem::InterfaceTable(table) if matches!(&table.trait_type, Ty::Trait(interface) if definitions.snapshot().resolve(interface.declaration).unwrap().last().unwrap().name == "List") => Some(table),
+        PublicItem::InterfaceTable(table) if matches!(&table.trait_type, Ty::Trait(interface) if interface.declaration.name() == Some("List")) => Some(table),
         _ => None,
     }).unwrap();
     if let Ty::Trait(interface) = &mut table.trait_type {
-        interface.declaration = mutable_list(&definitions, interface.declaration);
+        interface.declaration = mutable_list(&interface.declaration);
     }
     assert!(
         forged
-            .validate_for_loader(&Default::default(), &definitions, &Default::default())
+            .validate_for_loader(&Default::default(), &Default::default())
             .is_err()
     );
 }
@@ -94,26 +78,9 @@ fn main() -> i32 { 42 }
             Default::default(),
         )
         .unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let artifact = artifact.import_into(&context, &Default::default()).unwrap();
-    identity::collect(
-        &artifact
-            .records()
-            .program
-            .modules
-            .iter()
-            .collect::<Vec<_>>(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    verify_program(
-        &artifact.records().program,
-        &context.snapshot(),
-        &Default::default(),
-    )
-    .unwrap();
-    let mut program = artifact.records().program.clone();
+
+    verify_program(&artifact.program, &Default::default()).unwrap();
+    let mut program = artifact.program.clone();
     let root = program.root.index();
     let function = program.modules[root]
         .functions
@@ -142,17 +109,15 @@ fn main() -> i32 { 42 }
         .unwrap();
     declaration.params[0].ty = replacement;
     assert!(
-        verify_program(&program, &context.snapshot(), &Default::default()).is_err(),
+        verify_program(&program, &Default::default()).is_err(),
         "a raw heap value cannot satisfy boxed-interface dispatch by sharing its physical representation"
     );
 }
 
 /* stdlib test support paused (NC01-NC06).
-fn mutable_list(definitions: &DefinitionContext, id: DefinitionId) -> DefinitionId {
-    let table = definitions.snapshot();
-    let parent = table.parent(id).unwrap().unwrap();
-    let segment = table.resolve(id).unwrap().last().unwrap();
-    definitions
-        .intern_child(parent, segment.kind, "MutableList", segment.occurrence)
+fn mutable_list(id: &DefinitionId) -> DefinitionId {
+    let parent = id.parent().unwrap();
+    let segment = id.segments().pop().unwrap();
+    parent.child(segment.kind, "MutableList", segment.occurrence)
         .unwrap()
 } */

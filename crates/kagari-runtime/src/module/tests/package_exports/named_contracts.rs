@@ -6,9 +6,7 @@ use crate::{
     reload::ReloadValidationError,
     test_support::update_programs::{bytecode, source_code, source_free_reload_results},
 };
-use kagari_common::identity::{
-    DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::DefinitionKind;
 use kagari_contract::types::named::NamedContract;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use rstest::rstest;
@@ -134,7 +132,6 @@ enum InventoryCorruption {
 fn source_free_named_inventory_rejects_forged_binders_signatures_and_semantic_duplicates(
     #[case] corruption: InventoryCorruption,
 ) {
-    let context = DefinitionContext::new().unwrap();
     let metadata = bytecode(
         &format!(
             r#"{NAMED_RELOAD_SOURCE}
@@ -143,10 +140,8 @@ fn source_free_named_inventory_rejects_forged_binders_signatures_and_semantic_du
         "#
         ),
         None,
-    )
-    .import_into(&context, &Default::default())
-    .unwrap();
-    let original = metadata.into_records();
+    );
+    let original = metadata;
     let mut program = original.clone();
     let module = &mut program.modules[program.root.index()];
     match corruption {
@@ -177,15 +172,9 @@ fn source_free_named_inventory_rejects_forged_binders_signatures_and_semantic_du
         }
         InventoryCorruption::DuplicateMethod => {
             let added = module.named_declarations.iter().find(|record| matches!(&record.contract, NamedContract::Function(function) if function.name == "added")).unwrap();
-            let owner = context
-                .snapshot()
-                .parent(added.declaration)
-                .unwrap()
-                .unwrap();
+            let owner = added.declaration.parent().unwrap();
             let mut duplicate = module.named_declarations.iter().find(|record| matches!(&record.contract, NamedContract::Function(function) if function.name == "hidden")).unwrap().clone();
-            duplicate.declaration = context
-                .intern_child(owner, DefinitionKind::Method, "hidden", 0)
-                .unwrap();
+            duplicate.declaration = (owner).child(DefinitionKind::Method, "hidden", 0).unwrap();
             module.named_declarations.push(duplicate);
         }
         InventoryCorruption::TraitProvenance => {
@@ -199,10 +188,9 @@ fn source_free_named_inventory_rejects_forged_binders_signatures_and_semantic_du
             dependent.trait_references.clear();
         }
     }
-    let metadata =
-        DefinitionMetadata::checked(context.snapshot(), program, &Default::default()).unwrap();
+    let metadata = program;
     assert!(
-        VerifiedProgram::new(metadata, &context).is_err(),
+        VerifiedProgram::new(metadata, &Default::default()).is_err(),
         "corruption {corruption:?}"
     );
 }

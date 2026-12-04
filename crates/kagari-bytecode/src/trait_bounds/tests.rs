@@ -1,24 +1,20 @@
 use super::*;
-use kagari_common::identity::{ModuleIdentity, map::DefinitionContext};
-use kagari_contract::{
-    language::primitive,
-    types::{InterfaceTable, identity::collect_language},
-};
+use kagari_common::identity::ModuleIdentity;
+use kagari_common::identity::definition::DefinitionId;
+use kagari_contract::{language::primitive, types::InterfaceTable};
 use kagari_types::{
     declaration::{AssociatedTypeDef, AssociatedTypeFamily},
     scalar::BuiltinType,
 };
 
-fn id(context: &DefinitionContext, kind: DefinitionKind, name: &str) -> DefinitionId {
-    let root = context
-        .intern_root(&ModuleIdentity::single_file("linked.kgr"))
-        .unwrap();
-    context.intern_child(root, kind, name, 0).unwrap()
+fn id(kind: DefinitionKind, name: &str) -> DefinitionId {
+    let root = DefinitionId::root(ModuleIdentity::single_file("linked.kgr")).unwrap();
+    root.child(kind, name, 0).unwrap()
 }
 
-fn applied(context: &DefinitionContext, name: &str) -> NominalTy {
+fn applied(name: &str) -> NominalTy {
     NominalTy {
-        declaration: id(context, DefinitionKind::Trait, name),
+        declaration: id(DefinitionKind::Trait, name),
         arguments: vec![],
         associated_types: Default::default(),
     }
@@ -37,10 +33,10 @@ fn record(name: &str) -> TraitDef {
     }
 }
 
-fn table(context: &DefinitionContext, name: &str, interface: NominalTy) -> InterfaceTable {
+fn table(name: &str, interface: NominalTy) -> InterfaceTable {
     InterfaceTable {
         method_origins: Vec::new(),
-        declaration: id(context, DefinitionKind::Impl, name),
+        declaration: id(DefinitionKind::Impl, name),
         name: name.into(),
         generic_params: vec![],
         bounds: vec![],
@@ -61,16 +57,14 @@ fn module(items: Vec<PublicItem>) -> BytecodeModule {
     }
 }
 
-fn with_hash_bounds(context: &DefinitionContext, module: &BytecodeModule) -> bool {
+fn with_hash_bounds(module: &BytecodeModule) -> bool {
     let protocol = BytecodeModule {
         identity: Protocol::Hash.module(),
         public_items: vec![PublicItem::Trait(record("Hash"))],
         ..Default::default()
     };
     let cancel = CancellationToken::default();
-    let Ok(mut resources) =
-        VerificationResources::new(vec![module, &protocol], &context.snapshot(), &cancel)
-    else {
+    let Ok(mut resources) = VerificationResources::new(vec![module, &protocol], &cancel) else {
         return false;
     };
     let Ok(scope) = resources.scope(&[0, 1], &cancel) else {
@@ -81,33 +75,27 @@ fn with_hash_bounds(context: &DefinitionContext, module: &BytecodeModule) -> boo
 
 #[test]
 fn linked_associated_bounds_reject_corrupted_outputs_and_missing_parent_implementations() {
-    let context = DefinitionContext::new().unwrap();
-    collect_language(&context, &Default::default()).unwrap();
     let mut declaration = record("Read");
-    let mut interface = applied(&context, "Read");
-    let member = context
-        .intern_child(
-            interface.declaration,
-            DefinitionKind::AssociatedType,
-            "Item",
-            0,
-        )
+    let mut interface = applied("Read");
+    let member = interface
+        .declaration
+        .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
     declaration.associated_types.push(AssociatedTypeDef {
-        declaration: member,
+        declaration: member.clone(),
         generic_params: vec![],
         parameter_bounds: vec![],
-        bounds: vec![primitive::applied(Protocol::Hash, vec![], &context.snapshot()).unwrap()],
+        bounds: vec![primitive::applied(Protocol::Hash, vec![]).unwrap()],
     });
     interface
         .associated_types
-        .insert(member, Ty::Builtin(BuiltinType::I32));
-    let implementation = table(&context, "read", interface);
+        .insert(member.clone(), Ty::Builtin(BuiltinType::I32));
+    let implementation = table("read", interface);
     let mut module = module(vec![
         PublicItem::Trait(declaration.clone()),
         PublicItem::InterfaceTable(Box::new(implementation.clone())),
     ]);
-    assert!(with_hash_bounds(&context, &module));
+    assert!(with_hash_bounds(&module));
     let PublicItem::InterfaceTable(corrupt) = &mut module.public_items[1] else {
         unreachable!()
     };
@@ -117,45 +105,38 @@ fn linked_associated_bounds_reject_corrupted_outputs_and_missing_parent_implemen
     corrupt_interface
         .associated_types
         .insert(member, Ty::Builtin(BuiltinType::F32));
-    assert!(!with_hash_bounds(&context, &module));
-    declaration.supertraits.push(applied(&context, "Parent"));
+    assert!(!with_hash_bounds(&module));
+    declaration.supertraits.push(applied("Parent"));
     module.public_items = vec![
         PublicItem::Trait(declaration),
         PublicItem::Trait(record("Parent")),
         PublicItem::InterfaceTable(Box::new(implementation)),
     ];
-    assert!(!with_hash_bounds(&context, &module));
+    assert!(!with_hash_bounds(&module));
     module
         .public_items
         .push(PublicItem::InterfaceTable(Box::new(table(
-            &context,
             "parent",
-            applied(&context, "Parent"),
+            applied("Parent"),
         ))));
-    assert!(with_hash_bounds(&context, &module));
+    assert!(with_hash_bounds(&module));
 }
 
 #[test]
 fn linked_family_bounds_use_declared_input_assumptions_and_check_unused_projections() {
-    let context = DefinitionContext::new().unwrap();
-    collect_language(&context, &Default::default()).unwrap();
-    let interface = applied(&context, "Family");
-    let member = context
-        .intern_child(
-            interface.declaration,
-            DefinitionKind::AssociatedType,
-            "Item",
-            0,
-        )
+    let interface = applied("Family");
+    let member = interface
+        .declaration
+        .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
     let parameter = GenericParam {
-        owner: member,
+        owner: member.clone(),
         position: 0,
     };
-    let hash = primitive::applied(Protocol::Hash, vec![], &context.snapshot()).unwrap();
+    let hash = primitive::applied(Protocol::Hash, vec![]).unwrap();
     let mut declaration = record("Family");
     declaration.associated_types.push(AssociatedTypeDef {
-        declaration: member,
+        declaration: member.clone(),
         generic_params: vec![parameter.clone()],
         parameter_bounds: vec![GenericBound {
             ty: parameter.as_type(),
@@ -163,22 +144,18 @@ fn linked_family_bounds_use_declared_input_assumptions_and_check_unused_projecti
         }],
         bounds: vec![hash],
     });
-    let mut implementation = table(&context, "family", interface.clone());
+    let mut implementation = table("family", interface.clone());
     let input = GenericParam {
-        owner: context
-            .intern_child(
-                implementation.declaration,
-                DefinitionKind::AssociatedType,
-                "Item",
-                0,
-            )
+        owner: implementation
+            .declaration
+            .child(DefinitionKind::AssociatedType, "Item", 0)
             .unwrap(),
         position: 0,
     };
     implementation
         .associated_type_families
         .push(AssociatedTypeFamily {
-            declaration: member,
+            declaration: member.clone(),
             generic_params: vec![input.clone()],
             bounds: vec![],
             value: input.as_type(),
@@ -187,7 +164,7 @@ fn linked_family_bounds_use_declared_input_assumptions_and_check_unused_projecti
         PublicItem::Trait(declaration),
         PublicItem::InterfaceTable(Box::new(implementation)),
     ]);
-    assert!(with_hash_bounds(&context, &module));
+    assert!(with_hash_bounds(&module));
     let PublicItem::InterfaceTable(table) = &mut module.public_items[1] else {
         unreachable!()
     };
@@ -197,5 +174,5 @@ fn linked_family_bounds_use_declared_input_assumptions_and_check_unused_projecti
         member,
         arguments: vec![Ty::Builtin(BuiltinType::F32)],
     };
-    assert!(!with_hash_bounds(&context, &module));
+    assert!(!with_hash_bounds(&module));
 }

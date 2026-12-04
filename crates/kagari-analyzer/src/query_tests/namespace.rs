@@ -6,6 +6,7 @@ use kagari_hir::{analysis::*, types::*};
 use kagari_hir::{
     hir::expr::ExprKind,
     imports::{DirectiveResolution, SourceItem, bindings::LookupOutcome},
+    lower::LoweredModule,
     resolver::{resolved::ResolvedName, table::NameResolution},
     typeck::{scalar::ScalarValue, table::CallTarget},
 };
@@ -130,27 +131,29 @@ fn imported_constant_edits_invalidate_value_facts_without_retargeting_aliases() 
         old.result().diagnostics()
     );
     let old_facts = old.result().facts();
-    let (id, _) = old_facts
-        .lowered
-        .module
-        .nodes
-        .expressions()
-        .find(|(_, expr)| matches!(&expr.kind, ExprKind::Name { name, .. } if name == "code"))
-        .unwrap();
+    let code_id = |lowered: &LoweredModule| {
+        lowered
+            .module
+            .nodes
+            .expressions()
+            .find(|(_, expr)| matches!(&expr.kind, ExprKind::Name { name, .. } if name == "code"))
+            .unwrap()
+            .0
+    };
     let original = old
         .queries()
         .definition_at(text.rfind("code").unwrap())
         .unwrap()
         .id
         .clone();
-    let owner = *old_facts
+    let owner = old_facts
         .declarations
         .definition(ResolvedName::Function(
             old_facts.lowered.module.functions[0].id,
         ))
         .unwrap();
     let selected_old = db
-        .body(inputs(&sources), &owner, &Default::default())
+        .body(inputs(&sources), owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(
@@ -158,8 +161,9 @@ fn imported_constant_edits_invalidate_value_facts_without_retargeting_aliases() 
         "{:?}",
         selected_old.diagnostics()
     );
+    let selected_old_id = code_id(selected_old.lowered());
     assert_eq!(
-        selected_old.type_table().scalar_value(id),
+        selected_old.type_table().scalar_value(selected_old_id),
         Some(&ScalarValue::integer(7, IntegerType::I32).unwrap())
     );
     sources
@@ -177,11 +181,18 @@ fn imported_constant_edits_invalidate_value_facts_without_retargeting_aliases() 
         new.result().diagnostics()
     );
     assert_eq!(
-        old_facts.typed.type_table().scalar_value(id),
+        old_facts
+            .typed
+            .type_table()
+            .scalar_value(code_id(&old_facts.lowered)),
         Some(&ScalarValue::integer(7, IntegerType::I32).unwrap())
     );
+    let new_facts = new.result().facts();
     assert_eq!(
-        new.result().facts().typed.type_table().scalar_value(id),
+        new_facts
+            .typed
+            .type_table()
+            .scalar_value(code_id(&new_facts.lowered)),
         Some(&ScalarValue::integer(9, IntegerType::I32).unwrap())
     );
     assert_eq!(
@@ -192,7 +203,7 @@ fn imported_constant_edits_invalidate_value_facts_without_retargeting_aliases() 
         original
     );
     let selected_new = db
-        .body(inputs(&sources), &owner, &Default::default())
+        .body(inputs(&sources), owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(
@@ -201,11 +212,13 @@ fn imported_constant_edits_invalidate_value_facts_without_retargeting_aliases() 
         selected_new.diagnostics()
     );
     assert_eq!(
-        selected_new.type_table().scalar_value(id),
+        selected_new
+            .type_table()
+            .scalar_value(code_id(selected_new.lowered())),
         Some(&ScalarValue::integer(9, IntegerType::I32).unwrap())
     );
     assert_eq!(
-        selected_old.type_table().scalar_value(id),
+        selected_old.type_table().scalar_value(selected_old_id),
         Some(&ScalarValue::integer(7, IntegerType::I32).unwrap())
     );
 }

@@ -10,9 +10,7 @@ use crate::{
     ty::Ty,
 };
 use kagari_common::identity::{
-    DefinitionKind,
-    mapping::DefinitionMappingError,
-    table::{DefinitionId, DefinitionTable},
+    DefinitionKind, definition::DefinitionId, references::DefinitionReferenceError,
 };
 use std::collections::BTreeSet;
 
@@ -22,15 +20,14 @@ impl NativeDeclaration {
     pub fn validate_path_operation(
         &self,
         schemas: &[TypeDeclaration],
-        definitions: &DefinitionTable,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         if let Some(operation) = &self.path_operation {
-            if !operation.template_valid(self, definitions) {
-                return Err(DefinitionMappingError::InvalidContract);
+            if !operation.template_valid(self) {
+                return Err(DefinitionReferenceError::InvalidContract);
             }
-            let contract = operation.path.contract(schemas, definitions)?;
+            let contract = operation.path.contract(schemas)?;
             if !operation.matches_leaf(&self.function, &contract.result) {
-                return Err(DefinitionMappingError::InvalidContract);
+                return Err(DefinitionReferenceError::InvalidContract);
             }
         }
         Ok(())
@@ -55,17 +52,13 @@ impl NativePathOperation {
         }
     }
 
-    pub(crate) fn template_valid(
-        &self,
-        declaration: &NativeDeclaration,
-        table: &DefinitionTable,
-    ) -> bool {
+    pub(crate) fn template_valid(&self, declaration: &NativeDeclaration) -> bool {
         let function = &declaration.function;
         let Some(policy) = &function.host_policy else {
             return false;
         };
         let write = self.kind != NativePathOperationKind::Read;
-        if function.implementation != CallableImplementation::Native(declaration.declaration)
+        if !matches!(&function.implementation, CallableImplementation::Native(id) if id == &declaration.declaration)
             || !function.generic_params.is_empty()
             || !function.bounds.is_empty()
             || declaration.concrete_result.is_some()
@@ -82,50 +75,42 @@ impl NativePathOperation {
         {
             return false;
         }
-        self.owned_callable(declaration.declaration, &function.name, table)
-            && self.parameters_valid(function, table)
+        self.owned_callable(&declaration.declaration, &function.name)
+            && self.parameters_valid(function)
     }
 
-    fn owned_callable(
-        &self,
-        declaration: DefinitionId,
-        name: &str,
-        table: &DefinitionTable,
-    ) -> bool {
-        let Ok(Some(module)) = table.parent(self.path.root) else {
+    fn owned_callable(&self, declaration: &DefinitionId, name: &str) -> bool {
+        let Some(module) = self.path.root.parent().filter(|id| id.is_root()) else {
             return false;
         };
-        if !table
-            .resolve(module)
-            .is_ok_and(|view| view.last().is_none())
-            || !table.resolve(self.path.root).is_ok_and(|view| {
-                view.last().is_some_and(|part| {
-                    part.kind == DefinitionKind::HostType && part.occurrence == 0
-                })
-            })
+        if self.path.root.kind() != Some(DefinitionKind::HostType)
+            || self.path.root.occurrence() != Some(0)
         {
             return false;
         }
-        let Ok(Some(parent)) = table.parent(declaration) else {
+        let Some(parent) = declaration.parent() else {
             return false;
         };
-        if parent == module {
-            return table.lookup_child(module, DefinitionKind::Function, name, 0)
-                == Some(declaration);
-        }
-        table.parent(parent) == Ok(Some(module))
-            && table.resolve(parent).is_ok_and(|view| {
-                view.last()
-                    .is_some_and(|part| part.kind == DefinitionKind::Impl && part.name.is_empty())
-            })
-            && table.lookup_child(parent, DefinitionKind::Method, name, 0) == Some(declaration)
+        let expected = if parent == module {
+            DefinitionKind::Function
+        } else if parent.parent() == Some(module)
+            && parent.kind() == Some(DefinitionKind::Impl)
+            && parent.name() == Some("")
+        {
+            DefinitionKind::Method
+        } else {
+            return false;
+        };
+        declaration.kind() == Some(expected)
+            && declaration.name() == Some(name)
+            && declaration.occurrence() == Some(0)
     }
 
-    fn parameters_valid(&self, function: &FnDecl, table: &DefinitionTable) -> bool {
+    fn parameters_valid(&self, function: &FnDecl) -> bool {
         let mut params = function.params.iter();
         if !params
             .next()
-            .is_some_and(|param| param.ty == Ty::Host(self.path.root))
+            .is_some_and(|param| matches!(&param.ty, Ty::Host(id) if id == &self.path.root))
         {
             return false;
         }
@@ -133,16 +118,14 @@ impl NativePathOperation {
         for segment in &self.path.segments {
             let valid = match segment {
                 HostPathSegmentDeclaration::Index(index) => {
-                    index.validate(table).is_ok()
+                    index.validate().is_ok()
                         && slots.insert(index.slot)
                         && params.next().is_some_and(|p| p.ty == index.index)
                 }
-                HostPathSegmentDeclaration::Virtual(step) => step.validate(table).is_ok(),
-                HostPathSegmentDeclaration::Field(id) => table.resolve(*id).is_ok_and(|view| {
-                    view.last().is_some_and(|part| {
-                        part.kind == DefinitionKind::Field && part.occurrence == 0
-                    })
-                }),
+                HostPathSegmentDeclaration::Virtual(step) => step.validate().is_ok(),
+                HostPathSegmentDeclaration::Field(id) => {
+                    id.kind() == Some(DefinitionKind::Field) && id.occurrence() == Some(0)
+                }
             };
             if !valid {
                 return false;

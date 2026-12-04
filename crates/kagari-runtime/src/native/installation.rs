@@ -7,7 +7,6 @@ use crate::{
     host::{HostRegistry, installation::PreparedHostTypes},
     native::{binding::NativeResult, module::NativeModule, registry::NativeRegistry},
 };
-use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_types::declaration::executable::ExecutableModule;
 use std::sync::Arc;
 
@@ -17,7 +16,7 @@ use std::sync::Arc;
 /// callbacks explicitly capture. They do not share script heaps, loaded modules,
 /// host registries, borrow state or execution sessions. Prepare a separate set when
 /// application callbacks must own different captured state.
-/// Checked host type/path maps retain this installation's definition scope and are
+/// Checked host type/path maps retain exact declaration keys and are
 /// copied into each runtime; runtime creation does not repeat their preparation.
 #[derive(Debug, Clone)]
 pub struct NativeInstallation {
@@ -28,7 +27,7 @@ pub struct NativeInstallation {
 struct PreparedInstallation {
     registry: NativeRegistry,
     host_types: PreparedHostTypes,
-    executable_modules: Arc<[DefinitionMetadata<ExecutableModule>]>,
+    executable_modules: Arc<[ExecutableModule]>,
 }
 
 impl NativeInstallation {
@@ -36,8 +35,7 @@ impl NativeInstallation {
     pub fn prepare(modules: &[NativeModule]) -> NativeResult<Self> {
         let mut registry = NativeRegistry::default();
         NativeModule::install_batch(modules, &mut registry)?;
-        let host_types = HostRegistry::new(registry.catalog.types.context().clone(), None)
-            .prepare_native_registration(&registry)?;
+        let host_types = HostRegistry::new(None).prepare_native_registration(&registry)?;
         Ok(Self {
             prepared: Arc::new(PreparedInstallation {
                 registry,
@@ -49,7 +47,7 @@ impl NativeInstallation {
 
     /// Callback-free evidence for checked source providers, sorted by module identity.
     /// Structured Native modules supply their declaration metadata independently.
-    pub fn executable_modules(&self) -> &Arc<[DefinitionMetadata<ExecutableModule>]> {
+    pub fn executable_modules(&self) -> &Arc<[ExecutableModule]> {
         &self.prepared.executable_modules
     }
 

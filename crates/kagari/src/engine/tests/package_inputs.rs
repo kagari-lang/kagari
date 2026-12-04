@@ -14,10 +14,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
-        map::DefinitionContext, metadata::DefinitionMetadata,
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_package::{
     filesystem::FilesystemSources,
@@ -101,12 +98,9 @@ fn virtual_inputs(
     .unwrap()
 }
 
-fn roundtrip(
-    engine: &KagariEngine,
-    checked: &CheckedModule,
-) -> DefinitionMetadata<BytecodeArtifact> {
+fn roundtrip(engine: &KagariEngine, checked: &CheckedModule) -> BytecodeArtifact {
     let artifact = engine.emit_artifact(checked, Default::default()).unwrap();
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     BytecodeArtifact::from_bytes(&bytes).unwrap()
 }
 
@@ -468,12 +462,8 @@ fn detached_provider_dependency_and_independent_runtime_pin_require_the_exact_tr
             "owner-only.kgr",
             "use contracts as _; fn main() -> i32 { 42 }",
         );
-        let context = DefinitionContext::new().unwrap();
         let unselected = roundtrip(&author, &owner_only)
-            .import_into(&context, &cancel)
-            .unwrap()
-            .into_records()
-            .into_verified(&Default::default(), &context, &cancel)
+            .into_verified(&Default::default(), &cancel)
             .unwrap();
         assert!(
             unselected
@@ -502,7 +492,7 @@ fn detached_provider_dependency_and_independent_runtime_pin_require_the_exact_tr
         Err(EmbeddingError::ProviderBinding(error))
             if matches!(error.as_ref(), BindingError::CaptureMismatch(module) if module == &owner)));
 
-    let path = DeclarationName::root(owner.clone())
+    let path = DefinitionId::root(owner.clone())
         .unwrap()
         .child(DefinitionKind::Trait, "Probe", 0)
         .unwrap();
@@ -515,14 +505,7 @@ fn detached_provider_dependency_and_independent_runtime_pin_require_the_exact_tr
     let [reference] = selected.trait_references.as_slice() else {
         panic!("selected importer's ABI must retain its trait dependency without a trait call")
     };
-    assert_eq!(
-        bytecode
-            .definitions()
-            .resolve(reference.declaration)
-            .unwrap()
-            .to_name(),
-        path
-    );
+    assert_eq!(reference.declaration, path);
 
     // The later product is valid without a pin. An independent Runtime pins the
     // importer's old public trait ABI; it never sees either engine's capture.

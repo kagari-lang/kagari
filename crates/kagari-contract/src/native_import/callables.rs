@@ -17,7 +17,6 @@ pub fn normalize_requirement(
     catalog: &ProofCatalog<'_>,
     cancel: &CancellationToken,
 ) -> Result<NativeCallableRequirement, TypeTransformError> {
-    let definitions = catalog.definitions();
     let Ty::Trait(mut interface) =
         catalog.normalize(&Ty::Trait(requirement.interface.clone()), cancel)?
     else {
@@ -25,30 +24,24 @@ pub fn normalize_requirement(
     };
     let receiver = catalog.normalize(&requirement.receiver, cancel)?;
     if matches!(receiver, Ty::Trait(_))
-        && Protocol::from_definition(&interface.declaration, definitions)
-            .is_some_and(Protocol::iteration)
+        && Protocol::from_definition(&interface.declaration).is_some_and(Protocol::iteration)
     {
         for name in ["Item", "Iter"] {
             if name == "Iter"
-                && Protocol::from_definition(&interface.declaration, definitions)
-                    != Some(Protocol::Iterable)
+                && Protocol::from_definition(&interface.declaration) != Some(Protocol::Iterable)
             {
                 continue;
             }
-            let member = definitions
-                .lookup_child(
-                    interface.declaration,
-                    DefinitionKind::AssociatedType,
-                    name,
-                    0,
-                )
+            let member = (interface.declaration)
+                .child(DefinitionKind::AssociatedType, name, 0)
+                .ok()
                 .ok_or(TypeTransformError::InvalidContract)?;
             if !interface.associated_types.contains_key(&member) {
                 let output = catalog.normalize(
                     &Ty::Projection {
                         receiver: Box::new(receiver.clone()),
                         interface: Box::new(interface.clone()),
-                        member,
+                        member: member.clone(),
                         arguments: vec![],
                     },
                     cancel,
@@ -61,7 +54,7 @@ pub fn normalize_requirement(
     Ok(NativeCallableRequirement {
         receiver,
         interface,
-        member: requirement.member,
+        member: requirement.member.clone(),
         arguments: requirement
             .arguments
             .iter()
@@ -88,4 +81,4 @@ pub struct NativeCallableApplication {
     pub effects: EffectSet,
 }
 
-mod mapping;
+mod references;

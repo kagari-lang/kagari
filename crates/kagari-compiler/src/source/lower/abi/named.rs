@@ -14,7 +14,6 @@ use kagari_types::{declaration::ConstDef, ty::Ty, visibility::Visibility};
 pub(super) fn collect(module: &CheckedModule<'_>) -> Vec<NamedDeclaration> {
     let headers = module.headers();
     let environment = module.environment();
-    let definitions = environment.definitions();
     let catalog = environment.aggregates();
     let declarations = environment.declarations();
     let definition = |name| {
@@ -25,13 +24,13 @@ pub(super) fn collect(module: &CheckedModule<'_>) -> Vec<NamedDeclaration> {
     let mut records = Vec::new();
     for function in headers.functions {
         records.push(NamedDeclaration {
-            declaration: definition(ResolvedName::Function(function.id)),
+            declaration: definition(ResolvedName::Function(function.id)).clone(),
             visibility: function.visibility,
             ambiguous_local_body: declarations
                 .ambiguous_local_owner(ResolvedName::Function(function.id))
                 .map(|owner| {
                     let item = match declarations
-                        .definition_target(&owner)
+                        .definition_target(owner)
                         .expect("authored local owner")
                     {
                         ResolvedName::Function(id) => Item::Function(id),
@@ -54,13 +53,13 @@ pub(super) fn collect(module: &CheckedModule<'_>) -> Vec<NamedDeclaration> {
             .local_constant(item.id)
             .expect("admitted constant");
         records.push(NamedDeclaration {
-            declaration: definition(ResolvedName::Const(item.id)),
+            declaration: definition(ResolvedName::Const(item.id)).clone(),
             visibility: item.visibility,
             ambiguous_local_body: None,
             contract: NamedContract::Constant(ConstDef {
                 name: item.name.clone(),
                 ty: abi_type(module, constant.ty),
-                value: const_abi_value(constant.value, definitions),
+                value: const_abi_value(constant.value),
             }),
         });
     }
@@ -68,16 +67,16 @@ pub(super) fn collect(module: &CheckedModule<'_>) -> Vec<NamedDeclaration> {
         let declaration = definition(ResolvedName::TypeAlias(alias.id));
         let template = declarations
             .imported_types()
-            .alias(&declaration)
+            .alias(declaration)
             .expect("admitted normalized alias");
         records.push(NamedDeclaration {
-            declaration,
+            declaration: declaration.clone(),
             visibility: alias.visibility,
             ambiguous_local_body: None,
             contract: NamedContract::Alias(AliasContract {
                 name: alias.name.clone(),
                 generic_params: abi_parameters(&template.parameters),
-                bounds: checked_bounds(catalog, definitions, &template.bounds),
+                bounds: checked_bounds(catalog, &template.bounds),
                 target: abi_type(module, &template.target),
             }),
         });
@@ -87,17 +86,17 @@ pub(super) fn collect(module: &CheckedModule<'_>) -> Vec<NamedDeclaration> {
             .implementation(header.id)
             .expect("admitted implementation");
         records.push(NamedDeclaration {
-            declaration: implementation.declaration,
+            declaration: implementation.declaration.clone(),
             visibility: Visibility::Private,
             ambiguous_local_body: None,
             contract: NamedContract::Implementation(ImplementationContract {
                 bridge: None,
                 generic_params: abi_parameters(&implementation.generic_params),
-                bounds: checked_bounds(catalog, definitions, &implementation.bounds),
+                bounds: checked_bounds(catalog, &implementation.bounds),
                 receiver: abi_type(module, implementation.receiver),
-                trait_type: implementation.interface.map(|interface| {
-                    Ty::Trait(constraint_abi(catalog, definitions, interface.clone()))
-                }),
+                trait_type: implementation
+                    .interface
+                    .map(|interface| Ty::Trait(constraint_abi(catalog, interface.clone()))),
             }),
         });
     }

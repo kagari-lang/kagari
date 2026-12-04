@@ -209,12 +209,12 @@ impl LayoutOperand {
                 .bytecode
                 .structures
                 .get(id.index())
-                .map(|layout| layout.declaration),
+                .map(|layout| layout.declaration.clone()),
             AggregateKind::Enum(id, _) => owner
                 .bytecode
                 .enumerations
                 .get(id.index())
-                .map(|layout| layout.declaration),
+                .map(|layout| layout.declaration.clone()),
         }
         .ok_or_else(|| RuntimeError::module_validation("invalid layout operand"))?;
         let (arguments, scope);

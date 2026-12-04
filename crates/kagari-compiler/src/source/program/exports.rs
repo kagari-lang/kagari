@@ -3,8 +3,8 @@
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::{DefinitionId, DefinitionTable},
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, check_cancel},
     },
 };
 use kagari_contract::exports::{ExportNamespace, ProgramExports, TypeExport};
@@ -21,20 +21,21 @@ use std::{cmp::Ordering, collections::HashSet};
 pub(super) fn lower(
     program: &CheckedCompilation<'_>,
     cancel: &CancellationToken,
-) -> Result<ProgramExports, DefinitionMappingError> {
+) -> Result<ProgramExports, DefinitionReferenceError> {
     check_cancel(cancel)?;
-    let declaration = |source: &SourceDeclRef| -> Result<DefinitionId, DefinitionMappingError> {
+    let declaration = |source: &SourceDeclRef| -> Result<DefinitionId, DefinitionReferenceError> {
         check_cancel(cancel)?;
         let module = program
             .source_module(source.unit)
-            .ok_or(DefinitionMappingError::InvalidContract)?;
+            .ok_or(DefinitionReferenceError::InvalidContract)?;
         let SourceItem::Function(id) = source.item else {
-            return Err(DefinitionMappingError::InvalidContract);
+            return Err(DefinitionReferenceError::InvalidContract);
         };
         module
             .environment()
             .definition(ResolvedName::Function(id))
-            .ok_or(DefinitionMappingError::InvalidContract)
+            .cloned()
+            .ok_or(DefinitionReferenceError::InvalidContract)
     };
     Ok(ProgramExports {
         namespaces: program
@@ -54,7 +55,7 @@ pub(super) fn lower(
                                 check_cancel(cancel)?;
                                 let export = match export {
                                     SourceTypeExport::Declaration(id) => {
-                                        TypeExport::Declaration(*id)
+                                        TypeExport::Declaration(id.clone())
                                     }
                                     SourceTypeExport::Closed(ty) => {
                                         TypeExport::Closed(lower_type(ty))
@@ -65,16 +66,16 @@ pub(super) fn lower(
                                 };
                                 Ok((name.clone(), export))
                             })
-                            .collect::<Result<_, DefinitionMappingError>>()?,
+                            .collect::<Result<_, DefinitionReferenceError>>()?,
                         functions: namespace
                             .functions
                             .iter()
                             .map(|(name, source)| Ok((name.clone(), declaration(source)?)))
-                            .collect::<Result<_, DefinitionMappingError>>()?,
+                            .collect::<Result<_, DefinitionReferenceError>>()?,
                     },
                 ))
             })
-            .collect::<Result<_, DefinitionMappingError>>()?,
+            .collect::<Result<_, DefinitionReferenceError>>()?,
         entry: program.exports().entry().map(declaration).transpose()?,
     })
 }
@@ -85,9 +86,8 @@ pub(super) fn lower(
 /// object authority to non-object aliases. Open aliases never contribute a template.
 pub(super) fn layout_requests(
     exports: &ProgramExports,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
-) -> Result<Vec<Ty>, DefinitionMappingError> {
+) -> Result<Vec<Ty>, DefinitionReferenceError> {
     let mut roots = HashSet::new();
     for export in exports
         .namespaces
@@ -99,7 +99,7 @@ pub(super) fn layout_requests(
             continue;
         };
         if !ty.within_wire_limits() {
-            return Err(DefinitionMappingError::InvalidContract);
+            return Err(DefinitionReferenceError::InvalidContract);
         }
         let mut pending = vec![ty];
         while let Some(ty) = pending.pop() {
@@ -124,7 +124,7 @@ pub(super) fn layout_requests(
 
                 Ty::Builtin(_) | Ty::Host(_) => {}
                 Ty::Parameter { .. } | Ty::SelfType(_) | Ty::Projection { .. } => {
-                    return Err(DefinitionMappingError::InvalidContract);
+                    return Err(DefinitionReferenceError::InvalidContract);
                 }
             }
         }
@@ -132,16 +132,15 @@ pub(super) fn layout_requests(
     let mut roots = roots.into_iter().collect::<Vec<_>>();
     let mut failure = None;
     roots.sort_by(|left, right| {
-        left.canonical_cmp(right, definitions, cancel)
-            .unwrap_or_else(|error| {
-                failure = Some(error);
-                Ordering::Equal
-            })
+        left.canonical_cmp(right, cancel).unwrap_or_else(|error| {
+            failure = Some(error);
+            Ordering::Equal
+        })
     });
     if let Some(error) = failure {
         return Err(match error {
-            TypeTransformError::Cancelled => DefinitionMappingError::Cancelled,
-            _ => DefinitionMappingError::InvalidContract,
+            TypeTransformError::Cancelled => DefinitionReferenceError::Cancelled,
+            _ => DefinitionReferenceError::InvalidContract,
         });
     }
 

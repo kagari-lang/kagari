@@ -5,14 +5,14 @@ use crate::{
         interface::InterfaceTableRecordWire,
     },
     module::{BytecodeModule, BytecodeTypeTable, ConstantPool, PathTable},
-    program::{BytecodeProgram, ModuleRef, updates::mapping_error},
+    program::{BytecodeProgram, ModuleRef, updates::reference_error},
 };
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         ModuleIdentity,
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
 use kagari_contract::{
@@ -54,7 +54,7 @@ impl BytecodeProgramRecord {
         value: &BytecodeProgram,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             root: value.root,
@@ -62,9 +62,9 @@ impl BytecodeProgramRecord {
             update_evidence: UpdateEvidenceRecord::encode(
                 &value.update_evidence,
                 encoding,
-                &mut Budget::new(Limits::default(), cancel).map_err(mapping_error)?,
+                &mut Budget::new(Limits::default(), cancel).map_err(reference_error)?,
             )
-            .map_err(mapping_error)?,
+            .map_err(reference_error)?,
             modules: value
                 .modules
                 .iter()
@@ -79,7 +79,7 @@ impl BytecodeProgramRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<BytecodeProgram, DefinitionMappingError> {
+    ) -> Result<BytecodeProgram, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(BytecodeProgram {
             root: self.root,
@@ -88,9 +88,9 @@ impl BytecodeProgramRecord {
                 .update_evidence
                 .decode(
                     decoding,
-                    &mut Budget::new(Limits::default(), cancel).map_err(mapping_error)?,
+                    &mut Budget::new(Limits::default(), cancel).map_err(reference_error)?,
                 )
-                .map_err(mapping_error)?,
+                .map_err(reference_error)?,
             modules: self
                 .modules
                 .into_iter()
@@ -154,7 +154,7 @@ impl BytecodeModuleRecord {
         value: &BytecodeModule,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             dependencies: value.dependencies.clone(),
@@ -252,7 +252,7 @@ impl BytecodeModuleRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<BytecodeModule, DefinitionMappingError> {
+    ) -> Result<BytecodeModule, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(BytecodeModule {
             dependencies: self.dependencies,

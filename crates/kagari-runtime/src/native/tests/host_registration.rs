@@ -21,9 +21,7 @@ use crate::{
     },
 };
 use kagari_bytecode::{program::verify_program, verifier::BytecodeVerificationError};
-use kagari_common::identity::{
-    DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::DefinitionKind;
 use kagari_types::{
     declaration::{
         FieldDef, fingerprint,
@@ -50,23 +48,16 @@ fn player(module: &mut ModuleBuilder, reflection: HostReflectionPolicy, field: b
         .unwrap();
     if field {
         player
-            .field(
-                DefinitionMetadata::checked(
-                    DefinitionContext::new().unwrap().snapshot(),
-                    FieldDef {
-                        name: "hp".into(),
-                        ty: Ty::Builtin(BuiltinType::I32),
-                        visibility: Visibility::Public,
-                        mutable: true,
-                        host_policy: Some(HostFieldPolicy {
-                            readable: true,
-                            path_access: PathAccess::ReadWrite,
-                        }),
-                    },
-                    &Default::default(),
-                )
-                .unwrap(),
-            )
+            .field(FieldDef {
+                name: "hp".into(),
+                ty: Ty::Builtin(BuiltinType::I32),
+                visibility: Visibility::Public,
+                mutable: true,
+                host_policy: Some(HostFieldPolicy {
+                    readable: true,
+                    path_access: PathAccess::ReadWrite,
+                }),
+            })
             .unwrap();
     }
     player.finish().unwrap()
@@ -186,12 +177,9 @@ fn registers_host_function_metadata_and_invokes_handler() {
     let registered = &loaded.bytecode.native_declarations[0];
     assert_eq!(registered.function.name, "heal");
     assert_eq!(registered.function.host_policy.as_ref(), Some(&policy));
-    let identity = loaded
-        .definitions()
-        .resolve(registered.declaration)
-        .unwrap();
+    let identity = &loaded.bytecode.native_imports[0].instance.declaration;
     assert_eq!(identity.module().package().as_str(), "game");
-    assert_eq!(identity.last().unwrap().name, "heal");
+    assert_eq!(identity.name(), Some("heal"));
     let baseline = runtime.collected_gc_stats().root_registrations;
     assert_eq!(
         invoke(&mut runtime, &loaded, 0, &[root, RootedValue::from(7)])
@@ -264,24 +252,18 @@ fn host_bounce_requires_a_policy_on_both_the_binding_and_the_executable() {
     // Build all executable records from the same independent requirement, so an
     // internal disagreement between public ABI and template can't mask a missing policy.
     let executable = |passing: Option<HostPassingStyle>| {
-        let (definitions, mut required) = provider.to_declaration().into_parts();
+        let mut required = provider.to_declaration();
         required.functions[0].host_policy = passing.map(policy);
-        free_function_program(
-            &DefinitionMetadata::checked(definitions, required, &Default::default()).unwrap(),
-        )
+        free_function_program(&required)
     };
     let missing = executable(None);
     assert_eq!(
-        verify_program(
-            missing.records(),
-            missing.definitions(),
-            &Default::default()
-        ),
+        verify_program(&missing, &Default::default()),
         Err(BytecodeVerificationError::InvalidPublicAbi)
     );
     let required = VerifiedProgram::new(
         executable(Some(HostPassingStyle::SharedBorrow)),
-        &DefinitionContext::new().unwrap(),
+        &Default::default(),
     )
     .unwrap();
     let error = runtime
@@ -391,16 +373,18 @@ fn rejects_duplicate_host_function_symbols() {
 fn registers_host_type_metadata_with_stable_runtime_type_identity() {
     let mut module = ModuleBuilder::new("game", &Default::default()).unwrap();
     let player = player(&mut module, HostReflectionPolicy::Metadata, true);
-    let definitions = player.definitions();
-    let module_id = definitions.parent(player.id()).unwrap().unwrap();
+
+    let module_id = player.id().parent().unwrap().clone();
     assert_eq!(
-        definitions.lookup_child(module_id, DefinitionKind::HostType, "Player", 0),
+        module_id.child(DefinitionKind::HostType, "Player", 0).ok(),
         Some(player.id())
     );
     assert!(
-        definitions
-            .lookup_child(module_id, DefinitionKind::NativeType, "Player", 0)
-            .is_none()
+        !module.declarations().types.contains_key(
+            &module_id
+                .child(DefinitionKind::NativeType, "Player", 0)
+                .unwrap()
+        )
     );
     module
         .implement(player.clone(), |group| {
@@ -433,9 +417,8 @@ fn registers_host_type_metadata_with_stable_runtime_type_identity() {
     let module = module.finish().unwrap();
     let fingerprint = AbiFingerprint(
         fingerprint::schema(
-            player.id(),
+            &player.id(),
             &module.declaration().types[0],
-            module.definitions(),
             &Default::default(),
         )
         .unwrap(),

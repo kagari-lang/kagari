@@ -29,7 +29,7 @@ fn native_carriers_link_into_a_fresh_artifact_only_runtime() {
             )
             .unwrap();
         let artifact = BytecodeArtifact::from_bytes(
-            &artifact.records().to_bytes(artifact.definitions()).unwrap(),
+            &artifact.to_bytes().unwrap(),
         )
         .unwrap();
         let prepared =

@@ -1,6 +1,6 @@
 use crate::ids::{BlockId, InstanceId, LocalId, ModuleSlotId, TempId};
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::{
     callable::{
         construction::evidence::{ConstructionRequirement, ConstructionWitness},
@@ -433,4 +433,4 @@ pub struct SourceFunctionContract {
     pub return_type: ValueType,
 }
 
-mod mapping;
+mod references;

@@ -13,7 +13,7 @@ use crate::{
 use kagari_bytecode::instruction::ConstructionTarget as BytecodeConstruction;
 use kagari_bytecode::{
     instruction::{ConstantId, StructId},
-    program::{identity, verify_program},
+    program::verify_program,
     verifier::{BytecodeVerificationError, verify_module},
 };
 
@@ -38,7 +38,7 @@ fn concrete_interface_object_resolves_a_linked_method_slot() {
     let _loaded_program = loaded;
     let loaded = runtime.select_program(&_loaded_program).unwrap();
     let table = &loaded.bytecode.interface_tables[0];
-    let method = table.methods[0].method;
+    let method = table.methods[0].method.clone();
     let boxed = runtime
         .make_interface(&loaded, 0, &RootedValue::from(7i32))
         .unwrap();
@@ -118,19 +118,10 @@ fn interface_method_slots_follow_trait_order_even_when_impl_order_differs() {
         loaded.bytecode.interface_tables[0]
             .methods
             .iter()
-            .find(|slot| {
-                loaded
-                    .definitions()
-                    .resolve(slot.method)
-                    .unwrap()
-                    .segments()
-                    .last()
-                    .unwrap()
-                    .name
-                    == name
-            })
+            .find(|slot| slot.method.name() == Some(name))
             .unwrap()
             .method
+            .clone()
     };
     assert_eq!(
         first.target(&mut runtime).unwrap(),
@@ -158,17 +149,13 @@ fn interface_method_slots_follow_trait_order_even_when_impl_order_differs() {
             .is_err()
     );
     let mut wrong = interface.clone();
-    let name = loaded
-        .definitions()
-        .resolve(wrong.declaration)
-        .unwrap()
-        .to_name();
+    let name = &wrong.declaration;
     let other = name
         .parent()
         .unwrap()
         .child(DefinitionKind::Trait, "Other", 0)
         .unwrap();
-    wrong.declaration = loaded.definitions().lookup(&other).unwrap();
+    wrong.declaration = other;
     assert!(
         runtime
             .resolve_interface_method_slot(&boxed, &wrong, 0, &[])
@@ -239,7 +226,7 @@ fn source_interface_method_call_dispatches_through_the_linked_slot() {
 fn static_bound_calls_preserve_explicit_self_typed_arguments_and_checked_signatures() {
     let source = include_str!("../../../tests/fixtures/execution/interface-static-bound.kgr");
     let program = round_trip_bytecode(compile_test_bytecode(source));
-    let (definitions, records) = program.clone().into_parts();
+    let records = program.clone();
     for corruption in 0..3 {
         let mut forged = records.clone();
         let (dst, args) = forged
@@ -264,7 +251,7 @@ fn static_bound_calls_preserve_explicit_self_typed_arguments_and_checked_signatu
             2 => *dst = Some(args[1]),
             _ => unreachable!(),
         }
-        let error = verify_program(&forged, &definitions, &Default::default()).unwrap_err();
+        let error = verify_program(&forged, &Default::default()).unwrap_err();
         assert!(
             matches!(
                 error,
@@ -323,7 +310,7 @@ fn interface_method_selects_current_implementation_after_reload() {
     let old = load_bytecode(&mut runtime, "interface-reload", first).unwrap();
     let _old_program = old;
     let old = runtime.select_program(&_old_program).unwrap();
-    let method = old.bytecode.interface_tables[0].methods[0].method;
+    let method = old.bytecode.interface_tables[0].methods[0].method.clone();
     let old_value = runtime
         .make_interface(&old, 0, &RootedValue::from(7i32))
         .unwrap();
@@ -366,7 +353,7 @@ fn interface_frames_and_descendants_select_current_code() {
     let old = load_bytecode(&mut runtime, "interface-frames", old_code).unwrap();
     let _old_program = old;
     let old = runtime.select_program(&_old_program).unwrap();
-    let method = old.bytecode.interface_tables[0].methods[0].method;
+    let method = old.bytecode.interface_tables[0].methods[0].method.clone();
     let boxed = runtime
         .make_interface(&old, 0, &RootedValue::from(7i32))
         .unwrap();
@@ -573,7 +560,9 @@ fn trapped_interface_frame_releases_its_roots_and_call_depth() {
     ));
     let _loaded_program = loaded;
     let loaded = runtime.select_program(&_loaded_program).unwrap();
-    let method = loaded.bytecode.interface_tables[0].methods[0].method;
+    let method = loaded.bytecode.interface_tables[0].methods[0]
+        .method
+        .clone();
     let boxed = runtime
         .make_interface(&loaded, 0, &RootedValue::from(7i32))
         .unwrap();
@@ -596,7 +585,9 @@ fn interface_method_rejects_wrong_nominal_argument_before_execution() {
     ));
     let _loaded_program = loaded;
     let loaded = runtime.select_program(&_loaded_program).unwrap();
-    let method = loaded.bytecode.interface_tables[0].methods[0].method;
+    let method = loaded.bytecode.interface_tables[0].methods[0]
+        .method
+        .clone();
     let boxed = runtime
         .make_interface(&loaded, 0, &RootedValue::from(7i32))
         .unwrap();
@@ -634,9 +625,9 @@ fn interface_method_rejects_wrong_nominal_argument_before_execution() {
 #[test]
 fn linked_interface_instruction_executes_and_rejects_invalid_slots() {
     let module = interface_instruction_module();
-    verify_module(module.records(), module.definitions(), &Default::default()).unwrap();
+    verify_module(&module, &Default::default()).unwrap();
 
-    let (definitions, mut invalid) = module.clone().into_parts();
+    let mut invalid = module.clone();
     invalid.functions[0].instructions[1] = BytecodeInstruction::MakeInterface {
         dst: Slot::new(1),
         value: Slot::new(0),
@@ -648,7 +639,7 @@ fn linked_interface_instruction_executes_and_rejects_invalid_slots() {
             constructions: vec![],
         },
     };
-    assert!(verify_module(&invalid, &definitions, &Default::default()).is_err());
+    assert!(verify_module(&invalid, &Default::default()).is_err());
     invalid.functions[0].instructions[1] = BytecodeInstruction::MakeInterface {
         dst: Slot::new(1),
         value: Slot::new(1),
@@ -660,17 +651,11 @@ fn linked_interface_instruction_executes_and_rejects_invalid_slots() {
             constructions: vec![],
         },
     };
-    assert!(verify_module(&invalid, &definitions, &Default::default()).is_err());
+    assert!(verify_module(&invalid, &Default::default()).is_err());
 
-    let context = DefinitionContext::new().unwrap();
-    let module = module
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
-    let program = interface_program(&context, vec![module], ModuleRef::new(0));
-    let decoded = round_trip_bytecode(
-        DefinitionMetadata::checked(context.snapshot(), program, &Default::default()).unwrap(),
-    );
+    let module = module;
+    let program = interface_program(vec![module], ModuleRef::new(0));
+    let decoded = round_trip_bytecode(program);
     let mut runtime = test_runtime(Default::default());
     let loaded = load_bytecode(&mut runtime, "interface-instruction", decoded).unwrap();
     let _loaded_program = loaded;
@@ -688,11 +673,7 @@ fn linked_interface_instruction_executes_and_rejects_invalid_slots() {
 
 #[test]
 fn interface_instruction_uses_a_reachable_dependency_table() {
-    let context = DefinitionContext::new().unwrap();
-    let dependency = interface_instruction_module()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+    let dependency = interface_instruction_module();
     let mut consumer = verified_module(
         vec![test_function(
             0,
@@ -739,21 +720,13 @@ fn interface_instruction_uses_a_reachable_dependency_table() {
         .semantic
         .slots
         .insert(1, result);
-    let program = interface_program(&context, vec![dependency, consumer], ModuleRef::new(1));
-    let definitions = identity::collect(
-        &program.modules.iter().collect::<Vec<_>>(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    verify_program(&program, &definitions, &Default::default()).unwrap();
+    let program = interface_program(vec![dependency, consumer], ModuleRef::new(1));
+    verify_program(&program, &Default::default()).unwrap();
     let mut detached = program.clone();
     detached.modules[1].dependencies.clear();
-    assert!(verify_program(&detached, &definitions, &Default::default()).is_err());
+    assert!(verify_program(&detached, &Default::default()).is_err());
 
-    let decoded = round_trip_bytecode(
-        DefinitionMetadata::checked(definitions, program, &Default::default()).unwrap(),
-    );
+    let decoded = round_trip_bytecode(program);
 
     let mut runtime = test_runtime(Default::default());
     let loaded = load_bytecode(&mut runtime, "interface-consumer", decoded).unwrap();
@@ -842,17 +815,7 @@ fn check_type_provenance_installations(source: &str, item_constructions: usize) 
                 .bytecode
                 .structures
                 .iter()
-                .position(|layout| {
-                    loaded
-                        .definitions()
-                        .resolve(layout.declaration)
-                        .unwrap()
-                        .segments()
-                        .last()
-                        .unwrap()
-                        .name
-                        == "Item"
-                })
+                .position(|layout| layout.declaration.name() == Some("Item"))
                 .unwrap();
             loaded.struct_layout(StructId::new(index)).unwrap()
         };
@@ -861,7 +824,7 @@ fn check_type_provenance_installations(source: &str, item_constructions: usize) 
             .unwrap();
         let current_layout = item_layout(&second);
         let item_type = Ty::Struct(NominalTy {
-            declaration: current_layout.layout().declaration,
+            declaration: current_layout.layout().declaration.clone(),
             arguments: vec![],
             associated_types: Default::default(),
         });
@@ -1029,20 +992,10 @@ fn shared_closure_signatures_distinguish_nominal_generations() {
         .bytecode
         .structures
         .iter()
-        .find(|layout| {
-            current
-                .definitions()
-                .resolve(layout.declaration)
-                .unwrap()
-                .segments()
-                .last()
-                .unwrap()
-                .name
-                == "Item"
-        })
+        .find(|layout| layout.declaration.name() == Some("Item"))
         .unwrap();
     let ty = Ty::Struct(NominalTy {
-        declaration: item.declaration,
+        declaration: item.declaration.clone(),
         arguments: vec![],
         associated_types: Default::default(),
     });

@@ -45,8 +45,7 @@ fn impl_headers_keep_trait_targets_arguments_and_exact_source_positions() {
     ));
     let snapshot = analyze(&mut db, &sources);
     let analysis = snapshot.file(file).unwrap();
-    let authoring_facts = analysis.to_unverified(&Default::default()).unwrap();
-    let facts = authoring_facts.records().facts();
+    let facts = analysis.result().facts();
     let valid = facts.lowered.module.impls[0].trait_ref.as_ref().unwrap();
     let applied = facts.lowered.module.impls[1].trait_ref.as_ref().unwrap();
     assert_eq!(valid.ty.owner(), HirOwner::Declaration);
@@ -142,8 +141,7 @@ fn imported_generic_traits_require_arguments_and_keep_their_navigation_target() 
                         if *reason == "generic trait references require concrete type arguments"
                 ))
         );
-        let authoring_facts = analysis.to_unverified(&Default::default()).unwrap();
-        let facts = authoring_facts.records().facts();
+        let facts = analysis.result().facts();
         for function in &facts.lowered.module.functions {
             let bound = facts
                 .lowered

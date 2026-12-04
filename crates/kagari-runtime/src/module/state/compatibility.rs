@@ -1,7 +1,7 @@
 //! Compare the applied storage closure, not a generation's specialization inventory.
 //! Values (including empty variants) never substitute for declared schema evidence.
 use crate::{frame::types::compatibility::TypeView, module::ExecutableModule};
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::types::{trait_contract, type_contract};
 use kagari_types::{
     declaration::{FnDecl, TraitDef, TypeDef},
@@ -19,16 +19,15 @@ struct Schema {
     interface: Option<TraitDef>,
 }
 
-fn schema(program: &ExecutableModule, id: DefinitionId) -> Option<Schema> {
-    let id = program.identity_admission().lexical_id(id)?;
-    let identity = program.definitions().resolve(id).ok()?.module().clone();
+fn schema(program: &ExecutableModule, id: &DefinitionId) -> Option<Schema> {
+    let identity = id.module();
     let module = program
         .members()
-        .find(|member| member.bytecode.identity == identity);
+        .find(|member| &member.bytecode.identity == identity);
     let mut external = None;
     for member in program.members() {
         for record in &member.bytecode.external_types {
-            if record.declaration == id {
+            if &record.declaration == id {
                 if external
                     .as_ref()
                     .is_some_and(|previous| previous != &record.definition)
@@ -39,50 +38,22 @@ fn schema(program: &ExecutableModule, id: DefinitionId) -> Option<Schema> {
             }
         }
     }
-    let public_type = module.as_ref().and_then(|module| {
-        type_contract(
-            &identity,
-            &module.bytecode.public_items,
-            &id,
-            module.definitions(),
-        )
-        .cloned()
-    });
+    let public_type = module
+        .as_ref()
+        .and_then(|module| type_contract(identity, &module.bytecode.public_items, id).cloned());
     let interface = module.as_ref().and_then(|module| {
         trait_contract(
-            &identity,
+            identity,
             &module.bytecode.public_items,
             &module.bytecode.trait_contracts,
-            &id,
-            module.definitions(),
+            id,
         )
         .cloned()
     });
     Some(Schema {
-        external: external
-            .map(|record| {
-                program
-                    .identity_admission()
-                    .runtime(&record, &Default::default())
-            })
-            .transpose()
-            .ok()?,
-        public_type: public_type
-            .map(|record| {
-                program
-                    .identity_admission()
-                    .runtime(&record, &Default::default())
-            })
-            .transpose()
-            .ok()?,
-        interface: interface
-            .map(|record| {
-                program
-                    .identity_admission()
-                    .runtime(&record, &Default::default())
-            })
-            .transpose()
-            .ok()?,
+        external,
+        public_type,
+        interface,
     })
 }
 
@@ -174,17 +145,8 @@ fn applied_aggregate(
                 (Some((a, ai)), Some((b, bi))) => {
                     let a = a.applied_struct_layout(ai, &nominal.arguments)?;
                     let b = b.applied_struct_layout(bi, &nominal.arguments)?;
-                    let a = a
-                        .module()
-                        .identity_admission()
-                        .runtime(a.layout(), &Default::default())
-                        .ok()?;
-                    let b = b
-                        .module()
-                        .identity_admission()
-                        .runtime(b.layout(), &Default::default())
-                        .ok()?;
-                    if a != b {
+                    let a = a.layout();
+                    if a != b.layout() {
                         return None;
                     }
                     pending.extend(a.fields.iter().map(|field| field.ty.clone()));
@@ -201,32 +163,8 @@ fn applied_aggregate(
                 (Some((a, ai)), Some((b, bi))) => {
                     let a_template = &a.bytecode.enumerations[ai.index()];
                     let b_template = &b.bytecode.enumerations[bi.index()];
-                    let a_arguments = if a
-                        .identity_admission()
-                        .equivalent(&a_template.arguments, &nominal.arguments)
-                    {
-                        &a_template.arguments
-                    } else {
-                        &nominal.arguments
-                    };
-                    let b_arguments = if b
-                        .identity_admission()
-                        .equivalent(&b_template.arguments, &nominal.arguments)
-                    {
-                        &b_template.arguments
-                    } else {
-                        &nominal.arguments
-                    };
-                    let a = a_template.apply(a_arguments, &Default::default())?;
-                    let b = b_template.apply(b_arguments, &Default::default())?;
-                    let a = old
-                        .identity_admission()
-                        .runtime(a.as_ref(), &Default::default())
-                        .ok()?;
-                    let b = new
-                        .identity_admission()
-                        .runtime(b.as_ref(), &Default::default())
-                        .ok()?;
+                    let a = a_template.apply(&nominal.arguments, &Default::default())?;
+                    let b = b_template.apply(&nominal.arguments, &Default::default())?;
                     if a != b {
                         return None;
                     }
@@ -270,8 +208,8 @@ fn applied_closure(ty: &Ty, old: &ExecutableModule, new: &ExecutableModule) -> O
             | Ty::Enum(nominal)
             | Ty::NativeObject(nominal)
             | Ty::Trait(nominal) => {
-                let left = schema(old, nominal.declaration)?;
-                let right = schema(new, nominal.declaration)?;
+                let left = schema(old, &nominal.declaration)?;
+                let right = schema(new, &nominal.declaration)?;
                 if left != right {
                     return None;
                 }
@@ -281,13 +219,13 @@ fn applied_closure(ty: &Ty, old: &ExecutableModule, new: &ExecutableModule) -> O
                 pending.extend(nominal.associated_types.values().cloned());
             }
             Ty::Host(id) => {
-                let left = schema(old, *id)?;
-                if left != schema(new, *id)? || !left.has_type() {
+                let left = schema(old, id)?;
+                if left != schema(new, id)? || !left.has_type() {
                     return None;
                 }
                 left.append_types(
                     &NominalTy {
-                        declaration: *id,
+                        declaration: id.clone(),
                         arguments: vec![],
                         associated_types: Default::default(),
                     },

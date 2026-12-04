@@ -2,7 +2,6 @@
 
 use super::projection;
 use crate::aggregates::{AggregateCatalog, traits::TraitSignature};
-use kagari_common::identity::table::DefinitionTable;
 use kagari_types::language::{Protocol, comparison, requirements};
 
 /// Relationship IDs must name supplied declarations with the required forward
@@ -21,17 +20,13 @@ pub(super) fn conversion_targets_valid(
 
 /// Extension defaults are ordinary checked declarations. Only required language
 /// operations are fixed here; no producer-supplied copy can validate its own shape.
-pub(super) fn valid(
-    actual: &TraitSignature,
-    kind: Protocol,
-    definitions: &DefinitionTable,
-) -> bool {
-    kind.definition(definitions) == Some(actual.id)
-        && projection::simple_trait(actual, definitions).is_some_and(|record| {
+pub(super) fn valid(actual: &TraitSignature, kind: Protocol) -> bool {
+    Protocol::from_definition(&actual.id) == Some(kind)
+        && projection::simple_trait(actual).is_some_and(|record| {
             if kind.comparison() {
-                comparison::trait_shape_valid(actual.id, &record, definitions)
+                comparison::trait_shape_valid(&actual.id, &record)
             } else {
-                requirements::trait_shape_valid(actual.id, &record, definitions)
+                requirements::trait_shape_valid(&actual.id, &record)
             }
         })
 }

@@ -58,7 +58,7 @@ fn signatures_and_imported_calls_survive_dependency_body_errors() {
                     .type_table()
                     .call_resolution(id)
                     .is_some_and(|call| {
-                        call.target == CallTarget::SourceFunction(signature.declaration)
+                        call.target == CallTarget::SourceFunction(signature.declaration.clone())
                     })
             })
     );

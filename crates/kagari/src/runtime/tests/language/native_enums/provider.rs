@@ -2,7 +2,6 @@ use crate::{
     declaration_export::ModuleDecl,
     engine::source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
 };
-use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_runtime::{
     native::{
         assembly::authoring::PendingBinding,
@@ -90,14 +89,7 @@ fn bind(bindings: &mut NativeBindings<'_>, name: &str, pending: PendingBinding) 
     bindings
         .bind_contract(
             NativeTarget::Function { name },
-            |signature, _| {
-                Ok(DefinitionMetadata::checked(
-                    signature.definitions().clone(),
-                    NativeCallableContract::default(),
-                    &Default::default(),
-                )
-                .unwrap())
-            },
+            |_, _| Ok(NativeCallableContract::default()),
             pending,
         )
         .unwrap();

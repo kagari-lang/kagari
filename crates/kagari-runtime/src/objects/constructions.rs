@@ -112,7 +112,7 @@ impl Runtime {
             let mut outputs = BTreeMap::new();
             for member in applied.associated_types.keys() {
                 outputs.insert(
-                    *member,
+                    member.clone(),
                     interface.derive(self, owner, |ty| {
                         let Ty::Trait(interface) = ty else {
                             return None;
@@ -161,7 +161,7 @@ impl Runtime {
             self.bind_operations_in(execution, owner, parent.clone(), operations, protected)?;
         let constructions =
             self.bind_constructions_in(execution, owner, parent.clone(), constructions, protected)?;
-        let mut environment = EnvironmentRecord::new(owner.definitions(), vec![], vec![])?;
+        let mut environment = EnvironmentRecord::new(owner, vec![], vec![])?;
         environment.include(parent)?;
         environment.set_constructions(constructions);
         environment.extend_operations(operations);

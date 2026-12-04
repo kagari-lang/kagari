@@ -10,10 +10,7 @@ use kagari_abi::{
 };
 use kagari_bytecode::artifact::{ArtifactBuildOptions, KbcArtifact};
 use kagari_codegen::{BackendFunctionInput, object::ObjectBackend};
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{map::DefinitionContext, metadata::DefinitionMetadata},
-};
+use kagari_common::cancellation::CancellationToken;
 use kagari_contract::native_bundle::{
     BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_IMAGE_BYTES, NativeBundleManifest, TARGET,
 };
@@ -38,7 +35,7 @@ impl AotBuild {
     /// Verify bytecode/MIR correspondence and emit exactly one requested entry.
     /// Unsupported input and any compiler/configuration mismatch are build errors.
     pub fn compile(
-        artifact: DefinitionMetadata<KbcArtifact>,
+        artifact: KbcArtifact,
         entry: ProgramEntry<'_>,
         backend: &mut dyn ObjectBackend,
         cancel: &CancellationToken,
@@ -96,23 +93,17 @@ impl AotBuild {
             return Err(AotError("object entry must be symbolic".into()));
         };
         // Rebuild the envelope after dropping compiler input; preserve runtime origins.
-        let context = DefinitionContext::new().map_err(|e| AotError(e.to_string()))?;
-        let source = artifact
-            .import_into(&context, cancel)
-            .map_err(|e| AotError(e.to_string()))?
-            .into_records();
         let bytecode = KbcArtifact::from_program(
-            source.program,
+            artifact.program,
             ArtifactBuildOptions {
-                module_epoch: source.header.module_epoch,
-                debug: source.debug,
+                module_epoch: artifact.header.module_epoch,
+                debug: artifact.debug,
                 ..Default::default()
             },
-            &context,
             cancel,
         )
         .map_err(|e| AotError(e.to_string()))?
-        .to_bytes(&context.snapshot())
+        .to_bytes()
         .map_err(|e| AotError(e.to_string()))?;
         let manifest = NativeBundleManifest {
             magic: *b"KGAO",

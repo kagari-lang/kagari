@@ -76,11 +76,7 @@ impl Runtime {
             .interface_tables
             .get(table_index)
             .ok_or_else(invalid)?;
-        if linked.arguments.iter().all(Ty::is_concrete)
-            && !implementation
-                .identity_admission()
-                .equivalent(&linked.arguments, &concrete_arguments)
-        {
+        if linked.arguments.iter().all(Ty::is_concrete) && linked.arguments != concrete_arguments {
             return Err(invalid());
         }
         let template = implementation
@@ -148,20 +144,14 @@ impl Runtime {
                 }
             }
         }
-        let closed_definitions = self.definition_context().snapshot();
-        let applied_template = implementation.identity_admission().runtime_in(
-            template,
-            &closed_definitions,
-            &Default::default(),
-        )?;
-        let table = applied_template
-            .instantiate(&concrete_arguments, &[], &closed_definitions)
+        let table = template
+            .instantiate(&concrete_arguments, &[])
             .ok_or_else(invalid)?;
         let admitted_environment = if template.generic_params.is_empty() {
             None
         } else {
             let mut environment = EnvironmentRecord::new(
-                implementation.definitions(),
+                implementation,
                 template.generic_params.clone(),
                 arguments.to_vec(),
             )?;
@@ -192,26 +182,12 @@ impl Runtime {
             None
         };
         let view_interface = view
-            .map(|view| {
-                let interface = substitution
-                    .apply_nominal(&view.interface, &Default::default())
-                    .map_err(|_| invalid())?;
-                implementation.identity_admission().runtime_in(
-                    &interface,
-                    &closed_definitions,
-                    &Default::default(),
-                )
-            })
+            .map(|view| substitution.apply_nominal(&view.interface, &Default::default()))
             .transpose()
             .map_err(|_| invalid())?;
         let interface_type = view_interface.as_ref().unwrap_or(interface_type);
-        let interface_declaration = implementation
-            .identity_admission()
-            .lexical_id(interface_type.declaration)
-            .ok_or_else(invalid)?;
-        let module = implementation
-            .definition(interface_type.declaration)?
-            .module();
+        let interface_declaration = &interface_type.declaration;
+        let module = interface_declaration.module();
         let trait_contract = implementation
             .members()
             .find(|member| &member.bytecode.identity == module)
@@ -220,8 +196,7 @@ impl Runtime {
                     &member.bytecode.identity,
                     &member.bytecode.public_items,
                     &member.bytecode.trait_contracts,
-                    &interface_declaration,
-                    member.definitions(),
+                    interface_declaration,
                 )
                 .cloned()
             })
@@ -249,15 +224,9 @@ impl Runtime {
             let Some(method) = method else {
                 return Err(invalid());
             };
-            let method_id = implementation
-                .definitions()
-                .lookup_child(
-                    interface_declaration,
-                    DefinitionKind::Method,
-                    &method.name,
-                    0,
-                )
-                .ok_or_else(invalid)?;
+            let method_id = interface_declaration
+                .child(DefinitionKind::Method, &method.name, 0)
+                .map_err(|_| invalid())?;
             let mut candidates = linked
                 .methods
                 .iter()
@@ -336,13 +305,9 @@ impl Runtime {
                         self.resources.poll_execution()?;
                     }
                     Ok(InterfaceParentBinding {
-                        interface: implementation.identity_admission().runtime_in(
-                            &substitution
-                                .apply_nominal(&parent.interface, &Default::default())
-                                .map_err(|_| invalid())?,
-                            &closed_definitions,
-                            &Default::default(),
-                        )?,
+                        interface: substitution
+                            .apply_nominal(&parent.interface, &Default::default())
+                            .map_err(|_| invalid())?,
                         binding: calls::interface_binding(
                             implementation,
                             &parent.implementation,

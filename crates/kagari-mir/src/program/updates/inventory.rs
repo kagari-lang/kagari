@@ -2,10 +2,7 @@
 use crate::function::MirModule;
 use crate::program::updates::context::Context;
 use kagari_common::cancellation::CancellationToken;
-use kagari_common::identity::{
-    mapping::DefinitionMappingError,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::{
     ids::FunctionRef,
     types::{ConcreteFunctionIdentity, named::NamedContract},
@@ -40,7 +37,6 @@ impl Index {
 pub(super) fn collect(
     modules: &[&MirModule],
     bodies: &[BodyRecord],
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
     budget: &mut Budget<'_>,
 ) -> Result<Index, UpdateError> {
@@ -51,7 +47,7 @@ pub(super) fn collect(
         initializers: vec![],
         selections: vec![],
     };
-    let extraction = Context::new(modules, definitions, cancel, budget)?;
+    let extraction = Context::new(modules, cancel, budget)?;
     let mut body_index = HashMap::new();
     for body in bodies {
         budget.visit()?;
@@ -64,9 +60,9 @@ pub(super) fn collect(
         for declaration in &module.abi.named_declarations {
             budget.visit()?;
             if !matches!(declaration.contract, NamedContract::Alias(_))
-                && sources.insert(declaration.declaration)
+                && sources.insert(&declaration.declaration)
             {
-                index.sources.push(declaration.declaration);
+                index.sources.push(declaration.declaration.clone());
             }
         }
         for slot in &module.module_slots {
@@ -74,27 +70,27 @@ pub(super) fn collect(
             if slot.contract.supplier != module.identity {
                 continue;
             }
-            if sources.insert(slot.contract.declaration) {
-                index.sources.push(slot.contract.declaration);
+            if sources.insert(&slot.contract.declaration) {
+                index.sources.push(slot.contract.declaration.clone());
             }
             index.initializers.push(StaticInitializer {
-                declaration: slot.contract.declaration,
+                declaration: slot.contract.declaration.clone(),
             });
         }
         for function in &module.functions {
             budget.visit()?;
             index.bodies.push(function.instance.clone());
-            let authored = extraction.authored(function.instance.declaration);
+            let authored = extraction.authored(&function.instance.declaration);
             if extraction.named.contains(&authored) {
                 let body = body_index
                     .get(&function.instance)
                     .ok_or(UpdateError::InvalidEvidence)?;
-                if body.classification != BodyClassification::Named(authored) {
+                if body.classification != BodyClassification::Named(authored.clone()) {
                     return Err(UpdateError::InvalidEvidence);
                 }
                 index.targets.push(CurrentTarget {
                     application: ConcreteFunctionIdentity {
-                        declaration: authored,
+                        declaration: authored.clone(),
                         arguments: function.instance.arguments.clone(),
                     },
                     body: function.instance.clone(),
@@ -106,16 +102,8 @@ pub(super) fn collect(
     }
     // Source collectors use authored declaration order; executable module placement
     // does not define the order of static initializer identities.
-    index.initializers.sort_by_key(|initializer| {
-        definitions
-            .resolve(initializer.declaration)
-            .map(|view| view.to_name())
-            .ok()
-    });
-    for id in &index.sources {
-        definitions
-            .resolve(*id)
-            .map_err(DefinitionMappingError::from)?;
-    }
+    index
+        .initializers
+        .sort_by(|left, right| left.declaration.cmp(&right.declaration));
     Ok(index)
 }

@@ -6,7 +6,6 @@ use crate::{
     module::VerifiedProgram,
 };
 use kagari_bytecode::program::BytecodeProgram;
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
 
 const SOURCE: &str = r#"
 fn identity(value: i32) -> i32 { value }
@@ -20,7 +19,7 @@ pub fn calls(left: i32, right: i32) -> i32 {
 "#;
 
 fn lifecycle(
-    code: &DefinitionMetadata<BytecodeProgram>,
+    code: &BytecodeProgram,
 ) -> (
     [allocations::Counts; 3],
     diagnostics::ExecutionCounts,
@@ -28,11 +27,10 @@ fn lifecycle(
 ) {
     let ((phases, execution), total) = allocations::measure(|| {
         diagnostics::measure(|| {
-            let context = DefinitionContext::new().unwrap();
             let input = allocations::current().unwrap();
             // Clone inside accounting so consumed input storage is balanced at teardown.
             // Source compilation remains outside all three allocation phases.
-            let prepared = VerifiedProgram::new(code.clone(), &context).unwrap();
+            let prepared = VerifiedProgram::new(code.clone(), &Default::default()).unwrap();
             let executable = allocations::current().unwrap();
             let mut runtime = Runtime::default();
             let _loaded = runtime

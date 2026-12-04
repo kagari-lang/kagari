@@ -100,9 +100,5 @@ fn emit(source_path: PathBuf, output: PathBuf, providers: Providers) {
     {
         fs::create_dir_all(parent).unwrap();
     }
-    fs::write(
-        output,
-        artifact.records().to_bytes(artifact.definitions()).unwrap(),
-    )
-    .unwrap();
+    fs::write(output, artifact.to_bytes().unwrap()).unwrap();
 }

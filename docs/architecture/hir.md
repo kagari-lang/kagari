@@ -173,7 +173,6 @@ tracks the naming and ownership questions separately from the current pipeline.
 | `typeck` | Temporary inference and constraint state produces types, selected operations and positive completion evidence. |
 | `types`, `callable` | Semantic types, substitutions and call signatures shared by checking and compiler-facing facts. |
 | `language`, `builtin` | Recognize and check language protocol declarations, and supply intrinsic capabilities such as scalar arithmetic. |
-| `identity_mapping`, `identity_records` | Validate or explicitly remap scoped definition references; a lowering's local node IDs are a separate scope. |
 | `analysis`, `program` | Request-local analysis, immutable snapshots, diagnostics, cancellation and complete checked dependency closures. |
 | Analyzer library | Demand-built position/navigation indexes, calls, documentation and completion over matching semantic results. |
 | Lint | Usage summaries and attribute-policy scopes over semantic identities and positive eligibility. |
@@ -240,8 +239,8 @@ reviewed inline capacities; ID checks and allocation behavior are unchanged.
 | `AttributeTarget` | Item/member/use identity in the matching module. Methods name FunctionId; inline associated members name trait/impl plus category-list position. It is not a cross-lowering identity. |
 | `SourceDeclRef` | Carries a full `SourceUnit` plus a declaration handle for cross-module access. Do not index the importing module with it. |
 | `ModuleIdentity` | Exact logical module name; the retained graph or namespace catalog determines whether that module is present and visible. |
-| `identity::table::DefinitionId` | Interpreted by its matching immutable definition-table prefix; distinct from lowering-local IDs and the context-free declaration names used by explicit authoring and display queries. |
-| `BindingId` | An analysis identity, scoped body definition and resolved local slot. Changing the definition context does not change the binding's owning analysis or source slot. |
+| `DefinitionId` | Canonical declaration name. The matching declarations and namespace determine existence and access; the name does not index a lowering. |
+| `BindingId` | An analysis identity, the body's `DefinitionId` and a resolved local slot. An equal body name in another analysis does not make a binding interchangeable. |
 
 Parameter identity comes from its owning function's retained list. Two functions can each
 have parameter index zero, with distinct complete IDs. Closure binders remain LocalId.
@@ -259,41 +258,25 @@ Existing `arena` fields/accessors name this identity, not a bump allocator. The 
 ordinary owned `Vec`/`String` storage; no external-arena or borrowed-HIR redesign is involved.
 `SourceUnit` records the exact file key, revision, lowering and owning catalog.
 `NamespaceCatalog` associates a retained source key with its logical module.
-Even when file/revision/arena and the definition table are identical, a source
-key from an independently built catalog is foreign. An admitted `BodyKey`
+Even when the file, revision and arena match, a source key from an independently
+built catalog is foreign. An admitted `BodyKey`
 also identifies the analysis that produced the body's facts.
 [NodeOrigin](../../crates/kagari-hir/src/hir/origin.rs) carries a byte range in the
 matching lowering's source, including recovery anchors. Analyzer derives
 reference-token/path sites from the exact retained syntax.
 
-HIR types, declarations, signatures and checked-call facts use fixed `DefinitionId`
-fields. Their Rust models have no parameter selecting paths versus IDs. A
-`DefinitionReferences` visitor covers semantic definition references, including binding
-body owners and static Native/Host contracts. `DefinitionMetadata::checked` validates
-those references against an immutable prefix; it does not validate language meaning.
-Resolution inputs retain their own immutable namespace catalog. Metadata
-publication checks their local unit/catalog agreement, and lookup checks complete
-source units. These source records do not support cross-context remapping.
+HIR types, declarations, signatures and checked-call facts use the same
+[declaration names](../architecture.md#definition-identity-ownership) as executable
+contracts. They do not carry a separate identity table or need ID conversion.
+Resolution uses the request's declarations and namespace catalog. A semantic name
+is not a source address: method and import facts retain their original source unit
+and local declaration item, and cross-module lookup checks the complete source unit.
 
-Independently reusable facts implement `RemapDefinitions`: import their referenced
-ancestor closure, then rebuild ID fields and unique keys in the destination scope.
-For `fn read(p: Player) { val saved = p; }`, importing the `saved` declaration changes
-its body definition to the destination's `read` ID while retaining the analysis and
-local slot; a binding from another source analysis still cannot identify `saved`.
-Collapsed keys, cancellation and identity/traversal limits reject conversion.
-
-Source addresses inside reusable method and import facts are not remapped.
-They still name the source owner, file, revision, arena and local declaration
-item. Mapping semantic declaration IDs does not transfer a namespace catalog or
-authorize cross-arena lookup.
-
-Whole analyzed/prepared/declaration bundles retain source node tables, name tables and
-semantic input versions. They expose reference validation and editable scoped
-extraction, not arbitrary representation conversion or whole-bundle import. Their
-reusable constituent facts are the remapping boundary. A selected-body query
-accepts a scoped definition ID, validates it against the database's definition
-context and finds the declaration in the new request's facts. Callers with an
-external path look it up in a declaration snapshot from that context first.
+For `fn read(p: Player) { val saved = p; }`, a fresh analysis can produce an equal
+name for `read` while giving `saved` a different analysis-owned binding. A
+selected-body query takes `&DefinitionId` and looks for an available Script body
+in the new request's declarations. An equal name can select that new body, but
+cannot transfer the old binding, source address or checked facts.
 
 ## Hash collection policy
 
@@ -305,7 +288,7 @@ not in scattered semantic modules. This is not a new collection implementation: 
 are standard hash collections with a different BuildHasher. Existing ordered maps/sets stay ordered.
 
 This choice explicitly assumes trusted compilation inputs and is not HashDoS-resistant. A future
-untrusted-input design must cover source names, recursive type keys, shared identity tables and
+untrusted-input design must cover source names, recursive type keys, declaration-name maps and
 independent artifact/tooling entrypoints; changing only an engine flag cannot harden existing maps.
 Other crates keep their own current hash policy. Key scope/generation checks, equality, cancellation
 and work limits remain unchanged, but do not establish adversarial collision resistance.
@@ -315,7 +298,7 @@ serialized slot ordering must use their actual order owners, not Fx's default se
 [Fx collection owner](https://github.com/rust-lang/rust/blob/1.91.0/compiler/rustc_data_structures/src/fx.rs)
 similarly distinguishes fast hashing from stable/insertion ordering; the
 [rustc-hash documentation](https://docs.rs/rustc-hash/2.1.3/rustc_hash/) states its non-cryptographic
-compiler threat assumption. Kagari retains scoped IDs and explicit canonicalization; no speedup
+compiler threat assumption. Kagari retains owner-checked local IDs and explicit canonical ordering; no speedup
 is claimed without a workload measurement.
 
 ## Static declaration and initializer ownership
@@ -543,7 +526,7 @@ Type checking owns a private
 It keeps annotation holes and the active type-resolution stack beside the fact
 table. For `val items: Vec<_> = Vec::new()`, the written `_` temporarily names an
 inference variable; it is not a retained signature fact. Consuming the workspace
-extracts only `TypeTable`, so published results and identity mapping cannot carry
+extracts only `TypeTable`, so published results cannot carry
 those temporary collections. The body checker separately owns its solver and
 control-flow stacks. Extracting facts does not grant compilation eligibility:
 diagnostics, cancellation and the checked boundary still govern publication.
@@ -565,7 +548,7 @@ signatures, constant results and node-keyed facts through read-only accessors.
 Writers are internal to HIR.
 [FunctionAnalysis](../../crates/kagari-hir/src/analysis/body.rs)
 pairs the request's signature snapshot and matching file with immutable
-selected-body facts: the function, definition table, bindings, diagnostics and
+selected-body facts: the function, its declaration name, bindings, diagnostics and
 checked result. `eligibility()` uses positive body evidence and the current
 snapshot's shared-input validity, independently of diagnostic display truncation.
 Unrequested/bodyless functions return no selected result, recovery returns facts
@@ -687,8 +670,7 @@ Admission also captures authored owners and static-only provenance once using th
 closure's shared source budget. `CheckedModule::provenance` exposes that evidence;
 the compiler validates it against its declaration inventory. Exact source packaging
 uses the admitted physical sources, including inline/UTF-8/CRLF coordinates. The
-definition allocator is shared with the checked input's original scope, so generated
-identities do not require cloning or remapping an entire analyzed module.
+compiler constructs generated names without mutating the checked source closure.
 
 ### Pattern-based declarations
 
@@ -728,8 +710,8 @@ after explicit fields. The base is not a synthetic FieldInit or a range.
 ResolvedStructInit.fields remains aligned with written labels, including recovery
 holes; base_fields separately stores omitted checked definition IDs in declaration
 order. Navigation must not pair omitted members with explicit source spans. Both
-field lists participate in definition remapping, while base expression facts retain
-ordinary body/snapshot identity. Constructor inference includes the base before
+lists name checked members; the base expression's local facts still belong to the
+matching body and snapshot. Constructor inference includes the base before
 finalizing type arguments and checks all-field visibility and normalized nominal
 identity. Compiler lowering evaluates explicit operands and the base, reads only
 those checked omitted fields and emits the existing complete MakeStruct contract.
@@ -954,7 +936,7 @@ Opening a view does not check source or build an index. A query constructs the p
 it needs; `SnapshotQueries` retains per-logical-file navigation indexes for that view's
 lifetime. File, staged and declaration-site queries build their temporary projections when
 needed, not a persistent shared IDE cache. Keep the semantic owner alive and never reuse
-an index with another lowering, definition context or source revision.
+an index with another lowering, analysis snapshot or source revision.
 
 ```text
 HIR ResolvedNames
@@ -1016,8 +998,8 @@ it also owns checked compiler/reload admission. No speedup is claimed.
 ## Query work, reuse and publication
 
 [AnalysisDatabase](../../crates/kagari-hir/src/analysis.rs) owns analysis settings
-and scoped identities. It does not own, prepare or inject core documents or project
-library scopes. Each request parses and lowers the complete snapshot supplied to it
+and stable inline-file ID bookkeeping. It does not own, prepare or inject core
+documents or project library scopes. Each request parses and lowers the complete snapshot supplied to it
 and computes the declarations, signatures and bodies required by that entry point.
 It does not consult a previous source parse, HIR lowering or semantic result. Replay
 uses the frozen complete source snapshot and analysis settings, not a new library
@@ -1041,8 +1023,8 @@ request. The selected route checks constants and the selected module's runtime
 static initializers as prerequisites, not unrelated ordinary function bodies.
 Returning a usable selected body does not admit the whole dependency closure.
 
-Holding an old result keeps its source, lowering, diagnostics and definition-table
-prefix alive and readable. For example, calling `.queries().type_at(offset)` on a
+Holding an old result keeps its source, lowering, diagnostics and checked facts
+alive and readable. For example, calling `.queries().type_at(offset)` on a
 retained file after an edit still reads that file's old facts and coordinates.
 Calling `snapshot` again reads its supplied inputs instead, and allocates new
 lowering-local IDs. Shared ownership through `Arc` does not make the retained
@@ -1080,9 +1062,8 @@ any other module.
 
 The database retains `inline_ids`, keyed by parent `FileId` and inline module
 name, so rediscovery can preserve a synthetic file ID without reusing an arena.
-It also retains the append-only `DefinitionContext`; returned snapshots retain
-immutable table prefixes, not a view that grows as new definitions are interned.
-The analysis environment fingerprint covers query settings. The complete request
+Returned snapshots retain their own declarations and checked facts. The analysis
+environment fingerprint covers query settings. The complete request
 snapshot carries the physical source capture, including bundled documents, and
 the effective package scopes with aliases, prelude selections and selection
 fingerprints.
@@ -1116,7 +1097,7 @@ once per origin/revision and retain each module's semantic errors.
 
 A syntax locator belongs to its exact retained parse, not merely a file revision
 or a byte range. Sharing that parse among inline views does not weaken source-unit
-or definition-prefix checks. Imported type inputs also carry the current unit's
+or declaration membership checks. Imported type inputs also carry the current unit's
 refined trait surfaces, so local alias and supertrait resolution use the same
 preparation as foreign imports. Navigation uses the matching declaration sites.
 
@@ -1141,7 +1122,7 @@ A hidden concrete result does not change the declared interface result. Failure
 origin belongs to the checked canonical `Result::Err` signature, not raw syntax.
 
 Unchecked HIR represents written paths and type syntax. Checking resolves them to
-scoped definition and associated member IDs, preserving the selected access route.
+canonical declaration and associated member names, preserving the selected access route.
 Compiler lowering consumes those facts instead of re-resolving the spelling.
 Separately, a portable Native requirement naming an exact type must use a checked
 local or accessible import exposure to that identity. A public `api::Public`
@@ -1197,12 +1178,12 @@ blocking unrelated analysis. Navigation to exported text uses its actual file UR
 and parsed range. Neither the editor nor its documents need Runtime bindings.
 
 For disk projects, `EditorWorkspace::analyze_files` groups physical files by owning
-`PackageSelection`. Each group's analysis database has its own definition table and
-receives a `SourceSnapshot` projection with canonical module identities and the
-selected closure's `PackageEnvironment`, including applicable export aliases.
-Two groups may read the same `FileId`, revision and overlay without sharing semantic
-IDs or the resolution of an import. [Contextual navigation](../spec/packages.md#graph-resolution-and-locking)
-compares physical target spans, not definition IDs from different groups.
+`PackageSelection`. Each group analyzes a `SourceSnapshot` projection with canonical
+module identities and the selected closure's `PackageEnvironment`, including
+applicable export aliases. Two groups may read the same `FileId`, revision and
+overlay while resolving imports differently. Equal declaration names do not transfer
+resolution facts. [Contextual navigation](../spec/packages.md#graph-resolution-and-locking)
+compares physical target spans.
 
 The [shared library assembly](hir-flow.md#3-how-inputs-become-loweredmodule)
 places packaged core and alloc documents inside the snapshot rather than storing
@@ -1263,7 +1244,7 @@ This separation follows matching Rust mechanisms, not Rust's lifetime model:
 separate bodyless foreign signatures from required/provided trait members, and
 [AST lowering](https://github.com/rust-lang/rust/blob/5f4effd579500175af844241eb179e756190f1e7/compiler/rustc_ast_lowering/src/lib.rs)
 records definition correspondence during construction. Kagari retains its own owned
-category tables, scoped identities, GC and explicit execution/binding checks.
+category tables, owner-checked local IDs, GC and explicit execution/binding checks.
 
 ## Checked handoff and registered inputs
 
@@ -1274,10 +1255,9 @@ diagnostics and retains each module once, including cycles/diamonds. Its order i
 deterministic, not a topological execution order. Compilation admission borrows this
 closure to produce `CheckedCompilation`; a checked single module alone is not a
 compiler input. HIR does not generate bytecode, verify MIR or run functions/static
-initializers. Fresh analysis does not change the compiler handoff: checked facts
-are immutable, but `CheckedCompilation::definition_context()` still supplies the
-append-only allocator for generated compiler identities. Removing that writer
-access belongs to the separate [immutable compiler handoff](../hir-model-review.md#immutable-hir-to-compiler-handoff).
+initializers. `CheckedCompilation` borrows immutable facts, validates declaration
+membership and provider evidence against the checked inputs, and exposes the
+result to the compiler. No writable identity allocator crosses the handoff.
 
 SDK-authored Native providers supply callback-free evidence to admission separately
 from source analysis. HIR checks the [packaged core modules](../../library/core/src/lib.rs)

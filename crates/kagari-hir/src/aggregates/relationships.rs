@@ -8,14 +8,14 @@ use crate::{
     typeck::{GenericBounds, inference},
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionTable};
+use kagari_common::cancellation::CancellationToken;
 
 impl AggregateCatalog {
     /// Enumerate declared applications and their parents. Intrinsic operator
     /// availability is not an implicit conversion to an interface value.
     pub(crate) fn declared_interfaces(
         &self,
-        definitions: &DefinitionTable,
+
         ty: &TypeId,
         assumptions: &GenericBounds,
         cancel: &CancellationToken,
@@ -24,7 +24,7 @@ impl AggregateCatalog {
             .check()
             .map_err(|_| ImplementationSearchError::Cancelled)?;
         let mut roots = if let TypeId::Trait(interface) = ty {
-            self.interface_closure(definitions, interface, ty, cancel)?
+            self.interface_closure(interface, ty, cancel)?
         } else {
             Vec::new()
         };
@@ -62,7 +62,6 @@ impl AggregateCatalog {
             let applied = implementation.trait_type.instantiate(&substitution);
             if self
                 .concrete_interface_implementation(
-                    definitions,
                     &applied,
                     ty,
                     assumptions,
@@ -130,7 +129,7 @@ impl AggregateCatalog {
                 .cloned()
                 .zip(interface.arguments.iter().cloned())
                 .collect();
-            substitution.insert_receiver(interface.declaration, (**receiver).clone());
+            substitution.insert_receiver(interface.declaration.clone(), (**receiver).clone());
             if let Some(inputs) = contract.associated_type_parameters.get(member) {
                 substitution.extend(
                     inputs

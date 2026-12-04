@@ -1,11 +1,11 @@
 //! File-local struct/enum layouts; runtime layout verification remains separate.
 use crate::layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout};
+use crate::types::identity::wire_error;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
-        wire::PortableDefinitionRef,
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
 use kagari_types::{declaration::VariantShape, ty::wire::WireType, visibility::Visibility};
@@ -23,20 +23,20 @@ pub struct EnumLayoutRecord {
 
 impl EnumLayoutRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn encode(
         value: &EnumLayout,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
-            declaration: encoding.reference(value.declaration)?,
+            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             arguments: value
                 .arguments
                 .iter()
                 .map(|value| {
-                    Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                    Ok::<_, DefinitionReferenceError>(WireType::encode(value, encoding, cancel)?)
                 })
                 .collect::<Result<_, _>>()?,
             variants: value
@@ -48,19 +48,19 @@ impl EnumLayoutRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<EnumLayout, DefinitionMappingError> {
+    ) -> Result<EnumLayout, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(EnumLayout {
-            declaration: decoding.resolve(self.declaration)?,
+            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             arguments: self
                 .arguments
                 .into_iter()
-                .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                 .collect::<Result<_, _>>()?,
             variants: self
                 .variants
@@ -83,43 +83,43 @@ struct EnumVariantLayoutRecord {
 
 impl EnumVariantLayoutRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     fn encode(
         value: &EnumVariantLayout,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             reports_failure: value.reports_failure,
             shape: value.shape.clone(),
-            declaration: encoding.reference(value.declaration)?,
+            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             payload: value
                 .payload
                 .iter()
                 .map(|value| {
-                    Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                    Ok::<_, DefinitionReferenceError>(WireType::encode(value, encoding, cancel)?)
                 })
                 .collect::<Result<_, _>>()?,
         })
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<EnumVariantLayout, DefinitionMappingError> {
+    ) -> Result<EnumVariantLayout, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(EnumVariantLayout {
             reports_failure: self.reports_failure,
             shape: self.shape.clone(),
-            declaration: decoding.resolve(self.declaration)?,
+            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             payload: self
                 .payload
                 .into_iter()
-                .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                 .collect::<Result<_, _>>()?,
         })
     }
@@ -137,20 +137,20 @@ pub struct StructLayoutRecord {
 
 impl StructLayoutRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn encode(
         value: &StructLayout,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
-            declaration: encoding.reference(value.declaration)?,
+            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             arguments: value
                 .arguments
                 .iter()
                 .map(|value| {
-                    Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                    Ok::<_, DefinitionReferenceError>(WireType::encode(value, encoding, cancel)?)
                 })
                 .collect::<Result<_, _>>()?,
             fields: value
@@ -162,19 +162,19 @@ impl StructLayoutRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<StructLayout, DefinitionMappingError> {
+    ) -> Result<StructLayout, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(StructLayout {
-            declaration: decoding.resolve(self.declaration)?,
+            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             arguments: self
                 .arguments
                 .into_iter()
-                .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                 .collect::<Result<_, _>>()?,
             fields: self
                 .fields
@@ -197,16 +197,16 @@ struct StructFieldLayoutRecord {
 
 impl StructFieldLayoutRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     fn encode(
         value: &StructFieldLayout,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             visibility: value.visibility,
-            declaration: encoding.reference(value.declaration)?,
+            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             name: value.name.clone(),
             ty: WireType::encode(&value.ty, encoding, cancel)?,
             mutable: value.mutable,
@@ -214,16 +214,16 @@ impl StructFieldLayoutRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<StructFieldLayout, DefinitionMappingError> {
+    ) -> Result<StructFieldLayout, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(StructFieldLayout {
             visibility: self.visibility,
-            declaration: decoding.resolve(self.declaration)?,
+            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             name: self.name,
             ty: self.ty.decode(decoding, cancel)?,
             mutable: self.mutable,

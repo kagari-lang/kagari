@@ -15,7 +15,8 @@ use crate::{
     program::{BytecodeProgram, ModuleRef, verified::VerifiedBytecodeProgram},
 };
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
+use kagari_common::identity::definition::DefinitionId;
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_contract::{
     callable::interface::InterfaceCallContract,
     effects::EffectSet,
@@ -67,14 +68,11 @@ fn method(name: &str, receiver: Ty) -> FnDecl {
 #[test]
 fn verified_dynamic_dispatch_resolves_declared_member_and_signature_without_an_impl() {
     for private in [false, true] {
-        let context = DefinitionContext::new().unwrap();
         let mut owner = module("owner");
-        let root = context.intern_root(&owner.identity).unwrap();
-        let declaration = context
-            .intern_child(root, DefinitionKind::Trait, "Reader", 0)
-            .unwrap();
+        let root = DefinitionId::root(owner.identity.clone()).unwrap();
+        let declaration = root.child(DefinitionKind::Trait, "Reader", 0).unwrap();
         let interface = NominalTy {
-            declaration,
+            declaration: declaration.clone(),
             arguments: vec![],
             associated_types: Default::default(),
         };
@@ -85,14 +83,14 @@ fn verified_dynamic_dispatch_resolves_declared_member_and_signature_without_an_i
             generic_params: vec![],
             bounds: vec![],
             methods: vec![
-                method("zeta", Ty::SelfType(declaration)),
-                method("alpha", Ty::SelfType(declaration)),
+                method("zeta", Ty::SelfType(declaration.clone())),
+                method("alpha", Ty::SelfType(declaration.clone())),
             ],
             associated_types: vec![],
             conversion_adapter: None,
         };
         let contract = TraitContract {
-            declaration,
+            declaration: declaration.clone(),
             abi: abi.clone(),
         };
         if private {
@@ -189,24 +187,18 @@ fn verified_dynamic_dispatch_resolves_declared_member_and_signature_without_an_i
             }
         });
         let verified = VerifiedBytecodeProgram::new(
-            crate::program::updates::fixtures::certify(
-                BytecodeProgram {
-                    update_evidence: crate::program::updates::empty(),
-                    root: ModuleRef::new(0),
-                    modules: vec![caller, owner],
-                    exports: Default::default(),
-                },
-                &context,
-            ),
-            &context,
+            crate::program::updates::fixtures::certify(BytecodeProgram {
+                update_evidence: crate::program::updates::empty(),
+                root: ModuleRef::new(0),
+                modules: vec![caller, owner],
+                exports: Default::default(),
+            }),
             &Default::default(),
         )
         .unwrap();
         let program = verified.program();
-        let resolution = Resolution::new(program, verified.definitions());
-        let display = DisplayContext {
-            definitions: verified.definitions(),
-        };
+        let resolution = Resolution::new(program);
+        let display = DisplayContext;
         let reference = resolution.trait_reference(1, declaration);
         assert_eq!(
             reference.source,
@@ -246,32 +238,23 @@ fn verified_dynamic_dispatch_resolves_declared_member_and_signature_without_an_i
 
 #[test]
 fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_selection() {
-    let context = DefinitionContext::new().unwrap();
     let mut caller = module("caller");
     let mut owner = module("owner");
-    let root = context.intern_root(&owner.identity).unwrap();
-    let entry = context
-        .intern_child(root, DefinitionKind::Function, "entry", 0)
+    let root = DefinitionId::root(owner.identity.clone()).unwrap();
+    let entry = root.child(DefinitionKind::Function, "entry", 0).unwrap();
+    let interface_id = root.child(DefinitionKind::Trait, "Read", 0).unwrap();
+    let member = interface_id
+        .child(DefinitionKind::Method, "read", 0)
         .unwrap();
-    let interface_id = context
-        .intern_child(root, DefinitionKind::Trait, "Read", 0)
-        .unwrap();
-    let member = context
-        .intern_child(interface_id, DefinitionKind::Method, "read", 0)
-        .unwrap();
-    let table = context
-        .intern_child(root, DefinitionKind::Impl, "table", 0)
-        .unwrap();
-    let structure = context
-        .intern_child(root, DefinitionKind::Struct, "Value", 0)
-        .unwrap();
+    let table = root.child(DefinitionKind::Impl, "table", 0).unwrap();
+    let structure = root.child(DefinitionKind::Struct, "Value", 0).unwrap();
     let interface = NominalTy {
         declaration: interface_id,
         arguments: vec![],
         associated_types: Default::default(),
     };
     let instance = ConcreteFunctionIdentity {
-        declaration: entry,
+        declaration: entry.clone(),
         arguments: vec![],
     };
     let signature = Signature {
@@ -283,7 +266,7 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
         result_adapter: None,
         generic: None,
         instance: instance.clone(),
-        binding: entry,
+        binding: entry.clone(),
         signature: signature.clone(),
         requirements: vec![],
         callables: vec![],
@@ -294,17 +277,17 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
     owner.native_imports.extend([wrong_signature, import]);
     owner.native_declarations.push(NativeDeclaration {
         path_operation: None,
-        declaration: entry,
+        declaration: entry.clone(),
         concrete_result: None,
         callable_requirements: vec![],
         function: FnDecl {
             name: "entry".into(),
-            implementation: CallableImplementation::Native(entry),
+            implementation: CallableImplementation::Native(entry.clone()),
             ..method("read", integer())
         },
     });
     let parameter = GenericParam {
-        owner: table,
+        owner: table.clone(),
         position: 0,
     };
     owner
@@ -314,7 +297,7 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
             associated_type_families: vec![],
             associated_consts: vec![],
             bridge: None,
-            declaration: table,
+            declaration: table.clone(),
             name: "table".into(),
             generic_params: vec![parameter.clone()],
             bounds: vec![],
@@ -324,7 +307,7 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
         })));
     for arguments in [vec![], vec![integer()], vec![parameter.as_type()]] {
         owner.interface_tables.push(InterfaceTableRecord {
-            declaration: table,
+            declaration: table.clone(),
             arguments,
             methods: vec![],
             parents: vec![],
@@ -332,7 +315,7 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
         });
     }
     let layout = StructLayout {
-        declaration: structure,
+        declaration: structure.clone(),
         arguments: vec![],
         fields: vec![],
     };
@@ -348,8 +331,8 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
         modules: vec![caller, owner],
         exports: Default::default(),
     };
-    let definitions = context.snapshot();
-    let resolution = Resolution::new(&program, &definitions);
+
+    let resolution = Resolution::new(&program);
     let call = NativeCallableApplication {
         origin: NativeCallableOrigin::Implementation,
         requirement: NativeCallableRequirement {
@@ -359,7 +342,7 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
             arguments: vec![],
         },
         instance: instance.clone(),
-        implementation: CallableImplementation::Native(entry),
+        implementation: CallableImplementation::Native(entry.clone()),
         signature,
         effects: EffectSet::native_call(),
     };
@@ -367,7 +350,7 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
     assert_eq!(resolution.script(&instance), (1, 0));
     assert_eq!(
         resolution.interface(&ConcreteFunctionIdentity {
-            declaration: table,
+            declaration: table.clone(),
             arguments: vec![integer()]
         }),
         (1, 1)

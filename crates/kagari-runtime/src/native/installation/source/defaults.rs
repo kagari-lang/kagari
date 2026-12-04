@@ -10,7 +10,7 @@ use crate::native::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, table::DefinitionId},
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_types::{
     declaration::NativeDeclaration,
@@ -38,7 +38,7 @@ impl PreparedTarget {
         owner: TargetOwner,
         cancel: &CancellationToken,
     ) -> NativeResult<Self> {
-        let TargetOwner::Trait(trait_owner) = owner else {
+        let TargetOwner::Trait(trait_owner) = &owner else {
             return Ok(Self {
                 preparation: authored.clone(),
                 authored,
@@ -53,17 +53,15 @@ impl PreparedTarget {
         }
         let contract = catalog
             .traits
-            .get_id(trait_owner)
+            .get(trait_owner)
             .expect("checked authored default owner");
-        let definitions = catalog.definitions();
-        let module = definitions.resolve(trait_owner).map_err(conflict)?.module();
-        let context = catalog.definition_context();
-        let root = context.intern_root(module).map_err(conflict)?;
+
+        let root = DefinitionId::root(trait_owner.module().clone()).map_err(conflict)?;
         let name = default_template_name(&contract.name, &authored.function.name);
-        let template = context
-            .intern_child(root, DefinitionKind::Function, &name, 0)
+        let template = root
+            .child(DefinitionKind::Function, &name, 0)
             .map_err(conflict)?;
-        let arguments = [Ty::SelfType(trait_owner)]
+        let arguments = [Ty::SelfType(trait_owner.clone())]
             .into_iter()
             .chain(
                 authored
@@ -75,21 +73,20 @@ impl PreparedTarget {
             .collect::<Vec<_>>();
         let lowered = lower_default(
             DefaultTemplateSpec {
-                template,
+                template: template.clone(),
                 method: &authored.function,
                 arguments: &arguments,
-                assumptions: &trait_default_assumptions(trait_owner, contract),
+                assumptions: &trait_default_assumptions(trait_owner.clone(), contract),
                 requirements: &authored.callable_requirements,
                 concrete_result: authored.concrete_result.as_ref(),
             },
-            &context.snapshot(),
             cancel,
         )
         .map_err(conflict)?;
         let binding = binding.for_default(
-            authored.declaration,
+            authored.declaration.clone(),
             authored.function.clone(),
-            template,
+            template.clone(),
             lowered.binding_signature(),
         );
         Ok(Self {

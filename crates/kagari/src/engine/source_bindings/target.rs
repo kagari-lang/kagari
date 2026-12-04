@@ -3,7 +3,7 @@
 use super::{BindingError, NativeTarget};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, table::DefinitionId},
+    identity::{ModuleIdentity, definition::DefinitionId},
 };
 use kagari_hir::{
     analysis::signatures::FileSignatures,
@@ -82,7 +82,7 @@ impl OwnedTarget {
                 )?;
                 Ok(SelectedTarget {
                     function,
-                    parent: file.definitions().lookup_root(owner).ok_or_else(invalid)?,
+                    parent: declarations.root().ok_or_else(invalid)?.clone(),
                 })
             }
             Self::TraitDefault { trait_name, method } => {
@@ -96,9 +96,10 @@ impl OwnedTarget {
                 )?;
                 Ok(SelectedTarget {
                     function: method.function,
-                    parent: *declarations
+                    parent: declarations
                         .definition(ResolvedName::Trait(trait_.id))
-                        .ok_or_else(invalid)?,
+                        .ok_or_else(invalid)?
+                        .clone(),
                 })
             }
             Self::ImplMethod { header, method } => {
@@ -127,7 +128,10 @@ impl OwnedTarget {
                 )?;
                 Ok(SelectedTarget {
                     function: method.function,
-                    parent: *declarations.impl_identity(impl_.id).ok_or_else(invalid)?,
+                    parent: declarations
+                        .impl_identity(impl_.id)
+                        .ok_or_else(invalid)?
+                        .clone(),
                 })
             }
         }

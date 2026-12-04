@@ -33,10 +33,11 @@ use crate::analysis::source_preparation::ParsedModule;
 use crate::{
     analysis::{
         declarations::validate_attribute_names,
-        ownership::recover_invalid_identity,
         records::{DeclarationRecord, SignatureRecord},
+        recovery::recover_invalid_identity,
         signatures::BodyEnvironment,
     },
+    declarations::{DeclarationBudget, Declarations},
     hir::ids::BodySelection,
     imports::{
         ModuleGraph, ModuleImportFacts, catalog::NamespaceCatalog, constants::ImportedConstants,
@@ -57,13 +58,9 @@ use crate::{
     },
 };
 use analysis::AnalysisDatabase;
-use declarations::Declarations;
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{
-        MAX_IDENTITY_PATH_SEGMENTS, map::DefinitionContext, mapping::DefinitionMappingError,
-        metadata::DefinitionMetadata, table::DefinitionTable,
-    },
+    identity::{MAX_IDENTITY_PATH_SEGMENTS, references::DefinitionReferenceError},
     span::Span,
 };
 use kagari_source::{
@@ -106,20 +103,17 @@ pub type BoxedDiagnosticBuffer = Box<DiagnosticBuffer>;
 /// AnalyzedModule
 /// +-- lowered: Arc<LoweredModule> -> source + origin-bearing Module/HirNodes + input kind
 /// +-- names: ResolvedNames       -> ExprId/PlaceId -> bindings, shared namespaces
-/// +-- declarations              -> source declarations and scoped identities
+/// +-- declarations              -> source declarations and canonical identities
 /// +-- signatures: Arc<AnalysisResult<ModuleSignatures>>
 /// +-- typed: ModuleFacts      -> per-body types and selected operations
 /// +-- aggregates                -> nominal/trait/implementation catalog
 /// `-- imported_functions        -> callable facts for cross-module targets
 /// ```
 ///
-/// Semantic processing uses definition-table-scoped IDs. Facts may accompany
-/// error diagnostics; only the
-/// checked conversion produces [`CheckedAnalysis`] for executable lowering.
-/// This bundle retains its source analysis and namespace/Host inputs. Reference
-/// validation covers those inputs, but the bundle cannot be projected to paths,
-/// serialized or rebound as though its source ownership were portable. Independently
-/// reusable type/signature facts support explicit ID-to-ID remapping.
+/// Facts may accompany error diagnostics; only the checked conversion produces
+/// [`CheckedAnalysis`] for executable lowering. Canonical declaration names can
+/// be compared across analyses, but local nodes, source coordinates and bindings
+/// still belong to this exact lowering and source revision.
 #[derive(Debug, Clone)]
 pub struct AnalyzedModule {
     /// Complete physical parse evidence, separate from projected display diagnostics.
@@ -130,8 +124,8 @@ pub struct AnalyzedModule {
     pub lowered: Arc<lower::LoweredModule>,
     /// Resolved scope, expression, place and pattern bindings.
     pub names: ResolvedNames,
-    /// Declaration/binding metadata and definition identity context.
-    pub declarations: declarations::Declarations,
+    /// Declaration and binding records for this analysis.
+    pub declarations: Declarations,
     /// Checked or recovered function/constant facts, including expression types.
     pub typed: ModuleFacts,
     /// Shared signature-stage facts and their diagnostics.
@@ -194,55 +188,24 @@ impl<T> AnalysisResult<T> {
 /// its declarations, sources and body facts together. External callers cannot mutate
 /// this checked envelope or construct it from an arbitrary diagnostic-free payload.
 #[derive(Debug, Clone)]
-pub struct CheckedAnalysis(DefinitionMetadata<AnalyzedModule>);
+pub struct CheckedAnalysis(AnalyzedModule);
 
 impl Deref for CheckedAnalysis {
     type Target = AnalyzedModule;
 
     fn deref(&self) -> &Self::Target {
-        self.0.records()
+        &self.0
     }
 }
 
 impl CheckedAnalysis {
-    /// Borrows the definition table that gives all scoped IDs in this result their meaning.
-    pub fn definitions(&self) -> &DefinitionTable {
-        self.0.definitions()
+    /// Clones the semantic facts without retaining checked admission evidence.
+    pub fn to_unverified(&self) -> AnalyzedModule {
+        self.0.clone()
     }
 
-    /// Share the append-only identity allocator for generated compilation definitions.
-    ///
-    /// Clones use one writer, so independent compilations cannot assign conflicting
-    /// meanings to an ID. Appending names does not extend this checked result's
-    /// retained prefix or grant declaration/execution evidence. Generated records
-    /// must retain a new snapshot and pass their ordinary semantic verifier.
-    pub fn definition_context(&self) -> DefinitionContext {
-        self.declarations.context().clone()
-    }
-
-    /// Extract editable scoped facts for specialization, dropping executable evidence.
-    /// The result retains its identity prefix and must be verified again after mutation.
-    pub fn to_unverified(
-        &self,
-        cancel: &CancellationToken,
-    ) -> Result<DefinitionMetadata<AnalyzedModule>, DefinitionMappingError> {
-        DefinitionMetadata::checked(
-            self.0.definitions().clone(),
-            self.0.records().clone(),
-            cancel,
-        )
-    }
-
-    pub(crate) fn adopt_scoped(
-        module: &AnalyzedModule,
-        definitions: &DefinitionTable,
-        cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
-        Ok(Self(DefinitionMetadata::checked(
-            definitions.clone(),
-            module.clone(),
-            cancel,
-        )?))
+    pub(crate) fn from_analyzed(module: &AnalyzedModule) -> Self {
+        Self(module.clone())
     }
 }
 
@@ -269,7 +232,6 @@ impl PreparedSignatures {
             return Ok(None);
         }
         let mut diagnostics = DiagnosticBuffer::new();
-        let definitions = self.record.declarations.definitions();
         language_items::validate_shapes(
             &self.lowered,
             &self.record.declarations,
@@ -301,27 +263,21 @@ impl PreparedSignatures {
             &mut diagnostics,
             cancel,
         );
-        for (first, second) in aggregates.overlapping_implementations(definitions) {
+        for (first, second) in aggregates.overlapping_implementations() {
             cancel.check()?;
             diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidTraitImpl {
-                    trait_name: definitions
-                        .resolve(first.trait_type.declaration)
-                        .expect("checked trait identity")
-                        .last()
-                        .map(|segment| segment.name.to_owned())
+                    trait_name: first
+                        .trait_type
+                        .declaration
+                        .name()
+                        .map(str::to_owned)
                         .unwrap_or_default(),
-                    type_name: first.for_type.display_name(definitions),
+                    type_name: first.for_type.display_name(),
                     reason: format!(
                         "overlapping implementations in {} and {}",
-                        definitions
-                            .resolve(first.id)
-                            .expect("checked implementation identity")
-                            .module(),
-                        definitions
-                            .resolve(second.id)
-                            .expect("checked implementation identity")
-                            .module()
+                        first.id.module(),
+                        second.id.module()
                     ),
                 })
                 .with_span(Span::default()),
@@ -349,22 +305,22 @@ impl DeclaredAnalysis {
     fn check_signatures(
         self,
         imported_types: ImportedTypes,
+        budget: &mut DeclarationBudget,
         cancel: &CancellationToken,
-    ) -> Result<PreparedSignatures, DefinitionMappingError> {
+    ) -> Result<PreparedSignatures, DefinitionReferenceError> {
         let mut declarations = self.record.declarations.clone();
         declarations.imported_types = imported_types;
-        declarations.publish_definitions(declarations.context().snapshot());
         let signatures = Arc::new(
             check_signatures(&self.lowered, &declarations, cancel)
-                .map_err(|_| DefinitionMappingError::Cancelled)?,
+                .map_err(|_| DefinitionReferenceError::Cancelled)?,
         );
-        let definitions = definition_registration::implementation_members(
+        definition_registration::implementation_members(
             &self.lowered,
-            &declarations,
+            &mut declarations,
             signatures.facts(),
+            budget,
             cancel,
         )?;
-        declarations.publish_definitions(definitions);
         Ok(PreparedSignatures {
             lowered: self.lowered,
             record: Arc::new(SignatureRecord {
@@ -380,12 +336,11 @@ fn declare_analysis(
     lowered: Arc<lower::LoweredModule>,
     imports: Arc<ModuleImportFacts>,
     catalog: Arc<NamespaceCatalog>,
-    definitions: &DefinitionContext,
     cancel: &CancellationToken,
 ) -> Result<DeclaredAnalysis, AnalysisError> {
     let (imports, catalog) =
         if imports.scope.unit.is_none() && lowered.source.module_identity().within_path_limit() {
-            let graph = ModuleGraph::build([lowered.as_ref()], definitions, cancel)?;
+            let graph = ModuleGraph::build([lowered.as_ref()], cancel)?;
             let unit = graph
                 .catalog
                 .unit_for_lowering(&lowered)
@@ -407,11 +362,7 @@ fn declare_analysis(
                 limit: MAX_IDENTITY_PATH_SEGMENTS,
             }));
     }
-    let mut declarations = if lowered.source.module_identity().within_path_limit() {
-        Declarations::collect_named(&lowered.source, &lowered, &names.facts, definitions, cancel)?
-    } else {
-        Declarations::empty(&names.facts, definitions)
-    };
+    let mut declarations = Declarations::new(&names.facts, &lowered);
     if lowered.source.module_identity().within_path_limit() {
         validate_constructors(
             &lowered.module,
@@ -499,8 +450,7 @@ fn analyze_prepared(
 ///
 /// # Errors
 ///
-/// Returns [`AnalysisError`] if analysis cannot prepare the source or validate
-/// its definition metadata.
+/// Returns [`AnalysisError`] if analysis cannot prepare the source or its declaration identities.
 ///
 /// # Example
 ///
@@ -528,12 +478,10 @@ pub fn analyze_source(
         SourceSnapshot::single_file(Arc::new(source.clone())),
         &cancel,
     )?;
-    snapshot
+    Ok(snapshot
         .file(source.id())
         .expect("requested source belongs to its snapshot")
-        .to_unverified(&cancel)
-        .map(DefinitionMetadata::into_records)
-        .map_err(AnalysisError::from)
+        .to_unverified())
 }
 
 /// Per-analysis constant-evaluation and semantic diagnostic limits.
@@ -573,17 +521,12 @@ pub(crate) fn analyze_parsed(
 #[cfg(test)]
 mod tests;
 
-mod identity_mapping;
-mod identity_records;
-
 impl AnalysisResult<AnalyzedModule> {
-    /// Validates diagnostics and adopts definition metadata for code generation.
+    /// Validates diagnostics before adopting analyzed source for code generation.
     ///
     /// # Errors
     ///
-    /// Returns diagnostics for analysis errors or failure to adopt bounded definition
-    /// metadata. Successful results retain their existing identity prefix in immutable
-    /// [`CheckedAnalysis`].
+    /// Returns source or analysis diagnostics when checking failed.
     pub fn into_codegen(self) -> Result<CheckedAnalysis, BoxedDiagnosticBuffer> {
         if self
             .facts
@@ -593,19 +536,6 @@ impl AnalysisResult<AnalyzedModule> {
         {
             return Err(Box::new((*self.facts.source_diagnostics).clone()));
         }
-        let module = self.into_checked()?;
-        CheckedAnalysis::adopt_scoped(
-            &module,
-            module.declarations.definitions(),
-            &CancellationToken::default(),
-        )
-        .map_err(|_| {
-            Box::new(DiagnosticBuffer::from_iter([Diagnostic::error(
-                DiagnosticKind::CompileLimitExceeded {
-                    resource: "definition metadata",
-                    limit: 1_000_000,
-                },
-            )]))
-        })
+        Ok(CheckedAnalysis(self.into_checked()?))
     }
 }

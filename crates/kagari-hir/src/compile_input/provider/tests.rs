@@ -5,7 +5,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, table::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_source::{
     identity::FileId,
@@ -29,10 +29,11 @@ fn identity(package: &str) -> ModuleIdentity {
     ModuleIdentity::root(package)
 }
 
-fn local(module: &ProviderModule<'_>, kind: DefinitionKind, name: &str) -> DefinitionId {
-    let definitions = module.definitions;
-    let root = definitions.lookup_root(&module.identity).unwrap();
-    definitions.lookup_child(root, kind, name, 0).unwrap()
+fn local(module: &ProviderModule, kind: DefinitionKind, name: &str) -> DefinitionId {
+    DefinitionId::root(module.identity.clone())
+        .unwrap()
+        .child(kind, name, 0)
+        .unwrap()
 }
 
 fn single(text: &str) -> (SignatureSnapshot, FileId) {
@@ -134,9 +135,8 @@ fn projects_dependency_types_and_explicit_methods_at_their_owners() {
     let [method] = implementation.methods.as_slice() else {
         panic!("inherited Script default was projected as an override")
     };
-    let native_id = api
-        .definitions
-        .lookup_child(*override_id, DefinitionKind::Method, "read", 0)
+    let native_id = override_id
+        .child(DefinitionKind::Method, "read", 0)
         .unwrap();
     assert_eq!(
         method.implementation,
@@ -156,12 +156,7 @@ fn projects_dependency_types_and_explicit_methods_at_their_owners() {
         .find(|item| item.name == "Operation")
         .unwrap();
     let operation = local(&support, DefinitionKind::Trait, "Operation");
-    assert!(trait_valid(
-        contract,
-        operation,
-        &cancel,
-        support.definitions
-    ));
+    assert!(trait_valid(contract, &operation, &cancel));
     let [operation_impl] = support.implementations.as_slice() else {
         panic!("expected Script implementation")
     };
@@ -199,15 +194,12 @@ fn native_defaults_are_local_templates_not_inherited_placements() {
         .iter()
         .find(|item| item.name == "Read")
         .unwrap();
-    assert!(trait_valid(contract, read, &cancel, module.definitions));
-    let default = module
-        .definitions
-        .lookup_child(read, DefinitionKind::Method, "read", 0)
-        .unwrap();
+    assert!(trait_valid(contract, &read, &cancel));
+    let default = read.child(DefinitionKind::Method, "read", 0).unwrap();
     let method = &contract.methods[0];
     assert_eq!(
         method.implementation,
-        CallableImplementation::Native(default)
+        CallableImplementation::Native(default.clone())
     );
     assert_eq!(method.params[0].ty, Ty::SelfType(read));
     assert_eq!(method.generic_params.len(), 1);
@@ -236,9 +228,7 @@ fn native_defaults_are_local_templates_not_inherited_placements() {
         .unwrap();
     assert_eq!(
         *native,
-        checked_native_signature(snapshot.file(id).unwrap(), default, &cancel)
-            .unwrap()
-            .into_records()
+        checked_native_signature(snapshot.file(id).unwrap(), &default, &cancel).unwrap()
     );
     assert_eq!(native.generic_params.len(), 2);
     assert_eq!(native.bounds.len(), 2);

@@ -6,23 +6,14 @@
 mod trait_calls;
 
 use super::{NativeRegistry, forwarding::source_member};
-use crate::{
-    error::RuntimeError,
-    module::{VerifiedProgram, admission::DefinitionAdmission},
-    native::binding::NativeResult,
-};
+use crate::{error::RuntimeError, module::VerifiedProgram, native::binding::NativeResult};
 use kagari_bytecode::{
     instruction::{BytecodeInstruction as I, CallTarget, Slot},
     module::{BytecodeFunction, BytecodeModule, CallableTarget},
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind,
-        mapping::{DefinitionMapper, DefinitionMappingError},
-        scoped::RemapDefinitions,
-        table::DefinitionId,
-    },
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_contract::types::{
     InterfaceTable, PublicItem, named::NamedContract, proofs::ProofCatalog,
@@ -52,45 +43,17 @@ pub(super) struct InstalledScript {
     body: ScriptExpr,
 }
 
-impl InstalledScript {
-    fn product_body(
-        &self,
-        admission: &DefinitionAdmission,
-        cancel: &CancellationToken,
-    ) -> NativeResult<ScriptExpr> {
-        // A qualified call can be the only explicit use of a trait member ID.
-        // Bytecode dispatch can encode just a slot; its verifier interns the member
-        // in the product table without adding an explicit admission reference.
-        self.body
-            .remap_definitions(&mut DefinitionMapper::new(
-                &mut |id| {
-                    admission
-                        .lexical_id(*id)
-                        .or_else(|| {
-                            let installed = admission.target().resolve(*id).ok()?;
-                            admission.source().lookup(&installed.to_name())
-                        })
-                        .ok_or(DefinitionMappingError::InvalidContract)
-                },
-                admission.source(),
-                cancel,
-            ))
-            .map_err(|_| invalid())
-    }
-}
-
 fn invalid() -> RuntimeError {
     RuntimeError::module_validation("Script executable differs from its installed canonical body")
 }
 
 impl NativeRegistry {
     pub(crate) fn install_scripts(&mut self, module: &ModuleDecl) -> NativeResult<()> {
-        let definitions = self.catalog.definitions();
         let mut functions = Vec::new();
         for function in &module.functions {
             functions.push((
                 module
-                    .definition(DefinitionKind::Function, &function.name, &definitions)
+                    .definition(DefinitionKind::Function, &function.name)
                     .map_err(|_| invalid())?,
                 function,
                 &[][..],
@@ -99,12 +62,11 @@ impl NativeRegistry {
         }
         for contract in &module.traits {
             let owner = module
-                .definition(DefinitionKind::Trait, &contract.name, &definitions)
+                .definition(DefinitionKind::Trait, &contract.name)
                 .map_err(|_| invalid())?;
             for function in &contract.methods {
                 functions.push((
-                    ModuleDecl::method_id(owner, &function.name, &definitions)
-                        .map_err(|_| invalid())?,
+                    ModuleDecl::method_id(&owner, &function.name).map_err(|_| invalid())?,
                     function,
                     &[][..],
                     &[][..],
@@ -112,13 +74,10 @@ impl NativeRegistry {
             }
         }
         for (index, implementation) in module.implementations.iter().enumerate() {
-            let owner = module
-                .implementation_id(index, &definitions)
-                .map_err(|_| invalid())?;
+            let owner = module.implementation_id(index).map_err(|_| invalid())?;
             for function in &implementation.methods {
                 functions.push((
-                    ModuleDecl::method_id(owner, &function.name, &definitions)
-                        .map_err(|_| invalid())?,
+                    ModuleDecl::method_id(&owner, &function.name).map_err(|_| invalid())?,
                     function,
                     implementation.generic_params.as_slice(),
                     implementation.bounds.as_slice(),
@@ -137,16 +96,14 @@ impl NativeRegistry {
             };
             if self
                 .scripts
-                .get_id(id)
+                .get(&id)
                 .is_some_and(|previous| previous != &expected)
             {
                 return Err(RuntimeError::metadata_conflict(
                     "conflicting canonical Script owner",
                 ));
             }
-            self.scripts
-                .insert_id(id, expected)
-                .map_err(|_| invalid())?;
+            self.scripts.insert(id, expected);
         }
         Ok(())
     }
@@ -155,10 +112,8 @@ impl NativeRegistry {
         &self,
         module: &BytecodeModule,
         program: &VerifiedProgram,
-        admission: &DefinitionAdmission,
     ) -> NativeResult<()> {
         let cancel = CancellationToken::default();
-        let defs = program.definitions();
         let convert = Protocol::From.module();
         let mut blankets = HashMap::new();
         if !self.catalog.contains_module(&convert)
@@ -167,16 +122,16 @@ impl NativeRegistry {
             for item in &owner.public_items {
                 if let PublicItem::InterfaceTable(table) = item
                     && let Ty::Trait(interface) = &table.trait_type
-                    && is_library_forwarding_trait(defs, interface.declaration)
+                    && is_library_forwarding_trait(&interface.declaration)
                 {
-                    blankets.insert(source_member(table, defs).ok_or_else(invalid)?, table);
+                    blankets.insert(source_member(table).ok_or_else(invalid)?, table);
                 }
             }
         }
         let mut proofs = None;
         for function in &module.functions {
             let identity = function.identity.as_ref().ok_or_else(invalid)?;
-            let placement = identity.declaration;
+            let placement = &identity.declaration;
             let inherited = program
                 .modules()
                 .iter()
@@ -189,8 +144,8 @@ impl NativeRegistry {
                     table
                         .method_origins
                         .iter()
-                        .find(|origin| origin.placement == placement)
-                        .map(|origin| (table, origin.authored))
+                        .find(|origin| &origin.placement == placement)
+                        .map(|origin| (table, &origin.authored))
                 });
             let canonical = inherited
                 .map(|(_, id)| id)
@@ -198,40 +153,28 @@ impl NativeRegistry {
                     module
                         .function_origins
                         .iter()
-                        .find(|origin| origin.placement == placement)
-                        .map(|origin| origin.authored)
+                        .find(|origin| &origin.placement == placement)
+                        .map(|origin| &origin.authored)
                 })
                 .unwrap_or(placement);
             if canonical != placement
-                && (blankets.contains_key(&canonical)
-                    || blankets.contains_key(&placement)
-                    || self
-                        .scripts
-                        .get_id(admission.runtime_id(placement)?)
-                        .is_some())
+                && (blankets.contains_key(canonical)
+                    || blankets.contains_key(placement)
+                    || self.scripts.contains_key(placement))
             {
                 // An authored implementation cannot be replaced by an inherited body.
                 return Err(invalid());
             }
-            let installed = admission.runtime_id(canonical)?;
-            let (mut body, function_contract) = if let Some(script) = self.scripts.get_id(installed)
-            {
-                (
-                    script.product_body(admission, &cancel)?,
-                    admission.product(&script.function, &cancel)?,
-                )
-            } else if inherited.is_some()
-                && self
-                    .catalog
-                    .contains_module(defs.resolve(canonical).map_err(|_| invalid())?.module())
-            {
+            let (mut body, function_contract) = if let Some(script) = self.scripts.get(canonical) {
+                (script.body.clone(), script.function.clone())
+            } else if inherited.is_some() && self.catalog.contains_module(canonical.module()) {
                 // An installed default needs independent body evidence. Ordinary authored
                 // traits have no installed owner and use the verified product instead.
                 return Err(invalid());
-            } else if let Some(table) = blankets.get(&placement) {
+            } else if let Some(table) = blankets.get(placement) {
                 let method = &table.methods[0];
                 (
-                    forwarding_expression(defs, &table.bounds[0], method.name == "try_into")
+                    forwarding_expression(&table.bounds[0], method.name == "try_into")
                         .ok_or_else(invalid)?,
                     explicit_signature(method, &table.generic_params, &table.bounds)?,
                 )
@@ -309,12 +252,7 @@ impl NativeRegistry {
 
             // A blanket forwards its argument without even constructing a closure.
             // Installed expressions may legitimately name a function value.
-            let trace = Trace::read(
-                module,
-                function,
-                program,
-                !blankets.contains_key(&placement),
-            )?;
+            let trace = Trace::read(module, function, program, !blankets.contains_key(placement))?;
             let qualified = trait_calls::contains(&body);
             if qualified && proofs.is_none() {
                 proofs = Some(proof_scope(module, program)?);
@@ -322,7 +260,7 @@ impl NativeRegistry {
             let mut expression = Expression {
                 program,
                 proofs: proofs.as_ref(),
-                canonical,
+                canonical: canonical.clone(),
                 function: &function_contract,
                 application: &application,
                 interface,
@@ -339,7 +277,7 @@ impl NativeRegistry {
             let result = expression
                 .value(&body, Some(&expected_result))
                 .map_err(|error| {
-                    if blankets.contains_key(&placement) {
+                    if blankets.contains_key(placement) {
                         RuntimeError::module_validation(format!(
                             "{} differs from the required qualified forward call",
                             function_contract.name
@@ -406,7 +344,7 @@ impl AppliedCall {
                 Value::Definition(target),
                 Some(CallableImplementation::Script),
                 Value::Definition(id),
-            ) => canonical(*target, program) == *id,
+            ) => canonical(target.clone(), program) == *id,
             _ => self.callee == *expected,
         }
     }
@@ -423,7 +361,7 @@ fn canonical(declaration: DefinitionId, program: &VerifiedProgram) -> Definition
         .iter()
         .flat_map(|module| &module.function_origins)
         .find(|origin| origin.placement == declaration)
-        .map_or(declaration, |origin| origin.authored)
+        .map_or(declaration, |origin| origin.authored.clone())
 }
 
 impl Trace {
@@ -488,7 +426,7 @@ impl Trace {
                     }
                     slots.insert(
                         *dst,
-                        Value::Definition(canonical(identity.declaration, program)),
+                        Value::Definition(canonical(identity.declaration.clone(), program)),
                     );
                 }
                 I::Call { dst, callee, args } => {
@@ -497,8 +435,8 @@ impl Trace {
                             let import =
                                 module.native_imports.get(id.index()).ok_or_else(invalid)?;
                             (
-                                Value::Definition(import.instance.declaration),
-                                Some(CallableImplementation::Native(import.binding)),
+                                Value::Definition(import.instance.declaration.clone()),
+                                Some(CallableImplementation::Native(import.binding.clone())),
                                 import.instance.arguments.clone(),
                                 import.signature.clone(),
                             )
@@ -547,13 +485,13 @@ impl Trace {
                                         .collect::<NativeResult<_>>()?;
                                     (
                                         &import.instance,
-                                        CallableImplementation::Native(import.binding),
+                                        CallableImplementation::Native(import.binding.clone()),
                                         types,
                                     )
                                 }
                             };
                             (
-                                Value::Definition(identity.declaration),
+                                Value::Definition(identity.declaration.clone()),
                                 Some(entry),
                                 types,
                                 contract.signature.clone(),
@@ -562,11 +500,8 @@ impl Trace {
                         CallTarget::InterfaceMethod { module, contract } => {
                             let owner =
                                 program.modules().get(module.index()).ok_or_else(invalid)?;
-                            let (method, signature) = QualifiedMethod::checked_slot(
-                                contract,
-                                owner,
-                                program.definitions(),
-                            )?;
+                            let (method, signature) =
+                                QualifiedMethod::checked_slot(contract, owner)?;
                             (
                                 Value::TraitMethod(Box::new(method)),
                                 None,
@@ -578,7 +513,7 @@ impl Trace {
                             let target = module.functions.get(id.index()).ok_or_else(invalid)?;
                             let identity = target.identity.as_ref().ok_or_else(invalid)?;
                             (
-                                Value::Definition(identity.declaration),
+                                Value::Definition(identity.declaration.clone()),
                                 Some(CallableImplementation::Script),
                                 identity.arguments.clone(),
                                 function_signature(target)?,
@@ -592,7 +527,7 @@ impl Trace {
                                 .ok_or_else(invalid)?;
                             let identity = target.identity.as_ref().ok_or_else(invalid)?;
                             (
-                                Value::Definition(identity.declaration),
+                                Value::Definition(identity.declaration.clone()),
                                 Some(CallableImplementation::Script),
                                 identity.arguments.clone(),
                                 function_signature(target)?,
@@ -772,7 +707,7 @@ impl Expression<'_, '_> {
                 self.apply_type(&self.function.params.get(*index).ok_or_else(invalid)?.ty)?
             }
             Value::Definition(id) => {
-                let function = self.callable(*id)?;
+                let function = self.callable(id.clone())?;
                 self.normalize_type(&Ty::Function {
                     params: function
                         .params
@@ -852,19 +787,15 @@ impl Expression<'_, '_> {
                 {
                     Value::Parameter(index)
                 } else {
-                    let definitions = self.program.definitions();
-                    let owner = definitions.resolve(self.canonical).map_err(|_| invalid())?;
-                    let root = definitions
-                        .lookup_root(owner.module())
-                        .ok_or_else(invalid)?;
+                    let root = DefinitionId::root(self.canonical.module().clone())
+                        .map_err(|_| invalid())?;
                     Value::Definition(
-                        definitions
-                            .lookup_child(root, DefinitionKind::Function, name, 0)
-                            .ok_or_else(invalid)?,
+                        root.child(DefinitionKind::Function, name, 0)
+                            .map_err(|_| invalid())?,
                     )
                 }
             }
-            ScriptExpr::Definition(id) => Value::Definition(*id),
+            ScriptExpr::Definition(id) => Value::Definition(id.clone()),
             // A trait member ID alone does not authenticate a selected implementation.
             ScriptExpr::TraitMethod { .. } => return Err(invalid()),
             ScriptExpr::Call {
@@ -888,9 +819,11 @@ impl Expression<'_, '_> {
                         receiver,
                         interface,
                         member,
-                    } => {
-                        Value::TraitMethod(Box::new(self.qualified(receiver, interface, *member)?))
-                    }
+                    } => Value::TraitMethod(Box::new(self.qualified(
+                        receiver,
+                        interface,
+                        member.clone(),
+                    )?)),
                     other => self.value(other, None)?,
                 };
                 let arguments = arguments

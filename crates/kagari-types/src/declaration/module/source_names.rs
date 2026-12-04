@@ -1,16 +1,13 @@
 //! Source spellings shared by structured registration and standalone export.
 use super::{DeclarationError, ModuleDecl};
 use crate::declaration::FnDecl;
-use kagari_common::{
-    cancellation::CancellationToken, identifier::is_identifier, identity::table::DefinitionTable,
-};
+use kagari_common::{cancellation::CancellationToken, identifier::is_identifier};
 
 impl ModuleDecl {
     /// Reject names that cannot occupy their declared source position. Package IDs
     /// are opaque; only their aliases and logical module segments are identifiers.
     pub fn validate_source_names(
         &self,
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
     ) -> Result<(), DeclarationError> {
         let name = |text: &str| {
@@ -64,19 +61,17 @@ impl ModuleDecl {
             for id in item
                 .associated_types
                 .iter()
-                .map(|member| member.declaration)
+                .map(|member| &member.declaration)
                 .chain(
                     item.associated_consts
                         .iter()
-                        .map(|member| member.declaration),
+                        .map(|member| &member.declaration),
                 )
             {
-                let member = definitions
-                    .resolve(id)
-                    .ok()
-                    .and_then(|view| view.last())
+                let member = id
+                    .name()
                     .ok_or_else(|| DeclarationError("missing associated member name".into()))?;
-                name(member.name)?;
+                name(member)?;
             }
             for method in &item.methods {
                 function(method, true)?;

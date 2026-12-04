@@ -6,13 +6,11 @@ use crate::{
     frame::types::{EnvironmentRecord, arguments::TypeArgument, compatibility::TypeView},
     module::{
         ExecutableModule,
-        dispatch::{
-            SelectedTarget,
-            identity::{PublicationDefinitions, PublicationMapping},
-        },
+        dispatch::{SelectedTarget, identity::PublicationDefinitions},
+        inventory::LexicalDefinitions,
     },
 };
-use kagari_common::identity::table::{DefinitionId, DefinitionTable};
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::callable::generic::GenericBody;
 use kagari_types::{
     declaration::requirement::NativeCallableRequirement,
@@ -39,7 +37,7 @@ pub(crate) struct AssociatedInterface {
 
 #[derive(Debug, Clone)]
 pub(crate) struct TypeBindings {
-    definitions: DefinitionTable,
+    origin: Arc<PublicationDefinitions>,
     parameters: Arc<[GenericParam]>,
     arguments: Arc<[TypeArgument]>,
     parent: Option<Arc<TypeBindings>>,
@@ -55,7 +53,7 @@ impl AssociatedInterface {
         if self.owner.installation_id() != selected.owner().installation_id() {
             if !self
                 .owner
-                .is_shared_native_trait(self.interface.declaration)
+                .is_shared_native_trait(&self.interface.declaration)
             {
                 return Err(RuntimeError::module_validation(
                     "script trait output belongs to another installation",
@@ -77,10 +75,10 @@ impl AssociatedInterface {
                     .pop()
                     .ok_or_else(|| RuntimeError::module_validation("associated output scope"))?,
             };
-            outputs.insert(mapping.map(*member)?, output);
+            outputs.insert(mapping.map(member)?, output);
         }
         for (member, output) in &self.outputs {
-            outputs.insert(mapping.map(*member)?, output.clone());
+            outputs.insert(mapping.map(member)?, output.clone());
         }
         Ok(Self {
             lookup_scope: Some(selected.owner().publication_definitions()),
@@ -97,11 +95,10 @@ impl EnvironmentRecord {
         &self,
         runtime: &Runtime,
         selected: &SelectedTarget,
-        mapping: &PublicationMapping,
         groups: &HashMap<OperationGroupId, Arc<OperationGroup>>,
     ) -> Result<Self, RuntimeError> {
         Ok(Self {
-            types: Arc::new(self.types.transported(runtime, selected, mapping)?),
+            types: Arc::new(self.types.transported(runtime, selected)?),
             constructions: self.constructions.transported(runtime, selected)?,
             parent: self.parent,
             operations: self.operations.transported(runtime, selected, groups)?,
@@ -110,40 +107,22 @@ impl EnvironmentRecord {
 }
 
 impl TypeBindings {
-    pub(crate) fn closed_definitions<'a>(
-        &'a self,
-        fallback: &'a DefinitionTable,
-    ) -> &'a DefinitionTable {
-        let mut table = fallback;
-        for argument in self.arguments.iter() {
-            let candidate = argument.definitions();
-            if candidate.id() == table.id() && candidate.len() > table.len() {
-                table = candidate;
-            }
-        }
-        match &self.parent {
-            Some(parent) => parent.closed_definitions(table),
-            None => table,
-        }
-    }
-
     fn transported(
         &self,
         runtime: &Runtime,
         selected: &SelectedTarget,
-        mapping: &PublicationMapping,
     ) -> Result<Self, RuntimeError> {
+        let mapping = selected.mapping_from(self.origin.clone())?;
         Ok(Self {
-            definitions: selected.owner().definitions().clone(),
+            origin: selected.owner().publication_definitions(),
             parameters: mapping
                 .remap(&self.parameters.to_vec(), &Default::default())?
-                .into_records()
                 .into(),
             arguments: self.arguments.clone(),
             parent: self
                 .parent
                 .as_ref()
-                .map(|parent| parent.transported(runtime, selected, mapping).map(Arc::new))
+                .map(|parent| parent.transported(runtime, selected).map(Arc::new))
                 .transpose()?,
             associated_interfaces: Arc::new(
                 self.associated_interfaces
@@ -155,7 +134,7 @@ impl TypeBindings {
     }
 
     pub(crate) fn new(
-        definitions: &DefinitionTable,
+        owner: &ExecutableModule,
         parameters: Vec<GenericParam>,
         arguments: Vec<TypeArgument>,
     ) -> Result<Self, RuntimeError> {
@@ -166,13 +145,17 @@ impl TypeBindings {
                 "generic call type arguments",
             ));
         }
-        for parameter in &parameters {
-            definitions
-                .resolve(parameter.owner)
-                .map_err(|error| RuntimeError::module_validation(error.to_string()))?;
+        let mut definitions = LexicalDefinitions::new(owner);
+        if parameters
+            .iter()
+            .any(|parameter| !definitions.contains(&parameter.owner))
+        {
+            return Err(RuntimeError::module_validation(
+                "unadmitted generic binder in supplying generation",
+            ));
         }
         Ok(Self {
-            definitions: definitions.clone(),
+            origin: owner.publication_definitions(),
             parameters: parameters.into(),
             arguments: arguments.into(),
             parent: None,
@@ -182,11 +165,15 @@ impl TypeBindings {
 
     pub(crate) fn include(&mut self, parent: Option<Arc<Self>>) -> Result<(), RuntimeError> {
         if let Some(parent) = parent {
+            if !Arc::ptr_eq(&self.origin, &parent.origin) {
+                return Err(RuntimeError::module_validation(
+                    "foreign generic binder origin",
+                ));
+            }
             if self.parent.is_some()
-                || self.definitions.id() != parent.definitions.id()
                 || self.parameters.iter().any(|parameter| {
                     parent
-                        .argument_id(parameter.owner, parameter.position)
+                        .argument(&parameter.owner, parameter.position)
                         .is_some()
                 })
             {
@@ -199,20 +186,27 @@ impl TypeBindings {
         Ok(())
     }
 
-    pub(crate) fn argument(&self, owner: &DefinitionId, position: usize) -> Option<&TypeArgument> {
-        self.argument_id(*owner, position)
+    pub(crate) fn belongs_to(&self, owner: &ExecutableModule) -> bool {
+        Arc::ptr_eq(&self.origin, &owner.publication_definitions())
     }
 
-    fn argument_id(&self, owner: DefinitionId, position: usize) -> Option<&TypeArgument> {
+    pub(crate) fn argument_for(
+        &self,
+        lexical: &ExecutableModule,
+        owner: &DefinitionId,
+        position: usize,
+    ) -> Option<&TypeArgument> {
+        self.belongs_to(lexical)
+            .then(|| self.argument(owner, position))
+            .flatten()
+    }
+
+    pub(crate) fn argument(&self, owner: &DefinitionId, position: usize) -> Option<&TypeArgument> {
         self.parameters
             .iter()
-            .position(|parameter| parameter.owner == owner && parameter.position == position)
+            .position(|parameter| &parameter.owner == owner && parameter.position == position)
             .and_then(|index| self.arguments.get(index))
-            .or_else(|| {
-                self.parent
-                    .as_ref()
-                    .and_then(|parent| parent.argument_id(owner, position))
-            })
+            .or_else(|| self.parent.as_ref()?.argument(owner, position))
     }
 
     pub(crate) fn matches(&self, body: &GenericBody) -> bool {
@@ -251,7 +245,7 @@ impl TypeBindings {
                 Ok(arguments
                     .is_empty()
                     .then(|| {
-                        self.associated_output(receiver, interface, *member)
+                        self.associated_output(receiver, interface, member)
                             .and_then(|view| view.closed().map(|ty| ty.into_owned()))
                     })
                     .flatten())
@@ -269,7 +263,7 @@ impl TypeBindings {
         &self,
         receiver: &Ty,
         interface: &NominalTy,
-        member: DefinitionId,
+        member: &DefinitionId,
     ) -> Option<TypeView<'_>> {
         self.associated_interfaces
             .iter()
@@ -281,29 +275,17 @@ impl TypeBindings {
                     outputs,
                     ..
                 } = fact;
-                let admission = fact
-                    .lookup_scope
-                    .as_ref()
-                    .map(|scope| scope.identity_admission())
-                    .unwrap_or_else(|| owner.identity_admission());
-                let definitions = self.closed_definitions(admission.target());
-                let cancel = Default::default();
-                let expected = admission.runtime_in(interface, definitions, &cancel).ok()?;
-                let actual = admission.runtime_in(applied, definitions, &cancel).ok()?;
-                let receiver = admission.runtime_in(receiver, definitions, &cancel).ok()?;
-                let actual_receiver = admission.runtime_in(ty, definitions, &cancel).ok()?;
-                // Keys follow the supplying lookup scope, including after transport;
-                // output values keep their independent original type provenance.
-                let member = admission.lexical_id(member)?;
-                (actual_receiver == receiver && actual.satisfies(&expected))
+                // Lookup keys belong to this environment (including after
+                // transport); output values retain independent lexical origins.
+                (ty == receiver && applied.satisfies(interface))
                     .then(|| {
                         outputs
-                            .get(&member)
+                            .get(member)
                             .map(|argument| argument.view(owner))
                             .or_else(|| {
                                 applied
                                     .associated_types
-                                    .get(&member)
+                                    .get(member)
                                     .map(|ty| TypeView::new(ty, owner, None))
                             })
                     })
@@ -326,7 +308,7 @@ impl TypeBindings {
         Ok(NativeCallableRequirement {
             receiver: self.resolve(&required.receiver)?,
             interface,
-            member: required.member,
+            member: required.member.clone(),
             arguments: required
                 .arguments
                 .iter()

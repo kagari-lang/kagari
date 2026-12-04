@@ -8,9 +8,7 @@ use crate::{
     },
     runtime::tests::embedding::providers::{bind_host, declaration},
 };
-use kagari_common::identity::{
-    DefinitionKind, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::{DefinitionKind, PackageId, definition::DefinitionId};
 use kagari_runtime::{
     host::{HostError, HostObjectId, HostPathAdapter},
     native::{host, installation::source::HostRegistrations},
@@ -37,8 +35,8 @@ use std::sync::{Arc, Mutex};
 
 pub(super) struct NominalSchema {
     declarations: [ModuleDecl; 3],
-    types: Vec<DefinitionMetadata<TypeDeclaration>>,
-    count: Option<DefinitionMetadata<HostPathDeclaration>>,
+    types: Vec<TypeDeclaration>,
+    count: Option<HostPathDeclaration>,
 }
 
 impl NominalSchema {
@@ -69,12 +67,10 @@ impl NominalSchema {
                 ),
             ),
         ];
-        let context = DefinitionContext::new().unwrap();
         let [item, related, other] = std::array::from_fn(|i| {
-            let owner = context.intern_root(declarations[i].identity()).unwrap();
-            context
-                .intern_child(
-                    owner,
+            let owner = DefinitionId::root(declarations[i].identity().clone()).unwrap();
+            owner
+                .child(
                     DefinitionKind::HostType,
                     if i == 2 { "Other" } else { "Item" },
                     0,
@@ -82,26 +78,17 @@ impl NominalSchema {
                 .unwrap()
         });
         let count = count_access.map(|access| {
-            let field = context
-                .intern_child(item, DefinitionKind::Field, "related", 0)
-                .unwrap();
-            let count = context
-                .intern_child(related, DefinitionKind::Field, "count", 0)
-                .unwrap();
-            DefinitionMetadata::checked(
-                context.snapshot(),
-                HostPathDeclaration {
-                    root: item,
-                    segments: vec![
-                        HostPathSegmentDeclaration::Field(field),
-                        HostPathSegmentDeclaration::Field(count),
-                    ],
-                    access,
-                    schema_epoch: if access == PathAccess::ReadOnly { 7 } else { 0 },
-                },
-                &Default::default(),
-            )
-            .unwrap()
+            let field = item.child(DefinitionKind::Field, "related", 0).unwrap();
+            let count = related.child(DefinitionKind::Field, "count", 0).unwrap();
+            HostPathDeclaration {
+                root: item.clone(),
+                segments: vec![
+                    HostPathSegmentDeclaration::Field(field),
+                    HostPathSegmentDeclaration::Field(count),
+                ],
+                access,
+                schema_epoch: if access == PathAccess::ReadOnly { 7 } else { 0 },
+            }
         });
         let field = |name: &str, ty, path_access| FieldDef {
             name: name.into(),
@@ -115,7 +102,7 @@ impl NominalSchema {
         };
         let related_field = field(
             "related",
-            Ty::Host(related),
+            Ty::Host(related.clone()),
             count_access.unwrap_or(PathAccess::None),
         );
         let count_field = field(
@@ -147,28 +134,23 @@ impl NominalSchema {
             ),
         ]
         .into_iter()
-        .map(|(declaration, name, ownership, path_access, fields)| {
-            DefinitionMetadata::checked(
-                context.snapshot(),
-                TypeDeclaration {
-                    declaration,
-                    definition: TypeDef {
-                        name: name.into(),
-                        fields,
-                        kind: TypeDefKind::Host(HostTypePolicy {
-                            ownership,
-                            reflection: HostReflectionPolicy::Hidden,
-                            path_access,
-                        }),
-                        generic_params: vec![],
-                        bounds: vec![],
-                        variants: vec![],
-                    },
+        .map(
+            |(declaration, name, ownership, path_access, fields)| TypeDeclaration {
+                declaration,
+                definition: TypeDef {
+                    name: name.into(),
+                    fields,
+                    kind: TypeDefKind::Host(HostTypePolicy {
+                        ownership,
+                        reflection: HostReflectionPolicy::Hidden,
+                        path_access,
+                    }),
+                    generic_params: vec![],
+                    bounds: vec![],
+                    variants: vec![],
                 },
-                &Default::default(),
-            )
-            .unwrap()
-        })
+            },
+        )
         .collect();
         Self {
             declarations,
@@ -241,12 +223,7 @@ impl NominalSchema {
         source.with_packages(PackageEnvironment::new(scopes).unwrap())
     }
 
-    pub fn artifact(
-        &self,
-        engine: &KagariEngine,
-        filename: &str,
-        text: &str,
-    ) -> DefinitionMetadata<BytecodeArtifact> {
+    pub fn artifact(&self, engine: &KagariEngine, filename: &str, text: &str) -> BytecodeArtifact {
         let file = engine
             .set_source(filename, text.into(), SourceLayer::Base)
             .unwrap();
@@ -256,20 +233,13 @@ impl NominalSchema {
         engine.emit_artifact(&checked, Default::default()).unwrap()
     }
 
-    pub fn count_path(&self) -> &DefinitionMetadata<HostPathDeclaration> {
+    pub fn count_path(&self) -> &HostPathDeclaration {
         self.count.as_ref().unwrap()
     }
 
     /// Expected transitive schemas omit the installed, unrelated Other type.
-    pub fn required_types(&self, context: &DefinitionContext) -> Vec<TypeDeclaration> {
-        self.types[..2]
-            .iter()
-            .map(|ty| {
-                ty.import_into(context, &Default::default())
-                    .unwrap()
-                    .into_records()
-            })
-            .collect()
+    pub fn required_types(&self) -> Vec<TypeDeclaration> {
+        self.types[..2].to_vec()
     }
 }
 

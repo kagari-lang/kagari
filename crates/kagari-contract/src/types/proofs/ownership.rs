@@ -40,7 +40,7 @@ impl ProofCatalog<'_> {
         for table in self.implementations.iter() {
             budget.step(0)?;
             if let Some(applied) = table.interface()
-                && Protocol::from_definition(&applied.declaration, &self.definitions) == Some(other)
+                && Protocol::from_definition(&applied.declaration) == Some(other)
                 && overlapping(table.receiver(), receiver)
             {
                 return Ok(true);
@@ -59,9 +59,8 @@ impl ProofCatalog<'_> {
             return Ok(false);
         };
         if trait_impl_orphan_error(
-            self.module(*table.declaration())?,
-            &self.definitions,
-            interface.declaration,
+            table.declaration().module(),
+            &interface.declaration,
             table.receiver(),
             &interface.arguments,
         )
@@ -69,7 +68,7 @@ impl ProofCatalog<'_> {
         {
             return Ok(false);
         }
-        if is_library_forwarding_trait(&self.definitions, interface.declaration) {
+        if is_library_forwarding_trait(&interface.declaration) {
             let [method] = table.methods() else {
                 return Ok(false);
             };
@@ -81,15 +80,14 @@ impl ProofCatalog<'_> {
             return Ok(method.name == name
                 && method.implementation == CallableImplementation::Script
                 && library_forwarding_header_valid(
-                    &self.definitions,
-                    *table.declaration(),
+                    table.declaration(),
                     table.parameters(),
                     table.receiver(),
                     interface,
                     table.bounds(),
                 ));
         }
-        let kind = Protocol::from_definition(&interface.declaration, &self.definitions);
+        let kind = Protocol::from_definition(&interface.declaration);
         if kind == Some(Protocol::From)
             && interface.arguments.first().is_some_and(|input| {
                 input == table.receiver()
@@ -127,7 +125,7 @@ impl ProofCatalog<'_> {
             }
             // All nested checks share the override audit's work/cancellation budget.
             if self.explicit(
-                &intrinsic::applied(required, vec![], &self.definitions)?,
+                &intrinsic::applied(required, vec![])?,
                 table.receiver(),
                 table.bounds(),
                 &mut Default::default(),

@@ -14,8 +14,11 @@ use kagari::{
 };
 use kagari_common::identity::DefinitionKind;
 use kagari_derive::KagariValue;
-use kagari_runtime::native::{payload::Opaque, storage::NativeStorage, typed::NativeContext};
+use kagari_runtime::native::{
+    payload::Opaque, storage::NativeStorage, typed::NativeContext, types::TypeRef,
+};
 use kagari_source::package::PackageEnvironment;
+use kagari_types::declaration::module::ModuleDecl as NativeModuleDecl;
 use nominal::{Authored, AuthoredNominal};
 
 kagari_runtime::native_data! { struct Config { multiplier: i32 } }
@@ -128,21 +131,18 @@ fn main() {
         .native_installation()
         .executable_modules()
         .iter()
-        .find(|module| module.records().identity == owner)
+        .find(|module| module.identity == owner)
         .unwrap();
     let config = provider
-        .records()
         .native_storage
         .iter()
         .find(|entry| entry.definition.name == "Config")
         .unwrap();
+    let mut config_owner = NativeModuleDecl::new(provider.identity.clone());
+    config_owner.types.push(config.definition.clone());
+    let config = TypeRef::from_module(&config_owner, "Config").unwrap();
     let descriptor = runtime
-        .bind_native_type_declaration::<Config>(
-            &loaded.root(),
-            config.declaration,
-            provider.definitions(),
-            &[],
-        )
+        .bind_native_type::<Config>(&loaded.root(), &config, &[])
         .unwrap();
     let config = descriptor
         .create(

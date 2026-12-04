@@ -7,8 +7,7 @@ use crate::{
     types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
 };
 use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{mapping::DefinitionMappingError, table::DefinitionTable},
+    cancellation::CancellationToken, identity::references::DefinitionReferenceError,
 };
 use kagari_types::{
     declaration::verify::types_in_scope,
@@ -38,12 +37,11 @@ impl ConstructionRequirement {
         cancel: &CancellationToken,
     ) -> Result<bool, TypeTransformError> {
         if parameters.is_empty()
-            || !self.structurally_valid(parameters, catalog.definitions(), cancel)
+            || !self.structurally_valid(parameters, cancel)
             || !dynamic_interface_valid(
                 parameters,
                 &self.interface,
                 &|id| catalog.trait_contract(id),
-                catalog.definitions(),
                 cancel,
             )?
         {
@@ -90,7 +88,6 @@ impl ConstructionRequirement {
     pub fn structurally_valid(
         &self,
         parameters: &[GenericParam],
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
     ) -> bool {
         let Ok(interface) = TypeSubstitution::default().apply_nominal(&self.interface, cancel)
@@ -99,12 +96,7 @@ impl ConstructionRequirement {
         };
         self.receiver.within_wire_limits()
             && Ty::Trait(interface.clone()).within_wire_limits()
-            && types_in_scope(
-                [&self.receiver, &Ty::Trait(interface)],
-                parameters,
-                cancel,
-                definitions,
-            )
+            && types_in_scope([&self.receiver, &Ty::Trait(interface)], parameters, cancel)
     }
 }
 
@@ -135,14 +127,13 @@ impl ConstructionWitness {
     pub(crate) fn check_shape(
         &self,
         cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         EvidenceRef::Construction(self).check_shape(cancel)
     }
 
     pub fn structurally_valid(
         &self,
         parameters: &[GenericParam],
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
     ) -> bool {
         if self.check_shape(cancel).is_err() {
@@ -155,9 +146,7 @@ impl ConstructionWitness {
             if count > 4096
                 || depth > 64
                 || cancel.check().is_err()
-                || !witness
-                    .requirement
-                    .structurally_valid(parameters, definitions, cancel)
+                || !witness.requirement.structurally_valid(parameters, cancel)
             {
                 return false;
             }
@@ -167,19 +156,14 @@ impl ConstructionWitness {
                     operations,
                     constructions,
                 } => {
-                    if definitions.resolve(implementation.declaration).is_err()
+                    if (implementation.declaration).is_root()
                         || implementation.arguments.len() > 4096
                         || operations.len() > 4096
                         || constructions.len() > 4096
-                        || !types_in_scope(
-                            &implementation.arguments,
-                            parameters,
-                            cancel,
-                            definitions,
-                        )
+                        || !types_in_scope(&implementation.arguments, parameters, cancel)
                         || operations
                             .iter()
-                            .any(|operation| !operation.structurally_valid(parameters, definitions))
+                            .any(|operation| !operation.structurally_valid(parameters))
                     {
                         return false;
                     }
@@ -209,12 +193,11 @@ impl ConstructionWitness {
         cancel: &CancellationToken,
     ) -> Result<bool, TypeTransformError> {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        if !self.structurally_valid(parameters, catalog.definitions(), cancel)
+        if !self.structurally_valid(parameters, cancel)
             || !dynamic_interface_valid(
                 parameters,
                 &self.requirement.interface,
                 &|id| catalog.trait_contract(id),
-                catalog.definitions(),
                 cancel,
             )?
         {
@@ -228,14 +211,12 @@ impl ConstructionWitness {
                 let Ty::Trait(source) = &self.requirement.receiver else {
                     return Ok(false);
                 };
-                Ok(interface_upcast_targets(
-                    source,
-                    &self.requirement.receiver,
-                    cancel,
-                    catalog.definitions(),
-                    &|id| catalog.trait_contract(id),
-                )?
-                .contains(&self.requirement.interface))
+                Ok(
+                    interface_upcast_targets(source, &self.requirement.receiver, cancel, &|id| {
+                        catalog.trait_contract(id)
+                    })?
+                    .contains(&self.requirement.interface),
+                )
             }
             ConstructionSelection::Forward => {
                 self.requirement
@@ -245,4 +226,4 @@ impl ConstructionWitness {
     }
 }
 
-mod mapping;
+mod references;

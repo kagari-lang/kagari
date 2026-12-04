@@ -1,9 +1,6 @@
 //! Foreign table-slot obligations independent of source call reachability.
 use crate::source::program::{SourceProgramError, update_requests::RequestQueue};
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{ModuleIdentity, table::DefinitionTable},
-};
+use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_contract::types::ConcreteFunctionIdentity;
 use kagari_hir::{
     compile_input::program::CheckedModule, resolver::resolved::ResolvedName,
@@ -15,7 +12,6 @@ use kagari_types::ty::GenericParam;
 pub(super) struct ForeignInterfaces<'a> {
     pub modules: &'a [CheckedModule<'a>],
     pub root: &'a ModuleIdentity,
-    pub definitions: &'a DefinitionTable,
     pub cancel: &'a CancellationToken,
 }
 
@@ -26,17 +22,10 @@ impl ForeignInterfaces<'_> {
         instance: &ConcreteFunctionIdentity,
         requests: &mut RequestQueue,
     ) -> Result<(), SourceProgramError> {
-        let definitions = self.definitions;
         let root = self.root;
         let implementation = &instance.declaration;
         let arguments = &instance.arguments;
-        if arguments.is_empty()
-            || definitions
-                .resolve(*implementation)
-                .expect("checked implementation")
-                .module()
-                == caller
-        {
+        if arguments.is_empty() || implementation.module() == caller {
             return Ok(());
         }
         self.cancel.check().map_err(|_| ProgramError {
@@ -46,21 +35,10 @@ impl ForeignInterfaces<'_> {
         let owner = self
             .modules
             .iter()
-            .find(|module| {
-                module.source().module_identity()
-                    == definitions
-                        .resolve(*implementation)
-                        .expect("checked implementation")
-                        .module()
-            })
+            .find(|module| module.source().module_identity() == implementation.module())
             .ok_or_else(|| ProgramError {
                 module: Box::new(root.clone()),
-                kind: ProgramErrorKind::InterfaceContract(
-                    definitions
-                        .resolve(*implementation)
-                        .expect("checked implementation")
-                        .to_name(),
-                ),
+                kind: ProgramErrorKind::InterfaceContract(implementation.clone()),
             })?;
         let signature = owner
             .environment()
@@ -68,17 +46,12 @@ impl ForeignInterfaces<'_> {
             .implementation_signature(implementation)
             .ok_or_else(|| ProgramError {
                 module: Box::new(root.clone()),
-                kind: ProgramErrorKind::InterfaceContract(
-                    definitions
-                        .resolve(*implementation)
-                        .expect("checked implementation")
-                        .to_name(),
-                ),
+                kind: ProgramErrorKind::InterfaceContract(implementation.clone()),
             })?;
         for method in owner
             .environment()
             .aggregates()
-            .implementation_methods(definitions, signature)
+            .implementation_methods(signature)
         {
             if owner
                 .environment()
@@ -86,11 +59,9 @@ impl ForeignInterfaces<'_> {
                 .trait_(&signature.trait_type.declaration)
                 .is_some_and(|contract| {
                     contract.methods.iter().any(|required| {
-                        definitions
-                            .resolve(required.id)
-                            .expect("checked method")
-                            .last()
-                            == definitions.resolve(method).expect("checked method").last()
+                        required.id.name() == method.name()
+                            && required.id.kind() == method.kind()
+                            && required.id.occurrence() == method.occurrence()
                             && required.generic_params.len() > contract.generic_params.len()
                             && required
                                 .params
@@ -130,14 +101,14 @@ impl ForeignInterfaces<'_> {
                         })
                 });
             let instance = ConcreteFunctionIdentity {
-                declaration: method,
+                declaration: method.clone(),
                 arguments: if conditional {
                     arguments
                         .iter()
                         .enumerate()
                         .map(|(position, _)| {
                             GenericParam {
-                                owner: method,
+                                owner: method.clone(),
                                 position,
                             }
                             .as_type()
@@ -147,12 +118,12 @@ impl ForeignInterfaces<'_> {
                     arguments.clone()
                 },
             };
-            requests.function(instance, definitions).map_err(|error| {
-                SourceProgramError::Lowering {
+            requests
+                .function(instance)
+                .map_err(|error| SourceProgramError::Lowering {
                     module: Box::new(root.clone()),
                     error,
-                }
-            })?;
+                })?;
         }
         Ok(())
     }

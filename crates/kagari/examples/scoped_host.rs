@@ -10,17 +10,15 @@ use kagari::{
         source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
     },
 };
-use kagari_common::identity::metadata::DefinitionMetadata;
-use kagari_runtime::{
-    error::RuntimeError,
-    native::{
-        assembly::authoring::PendingBinding,
-        payload::Opaque,
-        storage::NativeStorage,
-        typed::{NativeContext, loans::LoanContext},
-    },
+use kagari_runtime::native::{
+    assembly::authoring::PendingBinding,
+    payload::Opaque,
+    storage::NativeStorage,
+    typed::{NativeContext, loans::LoanContext},
+    types::TypeRef,
 };
 use kagari_source::package::PackageEnvironment;
+use kagari_types::declaration::module::ModuleDecl as NativeModuleDecl;
 use kagari_types::reference::ReferenceAccess;
 
 kagari_runtime::native_data! { struct Player { hp: i32 } }
@@ -51,16 +49,11 @@ fn bind_actors(declaration: &ModuleDecl) -> NativeBindings<'_> {
                     header: "impl Player",
                     method,
                 },
-                move |signature, _| {
-                    DefinitionMetadata::checked(
-                        signature.definitions().clone(),
-                        NativeCallableContract {
-                            receiver_access: Some(receiver_access),
-                            ..Default::default()
-                        },
-                        &Default::default(),
-                    )
-                    .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))
+                move |_, _| {
+                    Ok(NativeCallableContract {
+                        receiver_access: Some(receiver_access),
+                        ..Default::default()
+                    })
                 },
                 adapter,
             )
@@ -126,21 +119,18 @@ fn main() {
         .native_installation()
         .executable_modules()
         .iter()
-        .find(|module| module.records().identity == actors)
+        .find(|module| module.identity == actors)
         .unwrap();
     let player = provider
-        .records()
         .native_storage
         .iter()
         .find(|entry| entry.definition.name == "Player")
         .unwrap();
+    let mut player_owner = NativeModuleDecl::new(provider.identity.clone());
+    player_owner.types.push(player.definition.clone());
+    let player = TypeRef::from_module(&player_owner, "Player").unwrap();
     let descriptor = runtime
-        .bind_native_type_declaration::<Player>(
-            &loaded.root(),
-            player.declaration,
-            provider.definitions(),
-            &[],
-        )
+        .bind_native_type::<Player>(&loaded.root(), &player, &[])
         .unwrap();
     let owned: Opaque<Player> = descriptor
         .create(

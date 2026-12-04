@@ -192,23 +192,16 @@ fn rust_trait_implementations_do_not_supply_implicit_script_traits() {
 fn opaque_method_import_rejects_forged_receiver_access() {
     let (module, _, _) = registration();
     let program = round_trip_program(compile_program(SOURCE, Some((&module, PROVIDER))));
-    let root = program.records().root.index();
-    let mut forged = program.records().clone();
+    let root = program.root.index();
+    let mut forged = program.clone();
     let inspect = forged.modules[root]
         .native_imports
         .iter_mut()
-        .find(|import| {
-            program
-                .definitions()
-                .resolve(import.instance.declaration)
-                .unwrap()
-                .last()
-                .is_some_and(|part| part.name == "inspect")
-        })
+        .find(|import| import.instance.declaration.name() == Some("inspect"))
         .unwrap();
     assert_eq!(inspect.receiver_access, Some(ReferenceAccess::Shared));
     inspect.receiver_access = Some(ReferenceAccess::Mutable);
-    assert!(verify_program(&forged, program.definitions(), &Default::default()).is_err());
+    assert!(verify_program(&forged, &Default::default()).is_err());
 }
 
 #[test]
@@ -221,15 +214,7 @@ fn native_inherent_members_support_prepared_calls_and_method_parameters() {
     let ty = runtime
         .bind_native_type::<PlayerState>(&_owner_program.root(), &declaration, &[])
         .unwrap();
-    let member = ty
-        .method_declaration(
-            &damage_declaration
-                .definitions()
-                .resolve(damage_declaration.id())
-                .unwrap()
-                .to_name(),
-        )
-        .unwrap();
+    let member = ty.method_declaration(&damage_declaration.id()).unwrap();
     let damage = runtime
         .bind_method_declaration::<(i32,), i32>(&member)
         .unwrap();

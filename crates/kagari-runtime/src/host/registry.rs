@@ -9,15 +9,7 @@ use crate::{
     metadata::{TypeId, TypeRegistry},
     value::carriers::RootedValue,
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{
-        DefinitionKind,
-        map::DefinitionContext,
-        metadata::DefinitionMetadata,
-        table::{DefinitionId, DefinitionTable},
-    },
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 
 use kagari_types::{
     declaration::{
@@ -30,18 +22,11 @@ use kagari_types::{
 
 impl Default for HostRegistry {
     fn default() -> Self {
-        Self::new(
-            DefinitionContext::new().expect("definition context allocation"),
-            None,
-        )
+        Self::new(None)
     }
 }
 
 impl HostRegistry {
-    pub fn definitions(&self) -> DefinitionTable {
-        self.definitions.snapshot()
-    }
-
     pub(crate) fn owner(&self) -> HostRegistryId {
         self.owner
     }
@@ -134,20 +119,6 @@ impl HostRegistry {
         registration: HostPathDescriptorRegistration,
         types: &TypeRegistry,
     ) -> Result<HostPathDescriptorId, RuntimeError> {
-        let mut registration = registration;
-        let cancel = CancellationToken::default();
-        let input =
-            DefinitionMetadata::checked(registration.definitions, registration.segments, &cancel)
-                .map_err(|error| RuntimeError::typed_path_validation(error.to_string()))?;
-        let adopted = if input.definitions().id() == self.definitions().id() {
-            input
-        } else {
-            input
-                .import_into(&self.definitions, &cancel)
-                .map_err(|error| RuntimeError::typed_path_validation(error.to_string()))?
-        };
-        (registration.definitions, registration.segments) = adopted.into_parts();
-        let definitions = self.definitions();
         let Some(root_type) = self.registered_types.get(&registration.root_type) else {
             return Err(RuntimeError::typed_path_validation(
                 "path descriptor root type is not registered",
@@ -172,7 +143,7 @@ impl HostRegistry {
                     let owner = self
                         .type_declarations
                         .iter()
-                        .find_map(|(declaration, id)| (*id == current).then_some(*declaration))
+                        .find_map(|(declaration, id)| (*id == current).then_some(declaration))
                         .ok_or_else(|| {
                             RuntimeError::typed_path_validation(
                                 "field owner is not a declared host type",
@@ -185,8 +156,10 @@ impl HostRegistry {
                         .fields
                         .iter()
                         .find(|field| {
-                            definitions.lookup_child(owner, DefinitionKind::Field, &field.name, 0)
-                                == Some(*declaration)
+                            declaration.parent() == Some(owner)
+                                && declaration.kind() == Some(DefinitionKind::Field)
+                                && declaration.occurrence() == Some(0)
+                                && declaration.name() == Some(field.name.as_str())
                         })
                         .ok_or_else(|| {
                             RuntimeError::typed_path_validation(
@@ -209,7 +182,7 @@ impl HostRegistry {
                 }
                 HostPathSegmentDeclaration::Index(declaration) => {
                     declaration
-                        .validate(&definitions)
+                        .validate()
                         .map_err(|error| RuntimeError::typed_path_validation(error.to_string()))?;
                     HostPathSegment::Index {
                         slot: DynamicPathArgSlot::new(declaration.slot as usize),
@@ -221,7 +194,7 @@ impl HostRegistry {
                 }
                 HostPathSegmentDeclaration::Virtual(declaration) => {
                     declaration
-                        .validate(&definitions)
+                        .validate()
                         .map_err(|error| RuntimeError::typed_path_validation(error.to_string()))?;
                     HostPathSegment::Virtual {
                         name: declaration.name.clone(),
@@ -239,7 +212,7 @@ impl HostRegistry {
                 .type_declarations
                 .iter()
                 .find_map(|(declaration, id)| {
-                    (*id == registration.root_type).then_some(*declaration)
+                    (*id == registration.root_type).then(|| declaration.clone())
                 })
                 .ok_or_else(|| {
                     RuntimeError::typed_path_validation("path root declaration is missing")
@@ -259,7 +232,6 @@ impl HostRegistry {
             registration,
             segments,
             &contract,
-            &definitions,
             declaration,
         )?;
         self.next_path_descriptor_id += 1;
@@ -269,14 +241,9 @@ impl HostRegistry {
 
     pub(crate) fn register_path(
         &mut self,
-        declaration: &DefinitionMetadata<HostPathDeclaration>,
+        declaration: &HostPathDeclaration,
         types: &TypeRegistry,
     ) -> Result<HostPathDescriptorId, RuntimeError> {
-        let adopted = declaration
-            .import_into(&self.definitions, &CancellationToken::default())
-            .map_err(|error| RuntimeError::typed_path_validation(error.to_string()))?;
-        let declaration = adopted.records();
-        let definitions = self.definitions();
         let contract = self
             .path_contract(declaration, types)
             .map_err(|error| RuntimeError::typed_path_validation(error.to_string()))?;
@@ -290,7 +257,6 @@ impl HostRegistry {
             HostPathDescriptorRegistration {
                 root_type,
                 result_type,
-                definitions,
                 segments: declaration.segments.clone(),
                 access: declaration.access,
                 schema_epoch: HostSchemaEpoch(declaration.schema_epoch),
@@ -301,13 +267,10 @@ impl HostRegistry {
 
     pub(crate) fn resolve_path(
         &self,
-        declaration: &DefinitionMetadata<HostPathDeclaration>,
+        declaration: &HostPathDeclaration,
     ) -> Result<HostPathDescriptorId, RuntimeError> {
-        let declaration = declaration
-            .import_into(&self.definitions, &CancellationToken::default())
-            .map_err(|error| RuntimeError::typed_path_validation(error.to_string()))?;
         let mut matches = self.path_descriptors.values().filter(|descriptor| {
-            descriptor.declaration == *declaration.records()
+            descriptor.declaration == *declaration
                 && self.path_adapters.contains_key(&descriptor.id)
         });
         let descriptor = matches

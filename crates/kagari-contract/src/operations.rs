@@ -1,6 +1,5 @@
 use crate::{numeric::NumericOperation, representation::semantic_representation};
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::table::DefinitionTable;
 use kagari_types::{
     declaration::verify::{concrete_type_valid, types_in_scope},
     language::binding,
@@ -36,29 +35,24 @@ pub enum BinaryOp {
 }
 
 /// Validate endpoint presence and physical types using the range's semantic type.
-pub fn range_operands_valid(
-    ty: &Ty,
-    start: Option<ValueType>,
-    end: Option<ValueType>,
-    definitions: &DefinitionTable,
-) -> bool {
+pub fn range_operands_valid(ty: &Ty, start: Option<ValueType>, end: Option<ValueType>) -> bool {
     let Ty::Range(item, kind) = ty else {
         return false;
     };
     ty.within_wire_limits()
-        && concrete_type_valid(ty, &Default::default(), definitions)
+        && concrete_type_valid(ty, &Default::default())
         && start == kind.has_start().then(|| semantic_representation(item))
         && end == kind.has_end().then(|| semantic_representation(item))
 }
 
-pub fn range_bound_valid(range: &Ty, bound: &Ty, table: &DefinitionTable) -> bool {
+pub fn range_bound_valid(range: &Ty, bound: &Ty) -> bool {
     let (Ty::Range(item, kind), Ty::Enum(nominal)) = (range, bound) else {
         return false;
     };
     range.within_wire_limits()
         && bound.within_wire_limits()
-        && types_in_scope([range, bound], &[], &Default::default(), table)
-        && binding::matches(&nominal.declaration, &binding::bound_declaration(), table)
+        && types_in_scope([range, bound], &[], &Default::default())
+        && binding::matches(&nominal.declaration, &binding::bound_declaration())
         && nominal.arguments.len() == 1
         && nominal.associated_types.is_empty()
         && (*kind == RangeKind::Full || nominal.arguments[0] == **item)

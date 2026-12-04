@@ -9,9 +9,8 @@ use kagari_common::span::Span;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMapper, DefinitionMappingError},
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::DefinitionId,
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
 use kagari_types::{
@@ -129,32 +128,15 @@ pub struct NativeContract {
 impl DefinitionReferences for NativeContract {
     fn visit_definition_ids(
         &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionMappingError>,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
         cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         self.callable_requirements
             .visit_definition_ids(visit, cancel)?;
         if let Some(result) = &self.concrete_result {
             result.visit_definition_ids(visit, cancel)?;
         }
         Ok(())
-    }
-}
-
-impl RemapDefinitions for NativeContract {
-    fn remap_definitions(
-        &self,
-        mapper: &mut DefinitionMapper<'_>,
-    ) -> Result<Self, DefinitionMappingError> {
-        Ok(Self {
-            host_policy: self.host_policy.clone(),
-            callable_requirements: self.callable_requirements.remap_definitions(mapper)?,
-            concrete_result: self
-                .concrete_result
-                .as_ref()
-                .map(|result| result.remap_definitions(mapper))
-                .transpose()?,
-        })
     }
 }
 

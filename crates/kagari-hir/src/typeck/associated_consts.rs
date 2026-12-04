@@ -18,7 +18,7 @@ use crate::{
 
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, table::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
@@ -156,14 +156,7 @@ pub(super) fn select_inherent<'a>(
         {
             continue;
         }
-        if !item.visibility.allows(
-            query
-                .definitions
-                .resolve(id)
-                .expect("scoped inherent constant")
-                .module(),
-            importer,
-        ) {
+        if !item.visibility.allows(id.module(), importer) {
             hidden = true;
             continue;
         }
@@ -223,12 +216,7 @@ pub(crate) fn validate(
         let mut defined = HashSet::default();
         for member in &item.associated_consts {
             let id = contract.and_then(|owner| {
-                declarations.definitions().lookup_child(
-                    owner.id,
-                    DefinitionKind::Const,
-                    &member.name,
-                    0,
-                )
+                declarations.member(&owner.id, DefinitionKind::Const, &member.name, 0)
             });
             let expected = id
                 .as_ref()
@@ -262,13 +250,7 @@ pub(crate) fn validate(
             for (id, member) in &contract.associated_consts {
                 if member.initializer.is_none() && !defined.contains(id) {
                     diagnostics.push(error(
-                        declarations
-                            .definitions()
-                            .resolve(*id)
-                            .expect("scoped associated constant")
-                            .last()
-                            .expect("associated constant")
-                            .name,
+                        id.name().expect("named declaration"),
                         "missing definition in trait implementation",
                         lowered.module.impls[item.id.index()]
                             .origin

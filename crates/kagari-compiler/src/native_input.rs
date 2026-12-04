@@ -51,11 +51,11 @@ pub fn verify_native_input(
     })?;
     // Compare the complete canonical wire facts, including floating-point bits,
     // layouts, concrete identities, imports and debug origins. The wire owner
-    // checks scope and resource bounds before returning either encoding.
-    let expected = encode_program_facts(bytecode.program(), bytecode.definitions(), cancel)
+    // checks resource bounds before returning either encoding.
+    let expected = encode_program_facts(bytecode.program(), cancel)
         .map_err(|error| conversion_error(error, cancel))?;
-    let actual = encode_program_facts(lowered.records(), lowered.definitions(), cancel)
-        .map_err(|error| conversion_error(error, cancel))?;
+    let actual =
+        encode_program_facts(&lowered, cancel).map_err(|error| conversion_error(error, cancel))?;
     if actual != expected {
         return Err(NativeInputError::Mismatch);
     }

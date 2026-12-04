@@ -12,7 +12,6 @@ use kagari_bytecode::{
     program::verified::VerifiedBytecodeProgram,
     source_package::{SourcePackageError, VerifiedSourcePackage},
 };
-use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{
@@ -51,7 +50,7 @@ impl Compilation {
     pub(crate) fn lower_with_demands(
         checked: &CheckedModule,
         options: &MirLoweringOptions,
-        retained: &DefinitionMetadata<DemandEnvelope>,
+        retained: &DemandEnvelope,
         implementation_headers: &[NamedDeclaration],
     ) -> CompileResult<Self> {
         Self::lower_impl(checked, options, Some((retained, implementation_headers)))
@@ -60,7 +59,7 @@ impl Compilation {
     fn lower_impl(
         checked: &CheckedModule,
         options: &MirLoweringOptions,
-        retained: Option<(&DefinitionMetadata<DemandEnvelope>, &[NamedDeclaration])>,
+        retained: Option<(&DemandEnvelope, &[NamedDeclaration])>,
     ) -> CompileResult<Self> {
         let inputs = Arc::new(CompilationInputs::capture(
             checked.inputs().clone(),
@@ -141,10 +140,7 @@ impl Compilation {
         (self.bytecode, self.mir, self.source)
     }
 
-    pub(crate) fn export(
-        self,
-        options: ArtifactOptions,
-    ) -> CompileResult<DefinitionMetadata<BytecodeArtifact>> {
+    pub(crate) fn export(self, options: ArtifactOptions) -> CompileResult<BytecodeArtifact> {
         options
             .lowering
             .cancel

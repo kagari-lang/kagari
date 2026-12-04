@@ -1,6 +1,7 @@
 //! Inspect verified struct layouts and interface identities without executing the program.
 
 use kagari_bytecode::{instruction::BytecodeInstruction, module::CallableTarget};
+use kagari_common::identity::definition::DefinitionId;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity},
@@ -105,14 +106,9 @@ fn main() {
         .iter()
         .find(|module| &module.identity == mir_program.root())
         .unwrap();
-    let definitions = ir.definitions();
-    let samples = definitions
-        .lookup_child(
-            definitions.lookup_root(&storage).unwrap(),
-            DefinitionKind::NativeType,
-            "Samples",
-            0,
-        )
+    let samples = DefinitionId::root(storage.clone())
+        .unwrap()
+        .child(DefinitionKind::NativeType, "Samples", 0)
         .unwrap();
     assert_eq!(ir.structures.len(), 3);
     inspect_layout(
@@ -149,11 +145,10 @@ fn main() {
         MirVerificationErrorKind::Cancelled,
     );
     let program = lower_program_to_bytecode(&mir_program, &cancel).unwrap();
-    let definitions = program.definitions();
     let bytecode = &program.program().modules[program.program().root.index()];
     assert!(bytecode.functions.iter().all(|function| {
         function.identity.as_ref().is_some_and(|identity| {
-            definitions.resolve(identity.declaration).unwrap().module() == &bytecode.identity
+            identity.declaration.module() == &bytecode.identity
                 && bytecode.function_table[function.id.index()].identity == function.identity
         })
     }));
@@ -165,10 +160,10 @@ fn main() {
             _ => None,
         })
         .expect("checked interface declaration");
-    let identity = definitions.resolve(interface.declaration).unwrap();
+    let identity = &interface.declaration;
     assert_eq!(identity.module(), &bytecode.identity);
     assert_eq!(
-        identity.segments().next().unwrap().kind,
+        identity.segments().first().unwrap().kind,
         DefinitionKind::Impl
     );
     let executable_table = bytecode
@@ -178,31 +173,18 @@ fn main() {
         .expect("executable interface table");
     assert_eq!(executable_table.methods.len(), 1);
     let method = &executable_table.methods[0];
-    assert_eq!(
-        definitions
-            .resolve(method.method)
-            .unwrap()
-            .last()
-            .unwrap()
-            .name,
-        "get"
-    );
+    assert_eq!(method.method.name().unwrap(), "get");
     let CallableTarget::Script(function) = method.target else {
         panic!("script implementation")
     };
     assert_eq!(
-        definitions
-            .resolve(
-                bytecode.functions[function.index()]
-                    .identity
-                    .as_ref()
-                    .unwrap()
-                    .declaration
-            )
+        bytecode.functions[function.index()]
+            .identity
+            .as_ref()
             .unwrap()
-            .last()
-            .unwrap()
-            .name,
+            .declaration
+            .name()
+            .unwrap(),
         "get"
     );
     // Static generic calls need no boxed table; the explicit Number value above
@@ -240,7 +222,7 @@ fn main() {
             if let BytecodeInstruction::MakeStruct {
                 structure, fields, ..
             } = instruction
-                && bytecode.structures[structure.index()].name(definitions) == Some("Pair")
+                && bytecode.structures[structure.index()].name() == Some("Pair")
             {
                 Some((structure, fields))
             } else {
@@ -262,11 +244,10 @@ fn main() {
     );
 }
 
-fn install_storage(provider: ProviderModule<'_>, cancel: &CancellationToken) -> NativeInstallation {
+fn install_storage(provider: ProviderModule, cancel: &CancellationToken) -> NativeInstallation {
     let catalog = DeclarationCatalog::from_checked_source(
         [CheckedSourceModule {
             identity: provider.identity.clone(),
-            definitions: provider.definitions,
             types: provider.types,
             traits: provider.traits,
             implementations: provider.implementations,
@@ -297,23 +278,22 @@ fn inspect_layout(
     arguments: &[Ty],
     fields: &[(&str, Ty, bool)],
 ) {
-    let definitions = ir.definitions();
     let layout = ir
         .structures
         .iter()
-        .find(|layout| layout.name(definitions) == Some(name))
+        .find(|layout| layout.name() == Some(name))
         .unwrap();
-    let identity = definitions.resolve(layout.declaration).unwrap();
+    let identity = &layout.declaration;
     assert_eq!(identity.module(), &ir.identity);
-    assert_eq!(identity.segments().count(), 1);
-    assert_eq!(identity.last().unwrap().occurrence, 0);
+    assert_eq!(identity.depth(), 1);
+    assert_eq!(identity.occurrence().unwrap(), 0);
     assert_eq!(layout.arguments, arguments);
     assert_eq!(layout.fields.len(), fields.len());
     println!("{}::{name}", identity.module());
     for (slot, (field, (name, ty, mutable))) in layout.fields.iter().zip(fields).enumerate() {
-        let identity = definitions.resolve(field.declaration).unwrap();
-        assert_eq!(identity.segments().count(), 2);
-        assert_eq!(identity.last().unwrap().occurrence, 0);
+        let identity = &field.declaration;
+        assert_eq!(identity.depth(), 2);
+        assert_eq!(identity.occurrence().unwrap(), 0);
         assert_eq!(
             (field.name.as_str(), &field.ty, field.mutable),
             (*name, ty, *mutable)

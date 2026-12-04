@@ -15,10 +15,9 @@ use kagari::{
 use kagari_bytecode::{
     instruction::NativeImportId,
     module::CallableTarget,
-    program::{BytecodeProgram, identity, verify_program},
+    program::{BytecodeProgram, verify_program},
 };
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
 use kagari_contract::types::{InterfaceBridge, PublicItem};
 use kagari_runtime::{
     error::RuntimeErrorKind,
@@ -54,7 +53,6 @@ fn host_associated_types_and_dynamic_interfaces_share_the_host_call_boundary() {
     let fixture = common::Fixture::new(Default::default(), |_, args| Ok(args[1]));
     let native_module = fixture
         .artifact
-        .records()
         .program
         .modules
         .iter()
@@ -144,19 +142,9 @@ fn host_child_interfaces_upcast_through_precompiled_parent_bridges() {
 #[test]
 fn invalid_host_associated_schemas_and_dispatch_targets_are_rejected() {
     let fixture = common::Fixture::new(Default::default(), |_, args| Ok(args[1]));
-    let definitions = DefinitionContext::new().unwrap();
-    let artifact = fixture
-        .artifact
-        .import_into(&definitions, &Default::default())
-        .unwrap()
-        .into_records();
-    let table = identity::collect(
-        &artifact.program.modules.iter().collect::<Vec<_>>(),
-        &definitions,
-        &Default::default(),
-    )
-    .unwrap();
-    verify_program(&artifact.program, &table, &Default::default()).unwrap();
+    let artifact = fixture.artifact.clone();
+
+    verify_program(&artifact.program, &Default::default()).unwrap();
     let native = artifact
         .program
         .modules
@@ -168,13 +156,7 @@ fn invalid_host_associated_schemas_and_dispatch_targets_are_rejected() {
         .modules
         .iter()
         .flat_map(|module| &module.native_imports)
-        .find(|import| {
-            table
-                .resolve(import.instance.declaration)
-                .unwrap()
-                .last()
-                .is_some_and(|part| part.name == "make")
-        })
+        .find(|import| import.instance.declaration.name() == Some("make"))
         .unwrap()
         .clone();
     for mutation in 0..6 {
@@ -214,17 +196,12 @@ fn invalid_host_associated_schemas_and_dispatch_targets_are_rejected() {
             _ => unreachable!(),
         }
         assert!(
-            verify_program(&program, &definitions.snapshot(), &Default::default()).is_err(),
+            verify_program(&program, &Default::default()).is_err(),
             "accepted mutation {mutation}"
         );
         assert!(
-            BytecodeArtifact::from_program(
-                program,
-                Default::default(),
-                &definitions,
-                &Default::default()
-            )
-            .is_err()
+            BytecodeArtifact::from_program(program, Default::default(), &Default::default())
+                .is_err()
         );
     }
 }
@@ -277,7 +254,7 @@ fn rooted_host_interfaces_survive_gc_reentry_reload_and_trap_cleanup() {
         .unwrap()
         .return_value;
     vm.collect_garbage().unwrap();
-    let method = fixture.method(&loaded);
+    let method = fixture.method();
     assert_eq!(
         vm.invoke_interface_method(&value, &method, &[RootedValue::from(21_i32)])
             .unwrap()
@@ -315,7 +292,7 @@ fn rooted_host_interfaces_survive_gc_reentry_reload_and_trap_cleanup() {
     .unwrap();
     let _new_program = _loaded_program.clone();
     let new = vm.select_program(&_new_program).unwrap();
-    let current_method = fixture.method(&new);
+    let current_method = fixture.method();
     let new_value = vm
         .execute_module(&new, "boxed", vm.execution_options())
         .unwrap()
@@ -398,18 +375,8 @@ fn host_associated_outputs_are_checked_against_trait_bounds_without_calls() {
         &engine,
         include_str!("../fixtures/host_interfaces/client-bounds.kgr"),
     );
-    let definitions = DefinitionContext::new().unwrap();
-    let artifact = artifact
-        .import_into(&definitions, &Default::default())
-        .unwrap()
-        .into_records();
-    let table = identity::collect(
-        &artifact.program.modules.iter().collect::<Vec<_>>(),
-        &definitions,
-        &Default::default(),
-    )
-    .unwrap();
-    verify_program(&artifact.program, &table, &Default::default()).unwrap();
+
+    verify_program(&artifact.program, &Default::default()).unwrap();
     let mut program = artifact.program;
     let module = program
         .modules
@@ -424,13 +391,8 @@ fn host_associated_outputs_are_checked_against_trait_bounds_without_calls() {
                 let Ty::Trait(trait_type) = &table.trait_type else {
                     unreachable!()
                 };
-                definitions
-                    .snapshot()
-                    .resolve(trait_type.declaration)
-                    .unwrap()
-                    .last()
-                    .is_some_and(|part| part.name == "Describe")
-                    .then_some(table.declaration)
+                (trait_type.declaration.name() == Some("Describe"))
+                    .then(|| table.declaration.clone())
             } else {
                 None
             }
@@ -439,15 +401,9 @@ fn host_associated_outputs_are_checked_against_trait_bounds_without_calls() {
     module.public_items.retain(
         |item| !matches!(item, PublicItem::InterfaceTable(table) if table.declaration == removed),
     );
-    assert!(verify_program(&program, &definitions.snapshot(), &Default::default()).is_err());
+    assert!(verify_program(&program, &Default::default()).is_err());
     assert!(
-        BytecodeArtifact::from_program(
-            program,
-            Default::default(),
-            &definitions,
-            &Default::default()
-        )
-        .is_err()
+        BytecodeArtifact::from_program(program, Default::default(), &Default::default()).is_err()
     );
 }
 
@@ -509,7 +465,7 @@ fn dynamic_host_calls_enforce_permissions_and_registered_output_contracts() {
         .execute_module(&loaded, "boxed", vm.execution_options())
         .unwrap()
         .return_value;
-    let method = fixture.method(&loaded);
+    let method = fixture.method();
     assert_eq!(
         vm.invoke_interface_method(&value, &method, &[RootedValue::from(42_i32)])
             .unwrap()
@@ -594,10 +550,7 @@ fn interface_method_results_validate_nested_host_roots() {
         .unwrap()
         .return_value;
     let method = runtime
-        .resolve_interface_method(
-            &value,
-            &fixture.method(&runtime.select_program(&loaded).unwrap()),
-        )
+        .resolve_interface_method(&value, &fixture.method())
         .unwrap();
     let selected = runtime.select_program(&loaded).unwrap();
     let host_value = runtime.host_root_value(root).unwrap();
@@ -635,9 +588,6 @@ fn interface_method_results_validate_nested_host_roots() {
     assert!(!runtime.is_quarantined());
 }
 
-fn artifact_program(
-    artifact: DefinitionMetadata<BytecodeArtifact>,
-) -> DefinitionMetadata<BytecodeProgram> {
-    let (definitions, artifact) = artifact.into_parts();
-    DefinitionMetadata::checked(definitions, artifact.program, &Default::default()).unwrap()
+fn artifact_program(artifact: BytecodeArtifact) -> BytecodeProgram {
+    artifact.program
 }

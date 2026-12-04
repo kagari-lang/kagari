@@ -9,7 +9,7 @@ use crate::{
 pub mod exports;
 
 use {
-    kagari_common::identity::{ModuleIdentity, mapping::DefinitionMappingError},
+    kagari_common::identity::{ModuleIdentity, definition::DefinitionId},
     kagari_source::{
         diagnostic::{Diagnostic, Severity},
         identity::{FileId, Revision},
@@ -47,8 +47,8 @@ pub enum ProgramCheckError {
     Diagnostics(Vec<ProgramDiagnostic>),
     /// Cooperative cancellation interrupted closure validation.
     Cancelled,
-    /// Checked facts could not be adopted into their definition identity tables.
-    Identity(DefinitionMappingError),
+    /// Checked module facts do not belong to the graph source unit.
+    InvalidSourceUnit(FileId),
     /// Checked public namespace records are ambiguous, incomplete or exceed their bound.
     Exports(String),
 }
@@ -115,6 +115,15 @@ impl CheckedProgram {
         Some((module, function))
     }
 
+    pub(crate) fn declares(&self, id: &DefinitionId) -> bool {
+        self.root()
+            .names
+            .catalog
+            .source_unit(id.module())
+            .and_then(|unit| self.source_module(unit))
+            .is_some_and(|module| module.declarations.owns_definition(id))
+    }
+
     fn source_module(&self, unit: SourceUnit) -> Option<&CheckedAnalysis> {
         let module = self.modules.get(*self.by_file.get(&unit.file)?)?;
         unit.matches(&module.lowered, &self.root().names.catalog)
@@ -131,7 +140,7 @@ impl AnalysisSnapshot {
     /// # Errors
     ///
     /// Returns [`ProgramCheckError`] for a missing file, invalid graph, error diagnostics,
-    /// cancellation or invalid definition metadata. Warnings alone do not reject a program.
+    /// cancellation or inconsistent source ownership. Warnings alone do not reject a program.
     ///
     /// # Example: follow an imported alias to its source function
     ///
@@ -192,7 +201,17 @@ impl AnalysisSnapshot {
             let file = self
                 .file(node.file)
                 .ok_or(ProgramCheckError::MissingFile(node.file))?;
-            let source_diagnostics = &file.result().facts().source_diagnostics;
+            let facts = file.result().facts();
+            let unit = facts.names.items.source_unit();
+            if file.source().revision() != node.revision
+                || unit.is_none_or(|unit| {
+                    unit.file != node.file
+                        || !unit.matches(&facts.lowered, &self.module_graph().catalog)
+                })
+            {
+                return Err(ProgramCheckError::InvalidSourceUnit(node.file));
+            }
+            let source_diagnostics = &facts.source_diagnostics;
             if physical_parses.insert((file.source().origin_id(), file.source().revision())) {
                 for diagnostic in source_diagnostics
                     .iter()
@@ -229,17 +248,7 @@ impl AnalysisSnapshot {
                     .iter()
                     .any(|diagnostic| diagnostic.severity == Severity::Error)
             {
-                modules.push(
-                    CheckedAnalysis::adopt_scoped(
-                        file.result().facts(),
-                        file.definitions(),
-                        cancel,
-                    )
-                    .map_err(|error| match error {
-                        DefinitionMappingError::Cancelled => ProgramCheckError::Cancelled,
-                        error => ProgramCheckError::Identity(error),
-                    })?,
-                );
+                modules.push(CheckedAnalysis::from_analyzed(file.result().facts()));
             }
         }
         cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;

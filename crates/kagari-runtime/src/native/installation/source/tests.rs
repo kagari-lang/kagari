@@ -17,11 +17,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity,
-        metadata::DefinitionMetadata,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_hir::{
@@ -54,14 +50,7 @@ use std::{cell::Cell, rc::Rc};
 const SOURCE: &str = include_str!("../../../../tests/fixtures/native/checked-source-provider.kgr");
 const I32: Ty = Ty::Builtin(BuiltinType::I32);
 
-type Binding = (DefinitionMetadata<NativeDeclaration>, PendingBinding);
-
-fn scoped<T: kagari_common::identity::scoped::DefinitionReferences>(
-    definitions: &DefinitionTable,
-    value: T,
-) -> DefinitionMetadata<T> {
-    DefinitionMetadata::checked(definitions.clone(), value, &Default::default()).unwrap()
-}
+type Binding = (NativeDeclaration, PendingBinding);
 
 struct Provider<'a> {
     file: &'a FileSignatures,
@@ -80,27 +69,28 @@ struct Provider<'a> {
 
 impl<'a> Provider<'a> {
     fn new(file: &'a FileSignatures) -> Self {
-        let defs = file.definitions();
-        let root = defs.lookup_root(file.source().module_identity()).unwrap();
-        let child = |parent, kind, name, occurrence| {
-            defs.lookup_child(parent, kind, name, occurrence).unwrap()
+        let root = DefinitionId::root(file.source().module_identity().clone())
+            .ok()
+            .unwrap();
+        let child = |parent: &DefinitionId, kind, name, occurrence| {
+            parent.child(kind, name, occurrence).ok().unwrap()
         };
-        let read = child(root, DefinitionKind::Trait, "Read", 0);
-        let impls = [0, 1, 2].map(|index| child(root, DefinitionKind::Impl, "", index));
-        let player = child(root, DefinitionKind::HostType, "Player", 0);
+        let read = child(&root, DefinitionKind::Trait, "Read", 0);
+        let impls = [0, 1, 2].map(|index| child(&root, DefinitionKind::Impl, "", index));
+        let player = child(&root, DefinitionKind::HostType, "Player", 0);
         Self {
             file,
-            read,
-            impls,
-            player,
-            baseline: child(read, DefinitionKind::Method, "baseline", 0),
-            default: child(read, DefinitionKind::Method, "sample", 0),
-            overridden: child(impls[1], DefinitionKind::Method, "sample", 0),
-            inherent: child(impls[2], DefinitionKind::Method, "raw", 0),
-            produce: child(root, DefinitionKind::Function, "produce", 0),
-            read_hp: child(root, DefinitionKind::Function, "read_hp", 0),
-            hp: child(player, DefinitionKind::Field, "hp", 0),
-            override_type: child(root, DefinitionKind::Struct, "Override", 0),
+            read: read.clone(),
+            impls: impls.clone(),
+            player: player.clone(),
+            baseline: child(&read, DefinitionKind::Method, "baseline", 0),
+            default: child(&read, DefinitionKind::Method, "sample", 0),
+            overridden: child(&impls[1], DefinitionKind::Method, "sample", 0),
+            inherent: child(&impls[2], DefinitionKind::Method, "raw", 0),
+            produce: child(&root, DefinitionKind::Function, "produce", 0),
+            read_hp: child(&root, DefinitionKind::Function, "read_hp", 0),
+            hp: child(&player, DefinitionKind::Field, "hp", 0),
+            override_type: child(&root, DefinitionKind::Struct, "Override", 0),
         }
     }
 
@@ -109,9 +99,7 @@ impl<'a> Provider<'a> {
     }
 
     fn signature(&self, id: DefinitionId) -> FnDecl {
-        checked_native_signature(self.file, id, &Default::default())
-            .unwrap()
-            .into_records()
+        checked_native_signature(self.file, &id, &Default::default()).unwrap()
     }
 
     fn schema(&self) -> TypeDef {
@@ -140,8 +128,8 @@ impl<'a> Provider<'a> {
 
     fn path(&self) -> HostPathDeclaration {
         HostPathDeclaration {
-            root: self.player,
-            segments: vec![HostPathSegmentDeclaration::Field(self.hp)],
+            root: self.player.clone(),
+            segments: vec![HostPathSegmentDeclaration::Field(self.hp.clone())],
             access: PathAccess::ReadOnly,
             schema_epoch: 27,
         }
@@ -150,7 +138,7 @@ impl<'a> Provider<'a> {
     fn requirement(&self, receiver: Ty, member: DefinitionId) -> NativeCallableRequirement {
         NativeCallableRequirement {
             receiver,
-            interface: nominal(self.read),
+            interface: nominal(self.read.clone()),
             member,
             arguments: vec![],
         }
@@ -174,8 +162,11 @@ impl<'a> Provider<'a> {
         let trait_def = TraitDef {
             name: "Read".into(),
             methods: vec![
-                baseline(Ty::SelfType(self.read), CallableImplementation::Required),
-                self.signature(self.default),
+                baseline(
+                    Ty::SelfType(self.read.clone()),
+                    CallableImplementation::Required,
+                ),
+                self.signature(self.default.clone()),
             ],
             associated_consts: vec![],
             associated_types: vec![],
@@ -184,7 +175,7 @@ impl<'a> Provider<'a> {
             generic_params: vec![],
             conversion_adapter: None,
         };
-        let override_type = Ty::Struct(nominal(self.override_type));
+        let override_type = Ty::Struct(nominal(self.override_type.clone()));
         let impl_decl = |for_type, trait_type, methods| ImplDecl {
             for_type,
             trait_type,
@@ -194,27 +185,31 @@ impl<'a> Provider<'a> {
         };
         let implementations = vec![
             (
-                self.impls[0],
+                self.impls[0].clone(),
                 impl_decl(
                     I32,
-                    Some(nominal(self.read)),
+                    Some(nominal(self.read.clone())),
                     vec![baseline(I32, CallableImplementation::Script)],
                 ),
             ),
             (
-                self.impls[1],
+                self.impls[1].clone(),
                 impl_decl(
                     override_type.clone(),
-                    Some(nominal(self.read)),
+                    Some(nominal(self.read.clone())),
                     vec![
                         baseline(override_type.clone(), CallableImplementation::Script),
-                        self.signature(self.overridden),
+                        self.signature(self.overridden.clone()),
                     ],
                 ),
             ),
             (
-                self.impls[2],
-                impl_decl(override_type, None, vec![self.signature(self.inherent)]),
+                self.impls[2].clone(),
+                impl_decl(
+                    override_type,
+                    None,
+                    vec![self.signature(self.inherent.clone())],
+                ),
             ),
         ];
         let mut host = self.schema();
@@ -222,7 +217,7 @@ impl<'a> Provider<'a> {
         DeclarationCatalog::from_checked_source(
             [CheckedSourceModule {
                 identity: self.identity().clone(),
-                definitions: self.file.definitions(),
+
                 traits: vec![trait_def],
                 implementations,
                 types: vec![
@@ -237,11 +232,11 @@ impl<'a> Provider<'a> {
                     },
                 ],
                 native_signatures: [
-                    self.default,
-                    self.overridden,
-                    self.inherent,
-                    self.produce,
-                    self.read_hp,
+                    self.default.clone(),
+                    self.overridden.clone(),
+                    self.inherent.clone(),
+                    self.produce.clone(),
+                    self.read_hp.clone(),
                 ]
                 .map(|id| self.signature(id))
                 .into(),
@@ -252,37 +247,33 @@ impl<'a> Provider<'a> {
     }
 
     fn host(&self) -> HostRegistrations {
-        let definitions = self.file.definitions();
         HostRegistrations {
-            types: vec![scoped(
-                definitions,
-                TypeDeclaration {
-                    declaration: self.player,
-                    definition: self.schema(),
-                },
-            )],
+            types: vec![TypeDeclaration {
+                declaration: self.player.clone(),
+                definition: self.schema(),
+            }],
             paths: vec![(
-                scoped(definitions, self.path()),
+                self.path(),
                 HostPathAdapter::new().with_read(|_, _| Ok(ValueView::from(17))),
             )],
         }
     }
 
     fn bindings(&self, count: &Rc<Cell<usize>>) -> Vec<Binding> {
-        let declaration = |id| NativeDeclaration {
-            declaration: id,
+        let declaration = |id: DefinitionId| NativeDeclaration {
+            declaration: id.clone(),
             function: self.signature(id),
             path_operation: None,
             concrete_result: None,
             callable_requirements: vec![],
         };
-        let mut default = declaration(self.default);
-        default.callable_requirements = vec![self.requirement(I32, self.baseline)];
+        let mut default = declaration(self.default.clone());
+        default.callable_requirements = vec![self.requirement(I32, self.baseline.clone())];
         let default_count = count.clone();
         let default_binding = PendingBinding::implementation_with(move |prep| {
             default_count.set(default_count.get() + 1);
             let declaration = prep.declaration();
-            let template = declaration.records();
+            let template = declaration;
             assert_eq!(template.function.params[0].name, "__receiver");
             assert_eq!(template.function.generic_params.len(), 1);
             let selected = SelectedCall::at_slot(declaration, 0)?;
@@ -296,12 +287,16 @@ impl<'a> Provider<'a> {
                 },
             )))
         });
-        let mut produce = declaration(self.produce);
+        let mut produce = declaration(self.produce.clone());
         let receiver = produce.function.generic_params[0].as_type();
         produce.concrete_result = Some(receiver.clone());
-        produce.callable_requirements = [self.baseline, self.default, self.baseline]
-            .map(|member| self.requirement(receiver.clone(), member))
-            .into();
+        produce.callable_requirements = [
+            self.baseline.clone(),
+            self.default.clone(),
+            self.baseline.clone(),
+        ]
+        .map(|member| self.requirement(receiver.clone(), member))
+        .into();
         let produce_count = count.clone();
         let produce_binding = PendingBinding::implementation_with(move |prep| {
             produce_count.set(produce_count.get() + 1);
@@ -324,7 +319,7 @@ impl<'a> Provider<'a> {
                 },
             ))
         });
-        let mut read_hp = declaration(self.read_hp);
+        let mut read_hp = declaration(self.read_hp.clone());
         read_hp.function.host_policy = Some(HostCallPolicy {
             passing: vec![HostPassingStyle::Owned],
             effects: Default::default(),
@@ -342,13 +337,12 @@ impl<'a> Provider<'a> {
         };
         [
             (default, default_binding),
-            (declaration(self.overridden), constant(20_i32)),
-            (declaration(self.inherent), constant(30_i32)),
+            (declaration(self.overridden.clone()), constant(20_i32)),
+            (declaration(self.inherent.clone()), constant(30_i32)),
             (produce, produce_binding),
             (read_hp, PendingBinding::path_operation()),
         ]
         .into_iter()
-        .map(|(decl, binding)| (scoped(self.file.definitions(), decl), binding))
         .collect()
     }
 }
@@ -409,11 +403,9 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
         assert_eq!(prepares.get(), 0);
     };
     let mut wrong_schema = provider.host();
-    let mut schema = wrong_schema.types.pop().unwrap().into_records();
+    let mut schema = wrong_schema.types.pop().unwrap();
     schema.definition.fields[0].mutable = true;
-    wrong_schema
-        .types
-        .push(scoped(provider.file.definitions(), schema));
+    wrong_schema.types.push(schema);
     rejected(
         provider.bindings(&prepares),
         wrong_schema,
@@ -422,9 +414,9 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
 
     let mut bindings = provider.bindings(&prepares);
     let (declaration, pending) = bindings.pop().unwrap();
-    let mut declaration = declaration.into_records();
+    let mut declaration = declaration;
     declaration.function.host_policy = None;
-    bindings.push((scoped(provider.file.definitions(), declaration), pending));
+    bindings.push((declaration, pending));
     rejected(
         bindings,
         provider.host(),
@@ -433,9 +425,9 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
 
     let mut bindings = provider.bindings(&prepares);
     let (declaration, pending) = bindings.swap_remove(3);
-    let mut declaration = declaration.into_records();
+    let mut declaration = declaration;
     declaration.concrete_result = Some(Ty::Builtin(BuiltinType::Bool));
-    bindings.push((scoped(provider.file.definitions(), declaration), pending));
+    bindings.push((declaration, pending));
     rejected(
         bindings,
         provider.host(),
@@ -457,7 +449,7 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
     let [evidence] = installation.executable_modules().as_ref() else {
         panic!("single provider owner")
     };
-    assert_eq!(evidence.records().native_declarations.len(), 5);
+    assert_eq!(evidence.native_declarations.len(), 5);
     let admitted = CheckedCompilation::from_program_with_provider_evidence(
         &checked,
         &[(provider.identity(), evidence)],
@@ -496,14 +488,7 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
                     .bytecode
                     .native_imports
                     .iter()
-                    .position(|entry| {
-                        module
-                            .definitions()
-                            .resolve(entry.binding)
-                            .is_ok_and(|view| {
-                                view.last().is_some_and(|part| part.name == "read_hp")
-                            })
-                    })
+                    .position(|entry| entry.binding.name() == Some("read_hp"))
                     .map(|index| (module, index))
             })
             .unwrap();

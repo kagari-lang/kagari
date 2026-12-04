@@ -14,7 +14,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext, table::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::{
     callable::{CallableImplementation, MethodPolicy},
@@ -28,7 +28,6 @@ use kagari_types::{
 use std::slice;
 
 struct Fixture {
-    context: DefinitionContext,
     marker: DefinitionId,
     contract: TraitDef,
     parameter: GenericParam,
@@ -36,18 +35,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let context = DefinitionContext::new().unwrap();
-        let root = context
-            .intern_root(&ModuleIdentity::single_file("construction.kgr"))
-            .unwrap();
-        let marker = context
-            .intern_child(root, DefinitionKind::Trait, "Marker", 0)
-            .unwrap();
-        let owner = context
-            .intern_child(root, DefinitionKind::Function, "erase", 0)
-            .unwrap();
+        let root = DefinitionId::root(ModuleIdentity::single_file("construction.kgr")).unwrap();
+        let marker = root.child(DefinitionKind::Trait, "Marker", 0).unwrap();
+        let owner = root.child(DefinitionKind::Function, "erase", 0).unwrap();
         Self {
-            context,
             marker,
             parameter: GenericParam { owner, position: 0 },
             contract: TraitDef {
@@ -67,9 +58,8 @@ impl Fixture {
         ProofCatalog::new(
             vec![],
             [],
-            [(self.marker, &self.contract)],
+            [(self.marker.clone(), &self.contract)],
             [],
-            &self.context.snapshot(),
             &Default::default(),
         )
         .unwrap()
@@ -77,7 +67,7 @@ impl Fixture {
 
     fn interface(&self) -> NominalTy {
         NominalTy {
-            declaration: self.marker,
+            declaration: self.marker.clone(),
             arguments: vec![],
             associated_types: Default::default(),
         }
@@ -95,12 +85,11 @@ impl Fixture {
 fn methodless_construction_requires_exact_selected_or_forwarded_evidence() {
     let fixture = Fixture::new();
     let cancel = CancellationToken::default();
-    let definitions = fixture.context.snapshot();
     let lookup = |id: &DefinitionId| (*id == fixture.marker).then_some(&fixture.contract);
     let bounds = [fixture.bound()];
     let parameters = slice::from_ref(&fixture.parameter);
     assert!(
-        required_operations(&bounds, &lookup, &cancel, &definitions)
+        required_operations(&bounds, &lookup, &cancel)
             .unwrap()
             .is_empty()
     );
@@ -116,9 +105,8 @@ fn methodless_construction_requires_exact_selected_or_forwarded_evidence() {
     let catalog = ProofCatalog::new(
         vec![],
         [],
-        [(fixture.marker, &fixture.contract)],
+        [(fixture.marker.clone(), &fixture.contract)],
         [],
-        &definitions,
         &cancel,
     )
     .unwrap();
@@ -133,17 +121,11 @@ fn methodless_construction_requires_exact_selected_or_forwarded_evidence() {
     );
     assert!(!forwarded.valid(&catalog, parameters, &[], &cancel).unwrap());
     assert!(!forwarded.valid(&catalog, &[], &bounds, &cancel).unwrap());
-    let root = fixture
-        .context
-        .intern_root(&ModuleIdentity::single_file("construction.kgr"))
-        .unwrap();
-    let declaration = fixture
-        .context
-        .intern_child(root, DefinitionKind::Impl, "MarkerForI32", 0)
-        .unwrap();
+    let root = DefinitionId::root(ModuleIdentity::single_file("construction.kgr")).unwrap();
+    let declaration = root.child(DefinitionKind::Impl, "MarkerForI32", 0).unwrap();
     let table = InterfaceTable {
         method_origins: Vec::new(),
-        declaration,
+        declaration: declaration.clone(),
         name: "MarkerForI32".into(),
         generic_params: vec![],
         bounds: vec![],
@@ -154,13 +136,11 @@ fn methodless_construction_requires_exact_selected_or_forwarded_evidence() {
         associated_type_families: vec![],
         bridge: None,
     };
-    let definitions = fixture.context.snapshot();
     let catalog = ProofCatalog::new(
         vec![Implementation::Interface(&table)],
         [],
-        [(fixture.marker, &fixture.contract)],
+        [(fixture.marker.clone(), &fixture.contract)],
         [],
-        &definitions,
         &cancel,
     )
     .unwrap();
@@ -183,9 +163,8 @@ fn methodless_construction_requires_exact_selected_or_forwarded_evidence() {
     let bridge_catalog = ProofCatalog::new(
         vec![Implementation::Interface(&forged_bridge)],
         [],
-        [(fixture.marker, &fixture.contract)],
+        [(fixture.marker.clone(), &fixture.contract)],
         [],
-        &definitions,
         &cancel,
     )
     .unwrap();
@@ -209,11 +188,11 @@ fn methodless_construction_requires_exact_selected_or_forwarded_evidence() {
 fn construction_capabilities_preserve_outputs_and_skip_static_only_traits() {
     let mut fixture = Fixture::new();
     let output = fixture
-        .context
-        .intern_child(fixture.marker, DefinitionKind::AssociatedType, "Item", 0)
+        .marker
+        .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
     fixture.contract.associated_types.push(AssociatedTypeDef {
-        declaration: output,
+        declaration: output.clone(),
         parameter_bounds: vec![],
         generic_params: vec![],
         bounds: vec![],
@@ -232,14 +211,14 @@ fn construction_capabilities_preserve_outputs_and_skip_static_only_traits() {
         Ty::Projection {
             receiver: Box::new(fixture.parameter.as_type()),
             interface: Box::new(fixture.interface()),
-            member: output,
+            member: output.clone(),
             arguments: vec![],
         }
     );
     let mut bound = fixture.bound();
     bound.constraints[0]
         .associated_types
-        .insert(output, Ty::Builtin(BuiltinType::I32));
+        .insert(output.clone(), Ty::Builtin(BuiltinType::I32));
     let requirements = required_constructions(
         slice::from_ref(&bound),
         slice::from_ref(&fixture.parameter),
@@ -252,8 +231,8 @@ fn construction_capabilities_preserve_outputs_and_skip_static_only_traits() {
         Ty::Builtin(BuiltinType::I32)
     );
     fixture
-        .context
-        .intern_child(fixture.marker, DefinitionKind::Method, "copy", 0)
+        .marker
+        .child(DefinitionKind::Method, "copy", 0)
         .unwrap();
     fixture.contract.methods.push(FnDecl {
         host_policy: None,
@@ -264,10 +243,10 @@ fn construction_capabilities_preserve_outputs_and_skip_static_only_traits() {
         bounds: vec![],
         params: vec![Param {
             name: "self".into(),
-            ty: Ty::SelfType(fixture.marker),
+            ty: Ty::SelfType(fixture.marker.clone()),
             mutable: false,
         }],
-        return_type: Ty::SelfType(fixture.marker),
+        return_type: Ty::SelfType(fixture.marker.clone()),
     });
     assert!(
         required_constructions(
@@ -300,23 +279,16 @@ fn construction_capabilities_preserve_outputs_and_skip_static_only_traits() {
 #[test]
 fn construction_capabilities_include_parents_and_immediate_associated_bounds() {
     let fixture = Fixture::new();
-    let root = fixture
-        .context
-        .intern_root(&ModuleIdentity::single_file("construction.kgr"))
-        .unwrap();
-    let owner = fixture
-        .context
-        .intern_child(root, DefinitionKind::Trait, "Container", 0)
-        .unwrap();
-    let member = fixture
-        .context
-        .intern_child(owner, DefinitionKind::AssociatedType, "Item", 0)
+    let root = DefinitionId::root(ModuleIdentity::single_file("construction.kgr")).unwrap();
+    let owner = root.child(DefinitionKind::Trait, "Container", 0).unwrap();
+    let member = owner
+        .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
     let child = TraitDef {
         name: "Container".into(),
         supertraits: vec![fixture.interface()],
         associated_types: vec![AssociatedTypeDef {
-            declaration: member,
+            declaration: member.clone(),
             generic_params: vec![],
             parameter_bounds: vec![],
             bounds: vec![fixture.interface()],
@@ -324,7 +296,7 @@ fn construction_capabilities_include_parents_and_immediate_associated_bounds() {
         ..fixture.contract.clone()
     };
     let application = NominalTy {
-        declaration: owner,
+        declaration: owner.clone(),
         arguments: vec![],
         associated_types: Default::default(),
     };
@@ -335,14 +307,12 @@ fn construction_capabilities_include_parents_and_immediate_associated_bounds() {
         },
         fixture.bound(),
     ];
-    let definitions = fixture.context.snapshot();
     let cancel = CancellationToken::default();
     let catalog = ProofCatalog::new(
         vec![],
         [],
-        [(fixture.marker, &fixture.contract), (owner, &child)],
+        [(fixture.marker.clone(), &fixture.contract), (owner, &child)],
         [],
-        &definitions,
         &cancel,
     )
     .unwrap();
@@ -358,14 +328,14 @@ fn construction_capabilities_include_parents_and_immediate_associated_bounds() {
         receiver: Ty::Projection {
             receiver: Box::new(fixture.parameter.as_type()),
             interface: Box::new(application),
-            member,
+            member: member.clone(),
             arguments: vec![]
         },
         interface: fixture.interface()
     }));
     let mut identity = bounds[0].constraints[0].clone();
     identity.associated_types.insert(
-        member,
+        member.clone(),
         Ty::Projection {
             receiver: Box::new(fixture.parameter.as_type()),
             interface: Box::new(bounds[0].constraints[0].clone()),
@@ -400,20 +370,11 @@ fn construction_capabilities_include_parents_and_immediate_associated_bounds() {
 #[test]
 fn closed_construction_evidence_substitutes_calls_and_bounds_expansion() {
     let fixture = Fixture::new();
-    let root = fixture
-        .context
-        .intern_root(&ModuleIdentity::single_file("construction.kgr"))
-        .unwrap();
-    let entry = fixture
-        .context
-        .intern_child(root, DefinitionKind::Function, "main", 0)
-        .unwrap();
-    let implementation = fixture
-        .context
-        .intern_child(root, DefinitionKind::Impl, "MarkerForBox", 0)
-        .unwrap();
+    let root = DefinitionId::root(ModuleIdentity::single_file("construction.kgr")).unwrap();
+    let entry = root.child(DefinitionKind::Function, "main", 0).unwrap();
+    let implementation = root.child(DefinitionKind::Impl, "MarkerForBox", 0).unwrap();
     let callee = ConcreteFunctionIdentity {
-        declaration: fixture.parameter.owner,
+        declaration: fixture.parameter.owner.clone(),
         arguments: vec![],
     };
     let scalar = Ty::Builtin(BuiltinType::I32);
@@ -441,7 +402,7 @@ fn closed_construction_evidence_substitutes_calls_and_bounds_expansion() {
                     },
                     selection: ConstructionSelection::Declared {
                         implementation: ConcreteFunctionIdentity {
-                            declaration: implementation,
+                            declaration: implementation.clone(),
                             arguments: vec![fixture.parameter.as_type()],
                         },
                         operations: vec![],

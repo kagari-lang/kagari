@@ -1,17 +1,22 @@
 //! Reload comparison carries contracts, not ordinary executable images.
-use kagari_bytecode::module::{BytecodeModule, PathRecord};
+use kagari_bytecode::module::{BytecodeModule, PathRecord, indexed_comparison::IndexedEvidence};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         ModuleIdentity,
-        mapping::{DefinitionMapper, DefinitionMappingError},
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::DefinitionId,
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
 use kagari_contract::{
     statics::StaticContract,
-    types::{PublicItem, TraitContract, named::NamedDeclaration},
+    types::{
+        PublicItem, TraitContract,
+        named::{
+            NamedDeclaration,
+            correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
+        },
+    },
 };
 use kagari_types::declaration::{NativeDeclaration, TypeDeclaration};
 
@@ -24,7 +29,7 @@ pub(super) struct ModuleContracts {
     pub(super) native_declarations: Vec<NativeDeclaration>,
     pub(super) public_items: Vec<PublicItem>,
     pub(super) statics: Vec<StaticContract>,
-    pub(super) ambiguous: Vec<BytecodeModule>,
+    pub(super) ambiguous: Vec<IndexedEvidence>,
 }
 
 impl ModuleContracts {
@@ -45,7 +50,7 @@ impl ModuleContracts {
                 .iter()
                 .any(|record| record.ambiguous_local_body.is_some())
             {
-                vec![module.clone()]
+                vec![IndexedEvidence::from_module(module)]
             } else {
                 Vec::new()
             },
@@ -61,9 +66,9 @@ impl ModuleContracts {
 impl DefinitionReferences for ModuleContracts {
     fn visit_definition_ids(
         &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionMappingError>,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
         cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         self.named_declarations
             .visit_definition_ids(visit, cancel)?;
         self.private_types.visit_definition_ids(visit, cancel)?;
@@ -77,22 +82,26 @@ impl DefinitionReferences for ModuleContracts {
     }
 }
 
-impl RemapDefinitions for ModuleContracts {
-    fn remap_definitions(
+impl NormalizeDefinitions for ModuleContracts {
+    fn normalize_definitions(
         &self,
-        mapper: &mut DefinitionMapper<'_>,
-    ) -> Result<Self, DefinitionMappingError> {
-        mapper.check()?;
+        normalization: &mut DefinitionNormalization<'_>,
+    ) -> Result<Self, DefinitionReferenceError> {
+        normalization.check()?;
         Ok(Self {
             identity: self.identity.clone(),
             paths: self.paths.clone(),
-            named_declarations: self.named_declarations.remap_definitions(mapper)?,
-            private_types: self.private_types.remap_definitions(mapper)?,
-            trait_contracts: self.trait_contracts.remap_definitions(mapper)?,
-            native_declarations: self.native_declarations.remap_definitions(mapper)?,
-            public_items: self.public_items.remap_definitions(mapper)?,
-            statics: self.statics.remap_definitions(mapper)?,
-            ambiguous: self.ambiguous.remap_definitions(mapper)?,
+            named_declarations: self
+                .named_declarations
+                .normalize_definitions(normalization)?,
+            private_types: self.private_types.normalize_definitions(normalization)?,
+            trait_contracts: self.trait_contracts.normalize_definitions(normalization)?,
+            native_declarations: self
+                .native_declarations
+                .normalize_definitions(normalization)?,
+            public_items: self.public_items.normalize_definitions(normalization)?,
+            statics: self.statics.normalize_definitions(normalization)?,
+            ambiguous: self.ambiguous.normalize_definitions(normalization)?,
         })
     }
 }

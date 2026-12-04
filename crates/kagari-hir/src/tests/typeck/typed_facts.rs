@@ -1,9 +1,7 @@
 use super::*;
-use kagari_common::identity::map::DefinitionContext;
 
 #[test]
 fn plain_function_calls_keep_fresh_return_flow() {
-    let context = DefinitionContext::new().unwrap();
     let lowered = common::lower_ok(
         r#"
 struct Point { var x: i32 }
@@ -19,7 +17,7 @@ fn main(point: Point) -> Point {
         .unwrap()
         .into_checked()
         .expect("resolver should succeed");
-    let typed = check_module(&context, &lowered, &names)
+    let typed = check_module(&lowered, &names)
         .into_checked()
         .expect("type checker should accept plain call");
     let function = lowered
@@ -37,12 +35,22 @@ fn main(point: Point) -> Point {
         typed.type_table.expr_type(tail_expr),
         Some(TypeId::Struct(crate::types::NominalType {
             associated_types: Default::default(),
-            declaration: common::definition(
-                &context.snapshot(),
-                &lowered,
-                kagari_common::identity::DefinitionKind::Struct,
-                "Point"
-            ),
+            declaration: names
+                .catalog
+                .source_declarations(names.items.source_unit().unwrap())
+                .unwrap()
+                .member(
+                    names
+                        .catalog
+                        .source_declarations(names.items.source_unit().unwrap())
+                        .unwrap()
+                        .root(),
+                    kagari_common::identity::DefinitionKind::Struct,
+                    "Point",
+                    0
+                )
+                .unwrap()
+                .clone(),
             arguments: Vec::new()
         }))
     );
@@ -50,14 +58,13 @@ fn main(point: Point) -> Point {
 
 #[test]
 fn records_expression_types_for_resolved_body_expressions() {
-    let context = DefinitionContext::new().unwrap();
     let lowered =
         common::lower_ok("fn main(value: i32) -> i32 { val next: i32 = value + 1; next }");
     let names = resolve_names(&lowered)
         .unwrap()
         .into_checked()
         .expect("resolver should succeed");
-    let typed = check_module(&context, &lowered, &names)
+    let typed = check_module(&lowered, &names)
         .into_checked()
         .expect("type checker should succeed");
     let function = &lowered.module.functions[0];
@@ -84,13 +91,12 @@ fn records_expression_types_for_resolved_body_expressions() {
 
 #[test]
 fn allows_assignment_to_var_local_but_not_val_local_or_param() {
-    let context = DefinitionContext::new().unwrap();
     let var_local = common::lower_ok("fn foo() -> i32 { var x: i32 = 1; x = 2; x }");
     let names = resolve_names(&var_local)
         .unwrap()
         .into_checked()
         .expect("resolver should succeed");
-    let typed = check_module(&context, &var_local, &names)
+    let typed = check_module(&var_local, &names)
         .into_checked()
         .expect("type checker should succeed");
     let function = &var_local.module.functions[0];
@@ -106,7 +112,6 @@ fn allows_assignment_to_var_local_but_not_val_local_or_param() {
 
 #[test]
 fn allows_assignment_to_var_field_and_index_places() {
-    let context = DefinitionContext::new().unwrap();
     let field_assignment = common::lower_ok(
         r#"
 struct Point { var x: i32 }
@@ -123,7 +128,7 @@ fn main() -> i32 {
         .unwrap()
         .into_checked()
         .expect("resolver should succeed");
-    let typed = check_module(&context, &field_assignment, &names)
+    let typed = check_module(&field_assignment, &names)
         .into_checked()
         .expect("field assignment should type check");
     let function = &field_assignment.module.functions[0];
@@ -150,7 +155,7 @@ fn main(point: Point) -> i32 {
         .unwrap()
         .into_checked()
         .expect("resolver should succeed");
-    let typed = check_module(&context, &param_field_assignment, &names)
+    let typed = check_module(&param_field_assignment, &names)
         .into_checked()
         .expect("var field assignment through parameter should type check");
     let function = &param_field_assignment.module.functions[0];
@@ -176,7 +181,7 @@ fn main() -> i32 {
         .unwrap()
         .into_checked()
         .expect("resolver should succeed");
-    let typed = check_module(&context, &index_assignment, &names)
+    let typed = check_module(&index_assignment, &names)
         .into_checked()
         .expect("index assignment should type check");
     let function = &index_assignment.module.functions[0];
@@ -192,13 +197,12 @@ fn main() -> i32 {
 
 #[test]
 fn records_named_match_pattern_binding_type() {
-    let context = DefinitionContext::new().unwrap();
     let lowered = common::lower_ok("fn foo(value: i32) -> i32 { match value { bound => bound } }");
     let names = resolve_names(&lowered)
         .unwrap()
         .into_checked()
         .expect("resolver should succeed");
-    let typed = check_module(&context, &lowered, &names)
+    let typed = check_module(&lowered, &names)
         .into_checked()
         .expect("type checker should succeed");
     let function = &lowered.module.functions[0];
@@ -223,7 +227,6 @@ fn records_named_match_pattern_binding_type() {
 
 #[test]
 fn records_const_reference_types() {
-    let context = DefinitionContext::new().unwrap();
     let lowered = common::lower_ok(
         r#"
 const VERSION: i32 = 1;
@@ -235,7 +238,7 @@ fn main() -> i32 { VERSION }
         .unwrap()
         .into_checked()
         .expect("resolver should succeed");
-    let typed = check_module(&context, &lowered, &names)
+    let typed = check_module(&lowered, &names)
         .into_checked()
         .expect("type checker should succeed");
     let function = lowered

@@ -2,20 +2,12 @@
 use crate::{
     artifact::{ArtifactFingerprint, ArtifactValidationError, validate_program_resource_limits},
     program::{
-        BytecodeProgram, ModuleRef, construction::UpdateCoverage, exports::ExportTarget, identity,
+        BytecodeProgram, ModuleRef, construction::UpdateCoverage, exports::ExportTarget,
         verify_graph,
     },
     suspension::{AwaitLiveness, ProgramSuspensions},
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{
-        map::DefinitionContext,
-        mapping::DefinitionMappingError,
-        metadata::DefinitionMetadata,
-        table::{DefinitionId, DefinitionTable},
-    },
-};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 
 use kagari_contract::updates::demands::Coverage;
 use std::collections::HashMap;
@@ -46,14 +38,14 @@ pub(crate) struct ProgramVerification {
 #[derive(Debug, Clone)]
 pub struct VerifiedBytecodeProgram {
     product_identity: VerifiedProductIdentity,
-    metadata: DefinitionMetadata<BytecodeProgram>,
+    program: BytecodeProgram,
     verification: ProgramVerification,
 }
 
 /// Canonical product identity issued only after bytecode verification.
 /// This certificate retains neither executable bytes nor execution authority. Its
 /// fingerprint is a consistency check, not authentication of source authorship.
-/// Identity-preserving imports retain it; editable extraction loses the seal.
+/// Equivalent verified portable products have the same canonical identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VerifiedProductIdentity {
     fingerprint: ArtifactFingerprint,
@@ -70,71 +62,29 @@ impl VerifiedBytecodeProgram {
         self.product_identity
     }
 
-    /// Validate already scoped records and retain their exact immutable identities.
-    ///
-    /// Compiler output has already collected implicit declaration names. This
-    /// entrypoint checks the same resource and graph obligations as editable
-    /// input; possessing scoped metadata alone grants no executable authority.
-    pub fn from_metadata(
-        metadata: DefinitionMetadata<BytecodeProgram>,
-        cancel: &CancellationToken,
-    ) -> Result<Self, ArtifactValidationError> {
-        cancel
-            .check()
-            .map_err(|_| ArtifactValidationError::Identity(DefinitionMappingError::Cancelled))?;
-        validate_program_resource_limits(metadata.records(), metadata.definitions(), cancel)?;
-        let verification = verify_graph(metadata.records(), metadata.definitions(), cancel)
-            .map_err(ArtifactValidationError::Bytecode)?;
-        cancel
-            .check()
-            .map_err(|_| ArtifactValidationError::Identity(DefinitionMappingError::Cancelled))?;
-        let product_identity = VerifiedProductIdentity {
-            fingerprint: ArtifactFingerprint::checked_program(
-                metadata.records(),
-                metadata.definitions(),
-                cancel,
-            )?,
-        };
-        Ok(Self {
-            product_identity,
-            metadata,
-            verification,
-        })
-    }
-
+    /// Verify editable bytecode and retain the exact program and its evidence.
     pub fn new(
         program: BytecodeProgram,
-        context: &DefinitionContext,
         cancel: &CancellationToken,
     ) -> Result<Self, ArtifactValidationError> {
-        validate_program_resource_limits(&program, &context.snapshot(), cancel)?;
-        let definitions =
-            identity::collect(&program.modules.iter().collect::<Vec<_>>(), context, cancel)
-                .map_err(ArtifactValidationError::Bytecode)?;
-        let verification = verify_graph(&program, &definitions, cancel)
-            .map_err(ArtifactValidationError::Bytecode)?;
-        Self::from_verified(program, verification, definitions, cancel)
+        validate_program_resource_limits(&program, cancel)?;
+        let verification =
+            verify_graph(&program, cancel).map_err(ArtifactValidationError::Bytecode)?;
+        Self::from_verified(program, verification, cancel)
     }
 
     // Only bytecode-owned validation may retain evidence without repeating it.
     pub(crate) fn from_verified(
         program: BytecodeProgram,
         verification: ProgramVerification,
-        definitions: DefinitionTable,
         cancel: &CancellationToken,
     ) -> Result<Self, ArtifactValidationError> {
-        let metadata = DefinitionMetadata::checked(definitions, program, cancel)
-            .map_err(ArtifactValidationError::Identity)?;
         let product_identity = VerifiedProductIdentity {
-            fingerprint: ArtifactFingerprint::checked_program(
-                metadata.records(),
-                metadata.definitions(),
-                cancel,
-            )?,
+            fingerprint: ArtifactFingerprint::checked_program(&program, cancel)?,
         };
         Ok(Self {
             product_identity,
-            metadata,
+            program,
             verification,
         })
     }
@@ -147,7 +97,7 @@ impl VerifiedBytecodeProgram {
     }
 
     /// Exact slots for retained public leaves and the separate entry in this Program.
-    /// IDs belong to `definitions()`; these records cannot verify a different Program.
+    /// A matching declaration name does not make a slot valid in another Program.
     pub fn export_targets(&self) -> &HashMap<DefinitionId, ExportTarget> {
         &self.verification.exports
     }
@@ -164,20 +114,16 @@ impl VerifiedBytecodeProgram {
     }
 
     pub fn program(&self) -> &BytecodeProgram {
-        self.metadata.records()
+        &self.program
     }
 
-    pub fn definitions(&self) -> &DefinitionTable {
-        self.metadata.definitions()
+    /// Copy editable records without the verification seal.
+    pub fn to_unverified(&self) -> BytecodeProgram {
+        self.program.clone()
     }
 
-    /// Copy editable records with their retained identity scope, without the seal.
-    pub fn to_unverified(&self) -> DefinitionMetadata<BytecodeProgram> {
-        self.metadata.clone()
-    }
-
-    /// Extract editable records with their retained identity scope, without the seal.
-    pub fn into_unverified(self) -> DefinitionMetadata<BytecodeProgram> {
-        self.metadata
+    /// Extract editable records without the verification seal.
+    pub fn into_unverified(self) -> BytecodeProgram {
+        self.program
     }
 }

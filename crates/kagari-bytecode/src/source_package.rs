@@ -16,12 +16,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        mapping::{DefinitionMapper, DefinitionMappingError},
-        metadata::DefinitionMetadata,
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::DefinitionTable,
-    },
+    identity::references::{DefinitionReferenceError, check_cancel},
 };
 use kagari_contract::source::{ExecutableSource, SourcePackage};
 use std::sync::Arc;
@@ -31,13 +26,13 @@ use std::sync::Arc;
 #[derive(Debug, Clone)]
 pub struct VerifiedSourcePackage {
     product_identity: VerifiedProductIdentity,
-    metadata: Arc<DefinitionMetadata<SourcePackage>>,
+    records: Arc<SourcePackage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SourcePackageError {
     #[error("source package identity or resource error: {0}")]
-    Identity(#[from] DefinitionMappingError),
+    Identity(#[from] DefinitionReferenceError),
     #[error("source package does not match the executable product")]
     ExecutableMismatch,
     #[error("executable product has no compiler-captured source manifest")]
@@ -51,107 +46,54 @@ pub enum SourcePackageError {
 }
 
 impl VerifiedSourcePackage {
-    /// Import identities into the supplied bytecode scope and validate all associations.
+    /// Validate all source associations against the exact executable product.
     /// Hashes establish consistency, not trusted authorship of arbitrary input text.
     pub fn validate(
-        package: DefinitionMetadata<SourcePackage>,
+        package: SourcePackage,
         program: &VerifiedBytecodeProgram,
         cancel: &CancellationToken,
     ) -> Result<Self, SourcePackageError> {
-        package.records().validate_limits(cancel)?;
-        let definitions = program.definitions();
-        let records = package
-            .records()
-            .remap_definitions(&mut DefinitionMapper::new(
-                &mut |id| {
-                    definitions
-                        .lookup_view(package.definitions().resolve(*id)?)
-                        .ok_or(DefinitionMappingError::InvalidContract)
-                },
-                definitions,
-                cancel,
-            ))?;
-        if records.executable_fingerprint != program.product_identity().fingerprint().0 {
+        package.validate_limits(cancel)?;
+        let product_identity = program.product_identity();
+        if package.executable_fingerprint != product_identity.fingerprint().0 {
             return Err(SourcePackageError::ExecutableMismatch);
         }
-        validation::validate(&records, program.program(), definitions, cancel)?;
-        Ok(Self {
-            product_identity: program.product_identity(),
-            metadata: Arc::new(DefinitionMetadata::checked(
-                definitions.clone(),
-                records,
-                cancel,
-            )?),
-        })
+        validation::validate(&package, program.program(), cancel)?;
+        check_cancel(cancel)?;
+        Ok(Self::from_validated(package, product_identity))
     }
 
     /// Only bytecode-owned envelope validation may transfer already checked records.
     pub(crate) fn from_validated(
-        metadata: DefinitionMetadata<SourcePackage>,
+        records: SourcePackage,
         product_identity: VerifiedProductIdentity,
     ) -> Self {
         Self {
             product_identity,
-            metadata: Arc::new(metadata),
+            records: Arc::new(records),
         }
     }
 
     /// Attach already verified source to the same canonical verified product.
-    /// All references are mapped by exact portable identity into the supplied scope;
-    /// missing references reject rather than inventing IDs. No executable is read or
-    /// reverified. Cancellation is checked even for same-scope and mismatch paths.
-    /// The caller must supply the retained scope of its immutable receiving product.
     pub fn for_product(
         &self,
         product_identity: VerifiedProductIdentity,
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
     ) -> Result<Self, SourcePackageError> {
-        cancel
-            .check()
-            .map_err(|_| DefinitionMappingError::Cancelled)?;
+        check_cancel(cancel)?;
         if self.product_identity != product_identity {
             return Err(SourcePackageError::ExecutableMismatch);
         }
-        if self.definitions().id() == definitions.id() {
-            self.records().visit_definition_ids(
-                &mut |id| definitions.resolve(*id).map(|_| ()).map_err(Into::into),
-                cancel,
-            )?;
-            cancel
-                .check()
-                .map_err(|_| DefinitionMappingError::Cancelled)?;
-            return Ok(self.clone());
-        }
-        let records = self
-            .records()
-            .remap_definitions(&mut DefinitionMapper::new(
-                &mut |id| {
-                    definitions
-                        .lookup_view(self.definitions().resolve(*id)?)
-                        .ok_or(DefinitionMappingError::InvalidContract)
-                },
-                definitions,
-                cancel,
-            ))?;
-        let metadata = DefinitionMetadata::checked(definitions.clone(), records, cancel)?;
-        cancel
-            .check()
-            .map_err(|_| DefinitionMappingError::Cancelled)?;
-        Ok(Self::from_validated(metadata, product_identity))
+        Ok(self.clone())
     }
 
     pub fn records(&self) -> &SourcePackage {
-        self.metadata.records()
+        &self.records
     }
 
-    pub fn definitions(&self) -> &DefinitionTable {
-        self.metadata.definitions()
-    }
-
-    /// Returns editable records and their scope, not a reusable validation seal.
-    pub fn to_unverified(&self) -> DefinitionMetadata<SourcePackage> {
-        self.metadata.as_ref().clone()
+    /// Returns editable records, not a reusable validation seal.
+    pub fn to_unverified(&self) -> SourcePackage {
+        self.records.as_ref().clone()
     }
 }
 
@@ -167,14 +109,11 @@ pub fn executable_sources(
 pub(crate) fn validate_records(
     package: &SourcePackage,
     program: &BytecodeProgram,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<(), SourcePackageError> {
     package.validate_limits(cancel)?;
-    if package.executable_fingerprint
-        != ArtifactFingerprint::checked_program(program, definitions, cancel)?.0
-    {
+    if package.executable_fingerprint != ArtifactFingerprint::checked_program(program, cancel)?.0 {
         return Err(SourcePackageError::ExecutableMismatch);
     }
-    validation::validate(package, program, definitions, cancel)
+    validation::validate(package, program, cancel)
 }

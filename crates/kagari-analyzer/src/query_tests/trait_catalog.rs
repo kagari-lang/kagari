@@ -48,9 +48,8 @@ fn native_and_script_defaults_keep_source_identity() {
         "{:?}",
         file.result().diagnostics()
     );
-    let authoring_catalog = file.to_unverified(&Default::default()).unwrap();
-    let definitions = authoring_catalog.definitions();
-    let catalog = &authoring_catalog.records().facts().aggregates;
+
+    let catalog = &file.result().facts().aggregates;
     let local = catalog
         .traits()
         .find(|item| item.declaration.name == "Local")
@@ -83,8 +82,7 @@ fn native_and_script_defaults_keep_source_identity() {
             "{:?}",
             native.result().diagnostics()
         );
-        let authoring = native.to_unverified(&Default::default()).unwrap();
-        let facts = authoring.records().facts();
+        let facts = native.result().facts();
         let Some(ResolvedName::Function(function)) =
             facts.declarations.definition_target(&method.id)
         else {
@@ -131,12 +129,13 @@ fn native_and_script_defaults_keep_source_identity() {
             .structures()
             .find(|item| item.declaration.name == "Point")
             .unwrap()
-            .id,
+            .id
+            .clone(),
         arguments: vec![],
         associated_types: Default::default(),
     });
     let interface = NominalType {
-        declaration: local.id,
+        declaration: local.id.clone(),
         arguments: vec![],
         associated_types: Default::default(),
     };
@@ -151,30 +150,18 @@ fn native_and_script_defaults_keep_source_identity() {
         cancel: &cancel,
     };
     let (default, _) = catalog
-        .implementation_method(
-            definitions,
-            &local.methods[1].id,
-            &interface,
-            &point,
-            search,
-        )
+        .implementation_method(&local.methods[1].id, &interface, &point, search)
         .unwrap()
         .unwrap();
     assert_eq!(
-        catalog.default_method(definitions, &default).unwrap().1.id,
+        catalog.default_method(&default).unwrap().1.id,
         local.methods[1].id
     );
     let (overridden, _) = catalog
-        .implementation_method(
-            definitions,
-            &local.methods[2].id,
-            &interface,
-            &point,
-            search,
-        )
+        .implementation_method(&local.methods[2].id, &interface, &point, search)
         .unwrap()
         .unwrap();
-    assert!(catalog.default_method(definitions, &overridden).is_none());
+    assert!(catalog.default_method(&overridden).is_none());
 }
 
 #[test]
@@ -206,31 +193,21 @@ fn imported_methods_keep_checked_parameters_self_types_and_source_targets() {
     let root = insert(&mut sources, "root", text);
     let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let analysis = snapshot.file(root).unwrap();
-    let authoring_facts = analysis.to_unverified(&Default::default()).unwrap();
-    let facts = authoring_facts.records().facts();
+    let facts = analysis.result().facts();
     assert_eq!(
         facts
             .aggregates
             .traits()
-            .filter(|t| analysis
-                .definitions()
-                .resolve(t.id)
-                .unwrap()
-                .module()
-                .package()
-                .as_str()
-                == "pkg")
+            .filter(|t| t.id.module().package().as_str() == "pkg")
             .count(),
         2
     );
-    assert!(facts.aggregates.traits().all(|t| {
-        !analysis
-            .definitions()
-            .resolve(t.id)
-            .unwrap()
-            .module()
-            .path_eq(&["unused"])
-    }));
+    assert!(
+        facts
+            .aggregates
+            .traits()
+            .all(|t| { !t.id.module().path_eq(&["unused"]) })
+    );
     assert_eq!(
         analysis
             .queries()
@@ -316,9 +293,8 @@ fn invalid_method_parameter_does_not_discard_later_parameters_or_cascade_errors(
     let root = insert(&mut sources, "root", text);
     let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let file = snapshot.file(root).unwrap();
-    let authoring_method = file.to_unverified(&Default::default()).unwrap();
-    let method = &authoring_method
-        .records()
+    let method = &file
+        .result()
         .facts()
         .aggregates
         .traits()
@@ -373,8 +349,7 @@ fn ambiguous_methods_have_no_call_target_and_duplicate_bounds_do_not_create_ambi
                 .count(),
             1
         );
-        let authoring_facts = file.to_unverified(&Default::default()).unwrap();
-        let facts = authoring_facts.records().facts();
+        let facts = file.result().facts();
         assert!(
             !facts.lowered.module.nodes.expressions().any(|(id, _)| facts
                 .typed
@@ -416,12 +391,7 @@ fn imported_method_contract_edits_refresh_consumers_and_preserve_old_snapshots()
     let method = text.find("x.read").unwrap() + 2;
     let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
-    let authoring_before = old
-        .file(root)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let before = authoring_before.records().facts();
+    let before = old.file(root).unwrap().result().facts();
     let DeclarationId::Definition(owner) = &before
         .declarations
         .iter()

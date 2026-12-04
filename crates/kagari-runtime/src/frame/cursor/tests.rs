@@ -30,7 +30,7 @@ use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
     program::updates,
 };
-use kagari_common::identity::metadata::DefinitionMetadata;
+
 use kagari_contract::ids::FunctionRef;
 use std::sync::{
     Arc,
@@ -153,7 +153,7 @@ fn native_completion_fixture(
     let code =
         authored::compile("completion.kgr", source, &[(&native, signature)]).into_unverified();
     let code = if discard {
-        let (definitions, mut program) = code.into_parts();
+        let mut program = code;
         for function in &mut program.modules[program.root.index()].functions {
             for instruction in &mut function.instructions {
                 if let BytecodeInstruction::Call {
@@ -169,11 +169,10 @@ fn native_completion_fixture(
         program.update_evidence = updates::project(
             &program.modules,
             &program.update_evidence,
-            &definitions,
             &Default::default(),
         )
         .unwrap();
-        DefinitionMetadata::checked(definitions, program, &Default::default()).unwrap()
+        program
     } else {
         code
     };

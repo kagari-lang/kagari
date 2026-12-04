@@ -7,7 +7,7 @@ use crate::source::{
     },
 };
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::{
     operations::{BinaryOp, UnaryOp},
     standard::RuntimePrimitive,
@@ -233,8 +233,8 @@ impl FunctionLowerer<'_, '_> {
         }
 
         let value = self.lower_selected_operator(call, args)?;
-        let optional = traits::ordering_type(&self.planner.definitions(), true);
-        let ordering = traits::ordering_type(&self.planner.definitions(), false);
+        let optional = traits::ordering_type(self.planner.catalog, true);
+        let ordering = traits::ordering_type(self.planner.catalog, false);
         let some = self.test_enum_variant(&optional, value, 0)?;
         let body = self.new_block();
         let absent = self.new_block();

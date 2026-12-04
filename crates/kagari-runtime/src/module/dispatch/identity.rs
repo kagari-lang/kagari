@@ -3,7 +3,6 @@ use crate::{
     error::{RuntimeError, reason::CancellationReason},
     module::{
         ModuleStore, VerifiedProgram,
-        admission::DefinitionAdmission,
         dispatch::{PublicationToken, invalid},
     },
     reload::updates::headers,
@@ -12,15 +11,19 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMapper, DefinitionMappingError},
-        metadata::DefinitionMetadata,
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::{DefinitionId, DefinitionTable},
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
 use kagari_contract::{
     decode_limits::MAX_TABLE_RECORDS,
-    types::named::{NamedDeclaration, correspondence::DeclarationCorrespondence},
+    types::named::{
+        NamedDeclaration,
+        correspondence::{
+            DeclarationCorrespondence,
+            normalization::{DefinitionNormalization, NormalizeDefinitions},
+        },
+    },
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -38,7 +41,7 @@ pub struct StableDeclarationId(u64);
 /// Cumulative correspondence names and impl headers, never executable payloads.
 #[derive(Debug)]
 pub(super) struct DeclarationIndex {
-    records: DefinitionMetadata<References>,
+    records: References,
     stable: Vec<StableDeclarationId>,
     headers: Vec<NamedDeclaration>,
 }
@@ -50,11 +53,11 @@ impl References {
     fn for_program(program: &VerifiedProgram) -> Result<Self, RuntimeError> {
         let mut ids = HashSet::new();
         // A child reference also identifies its declaration/binder ancestors.
-        // Do not import unrelated prefixes from the runtime-wide identity context.
-        for id in program.definition_references.iter().copied() {
+        // This correspondence set does not grant lexical membership.
+        for id in program.definition_references.iter() {
             let mut next = Some(id);
             while let Some(id) = next {
-                if !ids.insert(id) {
+                if !ids.insert(id.clone()) {
                     break;
                 }
                 if ids.len() > MAX_TABLE_RECORDS {
@@ -62,10 +65,7 @@ impl References {
                         "publication declaration index",
                     ));
                 }
-                next = program
-                    .definitions()
-                    .parent(id)
-                    .map_err(|error| invalid(error.to_string()))?;
+                next = id.parent();
             }
         }
         let mut ids: Vec<_> = ids.into_iter().collect();
@@ -77,52 +77,43 @@ impl References {
 impl DefinitionReferences for References {
     fn visit_definition_ids(
         &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionMappingError>,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
         cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         for id in &self.0 {
-            cancel
-                .check()
-                .map_err(|_| DefinitionMappingError::Cancelled)?;
+            check_cancel(cancel)?;
             visit(id)?;
         }
         Ok(())
     }
 }
 
-impl RemapDefinitions for References {
-    fn remap_definitions(
+impl NormalizeDefinitions for References {
+    fn normalize_definitions(
         &self,
-        mapper: &mut DefinitionMapper<'_>,
-    ) -> Result<Self, DefinitionMappingError> {
+        normalization: &mut DefinitionNormalization<'_>,
+    ) -> Result<Self, DefinitionReferenceError> {
         self.0
             .iter()
-            .map(|id| mapper.reference(id))
+            .map(|id| normalization.reference(id))
             .collect::<Result<Vec<_>, _>>()
             .map(Self)
     }
 }
 
 /// Original-to-stable references for one publication. Clones retain only metadata.
-/// Keep this scope beside types/witnesses copied from that publication: the runtime's
-/// shared DefinitionTable alone cannot distinguish reordered semantic impl owners.
+/// Keep it beside lexical records: the same impl occurrence can name different
+/// semantic headers in two verified publications.
 #[derive(Debug)]
 pub struct PublicationDefinitions {
-    admission: Arc<DefinitionAdmission>,
     pub(super) token: PublicationToken,
     published: AtomicBool,
-    original: DefinitionTable,
-    canonical: DefinitionTable,
     stable: HashMap<DefinitionId, StableDeclarationId>,
     canonical_ids: HashMap<StableDeclarationId, DefinitionId>,
     originals: HashMap<StableDeclarationId, Vec<DefinitionId>>,
 }
 
 impl PublicationDefinitions {
-    pub(crate) fn identity_admission(&self) -> &DefinitionAdmission {
-        &self.admission
-    }
-
     pub(in crate::module) fn mark_published(&self) {
         self.published.store(true, Ordering::Release);
     }
@@ -135,16 +126,12 @@ impl PublicationDefinitions {
         self.token
     }
 
-    pub fn definitions(&self) -> &DefinitionTable {
-        &self.original
-    }
-
     pub fn stable_declaration(
         &self,
-        id: DefinitionId,
+        id: &DefinitionId,
     ) -> Result<StableDeclarationId, RuntimeError> {
         self.stable
-            .get(&id)
+            .get(id)
             .copied()
             .ok_or_else(|| invalid("unmapped publication declaration"))
     }
@@ -154,7 +141,7 @@ impl PublicationDefinitions {
             && self.token.installation == other.token.installation
     }
 
-    pub(super) fn canonicalize<T: RemapDefinitions>(
+    pub(super) fn canonicalize<T: NormalizeDefinitions>(
         &self,
         source: &Self,
         records: &T,
@@ -164,18 +151,17 @@ impl PublicationDefinitions {
             return Err(invalid("foreign declaration correspondence"));
         }
         records
-            .remap_definitions(&mut DefinitionMapper::new(
+            .normalize_definitions(&mut DefinitionNormalization::new(
                 &mut |id| {
                     let stable = source
                         .stable
                         .get(id)
-                        .ok_or(DefinitionMappingError::InvalidContract)?;
+                        .ok_or(DefinitionReferenceError::InvalidContract)?;
                     self.canonical_ids
                         .get(stable)
-                        .copied()
-                        .ok_or(DefinitionMappingError::InvalidContract)
+                        .cloned()
+                        .ok_or(DefinitionReferenceError::InvalidContract)
                 },
-                &self.canonical,
                 cancel,
             ))
             .map_err(mapping_error)
@@ -185,13 +171,13 @@ impl PublicationDefinitions {
         &self,
         stable: StableDeclarationId,
         preferred: &HashMap<StableDeclarationId, DefinitionId>,
-    ) -> Result<DefinitionId, DefinitionMappingError> {
+    ) -> Result<DefinitionId, DefinitionReferenceError> {
         if let Some(id) = preferred.get(&stable) {
-            return Ok(*id);
+            return Ok(id.clone());
         }
         match self.originals.get(&stable).map(Vec::as_slice) {
-            Some([id]) => Ok(*id),
-            _ => Err(DefinitionMappingError::InvalidContract),
+            Some([id]) => Ok(id.clone()),
+            _ => Err(DefinitionReferenceError::InvalidContract),
         }
     }
 }
@@ -208,57 +194,24 @@ pub struct PublicationMapping {
 }
 
 impl PublicationMapping {
-    /// Transport lexical keys in applied metadata while preserving closed
-    /// supplied arguments in their checked installation scope. Such a mixed
-    /// record is not a portable product or a new single-scope verification seal.
-    pub(crate) fn remap_applied<T: RemapDefinitions>(
+    /// Transport lexical keys of an already applied witness. Supplied closed
+    /// values are not admitted by this projection; their TypeArguments and proof
+    /// records retain the original supplying publication/installation.
+    pub(crate) fn remap_applied<T: NormalizeDefinitions>(
         &self,
         records: &T,
         cancel: &CancellationToken,
     ) -> Result<T, RuntimeError> {
         records
-            .remap_definitions(&mut DefinitionMapper::new(
+            .normalize_definitions(&mut DefinitionNormalization::new(
                 &mut |id| {
                     if self.source.stable.contains_key(id) {
-                        self.map(*id)
-                            .map_err(|_| DefinitionMappingError::InvalidContract)
+                        self.map(id)
+                            .map_err(|_| DefinitionReferenceError::InvalidContract)
                     } else {
-                        self.target.admission.target().resolve(*id)?;
-                        Ok(*id)
+                        Ok(id.clone())
                     }
                 },
-                &self.target.original,
-                cancel,
-            ))
-            .map_err(mapping_error)
-    }
-
-    /// Closed descriptor keys use the admitted Runtime scope; binder transport
-    /// still follows checked semantic correspondence in the original products.
-    pub(crate) fn remap_closed<T: RemapDefinitions>(
-        &self,
-        records: &T,
-        cancel: &CancellationToken,
-    ) -> Result<T, RuntimeError> {
-        records
-            .remap_definitions(&mut DefinitionMapper::new(
-                &mut |id| {
-                    if let Some(original) = self.source.admission.product_id(*id) {
-                        let selected = self
-                            .map(original)
-                            .map_err(|_| DefinitionMappingError::InvalidContract)?;
-                        self.target
-                            .admission
-                            .runtime_id(selected)
-                            .map_err(|_| DefinitionMappingError::InvalidContract)
-                    } else {
-                        // Supplied closed arguments retain their own provenance.
-                        // Only source-owned declaration keys need binder transport.
-                        self.target.admission.target().resolve(*id)?;
-                        Ok(*id)
-                    }
-                },
-                self.target.admission.target(),
                 cancel,
             ))
             .map_err(mapping_error)
@@ -276,8 +229,11 @@ impl PublicationMapping {
         // Exact transport retains each original ID; no preferred correspondence
         // is consulted by map() in this case.
         for id in preferred {
-            let stable = target.stable_declaration(id)?;
-            if chosen.insert(stable, id).is_some_and(|old| old != id) {
+            let stable = target.stable_declaration(&id)?;
+            if chosen
+                .insert(stable, id.clone())
+                .is_some_and(|old| old != id)
+            {
                 return Err(invalid("ambiguous selected binder correspondence"));
             }
         }
@@ -312,39 +268,32 @@ impl PublicationMapping {
         &self.target
     }
 
-    pub fn map(&self, id: DefinitionId) -> Result<DefinitionId, RuntimeError> {
+    pub fn map(&self, id: &DefinitionId) -> Result<DefinitionId, RuntimeError> {
         let stable = self.source.stable_declaration(id)?;
-        // Exact scope transport must not collapse equivalent, distinct impl blocks.
-        if self.source.token == self.target.token {
-            self.target
-                .original
-                .resolve(id)
-                .map_err(|error| invalid(error.to_string()))?;
-            return Ok(id);
+        // Exact transport must not collapse distinct but equivalent impl blocks.
+        if Arc::ptr_eq(&self.source, &self.target) {
+            return Ok(id.clone());
         }
         self.target
             .original_for(stable, &self.preferred)
             .map_err(mapping_error)
     }
 
-    /// Rebuild types, signatures or witnesses in the selected publication's original
-    /// scope. Missing/ambiguous references and cancellation fail without inference.
-    pub fn remap<T: RemapDefinitions>(
+    /// Rebuild checked lexical binders in the selected publication. Missing or
+    /// ambiguous correspondence and cancellation fail without inference.
+    pub fn remap<T: NormalizeDefinitions>(
         &self,
         records: &T,
         cancel: &CancellationToken,
-    ) -> Result<DefinitionMetadata<T>, RuntimeError> {
-        let records = records
-            .remap_definitions(&mut DefinitionMapper::new(
+    ) -> Result<T, RuntimeError> {
+        records
+            .normalize_definitions(&mut DefinitionNormalization::new(
                 &mut |id| {
-                    self.map(*id)
-                        .map_err(|_| DefinitionMappingError::InvalidContract)
+                    self.map(id)
+                        .map_err(|_| DefinitionReferenceError::InvalidContract)
                 },
-                &self.target.original,
                 cancel,
             ))
-            .map_err(mapping_error)?;
-        DefinitionMetadata::checked(self.target.original.clone(), records, cancel)
             .map_err(mapping_error)
     }
 }
@@ -355,62 +304,38 @@ impl DeclarationIndex {
         token: PublicationToken,
         previous: Option<&Self>,
         program: &VerifiedProgram,
-        admission: Arc<DefinitionAdmission>,
     ) -> Result<(Self, Arc<PublicationDefinitions>), RuntimeError> {
         let cancel = CancellationToken::default();
-        let mut correspondence = DeclarationCorrespondence::new().map_err(mapping_error)?;
+        let mut correspondence = DeclarationCorrespondence::new();
         let mut known = HashMap::new();
         let mut retained_headers = Vec::new();
         if let Some(previous) = previous {
             let imported = correspondence
-                .import(
-                    previous.records.records(),
-                    previous.headers.iter().cloned(),
-                    previous.records.definitions(),
-                    &cancel,
-                )
+                .import(&previous.records, previous.headers.iter().cloned(), &cancel)
                 .map_err(mapping_error)?;
             known.extend(
                 imported
-                    .records()
                     .0
                     .iter()
-                    .copied()
+                    .cloned()
                     .zip(previous.stable.iter().copied()),
             );
             retained_headers = correspondence
-                .import(
-                    &previous.headers,
-                    previous.headers.iter().cloned(),
-                    previous.records.definitions(),
-                    &cancel,
-                )
-                .map_err(mapping_error)?
-                .into_records();
+                .import(&previous.headers, previous.headers.iter().cloned(), &cancel)
+                .map_err(mapping_error)?;
         }
         let headers = headers(program);
         let references = References::for_program(program)?;
         let imported = correspondence
-            .import(
-                &references,
-                headers.iter().cloned(),
-                program.definitions(),
-                &cancel,
-            )
+            .import(&references, headers.iter().cloned(), &cancel)
             .map_err(mapping_error)?;
         let imported_headers = correspondence
-            .import(
-                &headers,
-                headers.iter().cloned(),
-                program.definitions(),
-                &cancel,
-            )
+            .import(&headers, headers.iter().cloned(), &cancel)
             .map_err(mapping_error)?;
-        let canonical = imported_headers.definitions().clone();
         let mut stable = HashMap::new();
         let mut canonical_ids = HashMap::new();
         let mut originals: HashMap<StableDeclarationId, Vec<DefinitionId>> = HashMap::new();
-        for (original, canonical) in references.0.into_iter().zip(imported.into_records().0) {
+        for (original, canonical) in references.0.into_iter().zip(imported.0) {
             let identity = match known.get(&canonical) {
                 Some(identity) => *identity,
                 None => {
@@ -420,18 +345,18 @@ impl DeclarationIndex {
                         ));
                     }
                     let identity = StableDeclarationId(store.reserve_declaration()?);
-                    known.insert(canonical, identity);
+                    known.insert(canonical.clone(), identity);
                     identity
                 }
             };
-            stable.insert(original, identity);
+            stable.insert(original.clone(), identity);
             canonical_ids.insert(identity, canonical);
             originals.entry(identity).or_default().push(original);
         }
-        retained_headers.extend(imported_headers.into_records());
+        retained_headers.extend(imported_headers);
         let mut header_index = HashMap::new();
         for header in retained_headers {
-            if let Some(previous) = header_index.insert(header.declaration, header.clone())
+            if let Some(previous) = header_index.insert(header.declaration.clone(), header.clone())
                 && previous != header
             {
                 return Err(invalid("changed stable implementation header"));
@@ -443,19 +368,15 @@ impl DeclarationIndex {
         entries.sort_by_key(|(_, stable)| stable.0);
         let (records, identities): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
         let mut headers: Vec<_> = header_index.into_values().collect();
-        headers.sort_by_key(|header| header.declaration);
+        headers.sort_unstable_by(|a, b| a.declaration.cmp(&b.declaration));
         let index = Self {
-            records: DefinitionMetadata::checked(canonical.clone(), References(records), &cancel)
-                .map_err(mapping_error)?,
+            records: References(records),
             stable: identities,
             headers,
         };
         let scope = PublicationDefinitions {
-            admission,
             token,
             published: AtomicBool::new(false),
-            original: program.definitions().clone(),
-            canonical,
             stable,
             canonical_ids,
             originals,
@@ -464,12 +385,12 @@ impl DeclarationIndex {
     }
 }
 
-pub(super) fn mapping_error(error: DefinitionMappingError) -> RuntimeError {
+pub(super) fn mapping_error(error: DefinitionReferenceError) -> RuntimeError {
     match error {
-        DefinitionMappingError::Cancelled => {
+        DefinitionReferenceError::Cancelled => {
             RuntimeError::from(CancellationReason::DeclarationCorrespondenceCancelled)
         }
-        DefinitionMappingError::LimitExceeded => {
+        DefinitionReferenceError::LimitExceeded => {
             RuntimeError::resource_limit("declaration correspondence")
         }
         error => invalid(format!("declaration correspondence: {error}")),

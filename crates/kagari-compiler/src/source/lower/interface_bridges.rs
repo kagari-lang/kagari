@@ -5,9 +5,7 @@ use crate::source::lower::{
     debug::capture_origin,
     instances::{InstancePlanner, InterfaceBridgeRequest},
 };
-use kagari_common::identity::{
-    DefinitionKind, mapping::DefinitionMappingError, table::DefinitionId,
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_contract::{
     callable::generic::GenericBody,
     representation::semantic_representation,
@@ -83,12 +81,11 @@ impl InterfaceBridges {
         planner.span_origin = request.origin.clone();
         for method in &contract.methods {
             planner.check()?;
-            let declaration = planner
-                .context
-                .intern_child(request.declaration, DefinitionKind::Method, &method.name, 0)
-                .map_err(DefinitionMappingError::from)?;
+            let declaration = request
+                .declaration
+                .child(DefinitionKind::Method, &method.name, 0)?;
             methods.push(PreparedMethod {
-                declaration,
+                declaration: declaration.clone(),
                 name: method.name.clone(),
                 target: prepare_target(planner, &request, declaration)?,
             });
@@ -218,13 +215,9 @@ impl InterfaceBridges {
                 },
                 name: format!(
                     "$intrinsic-interface#{}::{}",
-                    planner
-                        .definitions()
-                        .resolve(declaration)
-                        .expect("intrinsic bridge identity")
-                        .last()
-                        .expect("intrinsic bridge member")
-                        .occurrence,
+                    declaration
+                        .occurrence()
+                        .expect("intrinsic bridge occurrence"),
                     method.name
                 ),
                 params: params
@@ -299,7 +292,7 @@ impl InterfaceBridges {
                 declaration,
                 name: format!(
                     "{} as {}",
-                    receiver.display_name(&planner.definitions()),
+                    receiver.display_name(),
                     contract.declaration.name
                 ),
                 generic_params: parameters.clone(),
@@ -320,41 +313,43 @@ fn prepare_target(
 ) -> Result<PreparedTarget, MirLoweringError> {
     let receiver = &request.receiver;
     let interface = &request.interface;
-    let protocol = Protocol::from_definition(&interface.declaration, &planner.definitions())
-        .ok_or(MirLoweringError::MissingBinding(
-            "intrinsic interface protocol",
-        ))?;
+    let protocol = Protocol::from_definition(&interface.declaration).ok_or(
+        MirLoweringError::MissingBinding("intrinsic interface protocol"),
+    )?;
     if !request.parameters.is_empty() {
         let parameters: Vec<_> = request
             .parameters
             .iter()
             .map(|parameter| GenericParam {
-                owner: method,
+                owner: method.clone(),
                 position: parameter.position,
             })
             .collect();
         let interface = planner.encode_nominal(interface);
         let receiver = Ty::Tuple(parameters.iter().map(GenericParam::as_type).collect());
         let member = planner
-            .definitions()
-            .lookup_child(
-                interface.declaration,
-                DefinitionKind::Method,
-                if protocol == Protocol::Hash {
-                    "hash"
-                } else {
-                    "eq"
-                },
-                0,
-            )
-            .ok_or(MirLoweringError::MissingBinding("tuple bridge member"))?;
+            .catalog
+            .trait_(&interface.declaration)
+            .and_then(|signature| {
+                signature.methods.iter().find(|method| {
+                    method.name
+                        == if protocol == Protocol::Hash {
+                            "hash"
+                        } else {
+                            "eq"
+                        }
+                })
+            })
+            .ok_or(MirLoweringError::MissingBinding("tuple bridge member"))?
+            .id
+            .clone();
         let required = NativeCallableRequirement {
             receiver: receiver.clone(),
             interface: interface.clone(),
             member,
             arguments: vec![],
         };
-        let (_, signature) = adapter_contract(&required, &planner.definitions())
+        let (_, signature) = adapter_contract(&required)
             .ok_or(MirLoweringError::MissingBinding("tuple bridge signature"))?;
         let target = planner.enqueue_selected_protocol(
             protocol,

@@ -1,5 +1,5 @@
 //! Canonical declaration ownership and public package spelling of the bundled library.
-use kagari_common::identity::{ModuleIdentity, ModuleIdentityError, table::DefinitionTable};
+use kagari_common::identity::{ModuleIdentity, ModuleIdentityError};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 /// Resolves a public package spelling and a `::`-separated path.
@@ -75,19 +75,13 @@ pub fn type_owner(name: &str) -> ModuleIdentity {
     .expect("bundled type module path fits")
 }
 
-pub fn receiver_owner(ty: &Ty, definitions: &DefinitionTable) -> Option<ModuleIdentity> {
+pub fn receiver_owner(ty: &Ty) -> Option<ModuleIdentity> {
     let path = match ty {
         Ty::NativeObject(nominal)
         | Ty::Struct(nominal)
         | Ty::Enum(nominal)
         | Ty::Trait(nominal) => {
-            return Some(
-                definitions
-                    .resolve(nominal.declaration)
-                    .ok()?
-                    .module()
-                    .clone(),
-            );
+            return Some(nominal.declaration.module().clone());
         }
         Ty::Builtin(BuiltinType::String) => return Some(type_owner("String")),
         Ty::Builtin(BuiltinType::Char) => "char",

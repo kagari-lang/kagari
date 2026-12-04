@@ -123,19 +123,16 @@ impl ModuleBuilder {
             }
             ty
         };
-        let definitions = staged
+        staged
             .declaration
-            .collect_definitions(staged.context())
+            .declared_definitions(&Default::default())
             .map_err(conflict)?;
         let owners = staged
             .providers
             .receiver_owners(Some(&staged.declaration))?;
         staged
             .declaration
-            .validate(
-                &|receiver| owners.owner(receiver, &definitions),
-                &definitions,
-            )
+            .validate(&|receiver| owners.owner(receiver))
             .map_err(conflict)?;
         // Validate the complete graph, including missing nominal dependencies.
         staged
@@ -211,7 +208,7 @@ impl TypeRegistration<'_> {
                     host_policy: None,
                     visibility: Visibility::Public,
                     name: field.name,
-                    ty: field.ty.adopt(self.module.context())?,
+                    ty: field.ty.abi().clone(),
                     mutable: true,
                 })
             })
@@ -239,8 +236,8 @@ impl TypeRegistration<'_> {
                     payload: variant
                         .payload
                         .into_iter()
-                        .map(|ty| ty.adopt(self.module.context()))
-                        .collect::<NativeResult<_>>()?,
+                        .map(|ty| ty.abi().clone())
+                        .collect(),
                 })
             })
             .collect::<NativeResult<_>>()?;
@@ -272,7 +269,7 @@ impl TypeRegistration<'_> {
             TypeDefKind::Enum => Ty::Enum(nominal),
             _ => return Err(conflict("unsupported value schema kind")),
         };
-        let ty = Type::from_semantic(expression, &self.module.providers.definitions())?;
+        let ty = Type::from_semantic(expression);
         self.module.providers.insert_rust_type::<T>(ty.clone())?;
         let slot = self.module.declaration.types.len();
         self.unfinished.insert(slot);
@@ -289,7 +286,7 @@ impl TypeRegistration<'_> {
 
     fn publish(&mut self, slot: usize, ty: &Type) -> NativeResult<()> {
         let id = match ty.abi() {
-            Ty::Struct(nominal) | Ty::Enum(nominal) => nominal.declaration,
+            Ty::Struct(nominal) | Ty::Enum(nominal) => nominal.declaration.clone(),
             _ => return Err(conflict("invalid schema header")),
         };
         self.module

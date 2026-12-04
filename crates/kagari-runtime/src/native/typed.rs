@@ -17,7 +17,6 @@ use crate::{
         typed::receiver::ReceiverArguments,
     },
 };
-use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_gc::heap::CollectionReport;
 use kagari_types::declaration::NativeDeclaration;
 use std::sync::Arc;
@@ -95,17 +94,14 @@ impl NativeBinding {
     /// before value conversion or callback effects.
     /// Ordinary authored registrations should use ModuleBuilder::bind.
     pub fn declared<A: FromKagariArguments, R: IntoKagari>(
-        declaration: &DefinitionMetadata<NativeDeclaration>,
+        declaration: &NativeDeclaration,
         entry: impl for<'call> Fn(&mut NativeContext<'call>, A) -> NativeResult<R>
         + Send
         + Sync
         + 'static,
     ) -> Self {
-        let mut binding = Self::contextual(declaration.records().function.params.len(), entry);
-        binding.requirement_owner = Some((
-            declaration.records().declaration,
-            declaration.definitions().clone(),
-        ));
+        let mut binding = Self::contextual(declaration.function.params.len(), entry);
+        binding.requirement_owner = Some(declaration.declaration.clone());
         binding
     }
 

@@ -1,6 +1,7 @@
 # Frontend, Identity and Shared-Crate Architecture Plan
 
-Status: FA01 in progress (baseline `d4f43d292`); FA02–FA06 are not active.
+Status: FA01 implementation and local acceptance complete; CI acceptance pending.
+FA02–FA06 are queued, not active.
 Source findings: [review.md](review.md#hir-crate-boundaries-and-data-model-review),
 [hir-model-review.md](hir-model-review.md).
 Target audience: implementing agents executing **one phase per PR/branch**.
@@ -100,7 +101,8 @@ the same `OnceLock<RandomState>` precomputed-hash pattern already landed on
 [ModuleIdentity](../crates/kagari-common/src/identity.rs)). Retire
 `DefinitionContext`, `DefinitionTable`, `DefinitionTableBuilder`,
 `DefinitionMetadata<T>`, `DefinitionMap<T>`, `DefinitionPath`, `ModuleHandle`,
-`DefinitionReferences`, `RemapDefinitions`, and all 41 `mapping.rs` files.
+`RemapDefinitions`, and the cross-table adapters. Keep reference traversal for
+wire encoding and membership validation; it never establishes authority.
 
 ### Target Data Structures (`crates/kagari-common/src/identity.rs`)
 
@@ -200,8 +202,8 @@ Required API and invariants on `DefinitionId`:
 - **FA01.2 (`kagari-types`, `kagari-contract`, `kagari-mir`, `kagari-bytecode`):**
   1. Unwrap `DefinitionMetadata<T>` → `T`, replace `ModuleHandle` → `ModuleIdentity`,
      replace `DefinitionPath` → `DefinitionId`.
-  2. Delete all `mapping.rs` files and `DefinitionReferences`/`RemapDefinitions`
-     impls in these crates.
+  2. Delete the cross-table mapping modules and `RemapDefinitions` impls; keep
+     the reference traversal needed by codecs and verifiers.
   3. Replace `binding::matches(id, expected, table)` in
      [kagari-types/src/language/binding.rs](../crates/kagari-types/src/language/binding.rs)
      with direct zero-alloc inspection (`id.module().package() == "kagari-core"`,
@@ -242,14 +244,12 @@ boundaries. The namespace catalog owns lexical prefixes and exact source keys;
 admitted body keys identify the analysis that produced their facts. Neither
 source nor body lookup uses a definition-table number to establish ownership.
 
-The [wire module](../crates/kagari-common/src/identity/wire.rs) owns the unchanged
-Serde records and common preflight checks. The [scoped adapter](../crates/kagari-common/src/identity/table/wire.rs)
-still serves production encoding and decoding; parity tests compare bytes and
-file-reference order. Shared semantic and executable records still hold scoped
-IDs. FA01 is not complete until those consumers switch and the scoped adapter,
-`DefinitionContext`, `DefinitionTable`, and remapping are removed.
+At this checkpoint, the [wire module](../crates/kagari-common/src/identity/wire.rs)
+owned the unchanged Serde records and preflight checks, while a scoped adapter
+still served production encoding and decoding. A parity test compared bytes and
+file-reference order before removing the adapter.
 
-For the remaining cutover, derive membership from declaration records and each
+The cutover derives membership from declaration records and each
 consumer's admitted dependency closure, not from names encountered in a
 reference walk or from the portable identity table. Include implicit members
 from their owning ABI/Native records. Keep the independent checks at the
@@ -267,8 +267,68 @@ names and real declarations outside the consumed closure. Three Runtime fixtures
 now supply authored core sources before analysis; the two Range tests and the
 task-storage test pass through their intended admission and execution assertions.
 Workspace all-target Clippy, formatting, structure, and diff checks pass. These
-samples still use scoped executable records. Full FA01 acceptance and the
-CI-only workspace/platform matrix remain open.
+samples still used scoped executable records at that checkpoint.
+
+### FA01 checkpoint — shared semantic records and executable admission
+
+The Types, Contract, HIR, MIR and bytecode records now carry the shared ID.
+`AbiDeclarations` inventories exact ABI and Native names from supplier records;
+MIR and bytecode add their executable-only declarations and validate each module
+against its own dependency closure. Standalone checks do not claim a linked
+provider seal. The same reference traversal can collect wire operands but never
+contributes declaration authority. The file dictionaries, short references,
+bincode settings and version identifiers are unchanged.
+
+The initial common identity run passed 37 tests, including live comparison to
+legacy file bytes/references and the 64/65-depth boundary. Scoped validation
+passed 57 Types unit tests, 110 Contract unit tests, 24 MIR unit tests and two
+doctests, 112 bytecode unit tests, and the focused HIR migration suite. MIR and
+bytecode both sample real records outside a consumer closure; bytecode also
+compared five representative full files to the starting checkpoint's bytes.
+The HIR ownership tests still distinguish two analysis snapshots with the same
+logical source identity. Runtime admission is migrating separately from record
+ownership: the v1 type environment must reject a v2-only declaration even if
+another current publication admits it.
+
+### FA01 checkpoint — complete cutover and local acceptance
+
+Compiler, Runtime/Native, SDK and tooling now use the same definition name;
+no old common table implementation or cross-table remapping remains. Local
+slots and reload correspondence are independent of identity encoding. Runtime
+admission resolves nominal types against the supplying generation's closure,
+not the current publication or layout cache.
+
+The final review also checks preserved update evidence in the body or authored
+source owner's closure; source-to-body publication associations retain their
+separate validation. Checked HIR body facts use the existing declaration
+inventory, not the wire dictionary or the reference stream. The old binding
+index no longer resolves bindings from a different analysis when a lowering is
+rechecked. The first-match recovery query for ambiguous source owners is
+preexisting and does not admit an ambiguous `CheckedProgram`.
+
+The mixed artifact was stale and has been refreshed with the existing producer;
+no compatibility fallback or format bump was needed. The cold-Future fixture
+now supplies its missing Host binding record. The lint async fixture now supplies
+authored core, fixing `InvalidImports` reproduced on committed `2c6e22dfd`.
+
+All four local gates passed on macOS arm64. The focused owner run passed 246 tests
+across Common, Types, Contract, MIR, Bytecode, HIR, Compiler, Analyzer, and Lint.
+The compiler source-program sample passed 33 tests (one measurement ignored).
+The Runtime/SDK/stdlib library sample passed 36 tests, including genuine
+Cranelift execution, and SDK artifact/typed-call and stdlib allocation samples
+passed 11 more. The separate `scripts/check_features.py --mixed-only` runner
+passed 10 source-free tests and checked the frontend-free dependency graph.
+Three Common/MIR doctests passed. The retained `definition_pipeline` example
+ran successfully; the removed table probe is no longer invoked by the measurement
+script. This is a smoke check, not a performance comparison.
+
+Parity coverage comprises the captured legacy dictionary bytes and reference
+order, comparisons with five pre-cutover KBC files (Host path, Native, opaque
+MIR, source attachment, and type exports), and a receiver fixture emitted as
+both MIR and KBC. The live SDK producer also matched the regenerated fixture
+byte for byte. No full-workspace test run or complete platform, feature, or
+backend matrix was attempted locally; those remain CI-only. See the current
+[identity contract](architecture.md#definition-identity-ownership).
 
 ### Validation (`FA01`)
 

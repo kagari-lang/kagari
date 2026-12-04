@@ -14,17 +14,14 @@ use crate::native::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::{
     declaration::{AssociatedTypeDef, TypeDefKind, native::NativeStorageLayout},
     ty::{GenericBound, GenericParam, Ty},
 };
 use rstest::rstest;
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::Cell, rc::Rc};
 
 mod execution;
 mod script;
@@ -33,8 +30,8 @@ fn owner(name: &str) -> ModuleIdentity {
     ModuleIdentity::new("forward", [name]).unwrap()
 }
 
-fn path(module: &str, kind: DefinitionKind, name: &str) -> DeclarationName {
-    DeclarationName::root(owner(module))
+fn path(module: &str, kind: DefinitionKind, name: &str) -> DefinitionId {
+    DefinitionId::root(owner(module))
         .unwrap()
         .child(kind, name, 0)
         .unwrap()
@@ -101,11 +98,11 @@ fn contracts(fault: Fault) -> ModuleDefinition {
             owner: refs.hash_method.id(),
             position: 0,
         });
-        module.define_trait("Hash", 0, |record, _| {
+        module.define_trait("Hash", 0, |record| {
             record.methods.push(hash);
             Ok(())
         })?;
-        module.define_trait("View", 1, |_, _| Ok(()))?;
+        module.define_trait("View", 1, |_| Ok(()))?;
         let item = refs.project.parameter(0)?;
         let output =
             refs.output
@@ -124,7 +121,7 @@ fn contracts(fault: Fault) -> ModuleDefinition {
         if !matches!(fault, Fault::MethodBound) {
             project.bounds.push(bound(&key, refs.hash.apply([])?));
         }
-        module.define_trait("Project", 1, |record, _| {
+        module.define_trait("Project", 1, |record| {
             record.methods.push(project);
             record.associated_types.push(AssociatedTypeDef {
                 declaration: refs.output.id(),
@@ -155,7 +152,7 @@ fn assembly(
             "Vector",
             TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
             1,
-            |_, _| Ok(()),
+            |_| Ok(()),
         )?;
         module.bind_storage(&vector, NativeStorage::payload::<()>())?;
         module.trait_implementation_with(1, |arguments| {
@@ -183,7 +180,7 @@ fn assembly(
                 .collect::<NativeResult<Vec<_>>>()?;
             let pending = PendingBinding::implementation_with(move |preparation| {
                 factories.set(factories.get() + 1);
-                let declaration = preparation.declaration().records();
+                let declaration = preparation.declaration();
                 assert_eq!(declaration.callable_requirements.len(), 3);
                 assert_eq!(
                     declaration.concrete_result.as_ref(),
@@ -271,12 +268,12 @@ fn same_batch_generic_override_facts_and_inherent_requirements_are_order_indepen
         let metadata = snapshot
             .modules()
             .iter()
-            .find(|module| module.records().identity == owner("implementation"))
+            .find(|module| module.identity == owner("implementation"))
             .unwrap();
-        let module = metadata.records();
+        let module = metadata;
         let implementation = &module.implementations[1];
         let method = &implementation.methods[0];
-        let id = method.generic_params[1].owner;
+        let id = method.generic_params[1].owner.clone();
         assert_eq!(
             method.generic_params[0].owner,
             implementation.generic_params[0].owner
@@ -294,7 +291,7 @@ fn same_batch_generic_override_facts_and_inherent_requirements_are_order_indepen
         assert!(requirements.iter().all(|r| r.arguments == [key.clone()]));
         assert_eq!(module.concrete_results[&id], implementation.for_type);
         let bytes = module
-            .compiler_input_bytes(metadata.definitions(), &CancellationToken::default())
+            .compiler_input_bytes(&CancellationToken::default())
             .unwrap();
         if let Some(previous) = &canonical {
             assert_eq!(&bytes, previous);
@@ -310,7 +307,7 @@ fn same_batch_generic_override_facts_and_inherent_requirements_are_order_indepen
             bytes,
             prepared
                 .declaration()
-                .compiler_input_bytes(prepared.definitions(), &CancellationToken::default())
+                .compiler_input_bytes(&CancellationToken::default())
                 .unwrap()
         );
     }
@@ -360,89 +357,41 @@ fn unused_forward_members_still_check_existence_category_and_arity(
 }
 
 #[test]
-fn member_inputs_reject_foreign_scope_wrong_owner_category_and_duplicate_outputs() {
-    let foreign = Rc::new(RefCell::new(None));
-    let captured = foreign.clone();
-    let mut first = ModuleSetBuilder::new(&DeclarationCatalog::default()).unwrap();
-    first.add(contracts(Fault::None)).unwrap();
-    first
-        .add(ModuleDefinition::new(owner("capture"), move |module| {
-            *captured.borrow_mut() = Some(Contracts::reference(module)?);
-            Ok(())
-        }))
-        .unwrap();
-    first.finish().unwrap();
-    let mut second = ModuleSetBuilder::new(&DeclarationCatalog::default()).unwrap();
-    second.add(contracts(Fault::None)).unwrap();
-    second
-        .add(ModuleDefinition::new(owner("checks"), move |module| {
-            let refs = Contracts::reference(module)?;
-            let foreign = foreign.borrow();
-            let foreign = foreign.as_ref().unwrap();
-            assert!(module.reference_method(&foreign.hash, "hash", 1).is_err());
-            let nominal = module.define_type("Nominal", TypeDefKind::Struct, 0, |_, _| Ok(()))?;
-            assert!(module.reference_method(&nominal, "hash", 1).is_err());
-            assert!(
-                module
-                    .member(refs.hash.id(), DefinitionKind::Method, "foreign_write")
-                    .is_err()
-            );
-            assert!(
-                refs.hash_method
-                    .requirement(Type::i32(), refs.view.apply([Type::i32()])?, [Type::i32()])
-                    .is_err()
-            );
-            assert!(
-                refs.output
-                    .requirement(Type::i32(), refs.project.apply([Type::i32()])?, [])
-                    .is_err()
-            );
-            assert!(
-                refs.hash_method
-                    .requirement(Type::i32(), refs.hash.apply([])?, [])
-                    .is_err()
-            );
-            let bound = refs
-                .output
-                .bind(refs.project.apply([Type::i32()])?, Type::i32())?;
-            assert!(refs.output.bind(bound, Type::i32()).is_err());
-            assert!(
-                module
-                    .trait_implementation_with(0, |_| Ok(TraitImplementation {
-                        receiver: Type::i32(),
-                        interface: refs.hash.apply([])?,
-                        bounds: vec![],
-                        bindings: vec![],
-                    }
-                    .with_overrides([TraitOverride::new(
-                        foreign.hash_method.clone(),
-                        PendingBinding::implementation(project_binding())
-                    )])))
-                    .is_err()
-            );
-            let requirement = foreign.hash_method.requirement(
-                Type::i32(),
-                foreign.hash.apply([])?,
-                [Type::i32()],
-            )?;
-            module.inherent(nominal.apply([])?, |methods| {
-                methods.define(
-                    MethodDecl::instance("probe")
-                        .configure(move |function| {
-                            assert!(function.requires_draft(requirement).is_err());
-                            Ok(())
-                        })
-                        .implementation(NativeBinding::new(
-                            vec![Codec::Value],
-                            Codec::Exact(Type::unit()),
-                            |_| panic!("not executed"),
-                        )),
-                )?;
-                Ok(())
-            })
-        }))
-        .unwrap();
-    second.finish().unwrap();
+fn member_inputs_reject_wrong_owner_category_and_duplicate_outputs() {
+    let mut set = ModuleSetBuilder::new(&DeclarationCatalog::default()).unwrap();
+    set.add(contracts(Fault::None)).unwrap();
+    set.add(ModuleDefinition::new(owner("checks"), move |module| {
+        let refs = Contracts::reference(module)?;
+        let nominal = module.define_type("Nominal", TypeDefKind::Struct, 0, |_| Ok(()))?;
+        assert!(module.reference_method(&nominal, "hash", 1).is_err());
+        assert!(
+            module
+                .member(refs.hash.id(), DefinitionKind::Method, "foreign_write")
+                .is_err()
+        );
+        assert!(
+            refs.hash_method
+                .requirement(Type::i32(), refs.view.apply([Type::i32()])?, [Type::i32()])
+                .is_err()
+        );
+        assert!(
+            refs.output
+                .requirement(Type::i32(), refs.project.apply([Type::i32()])?, [])
+                .is_err()
+        );
+        assert!(
+            refs.hash_method
+                .requirement(Type::i32(), refs.hash.apply([])?, [])
+                .is_err()
+        );
+        let bound = refs
+            .output
+            .bind(refs.project.apply([Type::i32()])?, Type::i32())?;
+        assert!(refs.output.bind(bound, Type::i32()).is_err());
+        Ok(())
+    }))
+    .unwrap();
+    set.finish().unwrap();
 }
 
 #[test]

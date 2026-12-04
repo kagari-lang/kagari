@@ -14,7 +14,7 @@ fn shared_tuple_protocol_metadata_is_verified_without_source() {
             Default::default(),
         )
         .unwrap();
-    let (context, artifact) = editable_artifact(artifact);
+    let artifact = editable_artifact(artifact);
     for mutation in 0..4 {
         let mut program = artifact.program.clone();
         let semantic = program
@@ -41,7 +41,6 @@ fn shared_tuple_protocol_metadata_is_verified_without_source() {
             BytecodeArtifact::from_program(
                 program,
                 Default::default(),
-                &context,
                 &Default::default()
             )
             .is_err(),
@@ -60,7 +59,7 @@ fn composed_tuple_operation_witnesses_are_verified_without_source() {
             Default::default(),
         )
         .unwrap();
-    let (context, artifact) = editable_artifact(artifact);
+    let artifact = editable_artifact(artifact);
     for mutation in 0..5 {
         let mut program = artifact.program.clone();
         let adapter = program
@@ -108,7 +107,6 @@ fn composed_tuple_operation_witnesses_are_verified_without_source() {
             BytecodeArtifact::from_program(
                 program,
                 Default::default(),
-                &context,
                 &Default::default()
             )
             .is_err(),
@@ -164,7 +162,6 @@ fn composed_tuple_operation_witnesses_are_verified_without_source() {
             BytecodeArtifact::from_program(
                 program,
                 Default::default(),
-                &context,
                 &Default::default()
             )
             .is_err(),
@@ -183,7 +180,7 @@ fn shared_tuple_construction_capabilities_are_verified_without_source() {
             Default::default(),
         )
         .unwrap();
-    let (context, artifact) = editable_artifact(artifact);
+    let artifact = editable_artifact(artifact);
     for mutation in 0..4 {
         let mut program = artifact.program.clone();
         if mutation < 2 {
@@ -245,7 +242,6 @@ fn shared_tuple_construction_capabilities_are_verified_without_source() {
             BytecodeArtifact::from_program(
                 program,
                 Default::default(),
-                &context,
                 &Default::default()
             )
             .is_err(),

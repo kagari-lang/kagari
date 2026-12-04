@@ -68,7 +68,9 @@ fn type_hits(
                         .resolved(hit.target.resolved(facts.names.items.source_unit()))
                         .map(|ty| &ty.declaration)
                 })
-                .is_some_and(|declaration| declaration.id == DeclarationId::Definition(*expected)),
+                .is_some_and(|declaration| {
+                                    matches!(&declaration.id, DeclarationId::Definition(id) if id == expected)
+                                }),
             (ResolvedTypeTarget::Struct(expected), ResolvedTarget::Source(source)) => {
                 matches!(source.item, SourceItem::Struct(actual) if actual == *expected)
                     && source.unit.matches(&facts.lowered, &facts.names.catalog)

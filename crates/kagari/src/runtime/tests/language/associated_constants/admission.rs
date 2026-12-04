@@ -1,6 +1,6 @@
 use crate::BytecodeArtifact;
 use crate::runtime::tests::language::library_namespaces::standard_engine;
-use kagari_common::identity::{DefinitionKind, map::DefinitionContext};
+use kagari_common::identity::DefinitionKind;
 use kagari_contract::types::PublicItem;
 use kagari_source::source::SourceFile;
 use kagari_types::{declaration::AssociatedConstDef, scalar::BuiltinType, ty::Ty};
@@ -9,15 +9,9 @@ use kagari_types::{declaration::AssociatedConstDef, scalar::BuiltinType, ty::Ty}
 fn malformed_constant_records_and_dynamic_interface_forgery_are_rejected() {
     let engine = standard_engine(Default::default());
     let artifact = engine.compile_to_artifact(SourceFile::new("constants.kgr", "pub trait Limit { const VALUE: i32; } struct Number {} impl Limit for Number { const VALUE: i32 = 42; } fn main() -> i32 { Number::VALUE }"),  Default::default()).unwrap();
-    let definitions = DefinitionContext::new().unwrap();
-    let artifact = artifact
-        .import_into(&definitions, &Default::default())
-        .unwrap()
-        .into_records();
     BytecodeArtifact::from_program(
         artifact.program.clone(),
         Default::default(),
-        &definitions,
         &Default::default(),
     )
     .unwrap();
@@ -62,24 +56,14 @@ fn malformed_constant_records_and_dynamic_interface_forgery_are_rejected() {
             }
         }
         assert!(
-            BytecodeArtifact::from_program(
-                program,
-                Default::default(),
-                &definitions,
-                &Default::default()
-            )
-            .is_err()
+            BytecodeArtifact::from_program(program, Default::default(), &Default::default())
+                .is_err()
         );
     }
     let dynamic = engine.compile_to_artifact(SourceFile::new("dynamic.kgr", "pub trait Read { fn read(self) -> i32; } struct Number {} impl Read for Number { fn read(self) -> i32 { 42 } } fn main() -> i32 { val x: Read = Number {}; x.read() }"),  Default::default()).unwrap();
-    let dynamic = dynamic
-        .import_into(&definitions, &Default::default())
-        .unwrap()
-        .into_records();
     BytecodeArtifact::from_program(
         dynamic.program.clone(),
         Default::default(),
-        &definitions,
         &Default::default(),
     )
     .unwrap();
@@ -95,7 +79,7 @@ fn malformed_constant_records_and_dynamic_interface_forgery_are_rejected() {
             let Ty::Trait(interface) = &table.trait_type else {
                 return None;
             };
-            Some(interface.declaration)
+            Some(interface.declaration.clone())
         })
         .unwrap();
     let record = module
@@ -110,19 +94,11 @@ fn malformed_constant_records_and_dynamic_interface_forgery_are_rejected() {
         })
         .unwrap();
     record.associated_consts.push(AssociatedConstDef {
-        declaration: definitions
-            .intern_child(identity, DefinitionKind::Const, "VALUE", 0)
-            .unwrap(),
+        declaration: identity.child(DefinitionKind::Const, "VALUE", 0).unwrap(),
         ty: Ty::Builtin(BuiltinType::I32),
         default_value: Some("const-v1:i32:42".into()),
     });
     assert!(
-        BytecodeArtifact::from_program(
-            program,
-            Default::default(),
-            &definitions,
-            &Default::default()
-        )
-        .is_err()
+        BytecodeArtifact::from_program(program, Default::default(), &Default::default()).is_err()
     );
 }

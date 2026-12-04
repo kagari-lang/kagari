@@ -36,7 +36,7 @@ pub(super) fn interface_binding(
     environment: Option<TypeEnvironment>,
 ) -> Result<InterfaceResultBinding, RuntimeError> {
     let invalid = || RuntimeError::module_validation("invalid selected interface binding");
-    let module = implementation.definition(application.declaration)?.module();
+    let module = application.declaration.module();
     let owner = implementation
         .members()
         .find(|owner| &owner.bytecode.identity == module)
@@ -87,7 +87,7 @@ pub(super) fn resolve_requirement(
     Ok(NativeCallableRequirement {
         receiver: resolve(&required.receiver)?,
         interface,
-        member: required.member,
+        member: required.member.clone(),
         arguments: required
             .arguments
             .iter()
@@ -169,11 +169,6 @@ impl Runtime {
                     .identity()
                     .ok_or_else(invalid)?;
                     let required = resolve_requirement(scope.environment.as_ref(), required)?;
-                    let required = scope.owner.identity_admission().runtime_in(
-                        &required,
-                        &self.definition_context().snapshot(),
-                        &Default::default(),
-                    )?;
                     let snapshot = snapshot.as_ref().ok_or_else(invalid)?;
                     let id = snapshot
                         .operation(&required, &receiver)
@@ -184,10 +179,7 @@ impl Runtime {
                     )
                 }
                 OperationWitness::Selected(selected) => {
-                    let module = scope
-                        .owner
-                        .definition(selected.instance.declaration)?
-                        .module();
+                    let module = selected.instance.declaration.module();
                     let owner = scope
                         .owner
                         .members()
@@ -213,10 +205,7 @@ impl Runtime {
                         _ => None,
                     }
                     .ok_or_else(invalid)?;
-                    let module = scope
-                        .owner
-                        .definition(selected.requirement.interface.declaration)?
-                        .module();
+                    let module = selected.requirement.interface.declaration.module();
                     let slot = owner
                         .members()
                         .find(|member| &member.bytecode.identity == module)
@@ -226,12 +215,10 @@ impl Runtime {
                                 &member.bytecode.public_items,
                                 &member.bytecode.trait_contracts,
                                 &selected.requirement.interface.declaration,
-                                member.definitions(),
                             )
                             .and_then(|contract| {
                                 contract.methods.iter().position(|method| {
-                                    member.definition_name(selected.requirement.member)
-                                        == Some(method.name.as_str())
+                                    selected.requirement.member.name() == Some(method.name.as_str())
                                 })
                             })
                         })
@@ -262,9 +249,7 @@ impl Runtime {
                         else {
                             continue;
                         };
-                        let Some(applied) =
-                            template.instantiate(&table.arguments, &[], owner.definitions())
-                        else {
+                        let Some(applied) = template.instantiate(&table.arguments, &[]) else {
                             continue;
                         };
                         let Ty::Trait(interface) = applied.trait_type else {
@@ -291,22 +276,14 @@ impl Runtime {
                     let dictionary = self.alloc_operation_group(
                         execution,
                         vec![BoundOperation {
-                            requirement_key: owner.identity_admission().runtime_in(
-                                &selected.requirement,
-                                &self.definition_context().snapshot(),
-                                &Default::default(),
-                            )?,
-                            interface_key: owner.identity_admission().runtime_in(
-                                &associated_interface,
-                                &self.definition_context().snapshot(),
-                                &Default::default(),
-                            )?,
+                            requirement_key: selected.requirement.clone(),
+                            interface_key: associated_interface.clone(),
                             receiver_identity,
                             application: None,
                             associated_interface,
                             generic: None,
                             slot,
-                            primitive: callable_primitive(selected, owner.definitions()),
+                            primitive: callable_primitive(selected),
                             requirement: selected.requirement.clone(),
                             owner,
                             target,
@@ -361,11 +338,6 @@ impl Runtime {
             )?,
         )?;
         let required = resolve_requirement(scope.environment.as_ref(), &selected.requirement)?;
-        let required = scope.owner.identity_admission().runtime_in(
-            &required,
-            &self.definition_context().snapshot(),
-            &Default::default(),
-        )?;
         let receiver = TypeView::new(
             &selected.requirement.receiver,
             scope.owner,

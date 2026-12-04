@@ -38,12 +38,11 @@ fn generic_native_default_uses_the_interface_callers_type_arguments() {
         namespaces::module("example", "generic_defaults").unwrap(),
         include_str!("../../../../tests/fixtures/native/interface-default-generic-provider.kgr"),
         include_str!("../../../../tests/fixtures/native/generic-native-default.kgr"),
-        |definitions, target, _| {
+        |target, _| {
             let observed = calls.clone();
-            let is_override = definitions
-                .resolve(target)
-                .unwrap()
+            let is_override = target
                 .segments()
+                .iter()
                 .any(|part| part.kind == DefinitionKind::Impl);
             (
                 vec![],
@@ -61,7 +60,7 @@ fn generic_native_default_uses_the_interface_callers_type_arguments() {
         },
     );
     for mutation in 0..3 {
-        let (definitions, mut forged) = program.clone().into_parts();
+        let mut forged = program.clone();
         let import = forged
             .modules
             .iter_mut()
@@ -74,7 +73,7 @@ fn generic_native_default_uses_the_interface_callers_type_arguments() {
             _ => import.signature.result = Type::bool().abi().clone(),
         }
         assert!(
-            verify_program(&forged, &definitions, &Default::default()).is_err(),
+            verify_program(&forged, &Default::default()).is_err(),
             "native mutation {mutation}"
         );
     }
@@ -122,9 +121,8 @@ fn registered_default_calls_the_selected_receiver_operation() {
         namespaces::module("example", "defaults").unwrap(),
         include_str!("../../../../tests/fixtures/native/interface-receiver-provider.kgr"),
         include_str!("../../../../tests/fixtures/native/interface-selected-default.kgr"),
-        |definitions, _, signature| {
-            let requirement =
-                checked_provider::receiver_requirement(definitions, signature, "read");
+        |_, signature| {
+            let requirement = checked_provider::receiver_requirement(signature, "read");
             (
                 vec![requirement],
                 PendingBinding::implementation_send(NativeBinding::new(
@@ -193,7 +191,6 @@ fn dynamic_iterator_adapters_round_trip_and_reject_forged_tables() {
         Some(42)
     );
     let (owner, table) = program
-        .records()
         .modules
         .iter()
         .enumerate()
@@ -211,10 +208,10 @@ fn dynamic_iterator_adapters_round_trip_and_reject_forged_tables() {
         })
         .unwrap();
     for corruption in 0..5 {
-        let (definitions, mut forged) = program.clone().into_parts();
+        let mut forged = program.clone();
         let table = &mut forged.modules[owner].interface_tables[table];
         let identity = ConcreteFunctionIdentity {
-            declaration: table.declaration,
+            declaration: table.declaration.clone(),
             arguments: table.arguments.clone(),
         };
         let view = table.view.as_mut().unwrap();
@@ -227,7 +224,7 @@ fn dynamic_iterator_adapters_round_trip_and_reject_forged_tables() {
         }
         assert!(
             matches!(
-                verify_program(&forged, &definitions, &Default::default()),
+                verify_program(&forged, &Default::default()),
                 Err(BytecodeVerificationError::InvalidInterfaceTable)
             ),
             "corruption {corruption}"
@@ -334,16 +331,10 @@ fn generic_native_default_uses_the_callers_ordering_operation() {
         namespaces::module("example", "comparison").unwrap(),
         include_str!("../../../../tests/fixtures/native/interface-ordering-provider.kgr"),
         include_str!("../../../../tests/fixtures/native/interface-ordering.kgr"),
-        |definitions, _, signature| {
-            let order = definitions
-                .lookup(&crate::identity::trait_id("Ord"))
-                .unwrap();
-            let requirement = checked_provider::requirement(
-                definitions,
-                signature.generic_params[0].as_type(),
-                order,
-                "cmp",
-            );
+        |_, signature| {
+            let order = crate::identity::trait_id("Ord");
+            let requirement =
+                checked_provider::requirement(signature.generic_params[0].as_type(), &order, "cmp");
             (
                 vec![requirement],
                 PendingBinding::implementation_send(NativeBinding::new(
@@ -508,19 +499,10 @@ fn shared_native_returns_preserve_the_callers_layout_generation() {
         .interface_tables
         .iter()
         .flat_map(|table| &table.methods)
-        .find(|method| {
-            current
-                .definitions()
-                .resolve(method.method)
-                .unwrap()
-                .segments()
-                .last()
-                .unwrap()
-                .name
-                == "run"
-        })
+        .find(|method| method.method.name() == Some("run"))
         .unwrap()
-        .method;
+        .method
+        .clone();
     assert_eq!(
         vm.invoke_interface_method(&runner, &method, std::slice::from_ref(&receiver))
             .unwrap()
@@ -555,9 +537,8 @@ fn generic_native_default_calls_the_selected_receiver_operation() {
         namespaces::module("example", "receiver").unwrap(),
         include_str!("../../../../tests/fixtures/native/interface-generic-receiver-provider.kgr"),
         include_str!("../../../../tests/fixtures/native/interface-selected-receiver.kgr"),
-        |definitions, _, signature| {
-            let requirement =
-                checked_provider::receiver_requirement(definitions, signature, "read");
+        |_, signature| {
+            let requirement = checked_provider::receiver_requirement(signature, "read");
             (
                 vec![requirement],
                 PendingBinding::implementation_send(NativeBinding::new(

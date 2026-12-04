@@ -4,10 +4,7 @@ use crate::{
     module::{VerifiedProgram, dispatch::invalid},
 };
 use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget, program::ModuleRef};
-use kagari_common::identity::{
-    ModuleIdentity,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_contract::{
     callable::generic::GenericBody, native_import::NativeImport, types::ConcreteFunctionIdentity,
     updates::BodyClassification,
@@ -94,9 +91,10 @@ impl DispatchFacts {
                     RouteSelection::BodyOwned
                 };
                 let declaration = match &selection {
-                    RouteSelection::Named { application, .. } => application.declaration,
-                    _ => identity.declaration,
+                    RouteSelection::Named { application, .. } => &application.declaration,
+                    _ => &identity.declaration,
                 };
+                let binders = target_owners(body.requirement.generic.as_ref(), declaration);
                 targets.insert(
                     placement,
                     TargetRecord {
@@ -104,11 +102,7 @@ impl DispatchFacts {
                         signature: body.signature.clone(),
                         generic: body.requirement.generic.clone(),
                         classification: Some(body.classification.clone()),
-                        binders: target_owners(
-                            body.requirement.generic.as_ref(),
-                            declaration,
-                            program.definitions(),
-                        )?,
+                        binders,
                     },
                 );
             }
@@ -117,12 +111,7 @@ impl DispatchFacts {
                     (slot, CallableTarget::Native(NativeImportId::new(index))),
                     TargetRecord {
                         selection: Arc::new(RouteSelection::Native {
-                            provider: program
-                                .definitions()
-                                .resolve(import.binding)
-                                .map_err(|error| invalid(error.to_string()))?
-                                .module()
-                                .clone(),
+                            provider: import.binding.module().clone(),
                             import: Arc::new(import.clone()),
                         }),
                         signature: import.signature.clone(),
@@ -130,9 +119,8 @@ impl DispatchFacts {
                         classification: None,
                         binders: target_owners(
                             import.generic.as_ref(),
-                            import.instance.declaration,
-                            program.definitions(),
-                        )?,
+                            &import.instance.declaration,
+                        ),
                     },
                 );
             }
@@ -153,27 +141,21 @@ impl DispatchFacts {
     }
 }
 
-fn target_owners(
-    body: Option<&GenericBody>,
-    declaration: DefinitionId,
-    definitions: &DefinitionTable,
-) -> Result<Vec<DefinitionId>, RuntimeError> {
+fn target_owners(body: Option<&GenericBody>, declaration: &DefinitionId) -> Vec<DefinitionId> {
     let mut owners = Vec::new();
     // The selected member fixes its original impl owner even for nongeneric
     // methods in semantically equivalent inherent blocks.
     let mut next = Some(declaration);
     while let Some(id) = next {
-        owners.push(id);
-        next = definitions
-            .parent(id)
-            .map_err(|error| invalid(error.to_string()))?;
+        owners.push(id.clone());
+        next = id.parent();
     }
     if let Some(body) = body {
         for parameter in &body.parameters {
             if !owners.contains(&parameter.owner) {
-                owners.push(parameter.owner);
+                owners.push(parameter.owner.clone());
             }
         }
     }
-    Ok(owners)
+    owners
 }

@@ -357,11 +357,7 @@ fn debug_session_supports_step_into_and_trap_pause_events() {
             root: ModuleRef::new(0),
             modules: vec![verified_module(vec![main], vec![ConstantOperand::I32(1)])],
         }
-        .metadata(
-            DefinitionContext::new().unwrap().snapshot(),
-            &Default::default(),
-        )
-        .unwrap(),
+        .build(),
     )
     .expect("trap module should load");
     let _loaded_program = loaded;

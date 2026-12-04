@@ -8,7 +8,9 @@ use crate::{
         arguments::FrameArguments,
         values::{FrameMetadata, FrameSlots},
     },
-    module::{ExecutableModule, dispatch::CallRouteKind, managed::source::RevisionSource},
+    module::{
+        ExecutableModule, VerifiedProgram, dispatch::CallRouteKind, managed::source::RevisionSource,
+    },
     native::{
         callable::CallableHandle,
         conversion::{FromKagari, arguments::ArgumentValues, context::ConversionContext},
@@ -16,7 +18,7 @@ use crate::{
         storage::initializer::NativeInit,
         typed::NativeContext,
     },
-    test_support::update_programs as programs,
+    test_support::authored,
     value::{carriers::ScopedValue, strings::StringObject, view::ValueView},
 };
 use kagari_bytecode::module::CallableTarget;
@@ -27,7 +29,11 @@ fn fixture() -> (Runtime, ExecutableModule, SessionId, ValueView<'static>) {
     let installed = runtime
         .load_verified_program(
             "callback",
-            programs::source_code(include_str!("../../../tests/fixtures/metadata/closure.kgr")),
+            VerifiedProgram::from_bytecode(authored::compile(
+                "closure.kgr",
+                include_str!("../../../tests/fixtures/metadata/closure.kgr"),
+                &[],
+            )),
         )
         .unwrap();
     let owner = runtime.select_program(&installed).unwrap();

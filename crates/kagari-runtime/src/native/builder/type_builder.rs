@@ -10,7 +10,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, metadata::DefinitionMetadata, table::DefinitionId},
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_types::{
     declaration::{
@@ -42,14 +42,11 @@ impl ModuleBuilder {
     /// Install storage for a local native type authored in a portable declaration.
     /// The complete declaration and layout must match; provider types cannot be rebound.
     pub fn bind_storage(&mut self, ty: &TypeRef, storage: NativeStorage) -> NativeResult<()> {
-        let ty = ty.adopt(self.context())?;
-        if self
-            .providers
-            .definitions()
-            .resolve(ty.id)
-            .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?
-            .module()
-            != &self.declaration.identity
+        if ty.id.module() != &self.declaration.identity
+            || ty.id.depth() != 1
+            || ty.id.occurrence() != Some(0)
+            || ty.id.kind() != Some(DefinitionKind::NativeType)
+            || ty.id.name() != Some(ty.declaration.name.as_str())
             || self
                 .declaration
                 .types
@@ -66,7 +63,7 @@ impl ModuleBuilder {
                 "native storage binding differs from its local declaration",
             ));
         }
-        self.storage.insert(ty.id, storage);
+        self.storage.insert(ty.id.clone(), storage);
         Ok(())
     }
 }
@@ -110,7 +107,7 @@ impl<'module> TypeBuilder<'module> {
         self.parameter_names.push(name);
         self.parameters.push(parameter.clone());
         Ok(ParameterRef {
-            ty: Type::from_semantic(parameter.as_type(), &self.module.providers.definitions())?,
+            ty: Type::from_semantic(parameter.as_type()),
         })
     }
 
@@ -139,18 +136,14 @@ impl<'module> TypeBuilder<'module> {
         Ok(())
     }
 
-    /// Adopt a common field record into this external declaration's scope. The
+    /// Add a field to this external declaration. The
     /// field supplies declared access only, without a Rust layout/projection.
-    pub fn field(&mut self, field: DefinitionMetadata<FieldDef>) -> NativeResult<()> {
-        let Some(Storage::External { id, .. }) = self.storage else {
+    pub fn field(&mut self, field: FieldDef) -> NativeResult<()> {
+        let Some(Storage::External { id, .. }) = &self.storage else {
             return Err(RuntimeError::metadata_conflict(
                 "manual fields require an external identity declaration",
             ));
         };
-        let field = field
-            .import_into(self.module.context(), &CancellationToken::default())
-            .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?
-            .into_records();
         if field.host_policy.is_none()
             || self
                 .fields
@@ -161,9 +154,7 @@ impl<'module> TypeBuilder<'module> {
                 "external field requires a unique name and access policy",
             ));
         }
-        self.module
-            .context()
-            .intern_child(id, DefinitionKind::Field, &field.name, 0)
+        id.child(DefinitionKind::Field, &field.name, 0)
             .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
         self.fields.push(field);
         Ok(())
@@ -200,7 +191,7 @@ impl<'module> TypeBuilder<'module> {
                     self.module.definition(kind.definition_kind(), &self.name)?,
                 )
             }
-            Storage::External { id, policy } => (TypeDefKind::Host(*policy), *id),
+            Storage::External { id, policy } => (TypeDefKind::Host(*policy), id.clone()),
         };
         let declaration = TypeDef {
             name: self.name,
@@ -210,27 +201,27 @@ impl<'module> TypeBuilder<'module> {
             fields: self.fields,
             variants: vec![],
         };
-        if !type_definition_valid(
-            &declaration,
-            id,
-            &CancellationToken::default(),
-            &self.module.providers.definitions(),
-        ) {
+        if !type_definition_valid(&declaration, &id, &CancellationToken::default()) {
             return Err(RuntimeError::metadata_conflict(
                 "invalid native type declaration",
             ));
         }
         if let Some(text) = self.documentation {
-            self.module.declaration.documentation.insert(id, text);
+            self.module
+                .declaration
+                .documentation
+                .insert(id.clone(), text);
         }
         if let Storage::Native(storage) = storage {
-            self.module.storage.insert(id, storage);
+            self.module.storage.insert(id.clone(), storage);
         }
         self.module.declaration.types.push(declaration.clone());
-        self.module.providers.insert_type(id, declaration.clone())?;
+        self.module
+            .providers
+            .insert_type(id.clone(), declaration.clone())?;
         Ok(TypeRef {
             id,
-            definitions: self.module.providers.definitions(),
+
             declaration: Arc::new(declaration),
             parameter_names: self.parameter_names,
         })

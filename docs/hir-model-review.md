@@ -52,33 +52,29 @@ This is an ownership review, not an `Arc` count or a cache-capacity change.
 | [`FileAnalysis`](../crates/kagari-hir/src/analysis.rs) | It stores `source` separately from `result.facts().lowered.source`. Check whether the separate strong reference owns any independent lifetime or identity. |
 | [`FunctionAnalysis` and `FunctionFacts`](../crates/kagari-hir/src/analysis/body.rs) | Keep shareable body facts distinct from the current request's signature context and eligibility. |
 
-Map each product's authoritative owner, strong retention paths and read-only borrowers. Cover source/parse/HIR, declarations/imports, signatures/body facts, scoped definition
-metadata, snapshots and checked compiler input. Trace a retained old snapshot through a new edit and document what each handle keeps alive. Prefer
+Map each product's authoritative owner, strong retention paths and read-only borrowers. Cover source/parse/HIR, declarations/imports, signatures/body facts, declaration inventories, snapshots and checked compiler input. Trace a retained old snapshot through a new edit and document what each handle keeps alive. Prefer
 `&T` for read-only access and `Arc<T>` only where independent ownership is required. Audit pointer
 identity checks before removing or relocating handles.
 
 Review output: one ownership map and a bounded retain/remove/merge proposal, coordinated with
 [flow and naming](#analysis-flow-and-naming-review). Preserve in-request parse sharing,
-old-snapshot validity, scoped identity and checked compiler admission. No whole-crate `Arc` removal
+old-snapshot validity, lowering-local ownership and checked compiler admission. No whole-crate `Arc` removal
 or storage redesign is implied.
 
 ## Immutable HIR-to-compiler handoff
 
-**Decision for follow-up:** HIR hands off checked facts and their immutable `DefinitionTable`
-for the admitted dependency closure, not a handle to its writer. Today the facts and their
-retained tables are already immutable, but [`CheckedCompilation::definition_context`](../crates/kagari-hir/src/compile_input/program.rs#L572)
-and [`CheckedAnalysis::definition_context`](../crates/kagari-hir/src/lib.rs#L220) also expose the
-shared append-only allocator. [`lower_program_with_demands`](../crates/kagari-compiler/src/source/program.rs#L75)
-passes that allocator to lowering, so newly generated compiler identities share HIR's writer.
-Removing this dependency does not by itself remove the lock from other `DefinitionContext` users.
+The [current handoff](architecture/hir.md#checked-handoff-and-registered-inputs)
+borrows immutable checked facts and their dependency closure. The former shared
+identity writer and its checked-output accessors are gone; no replacement table
+crosses the boundary. Compiler-generated entry identity remains a separate concern
+in the [active frontend plan](frontend-and-identity-architecture-plan.md).
 
 | Change point | Direction |
 | --- | --- |
-| HIR admission and checked APIs | Expose the checked closure's retained table, not a fresh snapshot of the live writer. Remove the writer accessors and audit their consumers. Analysis and declaration adoption still own their construction state. |
-| Compiler input and lookups | Split the read-only source table from executable construction through `lower_program`, `Scheduler`, `ModuleLoweringInputs` and `InstancePlanner`. Resolve existing roots and protocol members by lookup or checked identity; a missing declaration is an error, not an interning request. |
+| Compiler input and lookups | Consume checked source facts and verify actual declaration membership. A constructed name is not a substitute for a missing declaration. |
 | [Intrinsic interface bridges](../crates/kagari-compiler/src/source/lower/interface_bridges.rs) | Use selected ordinary impls where available. For checked intrinsic applications, represent the executable target without inventing a source `impl` and method definitions. Preserve intrinsic behavior, including tuple arity support. |
 | Compiler-generated entries | Retain the checked closure-body origin; identify resume/initializer bodies and callable/protocol adapters as executable entries, not source functions. Keep a named local function's authored identity separate from its code placement. The exact executable key and storage are still open. |
-| Executable publication and reload | Update MIR/KBC references, verification and retained-demand correspondence where they consume generated IDs. Keep generated data under compiler-owned construction and publish it frozen. A local function slot is meaningful only with its owning product; cross-scope references still require checked mapping. Do not fork a writer under the same table ID. |
+| Executable publication and reload | Update MIR/KBC references, verification and retained-demand correspondence where they consume generated IDs. Keep generated data under compiler-owned construction and publish it frozen. A local function slot is meaningful only with its owning product; cross-generation selection still requires checked publication correspondence. |
 
 Example: `static val X: i32 = compute()` already has a source ID for `X` and a checked
 initializer body. Compilation adds `X -> initializer entry` to the executable product;
@@ -91,7 +87,7 @@ identify shims separately. Borrow the identity split, not Rust's static initiali
 that its definition storage is lock-free.
 
 Acceptance: no writable HIR handle through checked outputs; repeated compilation of the same
-checked input does not extend its source identity scope. Sample declared/intrinsic interface
+checked input does not mutate its source declarations. Sample declared/intrinsic interface
 calls, source-free verification, lazy statics and retained closures/Futures across reload.
 No implementation authorized here; global lock removal and unrelated cache changes are out of scope.
 
@@ -140,7 +136,7 @@ declaration-only, signature-only and selected-body queries retain their existing
 
 Before implementation, agree on a stage input/output diagram, an existing-type retain/merge/rename
 map and a file-ownership map. Preserve recoverable diagnostics, positive completion evidence,
-source-free input, scoped identities, checked admission and snapshot retention.
+source-free input, declaration membership, checked admission and snapshot retention.
 This is not authorization to redesign storage, introduce a pipeline framework or change semantics.
 
 
@@ -366,8 +362,8 @@ No module storage migration is selected.
 
 ## HIR visibility follow-up
 
-Origin validation follows the IDs carried by each record. This is scoped identity
-validation. The remaining visibility candidates are separate from the origin fix:
+Origin validation follows the owner and source identity carried by each record.
+It does not follow from equality of declaration names. The remaining visibility candidates are separate from the origin fix:
 
 - **Internal helpers:** `CheckedAnalysis::to_unverified` has only HIR admission test callers; keep `FileAnalysis::to_unverified` separate because analyzer/compiler
   tests use it. `ModuleSignatures::type_bounds` and `statics` have only HIR callers.

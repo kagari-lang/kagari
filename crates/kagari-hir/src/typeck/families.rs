@@ -54,7 +54,7 @@ pub(super) fn validate(
                     ),
                 )
                 .collect();
-            substitution.insert_receiver(contract.id, implementation.for_type.clone());
+            substitution.insert_receiver(contract.id.clone(), implementation.for_type.clone());
             let normalize_bound = |bound: &NominalType| bound.instantiate(&substitution);
             let required = inputs
                 .bounds
@@ -73,7 +73,7 @@ pub(super) fn validate(
             }) {
                 diagnostics.push(
                     Diagnostic::error(DiagnosticKind::InvalidAssociatedType {
-                        name: declarations.definitions().resolve(*member).expect("scoped associated type").last().expect("associated type").name.to_owned(),
+                        name: member.name().expect("named declaration").to_owned(),
                         reason:
                             "generic associated type implementation strengthens the trait input bounds"
                                 .into(),
@@ -95,7 +95,6 @@ pub(super) fn validate(
                 .unwrap_or(available);
             applications::validate(
                 applications::ApplicationContext {
-                    definitions: declarations.definitions(),
                     catalog,
                     receiver: None,
                 },
@@ -107,18 +106,11 @@ pub(super) fn validate(
                 diagnostics,
                 cancel,
             );
-            let output = catalog.normalize_type(declarations.definitions(), &family.value);
+            let output = catalog.normalize_type(&family.value);
             if output.is_unresolved() {
                 diagnostics.push(
                     Diagnostic::error(DiagnosticKind::InvalidAssociatedType {
-                        name: declarations
-                            .definitions()
-                            .resolve(*member)
-                            .expect("scoped associated type")
-                            .last()
-                            .expect("associated type")
-                            .name
-                            .to_owned(),
+                        name: member.name().expect("named declaration").to_owned(),
                         reason: "generic associated type recursively depends on itself".into(),
                     })
                     .with_span(
@@ -133,38 +125,26 @@ pub(super) fn validate(
                     let required = normalize_bound(required);
                     available.get(&output).is_some_and(|bounds| {
                         bounds.iter().any(|actual| actual.satisfies(&required))
-                    }) || catalog.intrinsic_implementation(
-                        declarations.definitions(),
-                        &required,
-                        &output,
-                        &available,
-                    ) || catalog
-                        .concrete_interface_implementation(
-                            declarations.definitions(),
-                            &required,
-                            &output,
-                            &available,
-                            ImplementationSearchLimits {
-                                max_checks: 100_000,
-                                max_depth: 64,
-                            },
-                            cancel,
-                        )
-                        .ok()
-                        .flatten()
-                        .is_some()
+                    }) || catalog.intrinsic_implementation(&required, &output, &available)
+                        || catalog
+                            .concrete_interface_implementation(
+                                &required,
+                                &output,
+                                &available,
+                                ImplementationSearchLimits {
+                                    max_checks: 100_000,
+                                    max_depth: 64,
+                                },
+                                cancel,
+                            )
+                            .ok()
+                            .flatten()
+                            .is_some()
                 };
                 if !satisfies {
                     diagnostics.push(
                         Diagnostic::error(DiagnosticKind::InvalidAssociatedType {
-                            name: declarations
-                                .definitions()
-                                .resolve(*member)
-                                .expect("scoped associated type")
-                                .last()
-                                .expect("associated type")
-                                .name
-                                .to_owned(),
+                            name: member.name().expect("named declaration").to_owned(),
                             reason:
                                 "generic associated type output does not satisfy its declared bound"
                                     .into(),

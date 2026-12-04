@@ -30,17 +30,12 @@ use crate::{
             seal::seal,
         },
         binding::NativeResult,
-        catalog::{DeclarationCatalog, import::CatalogImports},
+        catalog::DeclarationCatalog,
         module::NativeModule,
         storage::NativeStorage,
     },
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{
-        ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata, table::DefinitionId,
-    },
-};
+use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_types::declaration::{TypeDefKind, module::ModuleDecl};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -81,7 +76,6 @@ type TypeHeaders = BTreeMap<ModuleIdentity, BTreeMap<String, (TypeDefKind, usize
 
 /// An isolated registration batch. External providers are adopted once at creation.
 pub struct ModuleSetBuilder {
-    context: DefinitionContext,
     providers: DeclarationCatalog,
     owners: BTreeSet<ModuleIdentity>,
     definitions: Vec<ModuleDefinition>,
@@ -89,10 +83,8 @@ pub struct ModuleSetBuilder {
 
 impl ModuleSetBuilder {
     pub fn new(providers: &DeclarationCatalog) -> NativeResult<Self> {
-        let context = DefinitionContext::new().map_err(conflict)?;
-        let providers = CatalogImports::new(context.clone()).import(providers)?;
+        let providers = providers.clone();
         Ok(Self {
-            context,
             providers,
             owners: BTreeSet::new(),
             definitions: vec![],
@@ -106,9 +98,7 @@ impl ModuleSetBuilder {
         {
             return Err(conflict("duplicate or external module owner"));
         }
-        self.context
-            .intern_root(&definition.identity)
-            .map_err(conflict)?;
+        DefinitionId::root(definition.identity.clone()).map_err(conflict)?;
         self.owners.insert(definition.identity.clone());
         self.definitions.push(definition);
         Ok(())
@@ -132,12 +122,7 @@ impl ModuleSetBuilder {
         }
         for definition in self.definitions {
             let mut state = DraftState::new(definition.identity);
-            (definition.define)(&mut ModuleDraft::new(
-                &self.context,
-                &self.providers,
-                &headers,
-                &mut state,
-            ))?;
+            (definition.define)(&mut ModuleDraft::new(&self.providers, &headers, &mut state))?;
             for (name, kind, arity) in definition.headers {
                 if !state.declaration.types.iter().any(|ty| {
                     ty.name == name && ty.kind == kind && ty.generic_params.len() == arity
@@ -150,7 +135,7 @@ impl ModuleSetBuilder {
             }
             drafts.push(state);
         }
-        let snapshot = seal(&self.context, &self.providers, &mut drafts)?;
+        let snapshot = seal(&self.providers, &mut drafts)?;
         Ok(ModuleAssembly { snapshot, drafts })
     }
 }
@@ -159,12 +144,12 @@ impl ModuleSetBuilder {
 /// Cloning shares records; it cannot run recipes or native factories.
 #[derive(Clone, Debug)]
 pub struct DeclarationSnapshot {
-    modules: Arc<[DefinitionMetadata<ModuleDecl>]>,
+    modules: Arc<[ModuleDecl]>,
     catalog: DeclarationCatalog,
 }
 
 impl DeclarationSnapshot {
-    pub fn modules(&self) -> &[DefinitionMetadata<ModuleDecl>] {
+    pub fn modules(&self) -> &[ModuleDecl] {
         &self.modules
     }
 
@@ -261,22 +246,16 @@ impl ModuleAssembly {
             let mut bindings = BTreeMap::new();
             for (id, binding) in pending.bindings {
                 let prepare = binding.into_transferable().ok_or_else(|| {
-                    let definitions = self.snapshot.catalog.definitions();
-                    match definitions.resolve(id) {
-                        Ok(view) => {
-                            let segments = view.segments().collect::<Vec<_>>();
-                            let name = segments
-                                .iter()
-                                .map(|part| part.name)
-                                .collect::<Vec<_>>()
-                                .join("::");
-                            conflict(format!(
-                                "local pending binding cannot transfer: {}::{name} ({segments:?})",
-                                view.module(),
-                            ))
-                        }
-                        Err(error) => conflict(error),
-                    }
+                    let segments = id.segments();
+                    let name = segments
+                        .iter()
+                        .map(|part| part.name)
+                        .collect::<Vec<_>>()
+                        .join("::");
+                    conflict(format!(
+                        "local pending binding cannot transfer: {}::{name} ({segments:?})",
+                        id.module()
+                    ))
                 })?;
                 bindings.insert(id, prepare);
             }
@@ -311,31 +290,18 @@ fn prepare_modules(
         for (id, pending) in state.bindings {
             let declaration = catalog
                 .declarations
-                .get_id(id)
+                .get(&id)
                 .ok_or_else(|| conflict("pending binding has no sealed declaration"))?;
-            let scoped = DefinitionMetadata::checked(
-                catalog.definitions(),
-                declaration.clone(),
-                &CancellationToken::default(),
-            )
-            .map_err(conflict)?;
-            let preparation = SealedPreparation::new(&scoped, catalog);
+            let preparation = SealedPreparation::new(declaration, catalog);
             let binding = pending.prepare(&declaration.function, &preparation)?;
             bindings.push((id, binding));
         }
-        let definitions = catalog.definitions();
         let required = state
             .module
             .trait_references
             .into_iter()
-            .filter(|id| catalog.is_source_requirement(*id, &state.module.declaration.identity))
-            .map(|id| {
-                definitions
-                    .resolve(id)
-                    .map(|view| view.to_name())
-                    .map_err(conflict)
-            })
-            .collect::<NativeResult<_>>()?;
+            .filter(|id| catalog.is_source_requirement(id, &state.module.declaration.identity))
+            .collect();
         modules.push(NativeModule::checked(
             state.module.declaration,
             bindings,

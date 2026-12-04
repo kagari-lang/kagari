@@ -1,4 +1,8 @@
 //! Public inherent members, including the declaring impl and receiver scope.
+use crate::types::identity::last_segment;
+use crate::types::named::correspondence::normalization::{
+    DefinitionNormalization, NormalizeDefinitions, map_sequence,
+};
 use crate::{
     slots::FunctionTypeFacts,
     types::{ConcreteFunctionIdentity, PublicItem},
@@ -7,9 +11,8 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind,
-        mapping::{DefinitionMapper, DefinitionMappingError, check_cancel, map_sequence},
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::{DefinitionId, DefinitionTable},
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
 use kagari_types::{
@@ -30,21 +33,21 @@ pub struct InherentTable {
     pub methods: Vec<FnDecl>,
 }
 
-impl RemapDefinitions for InherentTable {
-    fn remap_definitions(
+impl NormalizeDefinitions for InherentTable {
+    fn normalize_definitions(
         &self,
-        mapper: &mut DefinitionMapper<'_>,
-    ) -> Result<Self, DefinitionMappingError> {
+        mapper: &mut DefinitionNormalization<'_>,
+    ) -> Result<Self, DefinitionReferenceError> {
         mapper.check()?;
         Ok(InherentTable {
             declaration: mapper.reference(&self.declaration)?,
             name: self.name.clone(),
             generic_params: map_sequence(&self.generic_params, |value| {
-                value.remap_definitions(mapper)
+                value.normalize_definitions(mapper)
             })?,
-            bounds: map_sequence(&self.bounds, |value| value.remap_definitions(mapper))?,
-            for_type: self.for_type.remap_definitions(mapper)?,
-            methods: map_sequence(&self.methods, |value| value.remap_definitions(mapper))?,
+            bounds: map_sequence(&self.bounds, |value| value.normalize_definitions(mapper))?,
+            for_type: self.for_type.normalize_definitions(mapper)?,
+            methods: map_sequence(&self.methods, |value| value.normalize_definitions(mapper))?,
         })
     }
 }
@@ -52,9 +55,9 @@ impl RemapDefinitions for InherentTable {
 impl DefinitionReferences for InherentTable {
     fn visit_definition_ids(
         &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionMappingError>,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
         cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
         visit(&self.declaration)?;
         for parameter in &self.generic_params {
@@ -73,11 +76,7 @@ impl DefinitionReferences for InherentTable {
 
 /// Native exports share the registered template's signature and binder scopes.
 /// A public member table cannot redefine an installed callable's declaration.
-pub fn native_signatures_match(
-    items: &[PublicItem],
-    declarations: &[NativeDeclaration],
-    definitions: &DefinitionTable,
-) -> bool {
+pub fn native_signatures_match(items: &[PublicItem], declarations: &[NativeDeclaration]) -> bool {
     items.iter().all(|item| {
         let PublicItem::InherentTable(table) = item else {
             return true;
@@ -89,12 +88,10 @@ pub fn native_signatures_match(
             if !matches!(method.implementation, CallableImplementation::Native(_)) {
                 return false;
             }
-            let Some(id) = definitions.lookup_child(
-                table.declaration,
-                DefinitionKind::Method,
-                &method.name,
-                0,
-            ) else {
+            let Some(id) = (table.declaration)
+                .child(DefinitionKind::Method, &method.name, 0)
+                .ok()
+            else {
                 return false;
             };
             let Some(declaration) = declarations.iter().find(|item| item.declaration == id) else {
@@ -109,7 +106,6 @@ pub fn native_signatures_match(
                 .collect();
             let Ok(bounds) = GenericBound::normalize(
                 table.bounds.iter().chain(&method.bounds).cloned(),
-                definitions,
                 &CancellationToken::default(),
             ) else {
                 return false;
@@ -126,13 +122,8 @@ pub fn executable_signature_matches(
     items: &[PublicItem],
     identity: &ConcreteFunctionIdentity,
     semantic: &impl FunctionTypeFacts,
-    definitions: &DefinitionTable,
 ) -> bool {
-    let Some(member) = definitions
-        .resolve(identity.declaration)
-        .ok()
-        .and_then(|view| view.last())
-    else {
+    let Some(member) = last_segment(&identity.declaration) else {
         return false;
     };
     if member.kind != DefinitionKind::Method || member.occurrence != 0 {
@@ -140,7 +131,7 @@ pub fn executable_signature_matches(
     }
     let Some(table) = items.iter().find_map(|item| match item {
         PublicItem::InherentTable(table)
-            if definitions.parent(identity.declaration) == Ok(Some(table.declaration)) =>
+            if (identity.declaration).parent() == Some(&table.declaration) =>
         {
             Some(table)
         }

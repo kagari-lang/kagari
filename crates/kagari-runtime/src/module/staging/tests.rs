@@ -18,7 +18,7 @@ use kagari_bytecode::{
     module::BytecodeModule,
     program::{BytecodeProgram, ModuleRef},
 };
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
+
 use kagari_gc::{error::GcError, heap::Phase};
 use rstest::rstest;
 use std::{
@@ -27,17 +27,13 @@ use std::{
     thread,
 };
 
-fn program() -> DefinitionMetadata<BytecodeProgram> {
+fn program() -> BytecodeProgram {
     ProgramFixture {
         exports: Default::default(),
         root: ModuleRef::new(0),
         modules: vec![BytecodeModule::default()],
     }
-    .metadata(
-        DefinitionContext::new().unwrap().snapshot(),
-        &Default::default(),
-    )
-    .unwrap()
+    .build()
 }
 
 fn stage(runtime: &mut Runtime, baseline: &InstalledProgram) -> StagedReload {
@@ -47,7 +43,7 @@ fn stage(runtime: &mut Runtime, baseline: &InstalledProgram) -> StagedReload {
 }
 
 fn stage_initial(runtime: &mut Runtime) -> StagedLoad {
-    let code = VerifiedProgram::new(program(), runtime.definition_context()).unwrap();
+    let code = VerifiedProgram::new(program(), &Default::default()).unwrap();
     runtime
         .stage_load_verified_program("initial", code)
         .unwrap()
@@ -128,7 +124,7 @@ fn staged_initial_load_abandonment_foreign_owner_and_shutdown_never_publish() {
     runtime.close().unwrap();
     assert!(runtime.publish_staged_load(candidate).is_err());
     assert!(runtime.modules.capture_current(&installation).is_err());
-    let code = VerifiedProgram::new(program(), runtime.definition_context()).unwrap();
+    let code = VerifiedProgram::new(program(), &Default::default()).unwrap();
     assert!(runtime.stage_load_verified_program("closed", code).is_err());
 }
 
@@ -150,7 +146,7 @@ fn staged_initial_load_admission_rejects_forgotten_scopes_and_publication_guards
     let live = load_bytecode(&mut runtime, "existing", program()).unwrap();
     let candidate = stage_initial(&mut runtime);
     let installation = candidate.installation.clone();
-    let code = VerifiedProgram::new(program(), runtime.definition_context()).unwrap();
+    let code = VerifiedProgram::new(program(), &Default::default()).unwrap();
     // Safe code cannot mutably borrow Runtime while a scope is live. Leaking
     // a scope ends that Rust borrow but must not bypass runtime admission.
     match mode {

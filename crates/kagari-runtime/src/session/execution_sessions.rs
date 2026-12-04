@@ -22,7 +22,7 @@ use crate::{
 };
 use kagari_bytecode::{instruction::ModuleSlot, program::ModuleRef};
 use kagari_common::cancellation::CancellationToken;
-use kagari_common::identity::map::DefinitionContext;
+
 use kagari_types::{
     declaration::host::{HostCallPolicy, HostFunctionEffects},
     scalar::BuiltinType,
@@ -539,11 +539,9 @@ fn candidate_host_results_reject_nested_old_objects_but_accept_candidate_allocat
     let retained: Arc<Mutex<Option<RootedValue>>> = Arc::new(Mutex::new(None));
     let mut builder = ModuleBuilder::new("sessions", &Default::default()).unwrap();
     for symbol in ["old", "fresh"] {
-        let array = Type::from_semantic(
-            Ty::Array(Box::new(Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32))))),
-            &DefinitionContext::new().unwrap().snapshot(),
-        )
-        .unwrap();
+        let array = Type::from_semantic(Ty::Array(Box::new(Ty::Array(Box::new(Ty::Builtin(
+            BuiltinType::I32,
+        ))))));
         let function_policy = HostCallPolicy {
             passing: vec![],
             effects: HostFunctionEffects {
@@ -612,17 +610,13 @@ fn candidate_host_results_reject_nested_old_objects_but_accept_candidate_allocat
     *retained.lock().unwrap() = Some(root.clone());
     let candidate = runtime
         .stage_reload_program(&baseline_program, None, {
-            let (definitions, module) = baseline
-                .to_unverified(&Default::default())
-                .unwrap()
-                .into_parts();
+            let module = baseline.to_unverified();
             ProgramFixture {
                 exports: Default::default(),
                 root: ModuleRef::new(0),
                 modules: vec![module],
             }
-            .metadata(definitions, &Default::default())
-            .unwrap()
+            .build()
         })
         .unwrap();
     let mut session = runtime.begin_candidate_initialization(&candidate).unwrap();
@@ -679,15 +673,13 @@ fn candidate_module_state_access_is_denied_for_every_program() {
     let other = runtime.select_program(&other_program).unwrap();
     let candidate = runtime
         .stage_reload_program(&old_program, None, {
-            let (definitions, module) =
-                old.to_unverified(&Default::default()).unwrap().into_parts();
+            let module = old.to_unverified();
             ProgramFixture {
                 exports: Default::default(),
                 root: ModuleRef::new(0),
                 modules: vec![module],
             }
-            .metadata(definitions, &Default::default())
-            .unwrap()
+            .build()
         })
         .unwrap();
     let mut session = runtime.begin_candidate_initialization(&candidate).unwrap();
@@ -734,10 +726,7 @@ fn candidate_cannot_publish_static_values_between_initialization_and_publication
     let mut runtime = Runtime::default();
     let baseline_program = load(&mut runtime, "main");
     let baseline = runtime.select_program(&baseline_program).unwrap();
-    let (definitions, module) = baseline
-        .to_unverified(&Default::default())
-        .unwrap()
-        .into_parts();
+    let module = baseline.to_unverified();
     let candidate = runtime
         .stage_reload_program(
             &baseline_program,
@@ -747,8 +736,7 @@ fn candidate_cannot_publish_static_values_between_initialization_and_publication
                 root: ModuleRef::new(0),
                 modules: vec![module],
             }
-            .metadata(definitions, &Default::default())
-            .unwrap(),
+            .build(),
         )
         .unwrap();
     let mut session = runtime.begin_candidate_initialization(&candidate).unwrap();
@@ -785,17 +773,13 @@ fn candidate_termination_is_cached_after_the_session_is_dropped() {
         let baseline = runtime.select_program(&baseline_program).unwrap();
         let candidate = runtime
             .stage_reload_program(&baseline_program, None, {
-                let (definitions, module) = baseline
-                    .to_unverified(&Default::default())
-                    .unwrap()
-                    .into_parts();
+                let module = baseline.to_unverified();
                 ProgramFixture {
                     exports: Default::default(),
                     root: ModuleRef::new(0),
                     modules: vec![module],
                 }
-                .metadata(definitions, &Default::default())
-                .unwrap()
+                .build()
             })
             .unwrap();
         let mut direct = runtime.execution_options();

@@ -64,7 +64,7 @@ fn selected_ordinary_calls_follow_edited_source_and_signatures() {
         .unwrap()
         .unwrap();
     assert!(current.type_table().call_resolution(old_call).is_none());
-    let owner_path = old.definitions().resolve(*owner).unwrap().to_name();
+    let owner_path = owner.clone();
     let mut fresh_database = AnalysisDatabase::default();
     let fresh_headers = fresh_database
         .declarations(
@@ -76,21 +76,18 @@ fn selected_ordinary_calls_follow_edited_source_and_signatures() {
         .file(file)
         .unwrap()
         .declarations()
-        .definitions()
-        .lookup(&owner_path)
+        .canonical_source_name(&owner_path)
         .unwrap();
     let fresh = fresh_database
         .body(
             with_standard_sources(sources.snapshot()),
-            &fresh_owner,
+            fresh_owner,
             &Default::default(),
         )
         .unwrap()
         .unwrap();
     current.type_table().assert_same_source_facts(
-        current.definitions(),
         fresh.type_table(),
-        fresh.definitions(),
         current.lowered().module.nodes.arena(),
         fresh.lowered().module.nodes.arena(),
     );
@@ -198,10 +195,10 @@ fn imported_native_function_with_a_former_helper_name_keeps_its_declaration() {
         file.result().diagnostics()
     );
     let facts = file.result().facts();
-    let definitions = file.definitions();
+    let definitions = file.declarations();
     let expected = definitions
-        .lookup_child(
-            definitions.lookup_root(&owner).unwrap(),
+        .member(
+            definitions.source_root(&owner).unwrap(),
             DefinitionKind::Function,
             "get_field",
             0,
@@ -215,11 +212,11 @@ fn imported_native_function_with_a_former_helper_name_keeps_its_declaration() {
                     .get(facts.names.expr_resolution(id).unwrap())
                     .unwrap()
                     .declaration,
-                expected
+                expected.clone()
             ),
             ExprKind::Call { .. } => assert_eq!(
                 facts.typed.type_table.call_resolution(id).unwrap().target,
-                CallTarget::SourceFunction(expected)
+                CallTarget::SourceFunction(expected.clone())
             ),
             _ => {}
         }
@@ -310,7 +307,7 @@ fn selected_standard_variants_and_propagation_match_fresh_facts_after_an_edit() 
         )
         .unwrap()
         .unwrap();
-    let owner_path = old.definitions().resolve(*owner).unwrap().to_name();
+    let owner_path = owner.clone();
     let mut fresh_database = AnalysisDatabase::default();
     let fresh_headers = fresh_database
         .declarations(
@@ -322,21 +319,18 @@ fn selected_standard_variants_and_propagation_match_fresh_facts_after_an_edit() 
         .file(file)
         .unwrap()
         .declarations()
-        .definitions()
-        .lookup(&owner_path)
+        .canonical_source_name(&owner_path)
         .unwrap();
     let fresh = fresh_database
         .body(
             with_standard_sources(sources.snapshot()),
-            &fresh_owner,
+            fresh_owner,
             &Default::default(),
         )
         .unwrap()
         .unwrap();
     current.type_table().assert_same_source_facts(
-        current.definitions(),
         fresh.type_table(),
-        fresh.definitions(),
         current.lowered().module.nodes.arena(),
         fresh.lowered().module.nodes.arena(),
     );

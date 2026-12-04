@@ -3,10 +3,8 @@ use kagari_bytecode::module::BytecodeModule;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind,
-        mapping::DefinitionMappingError,
-        scoped::DefinitionReferences,
-        table::{DefinitionId, DefinitionTable},
+        DefinitionKind, definition::DefinitionId, references::DefinitionReferenceError,
+        references::DefinitionReferences,
     },
 };
 use kagari_contract::types::{InterfaceTable, PublicItem};
@@ -25,30 +23,24 @@ fn script_signature(method: &FnDecl) -> bool {
 }
 
 /// Select public nominal declarations that carry no native capability.
-pub(super) fn nominal(
-    item: &PublicItem,
-    root: DefinitionId,
-    defs: &DefinitionTable,
-) -> Option<DefinitionId> {
+pub(super) fn nominal(item: &PublicItem, root: &DefinitionId) -> Option<DefinitionId> {
     match item {
         PublicItem::Type(ty) => {
-            let id = defs.lookup_child(root, ty.kind.definition_kind(), &ty.name, 0)?;
+            let id = root.child(ty.kind.definition_kind(), &ty.name, 0).ok()?;
             let allowed = match ty.kind {
                 TypeDefKind::Struct | TypeDefKind::Enum => {
                     ty.fields.iter().all(|f| f.host_policy.is_none())
                 }
-                TypeDefKind::Native(_) => constructor_shape_valid(id, ty, defs),
-                TypeDefKind::NativeStorage(_) => future_shape_valid(id, ty, defs),
+                TypeDefKind::Native(_) => constructor_shape_valid(&id, ty),
+                TypeDefKind::NativeStorage(_) => future_shape_valid(&id, ty),
                 TypeDefKind::Host(_) => false,
             };
             allowed.then_some(id)
         }
         PublicItem::Trait(tr) => {
-            let id = defs.lookup_child(root, DefinitionKind::Trait, &tr.name, 0)?;
-            let relation = if tr.name == "TryFrom"
-                && defs.lookup_root(&Protocol::From.module()) == Some(root)
-            {
-                requirements::trait_shape_valid(id, tr, defs)
+            let id = root.child(DefinitionKind::Trait, &tr.name, 0).ok()?;
+            let relation = if tr.name == "TryFrom" && root.module() == &Protocol::From.module() {
+                requirements::trait_shape_valid(&id, tr)
             } else {
                 tr.conversion_adapter.is_none()
             };
@@ -66,18 +58,15 @@ pub(super) fn nominal(
     }
 }
 
-pub(super) fn public_nominals(
-    modules: &[BytecodeModule],
-    defs: &DefinitionTable,
-) -> HashSet<DefinitionId> {
+pub(super) fn public_nominals(modules: &[BytecodeModule]) -> HashSet<DefinitionId> {
     let mut public = HashSet::new();
     for module in modules {
-        if let Some(root) = defs.lookup_root(&module.identity) {
+        if let Ok(root) = DefinitionId::root(module.identity.clone()) {
             public.extend(
                 module
                     .public_items
                     .iter()
-                    .filter_map(|item| nominal(item, root, defs)),
+                    .filter_map(|item| nominal(item, &root)),
             );
         }
     }
@@ -89,8 +78,7 @@ pub(super) fn public_nominals(
 pub(super) fn source_impl(
     table: &InterfaceTable,
     public: &HashSet<DefinitionId>,
-    defs: &DefinitionTable,
-) -> Result<bool, DefinitionMappingError> {
+) -> Result<bool, DefinitionReferenceError> {
     if table.bridge.is_some()
         || !table
             .methods
@@ -102,14 +90,14 @@ pub(super) fn source_impl(
     let mut visible = true;
     table.visit_definition_ids(
         &mut |id| {
-            let mut owner = *id;
-            while let Some(parent) = defs.parent(owner)? {
-                if defs.parent(parent)?.is_none() {
+            let mut owner = id;
+            while let Some(parent) = owner.parent() {
+                if parent.is_root() {
                     break;
                 }
                 owner = parent;
             }
-            visible &= owner == table.declaration || public.contains(&owner);
+            visible &= owner == &table.declaration || public.contains(owner);
             Ok(())
         },
         &CancellationToken::default(),

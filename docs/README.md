@@ -131,8 +131,8 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
 - [Runtime storage, parking and version identity acceptance](implementation-roadmap.md#runtime-storage-parking-and-version-identity):
   RL01-RL03 are implemented and locally accepted; full CI remains pending.
   Measurements support scalar-only coloring, one-transition graph proofs and
-  payload-independent version identity. Installation-scoped identity lifetimes
-  are retained; R13 type-only code retention requires separately scoped work.
+  payload-independent version identity. Installation authority remains distinct from
+  declaration names; R13 type-only code retention requires separately scoped work.
 - [Interpreter performance](interpreter-performance-plan.md): active IP08-IP12
   cover attribution, internal calls, instruction/operand decisions and bounded
   collection transactions. IP09/IP10 changes passed scoped local gates; IP11

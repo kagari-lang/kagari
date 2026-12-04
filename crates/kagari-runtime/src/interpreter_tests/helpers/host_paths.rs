@@ -200,7 +200,7 @@ fn typed_path_callbacks_reenter_the_root_session_before_commit() {
                 )],
             )
             .into_unverified();
-            let compute = bytecode.records().modules[bytecode.records().root.index()]
+            let compute = bytecode.modules[bytecode.root.index()]
                 .functions
                 .iter()
                 .find(|f| f.name == "compute")
@@ -446,12 +446,12 @@ fn path_calls_use_linked_slots_and_reject_missing_or_ambiguous_contracts() {
                 .path_descriptor(HostPathDescriptorId::new(0))
                 .unwrap()
                 .clone();
-            let HostPathSegmentDeclaration::Field(declaration) = original.declaration.segments[0]
+            let HostPathSegmentDeclaration::Field(declaration) =
+                original.declaration.segments[0].clone()
             else {
                 panic!("fixture requires the hp field path");
             };
             let registration = HostPathDescriptorRegistration {
-                definitions: runtime.host().definitions(),
                 root_type: original.root_type,
                 result_type: original.result_type,
                 segments: vec![HostPathSegmentDeclaration::Field(declaration)],
@@ -493,23 +493,13 @@ fn path_calls_use_linked_slots_and_reject_missing_or_ambiguous_contracts() {
                 .unwrap()
                 .declaration
                 .clone();
-            let required = DefinitionMetadata::checked(
-                runtime.host().definitions(),
-                required,
-                &Default::default(),
-            )
-            .unwrap();
-            let (definitions, mut bytecode) = with_path_contract(bytecode, required).into_parts();
+            let mut bytecode = with_path_contract(bytecode, required);
             bytecode.paths[0].debug_name = "deliberately unrelated diagnostic label".into();
-            let bytecode =
-                DefinitionMetadata::checked(definitions.clone(), bytecode, &Default::default())
-                    .unwrap();
+            let bytecode = bytecode;
             // A valid portable contract with an uninstalled epoch tests runtime linking.
-            let mut missing_path = bytecode.records().path_declarations[0].clone();
+            let mut missing_path = bytecode.path_declarations[0].clone();
             missing_path.schema_epoch += 1;
-            let missing_path =
-                DefinitionMetadata::checked(definitions, missing_path, &Default::default())
-                    .unwrap();
+            let missing_path = missing_path;
             let missing = module_program(with_path_contract(bytecode.clone(), missing_path));
             let program = module_program(bytecode);
             assert_eq!(
@@ -560,7 +550,6 @@ fn path_linking_checks_dynamic_arguments_for_every_path_operation() {
         .clone();
     let target = runtime
         .register_host_path_descriptor(HostPathDescriptorRegistration {
-            definitions: runtime.host().definitions(),
             root_type: field.root_type,
             result_type: field.result_type,
             segments: vec![HostPathSegmentDeclaration::Index(
@@ -582,17 +571,12 @@ fn path_linking_checks_dynamic_arguments_for_every_path_operation() {
             HostPathAdapter::new().with_read(|_, _| Ok(ValueView::from(0i32))),
         )
         .unwrap();
-    let required = DefinitionMetadata::checked(
-        runtime.host().definitions(),
-        runtime
-            .host()
-            .path_descriptor(target)
-            .unwrap()
-            .declaration
-            .clone(),
-        &Default::default(),
-    )
-    .unwrap();
+    let required = runtime
+        .host()
+        .path_descriptor(target)
+        .unwrap()
+        .declaration
+        .clone();
     for operation in 0..4 {
         for args in [
             vec![],

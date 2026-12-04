@@ -5,16 +5,12 @@ use crate::types::{
     NominalType, TypeId,
     semantic::{lower_nominal_type, lower_type},
 };
-use kagari_common::identity::table::DefinitionTable;
 use kagari_types::{
     declaration::conversion::library_forwarding_header_valid,
     ty::{GenericBound, GenericParam},
 };
 
-pub(super) fn canonical_header(
-    definitions: &DefinitionTable,
-    implementation: &ImplementationSignature,
-) -> bool {
+pub(super) fn canonical_header(implementation: &ImplementationSignature) -> bool {
     let unresolved = |interface: &NominalType| {
         interface
             .arguments
@@ -42,13 +38,12 @@ pub(super) fn canonical_header(
         .generic_params
         .iter()
         .map(|p| GenericParam {
-            owner: p.owner,
+            owner: p.owner.clone(),
             position: p.position,
         })
         .collect::<Vec<_>>();
     library_forwarding_header_valid(
-        definitions,
-        implementation.id,
+        &implementation.id,
         &parameters,
         &lower_type(&implementation.for_type),
         &lower_nominal_type(&implementation.trait_type),

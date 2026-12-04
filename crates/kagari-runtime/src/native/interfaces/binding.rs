@@ -17,11 +17,7 @@ use crate::{
     },
     source::FunctionSourceTarget,
 };
-use kagari_common::identity::{
-    DefinitionKind,
-    definition::DefinitionId as DeclarationName,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_contract::{callable::interface::InterfaceCallContract, types::PublicItem};
 use kagari_types::{
     declaration::TraitDef,
@@ -52,11 +48,7 @@ impl InterfaceMember {
 
     /// Declaration identity within this member's pinned program snapshot.
     pub fn declaration(&self) -> DefinitionId {
-        self.declaration
-    }
-
-    pub fn definitions(&self) -> &DefinitionTable {
-        self.owner.definitions()
+        self.declaration.clone()
     }
 
     pub fn owner(&self) -> &ExecutableModule {
@@ -75,12 +67,7 @@ impl<A, R> InterfaceMethod<A, R> {
     /// no receiver; use a rooted method selection to inspect an implementation.
     pub fn source_target(&self) -> FunctionSourceTarget {
         let member = self.member();
-        let declaration = member
-            .definitions()
-            .resolve(member.declaration())
-            .expect("checked interface member declaration")
-            .to_name();
-        FunctionSourceTarget::unobserved_member(member.owner(), declaration)
+        FunctionSourceTarget::unobserved_member(member.owner(), member.declaration())
     }
 
     /// Checked member identity; receiver-specific dispatch is selected by Interface.
@@ -130,20 +117,15 @@ impl<S> Interface<S> {
     pub fn member_declaration(
         &self,
         runtime: &mut Runtime,
-        declaration: &DeclarationName,
+        declaration: &DefinitionId,
     ) -> NativeResult<InterfaceMember> {
         runtime.interface_description(&self.root)?;
-        let declaration = self
-            .owner
-            .definitions()
-            .lookup(declaration)
-            .ok_or_else(invalid)?;
         resolve_member(
             runtime,
             &self.owner,
             &self.argument,
             RevisionSource::Host(self.program.revision()),
-            |candidate, _| candidate == declaration,
+            |candidate, _| candidate == *declaration,
         )
     }
 }
@@ -156,33 +138,30 @@ fn resolve_member(
     accepts: impl Fn(DefinitionId, &str) -> bool,
 ) -> NativeResult<InterfaceMember> {
     runtime.validate_executable_module(source_owner)?;
-    source.validate(runtime)?;
-    let definitions = source_owner.definitions();
+    source.validate_for(runtime, source_owner)?;
+    let supplied = source.view(source_owner).normalized().ok_or_else(invalid)?;
+    if supplied.owner.publication_token() != source_owner.publication_token() {
+        return Err(invalid());
+    }
     let mut contracts = BTreeMap::new();
     for owner in source_owner.verified_program().modules() {
         for item in &owner.public_items {
             if let PublicItem::Trait(contract) = item {
-                let root = definitions
-                    .lookup_root(&owner.identity)
-                    .ok_or_else(invalid)?;
-                let declaration = definitions
-                    .lookup_child(root, DefinitionKind::Trait, &contract.name, 0)
-                    .ok_or_else(invalid)?;
+                let declaration = DefinitionId::root(owner.identity.clone())
+                    .and_then(|root| root.child(DefinitionKind::Trait, &contract.name, 0))
+                    .map_err(|_| invalid())?;
                 contracts.insert(declaration, (contract, true));
             }
         }
         for contract in &owner.trait_contracts {
             contracts
-                .entry(contract.declaration)
+                .entry(contract.declaration.clone())
                 .or_insert((&contract.abi, false));
         }
     }
     let Ty::Trait(root) = source.ty() else {
         return Err(invalid());
     };
-    let root = source_owner
-        .identity_admission()
-        .product(root, &Default::default())?;
     if !contracts
         .get(&root.declaration)
         .is_some_and(|(_, public)| *public)
@@ -190,14 +169,8 @@ fn resolve_member(
         return Err(invalid());
     }
     let lookup = |id: &DefinitionId| contracts.get(id).map(|(contract, _)| *contract);
-    let ancestry = interface_views(
-        &root,
-        &Ty::Trait(root.clone()),
-        &Default::default(),
-        definitions,
-        &lookup,
-    )
-    .map_err(|_| invalid())?;
+    let ancestry = interface_views(root, &Ty::Trait(root.clone()), &Default::default(), &lookup)
+        .map_err(|_| invalid())?;
     let mut found = None;
     for interface in ancestry {
         let (contract, public) = contracts.get(&interface.declaration).ok_or_else(invalid)?;
@@ -205,15 +178,11 @@ fn resolve_member(
             continue;
         }
         for (slot, method) in contract.methods.iter().enumerate() {
-            let declaration = definitions
-                .lookup_child(
-                    interface.declaration,
-                    DefinitionKind::Method,
-                    &method.name,
-                    0,
-                )
-                .ok_or_else(invalid)?;
-            if !accepts(declaration, &method.name) {
+            let declaration = interface
+                .declaration
+                .child(DefinitionKind::Method, &method.name, 0)
+                .map_err(|_| invalid())?;
+            if !accepts(declaration.clone(), &method.name) {
                 continue;
             }
             if found.is_some() {
@@ -225,14 +194,9 @@ fn resolve_member(
                 let Ty::Trait(root) = expression else {
                     return None;
                 };
-                let ancestry = interface_views(
-                    root,
-                    &Ty::Trait(root.clone()),
-                    &Default::default(),
-                    definitions,
-                    &lookup,
-                )
-                .ok()?;
+                let ancestry =
+                    interface_views(root, &Ty::Trait(root.clone()), &Default::default(), &lookup)
+                        .ok()?;
                 let parent = ancestry
                     .into_iter()
                     .find(|parent| parent.declaration == interface.declaration)?;
@@ -276,18 +240,14 @@ impl Runtime {
         &mut self,
         owner: &ExecutableModule,
         interface: &TypeArgument,
-        declaration: &DeclarationName,
+        declaration: &DefinitionId,
     ) -> NativeResult<InterfaceMember> {
-        let declaration = owner
-            .definitions()
-            .lookup(declaration)
-            .ok_or_else(invalid)?;
         resolve_member(
             self,
             owner,
             interface,
             self.selection_origin(owner)?,
-            |candidate, _| candidate == declaration,
+            |candidate, _| candidate == *declaration,
         )
     }
 
@@ -388,9 +348,7 @@ impl Runtime {
                 method_slot: u32::try_from(member.slot).ok()?,
                 arguments: vec![],
             };
-            let signature = call
-                .signature(&member.contract, &Default::default(), member.definitions())
-                .ok()?;
+            let signature = call.signature(&member.contract, &Default::default()).ok()?;
             Some(Ty::Function {
                 params: signature.params,
                 result: Box::new(signature.result),

@@ -13,10 +13,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity,
-        table::{DefinitionId, DefinitionTable, DefinitionView},
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -74,18 +71,17 @@ pub fn scalar_const_valid(ty: &Ty, value: &str) -> bool {
     }
 }
 
-pub fn concrete_type_valid(ty: &Ty, cancel: &CancellationToken, table: &DefinitionTable) -> bool {
-    type_valid(ty, &Parameters::new(), None, cancel, table)
+pub fn concrete_type_valid(ty: &Ty, cancel: &CancellationToken) -> bool {
+    type_valid(ty, &Parameters::new(), None, cancel)
 }
 
 /// Validate declaration binders before any concrete native import can use them.
 /// The import separately matches this template and the engine's storage guard.
-/// All IDs must belong to `table`; constraints use canonical definition content
-/// for ordering, so allocation order cannot change declaration validity.
+/// Cross-record membership is checked by the calling admission boundary.
+/// Constraints use canonical definition order.
 pub fn validate_native_declarations(
     declarations: &[NativeDeclaration],
     module: &ModuleIdentity,
-    table: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<(), DeclarationValidationError> {
     let mut identities = HashSet::new();
@@ -95,19 +91,14 @@ pub fn validate_native_declarations(
             .map_err(|_| DeclarationValidationError::Cancelled)?;
         let id = &declaration.declaration;
         let function = &declaration.function;
-        let view = table
-            .resolve(*id)
-            .map_err(|_| DeclarationValidationError::Invalid)?;
-        if view.module() != module
+        if id.module() != module
             || !identities.insert(id)
-            || !view.last().is_some_and(|part| {
-                matches!(part.kind, DefinitionKind::Function | DefinitionKind::Method)
-                    && part.name == function.name
-            })
+            || !callable_identity_valid(id)
+            || id.name() != Some(function.name.as_str())
             || !matches!(
                 &function.implementation,
                 CallableImplementation::Native(binding)
-                    if callable_identity_valid(*binding, table)
+                    if callable_identity_valid(binding)
             )
         {
             return Err(DeclarationValidationError::Invalid);
@@ -115,8 +106,8 @@ pub fn validate_native_declarations(
         let mut owners = BTreeMap::<_, Vec<_>>::new();
         let mut params = HashSet::new();
         for parameter in &function.generic_params {
-            if table.contains(parameter.owner, *id) != Ok(true)
-                || !params.insert((parameter.owner, parameter.position))
+            if !parameter.owner.contains(id)
+                || !params.insert((parameter.owner.clone(), parameter.position))
             {
                 return Err(DeclarationValidationError::Invalid);
             }
@@ -131,27 +122,22 @@ pub fn validate_native_declarations(
         {
             return Err(DeclarationValidationError::Invalid);
         }
-        let receiver = table
-            .parent(*id)
-            .map_err(|_| DeclarationValidationError::Invalid)?;
-        let parent_kind =
-            receiver.and_then(|id| table.resolve(id).ok()?.last().map(|part| part.kind));
-        let self_owner = receiver
-            .as_ref()
-            .filter(|_| parent_kind == Some(DefinitionKind::Trait));
+        let receiver = id.parent();
+        let parent_kind = receiver.and_then(DefinitionId::kind);
+        let self_owner = receiver.filter(|_| parent_kind == Some(DefinitionKind::Trait));
         let valid =
-            |ty: &Ty| ty.within_wire_limits() && type_valid(ty, &params, self_owner, cancel, table);
+            |ty: &Ty| ty.within_wire_limits() && type_valid(ty, &params, self_owner, cancel);
         let before = |left: &Ty, right: &Ty| {
-            left.canonical_cmp(right, table, cancel)
+            left.canonical_cmp(right, cancel)
                 .is_ok_and(|order| order.is_lt())
         };
         if declaration
             .path_operation
             .as_ref()
-            .is_some_and(|op| !op.template_valid(declaration, table))
+            .is_some_and(|op| !op.template_valid(declaration))
             || !receiver_access_valid(function, parent_kind)
             || !parameter_names_valid(function)
-            || !function_policy_valid(function, table)
+            || !function_policy_valid(function)
             || !bounds_with(&function.bounds, &valid, &before)
             || declaration
                 .concrete_result
@@ -168,17 +154,11 @@ pub fn validate_native_declarations(
             return Err(DeclarationValidationError::Invalid);
         }
         for required in &declaration.callable_requirements {
-            if table.parent(required.member) != Ok(Some(required.interface.declaration))
-                || !table
-                    .resolve(required.member)
-                    .ok()
-                    .and_then(|view| view.last())
-                    .is_some_and(|part| {
-                        part.kind == DefinitionKind::Method
-                            && part.occurrence == 0
-                            && !part.name.is_empty()
-                    })
-                || required.arguments.len() > 4096
+            if !is_member(
+                &required.member,
+                &required.interface.declaration,
+                DefinitionKind::Method,
+            ) || required.arguments.len() > 4096
                 || !valid(&required.receiver)
                 || !valid(&Ty::Trait(required.interface.clone()))
                 || required.arguments.iter().any(|ty| !valid(ty))
@@ -223,16 +203,13 @@ fn constraints_with(
 /// script-default members still obey the ordinary bounded trait declaration rules.
 pub fn trait_reference_valid(
     contract: &TraitDef,
-    owner: DefinitionId,
+    owner: &DefinitionId,
     registering_module: &ModuleIdentity,
     cancel: &CancellationToken,
-    table: &DefinitionTable,
 ) -> bool {
-    trait_valid(contract, owner, cancel, table)
-        && table
-            .resolve(owner)
-            .is_ok_and(|view| view.module() != registering_module)
-        && Protocol::from_definition(&owner, table).is_none()
+    trait_valid(contract, owner, cancel)
+        && owner.module() != registering_module
+        && Protocol::from_definition(owner).is_none()
         && contract.conversion_adapter.is_none()
         && contract.methods.iter().all(|method| {
             method.host_policy.is_none()
@@ -243,41 +220,25 @@ pub fn trait_reference_valid(
         })
 }
 
-pub fn trait_valid(
-    ty: &TraitDef,
-    owner: DefinitionId,
-    cancel: &CancellationToken,
-    table: &DefinitionTable,
-) -> bool {
-    if !table.resolve(owner).is_ok_and(|view| {
-        view.segments().count() == 1
-            && view.last().is_some_and(|part| {
-                part.kind == DefinitionKind::Trait && part.name == ty.name && part.occurrence == 0
-            })
-    }) {
+pub fn trait_valid(ty: &TraitDef, owner: &DefinitionId, cancel: &CancellationToken) -> bool {
+    if owner.depth() != 1
+        || owner.kind() != Some(DefinitionKind::Trait)
+        || owner.name() != Some(ty.name.as_str())
+        || owner.occurrence() != Some(0)
+    {
         return false;
     }
-    let member_of = |id, kind| {
-        table.parent(id) == Ok(Some(owner))
-            && table
-                .resolve(id)
-                .ok()
-                .and_then(|view| view.last())
-                .is_some_and(|part| {
-                    part.kind == kind && part.occurrence == 0 && !part.name.is_empty()
-                })
-    };
     let mut methods = HashSet::new();
     !ty.name.is_empty()
         && ty
             .conversion_adapter
             .as_ref()
-            .is_none_or(|adapter| adapter.valid_in(&owner, ty, table))
+            .is_none_or(|adapter| adapter.valid_in(owner, ty))
         && {
             let mut members = HashSet::new();
             ty.associated_consts.iter().all(|member| {
-                members.insert(member.declaration)
-                    && member_of(member.declaration, DefinitionKind::Const)
+                members.insert(&member.declaration)
+                    && is_member(&member.declaration, owner, DefinitionKind::Const)
                     && scalar_const_type(&member.ty)
                     && member
                         .default_value
@@ -288,46 +249,29 @@ pub fn trait_valid(
         && {
             let mut members = HashSet::new();
             ty.associated_types.iter().all(|member| {
-                members.insert(member.declaration)
-                    && member_of(member.declaration, DefinitionKind::AssociatedType)
+                members.insert(&member.declaration)
+                    && is_member(&member.declaration, owner, DefinitionKind::AssociatedType)
             })
         }
-        && parameters(&ty.generic_params, &owner, &Parameters::new()).is_some_and(|params| {
-            bounds_valid(&ty.bounds, &params, cancel, table)
+        && parameters(&ty.generic_params, owner, &Parameters::new()).is_some_and(|params| {
+            bounds_valid(&ty.bounds, &params, cancel)
                 && ty.supertraits.iter().all(|parent| {
-                    type_valid(
-                        &Ty::Trait(parent.clone()),
-                        &params,
-                        Some(&owner),
-                        cancel,
-                        table,
-                    )
+                    type_valid(&Ty::Trait(parent.clone()), &params, Some(owner), cancel)
                 })
                 && ty.associated_types.iter().all(|member| {
                     parameters(&member.generic_params, &member.declaration, &params).is_some_and(
                         |params| {
-                            bounds_valid_in(
-                                &member.parameter_bounds,
-                                &params,
-                                Some(&owner),
-                                cancel,
-                                table,
-                            ) && constraints_valid(
-                                &member.bounds,
-                                &params,
-                                Some(&owner),
-                                cancel,
-                                table,
-                            )
+                            bounds_valid_in(&member.parameter_bounds, &params, Some(owner), cancel)
+                                && constraints_valid(&member.bounds, &params, Some(owner), cancel)
                         },
                     )
                 })
                 && ty.methods.iter().all(|method| {
                     methods.insert(&method.name)
-                        && table
-                            .lookup_child(owner, DefinitionKind::Method, &method.name, 0)
-                            .is_some_and(|id| {
-                                function_valid(method, id, &params, Some(&owner), cancel, table)
+                        && owner
+                            .child(DefinitionKind::Method, &method.name, 0)
+                            .is_ok_and(|id| {
+                                function_valid(method, &id, &params, Some(owner), cancel)
                             })
                 })
         })
@@ -379,7 +323,9 @@ pub fn parameters(
 ) -> Option<Parameters> {
     let mut params = outer.clone();
     for (position, param) in declared.iter().enumerate() {
-        if &param.owner != owner || param.position != position || !params.insert((*owner, position))
+        if &param.owner != owner
+            || param.position != position
+            || !params.insert((owner.clone(), position))
         {
             return None;
         }
@@ -391,9 +337,8 @@ pub fn bounds_valid(
     bounds: &[GenericBound],
     params: &Parameters,
     cancel: &CancellationToken,
-    table: &DefinitionTable,
 ) -> bool {
-    bounds_valid_in(bounds, params, None, cancel, table)
+    bounds_valid_in(bounds, params, None, cancel)
 }
 
 fn bounds_valid_in(
@@ -401,13 +346,12 @@ fn bounds_valid_in(
     params: &Parameters,
     self_owner: Option<&DefinitionId>,
     cancel: &CancellationToken,
-    table: &DefinitionTable,
 ) -> bool {
     bounds_with(
         bounds,
-        &|ty| type_valid(ty, params, self_owner, cancel, table),
+        &|ty| type_valid(ty, params, self_owner, cancel),
         &|left, right| {
-            left.canonical_cmp(right, table, cancel)
+            left.canonical_cmp(right, cancel)
                 .is_ok_and(|order| order.is_lt())
         },
     )
@@ -417,20 +361,19 @@ pub fn native_bounds_valid(
     bounds: &[GenericBound],
     parameters: &[GenericParam],
     cancel: &CancellationToken,
-    table: &DefinitionTable,
 ) -> bool {
     let params: Parameters = parameters
         .iter()
-        .map(|param| (param.owner, param.position))
+        .map(|param| (param.owner.clone(), param.position))
         .collect();
     bounds.len() <= 4096
         && parameters.len() <= 4096
         && bounds.iter().all(|bound| bound.constraints.len() <= 4096)
         && bounds_with(
             bounds,
-            &|ty| type_valid(ty, &params, None, cancel, table),
+            &|ty| type_valid(ty, &params, None, cancel),
             &|left, right| {
-                left.canonical_cmp(right, table, cancel)
+                left.canonical_cmp(right, cancel)
                     .is_ok_and(|order| order.is_lt())
             },
         )
@@ -441,13 +384,12 @@ fn constraints_valid(
     params: &Parameters,
     self_owner: Option<&DefinitionId>,
     cancel: &CancellationToken,
-    table: &DefinitionTable,
 ) -> bool {
     constraints_with(
         constraints,
-        &|ty| type_valid(ty, params, self_owner, cancel, table),
+        &|ty| type_valid(ty, params, self_owner, cancel),
         &|left, right| {
-            left.canonical_cmp(right, table, cancel)
+            left.canonical_cmp(right, cancel)
                 .is_ok_and(|order| order.is_lt())
         },
     )
@@ -455,20 +397,12 @@ fn constraints_valid(
 
 pub fn function_valid(
     function: &FnDecl,
-    owner: DefinitionId,
+    owner: &DefinitionId,
     outer: &Parameters,
     self_owner: Option<&DefinitionId>,
     cancel: &CancellationToken,
-    table: &DefinitionTable,
 ) -> bool {
-    let Ok(view) = table.resolve(owner) else {
-        return false;
-    };
-    let Ok(parent) = table.parent(owner) else {
-        return false;
-    };
-    let parent_kind =
-        parent.and_then(|parent| table.resolve(parent).ok()?.last().map(|part| part.kind));
+    let parent_kind = owner.parent().and_then(DefinitionId::kind);
     let local = matches!(
         parent_kind,
         Some(
@@ -483,34 +417,33 @@ pub fn function_valid(
     } else {
         DefinitionKind::Method
     };
-    if !view.last().is_some_and(|part| {
-        part.kind == kind && part.name == function.name && (local || part.occurrence == 0)
-    }) {
+    if owner.kind() != Some(kind)
+        || owner.name() != Some(function.name.as_str())
+        || (!local && owner.occurrence() != Some(0))
+    {
         return false;
     }
     let implementation_valid = match &function.implementation {
         CallableImplementation::Required => parent_kind == Some(DefinitionKind::Trait),
         CallableImplementation::Script => true,
-        CallableImplementation::Native(id) => callable_identity_valid(*id, table),
+        CallableImplementation::Native(id) => callable_identity_valid(id),
     };
     if !receiver_access_valid(function, parent_kind)
         || !parameter_names_valid(function)
-        || !function_policy_valid(function, table)
+        || !function_policy_valid(function)
         || function.name.is_empty()
         || !implementation_valid
     {
         return false;
     }
-    parameters(&function.generic_params, &owner, outer).is_some_and(|params| {
-        bounds_valid_in(&function.bounds, &params, self_owner, cancel, table)
+    parameters(&function.generic_params, owner, outer).is_some_and(|params| {
+        bounds_valid_in(&function.bounds, &params, self_owner, cancel)
             && function
                 .params
                 .iter()
                 .map(|param| &param.ty)
                 .chain(iter::once(&function.return_type))
-                .all(|ty| {
-                    ty.within_wire_limits() && type_valid(ty, &params, self_owner, cancel, table)
-                })
+                .all(|ty| ty.within_wire_limits() && type_valid(ty, &params, self_owner, cancel))
     })
 }
 
@@ -536,34 +469,28 @@ pub fn types_in_scope<'a>(
     types: impl IntoIterator<Item = &'a Ty>,
     parameters: &[GenericParam],
     cancel: &CancellationToken,
-    table: &DefinitionTable,
 ) -> bool {
-    if parameters
-        .iter()
-        .any(|parameter| table.resolve(parameter.owner).is_err())
-    {
-        return false;
-    }
     let parameters: Parameters = parameters
         .iter()
-        .map(|parameter| (parameter.owner, parameter.position))
+        .map(|parameter| (parameter.owner.clone(), parameter.position))
         .collect();
     types
         .into_iter()
-        .all(|ty| ty.within_wire_limits() && type_valid(ty, &parameters, None, cancel, table))
+        .all(|ty| ty.within_wire_limits() && type_valid(ty, &parameters, None, cancel))
 }
 
-/// Resolve an exact nominal reference without requiring its declaration record.
-pub(super) fn nominal_view(
-    table: &DefinitionTable,
-    id: DefinitionId,
-    kind: DefinitionKind,
-) -> Option<DefinitionView<'_>> {
-    let view = table.resolve(id).ok()?;
-    // Language constructors have canonical non-nominal Ty forms, not NativeObject.
-    (view.last()?.kind == kind
-        && (kind != DefinitionKind::NativeType || NativeTypeConstructor::from_view(view).is_none()))
-    .then_some(view)
+/// Check the kind of a nominal reference without granting declaration membership.
+pub(super) fn nominal_identity_valid(id: &DefinitionId, kind: DefinitionKind) -> bool {
+    id.kind() == Some(kind)
+        && (kind != DefinitionKind::NativeType
+            || NativeTypeConstructor::from_definition(id).is_none())
+}
+
+fn is_member(id: &DefinitionId, owner: &DefinitionId, kind: DefinitionKind) -> bool {
+    id.parent() == Some(owner)
+        && id.kind() == Some(kind)
+        && id.occurrence() == Some(0)
+        && id.name().is_some_and(|name| !name.is_empty())
 }
 
 pub fn type_valid<S: BuildHasher>(
@@ -571,28 +498,17 @@ pub fn type_valid<S: BuildHasher>(
     params: &HashSet<(DefinitionId, usize), S>,
     self_owner: Option<&DefinitionId>,
     cancel: &CancellationToken,
-    table: &DefinitionTable,
 ) -> bool {
     let associated = |member: &DefinitionId, parent: &DefinitionId| {
-        table.resolve(*parent).is_ok()
-            && table
-                .parent(*member)
-                .is_ok_and(|owner| owner == Some(*parent))
-            && table.resolve(*member).is_ok_and(|view| {
-                view.last().is_some_and(|part| {
-                    part.kind == DefinitionKind::AssociatedType && part.occurrence == 0
-                })
-            })
+        is_member(member, parent, DefinitionKind::AssociatedType)
     };
-    let nominal_valid = |id, kind| {
-        nominal_view(table, id, kind).is_some_and(|view| {
-            let module = view.module();
-            !module.package().is_empty()
-                && !module.segments().any(str::is_empty)
-                && view.last().is_some_and(|part| !part.name.is_empty())
-                && (kind != DefinitionKind::HostType
-                    || !view.segments().any(|part| part.name.is_empty()))
-        })
+    let nominal_valid = |id: &DefinitionId, kind| {
+        nominal_identity_valid(id, kind)
+            && !id.module().package().is_empty()
+            && !id.module().segments().any(str::is_empty)
+            && id.name().is_some_and(|name| !name.is_empty())
+            && (kind != DefinitionKind::HostType
+                || id.segments().iter().all(|part| !part.name.is_empty()))
     };
     let mut pending = vec![ty];
     while let Some(ty) = pending.pop() {
@@ -615,7 +531,7 @@ pub fn type_valid<S: BuildHasher>(
                     return false;
                 }
                 if !associated(member, &interface.declaration)
-                    || !nominal_valid(interface.declaration, DefinitionKind::Trait)
+                    || !nominal_valid(&interface.declaration, DefinitionKind::Trait)
                 {
                     return false;
                 }
@@ -630,12 +546,12 @@ pub fn type_valid<S: BuildHasher>(
                 pending.extend(&interface.arguments);
             }
             Ty::Parameter { owner, position } => {
-                if table.resolve(*owner).is_err() || !params.contains(&(*owner, *position)) {
+                if !params.contains(&(owner.clone(), *position)) {
                     return false;
                 }
             }
             Ty::SelfType(owner) => {
-                if table.resolve(*owner).is_err() || Some(owner) != self_owner {
+                if Some(owner) != self_owner {
                     return false;
                 }
             }
@@ -688,23 +604,19 @@ mod scoped_tests;
 /// Check fields, variants, storage parameters and binder ownership together.
 pub fn type_definition_valid(
     ty: &TypeDef,
-    owner: DefinitionId,
+    owner: &DefinitionId,
     cancel: &CancellationToken,
-    table: &DefinitionTable,
 ) -> bool {
-    let Ok(view) = table.resolve(owner) else {
-        return false;
-    };
-    if view.segments().count() != 1
-        || !view.last().is_some_and(|part| {
-            part.kind == ty.kind.definition_kind() && part.name == ty.name && part.occurrence == 0
-        })
+    if owner.depth() != 1
+        || owner.kind() != Some(ty.kind.definition_kind())
+        || owner.name() != Some(ty.name.as_str())
+        || owner.occurrence() != Some(0)
     {
         return false;
     }
     // At an exact top-level Native slot, neither its tag nor an alternative
     // Host/storage representation may contradict the reserved definition.
-    let reserved = || NativeTypeConstructor::reserved_name(view.module(), &ty.name);
+    let reserved = || NativeTypeConstructor::reserved_name(owner.module(), &ty.name);
     match ty.kind {
         TypeDefKind::Native(tag) if reserved() != Some(tag) => return false,
         TypeDefKind::NativeStorage(_) | TypeDefKind::Host(_) if reserved().is_some() => {
@@ -712,37 +624,32 @@ pub fn type_definition_valid(
         }
         _ => {}
     }
-    let origin_valid = if ty.kind == TypeDefKind::Enum
-        && table.lookup(&CoreEnum::Result.declaration()) == Some(owner)
-    {
-        CoreEnum::Result.shape_valid(owner, ty, table)
+    let origin_valid = if ty.kind == TypeDefKind::Enum && owner == &CoreEnum::Result.declaration() {
+        CoreEnum::Result.shape_valid(owner, ty)
     } else {
         ty.variants.iter().all(|variant| !variant.reports_failure)
     };
     origin_valid
         && aggregate_shape_valid(ty, cancel)
-        && parameters(&ty.generic_params, &owner, &Parameters::new()).is_some_and(|params| {
-            bounds_valid(&ty.bounds, &params, cancel, table)
+        && parameters(&ty.generic_params, owner, &Parameters::new()).is_some_and(|params| {
+            bounds_valid(&ty.bounds, &params, cancel)
                 && ty
                     .fields
                     .iter()
-                    .all(|field| type_valid(&field.ty, &params, None, cancel, table))
+                    .all(|field| type_valid(&field.ty, &params, None, cancel))
                 && ty
                     .variants
                     .iter()
                     .flat_map(|variant| &variant.payload)
-                    .all(|ty| type_valid(ty, &params, None, cancel, table))
+                    .all(|ty| type_valid(ty, &params, None, cancel))
         })
 }
 
-fn callable_identity_valid(id: DefinitionId, table: &DefinitionTable) -> bool {
-    table.resolve(id).is_ok_and(|view| {
-        let module = view.module();
-        !module.package().is_empty()
-            && !module.segments().any(str::is_empty)
-            && view.last().is_some_and(|part| {
-                matches!(part.kind, DefinitionKind::Function | DefinitionKind::Method)
-                    && !part.name.is_empty()
-            })
-    })
+fn callable_identity_valid(id: &DefinitionId) -> bool {
+    matches!(
+        id.kind(),
+        Some(DefinitionKind::Function | DefinitionKind::Method)
+    ) && !id.module().package().is_empty()
+        && !id.module().segments().any(str::is_empty)
+        && id.name().is_some_and(|name| !name.is_empty())
 }

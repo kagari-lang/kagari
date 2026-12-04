@@ -83,11 +83,8 @@ impl LinkedCallable {
                 Some(caller_environment.record.types.clone()),
                 &required.arguments,
             )?;
-            let mut binders = EnvironmentRecord::new(
-                operation.owner.definitions(),
-                generic.parameters.clone(),
-                arguments,
-            )?;
+            let mut binders =
+                EnvironmentRecord::new(&operation.owner, generic.parameters.clone(), arguments)?;
             let receiver = generic
                 .receiver_environment
                 .as_ref()
@@ -110,7 +107,7 @@ impl LinkedCallable {
                 None
             } else {
                 let mut environment = EnvironmentRecord::new(
-                    operation.owner.definitions(),
+                    &operation.owner,
                     generic.entry_parameters.clone(),
                     runtime.type_arguments(
                         &operation.owner,

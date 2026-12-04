@@ -5,13 +5,12 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         ModuleIdentity,
-        mapping::{DefinitionMapper, DefinitionMappingError},
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::DefinitionId,
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
 
-/// Executable evidence for one canonical source module, scoped by `DefinitionMetadata`.
+/// Executable evidence for one canonical source module.
 ///
 /// Callables name authored implementations, not inherited placements. Storage records
 /// name local Native types; schemas and paths belong to their Host root's module.
@@ -29,28 +28,13 @@ pub struct ExecutableModule {
 impl DefinitionReferences for ExecutableModule {
     fn visit_definition_ids(
         &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionMappingError>,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
         cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         self.native_declarations
             .visit_definition_ids(visit, cancel)?;
         self.native_storage.visit_definition_ids(visit, cancel)?;
         self.host_schemas.visit_definition_ids(visit, cancel)?;
         self.host_paths.visit_definition_ids(visit, cancel)
-    }
-}
-
-impl RemapDefinitions for ExecutableModule {
-    fn remap_definitions(
-        &self,
-        mapper: &mut DefinitionMapper<'_>,
-    ) -> Result<Self, DefinitionMappingError> {
-        Ok(Self {
-            identity: self.identity.clone(),
-            native_declarations: self.native_declarations.remap_definitions(mapper)?,
-            native_storage: self.native_storage.remap_definitions(mapper)?,
-            host_schemas: self.host_schemas.remap_definitions(mapper)?,
-            host_paths: self.host_paths.remap_definitions(mapper)?,
-        })
     }
 }

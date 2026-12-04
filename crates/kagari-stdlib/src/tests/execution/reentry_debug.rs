@@ -23,13 +23,13 @@ fn nested_breakpoints_and_traps_include_the_suspended_host_caller() {
             let source = include_str!("../../../tests/fixtures/execution/debug-reentry.kgr");
             let output = namespaces::module("std", "io").unwrap();
             let module = compile_print_test_bytecode(source);
-            let nested = module.records().modules[module.records().root.index()]
+            let nested = module.modules[module.root.index()]
                 .functions
                 .iter()
                 .find(|f| f.name == "nested")
                 .unwrap()
                 .id;
-            let caller_offset = module.records().modules[module.records().root.index()]
+            let caller_offset = module.modules[module.root.index()]
                 .functions
                 .iter()
                 .find(|f| f.name == "main")
@@ -42,9 +42,7 @@ fn nested_breakpoints_and_traps_include_the_suspended_host_caller() {
                         BytecodeInstruction::Call {
                             callee: CallTarget::Native(id),
                             ..
-                        } if module.definitions().resolve(
-                            module.records().modules[module.records().root.index()].native_imports[id.index()].binding
-                        ).unwrap().module() == &output
+                        } if module.modules[module.root.index()].native_imports[id.index()].binding.module() == &output
                     )
                 })
                 .unwrap();

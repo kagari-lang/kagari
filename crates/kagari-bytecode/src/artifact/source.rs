@@ -3,14 +3,7 @@ use crate::{
     artifact::{ArtifactTables, ArtifactValidationError, KbcArtifact},
     source_package::{SourcePackageError, VerifiedSourcePackage, validate_records},
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{
-        mapping::{DefinitionMapper, DefinitionMappingError},
-        metadata::DefinitionMetadata,
-        scoped::RemapDefinitions,
-    },
-};
+use kagari_common::{cancellation::CancellationToken, identity::references::check_cancel};
 
 impl From<SourcePackageError> for ArtifactValidationError {
     fn from(error: SourcePackageError) -> Self {
@@ -25,36 +18,24 @@ impl KbcArtifact {
     /// Attach a matching verified source package and refresh the bounded envelope.
     ///
     /// This is explicit export policy, independent of debug/MIR options. The returned
-    /// editable artifact still requires normal validation when loaded. Foreign scope
-    /// IDs are imported by exact definition identity; mismatching products reject.
+    /// editable artifact still requires normal validation when loaded.
     pub fn with_source_package(
-        artifact: DefinitionMetadata<Self>,
+        mut self,
         source: &VerifiedSourcePackage,
         cancel: &CancellationToken,
-    ) -> Result<DefinitionMetadata<Self>, ArtifactValidationError> {
-        let (definitions, mut artifact) = artifact.into_parts();
-        let records = source
-            .records()
-            .remap_definitions(&mut DefinitionMapper::new(
-                &mut |id| {
-                    definitions
-                        .lookup_view(source.definitions().resolve(*id)?)
-                        .ok_or(DefinitionMappingError::InvalidContract)
-                },
-                &definitions,
-                cancel,
-            ))?;
-        validate_records(&records, &artifact.program, &definitions, cancel)?;
-        artifact.source = Some(records);
-        artifact.tables = ArtifactTables::with_metadata(
-            &artifact.program,
-            artifact.debug.as_ref(),
-            artifact.signatures.as_ref(),
-            artifact.portable_mir.as_ref(),
-            artifact.source.as_ref(),
+    ) -> Result<Self, ArtifactValidationError> {
+        validate_records(source.records(), &self.program, cancel)?;
+        self.source = Some(source.to_unverified());
+        self.tables = ArtifactTables::with_metadata(
+            &self.program,
+            self.debug.as_ref(),
+            self.signatures.as_ref(),
+            self.portable_mir.as_ref(),
+            self.source.as_ref(),
         );
-        artifact.validate_resource_limits(&definitions, cancel)?;
-        artifact.header.content_hash = artifact.compute_content_hash(&definitions)?;
-        Ok(DefinitionMetadata::checked(definitions, artifact, cancel)?)
+        self.validate_resource_limits(cancel)?;
+        self.header.content_hash = self.compute_content_hash()?;
+        check_cancel(cancel)?;
+        Ok(self)
     }
 }

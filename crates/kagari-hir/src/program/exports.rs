@@ -14,7 +14,11 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity, table::DefinitionId},
+    identity::{
+        MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity,
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
+    },
 };
 use kagari_types::{declaration::names::NameNamespace, visibility::Visibility};
 use std::collections::BTreeMap;
@@ -126,9 +130,10 @@ impl ProgramExports {
                             exported.functions.insert(name.as_str().into(), source);
                         }
                         ResolvedTarget::Source(source) if category == NameNamespace::Type => {
-                            exported
-                                .types
-                                .insert(spelling.into(), checked_type_export(program, &source)?);
+                            exported.types.insert(
+                                spelling.into(),
+                                checked_type_export(program, &source, cancel)?,
+                            );
                         }
                         ResolvedTarget::Namespace(child)
                             if !matches!(child, NamespaceId::Associated(_)) =>
@@ -212,13 +217,14 @@ fn public_target(
 fn checked_type_export(
     program: &CheckedProgram,
     source: &SourceDeclRef,
+    cancel: &CancellationToken,
 ) -> Result<TypeExport, ProgramCheckError> {
     let invalid = || ProgramCheckError::Exports("missing checked public type declaration".into());
     let module = program.source_module(source.unit).ok_or_else(invalid)?;
     let id = module
         .declarations
         .definition(source.item.local().ok_or_else(invalid)?)
-        .copied()
+        .cloned()
         .ok_or_else(invalid)?;
     if matches!(source.item, SourceItem::TypeAlias(_)) {
         let alias = module
@@ -234,15 +240,28 @@ fn checked_type_export(
                 arity: u32::try_from(alias.parameters.len()).map_err(|_| invalid())?,
             });
         }
-        let target = module
-            .aggregates
-            .normalize_type(module.definitions(), &alias.target);
-        let target = module
-            .aggregates
-            .canonical_value_type(module.definitions(), &target);
+        let target = module.aggregates.normalize_type(&alias.target);
+        let target = module.aggregates.canonical_value_type(&target);
         if !target.is_concrete() {
             return Err(invalid());
         }
+        target
+            .visit_definition_ids(
+                &mut |id| {
+                    if module.aggregates.includes_module(id.module()) && program.declares(id) {
+                        Ok(())
+                    } else {
+                        Err(DefinitionReferenceError::InvalidContract)
+                    }
+                },
+                cancel,
+            )
+            .map_err(|error| match error {
+                DefinitionReferenceError::Cancelled => ProgramCheckError::Cancelled,
+                _ => ProgramCheckError::Exports(
+                    "closed alias references an invalid declaration".into(),
+                ),
+            })?;
         Ok(TypeExport::Closed(target))
     } else {
         Ok(TypeExport::Declaration(id))

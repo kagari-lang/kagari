@@ -11,7 +11,9 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, mapping::DefinitionMappingError, table::DefinitionTable},
+    identity::{
+        DefinitionKind, references::DefinitionReferenceError, wire::MAX_PORTABLE_IDENTITY_RECORDS,
+    },
 };
 use kagari_contract::{
     exports::ProgramExports,
@@ -32,7 +34,7 @@ use std::{
 
 mod construction;
 pub mod exports;
-pub mod identity;
+pub(crate) mod identity;
 pub mod updates;
 pub mod verified;
 
@@ -49,9 +51,9 @@ impl ModuleRef {
     }
 }
 
-/// Editable executable dependency records in the caller's definition context.
+/// Editable executable dependency records with portable declaration identities.
 /// Module and function slots are program-local; module references may form cycles.
-/// Verification produces separately owned immutable evidence and a retained table.
+/// Verification produces separately owned immutable evidence.
 #[derive(Debug, Clone)]
 pub struct BytecodeProgram {
     pub root: ModuleRef,
@@ -60,24 +62,19 @@ pub struct BytecodeProgram {
     pub update_evidence: UpdateEvidence,
 }
 
-/// Check a complete executable graph against its retained identity prefix.
-///
-/// This does not allocate names or change the table. Construction/import boundaries
-/// collect implicit names first; foreign, absent or later references are rejected.
+/// Check a complete graph, including each module’s exact declaration and dependency scope.
 pub fn verify_program(
     program: &BytecodeProgram,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<(), BytecodeVerificationError> {
-    verify_graph(program, definitions, cancel).map(|_| ())
+    verify_graph(program, cancel).map(|_| ())
 }
 
 pub(crate) fn verify_graph(
     program: &BytecodeProgram,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<ProgramVerification, BytecodeVerificationError> {
-    let result = verify_graph_inner(program, definitions, cancel);
+    let result = verify_graph_inner(program, MAX_PORTABLE_IDENTITY_RECORDS, cancel);
     cancel
         .check()
         .map_err(|_| BytecodeVerificationError::Cancelled)?;
@@ -86,17 +83,12 @@ pub(crate) fn verify_graph(
 
 fn verify_graph_inner(
     program: &BytecodeProgram,
-    definitions: &DefinitionTable,
+    mut declaration_budget: usize,
     cancel: &CancellationToken,
 ) -> Result<ProgramVerification, BytecodeVerificationError> {
     cancel
         .check()
         .map_err(|_| BytecodeVerificationError::Cancelled)?;
-    identity::validate(
-        &program.modules.iter().collect::<Vec<_>>(),
-        definitions,
-        cancel,
-    )?;
     let mut flow_budget = FlowBudget::new(cancel);
     let mut suspensions = Vec::with_capacity(program.modules.len());
     let invalid = || BytecodeVerificationError::InvalidProgramGraph;
@@ -112,6 +104,7 @@ fn verify_graph_inner(
         }
     }
     let mut identities = HashSet::new();
+    let mut declarations = Vec::with_capacity(program.modules.len());
     for module in &program.modules {
         cancel
             .check()
@@ -123,8 +116,8 @@ fn verify_graph_inner(
             module,
             Some(program),
             &mut flow_budget,
-            definitions,
         )?);
+        declarations.push(identity::collect(module, &mut declaration_budget, cancel)?);
         #[cfg(test)]
         tests::after_module(cancel);
     }
@@ -133,15 +126,14 @@ fn verify_graph_inner(
             .modules
             .iter()
             .flat_map(|module| &module.named_declarations),
-        definitions,
         cancel,
     )
     .map_err(|error| match error {
-        DefinitionMappingError::Cancelled => BytecodeVerificationError::Cancelled,
+        DefinitionReferenceError::Cancelled => BytecodeVerificationError::Cancelled,
         _ => BytecodeVerificationError::InvalidPublicAbi,
     })?;
-    let mut resources =
-        VerificationResources::new(program.modules.iter().collect(), definitions, cancel)?;
+    let mut resources = VerificationResources::new(program.modules.iter().collect(), cancel)?;
+    let mut evidence_scopes = Vec::with_capacity(program.modules.len());
     let mut layouts = HashMap::new();
     let mut enum_layouts = HashMap::new();
     for (index, module) in program.modules.iter().enumerate() {
@@ -156,23 +148,21 @@ fn verify_graph_inner(
             }
         }
         for layout in &module.structures {
-            let Some(owner) = definitions
-                .resolve(layout.declaration)
-                .ok()
-                .and_then(|view| resources.module_indices.get(view.module()))
+            let Some(owner) = resources
+                .module_indices
+                .get(layout.declaration.module())
                 .map(|index| &program.modules[*index])
             else {
                 continue;
             };
             let Some(template) = owner.public_items.iter().find(|item| {
-                matches!(item, PublicItem::Type(ty) if ty.kind == TypeDefKind::Struct && definitions.resolve(layout.declaration).ok().and_then(|view| view.last()).is_some_and(|part| part.name == ty.name))
+                matches!(item, PublicItem::Type(ty) if ty.kind == TypeDefKind::Struct && layout.declaration.name() == Some(ty.name.as_str()))
             }) else { continue; };
             if !layout::struct_abi_matches(
                 slice::from_ref(layout),
                 &owner.identity,
                 slice::from_ref(template),
                 cancel,
-                definitions,
             )
             .map_err(|_| BytecodeVerificationError::Cancelled)?
             {
@@ -189,23 +179,21 @@ fn verify_graph_inner(
         }
 
         for layout in &module.enumerations {
-            let Some(owner) = definitions
-                .resolve(layout.declaration)
-                .ok()
-                .and_then(|view| resources.module_indices.get(view.module()))
+            let Some(owner) = resources
+                .module_indices
+                .get(layout.declaration.module())
                 .map(|index| &program.modules[*index])
             else {
                 continue;
             };
             let Some(template) = owner.public_items.iter().find(|item| {
-                matches!(item, PublicItem::Type(ty) if ty.kind == TypeDefKind::Enum && definitions.resolve(layout.declaration).ok().and_then(|view| view.last()).is_some_and(|part| part.name == ty.name))
+                matches!(item, PublicItem::Type(ty) if ty.kind == TypeDefKind::Enum && layout.declaration.name() == Some(ty.name.as_str()))
             }) else { continue; };
             if !layout::enum_abi_matches(
                 slice::from_ref(layout),
                 &owner.identity,
                 slice::from_ref(template),
                 cancel,
-                definitions,
             )
             .map_err(|_| BytecodeVerificationError::Cancelled)?
             {
@@ -239,9 +227,9 @@ fn verify_graph_inner(
         if !external_bindings_match(
             &module.external_types,
             |id| {
-                closure.iter().find_map(|owner| {
-                    abi::type_contract(&owner.identity, &owner.public_items, &id, definitions)
-                })
+                closure
+                    .iter()
+                    .find_map(|owner| abi::type_contract(&owner.identity, &owner.public_items, &id))
             },
             cancel,
         )
@@ -260,7 +248,6 @@ fn verify_graph_inner(
                         &owner.public_items,
                         &owner.trait_contracts,
                         &id,
-                        definitions,
                     )
                 })
             },
@@ -277,11 +264,9 @@ fn verify_graph_inner(
             let Ty::Trait(instance) = &table.trait_type else {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             };
-            let trait_id = definitions
-                .resolve(instance.declaration)
-                .map_err(|_| BytecodeVerificationError::InvalidInterfaceTable)?;
+            let trait_id = &instance.declaration;
 
-            if let Some(kind) = Protocol::from_definition(&instance.declaration, definitions)
+            if let Some(kind) = Protocol::from_definition(&instance.declaration)
                 && table.bridge != Some(InterfaceBridge::Intrinsic)
                 && !kind.host_implementable()
                 && matches!(table.for_type, Ty::Host(_))
@@ -291,10 +276,9 @@ fn verify_graph_inner(
             if trait_id.module() == &module.identity {
                 continue;
             }
-            if trait_id.segments().count() != 1
-                || !trait_id
-                    .last()
-                    .is_some_and(|part| part.kind == DefinitionKind::Trait && part.occurrence == 0)
+            if trait_id.depth() != 1
+                || trait_id.kind() != Some(DefinitionKind::Trait)
+                || trait_id.occurrence() != Some(0)
             {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             }
@@ -308,7 +292,7 @@ fn verify_graph_inner(
             if !reachable.contains(&ModuleRef::new(owner_index)) {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             }
-            let Some(trait_name) = trait_id.last().map(|part| part.name) else {
+            let Some(trait_name) = trait_id.name() else {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             };
             let interface = owner
@@ -334,11 +318,20 @@ fn verify_graph_inner(
             let Some(interface) = interface else {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             };
-            if !verify::interface_contract_matches(table, interface, cancel, definitions) {
+            if !verify::interface_contract_matches(table, interface, cancel) {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             }
         }
+        identity::validate_linked(
+            module,
+            &declarations,
+            &resources.module_indices,
+            |owner| owner == index || reachable.contains(&ModuleRef::new(owner)),
+            cancel,
+        )
+        .map_err(identity::verification_error)?;
         let scope = resources.scope(&indices, cancel)?;
+        evidence_scopes.push(scope.positions.clone());
         trait_bounds::verify_trait_bounds(index, Some(program), &resources, &scope, cancel)?;
         for instruction in module
             .functions
@@ -392,13 +385,12 @@ fn verify_graph_inner(
     if reachable.len() != program.modules.len() {
         return Err(invalid());
     }
-    let update_coverage = construction::verify(program, definitions, cancel)?;
+    let update_coverage = construction::verify(program, cancel)?;
     let scope = resources.scope(&(0..program.modules.len()).collect::<Vec<_>>(), cancel)?;
-    let exports = exports::verify(program, definitions, &scope.catalog, cancel)?;
+    let exports = exports::verify(program, &scope.catalog, cancel)?;
     updates::verify(
         &program.modules.iter().collect::<Vec<_>>(),
         &program.update_evidence,
-        definitions,
         &scope.catalog,
         cancel,
     )
@@ -407,6 +399,22 @@ fn verify_graph_inner(
             BytecodeVerificationError::Cancelled
         } else {
             BytecodeVerificationError::UpdateEvidence(cause)
+        }
+    })?;
+    identity::validate_evidence(
+        &program.update_evidence,
+        &declarations,
+        &resources.module_indices,
+        &evidence_scopes,
+        cancel,
+    )
+    .map_err(|error| match error {
+        DefinitionReferenceError::Cancelled => BytecodeVerificationError::Cancelled,
+        DefinitionReferenceError::LimitExceeded => {
+            BytecodeVerificationError::UpdateEvidence(UpdateError::LimitExceeded)
+        }
+        DefinitionReferenceError::InvalidContract => {
+            BytecodeVerificationError::UpdateEvidence(UpdateError::InvalidEvidence)
         }
     })?;
     materialization::script_bodies(
@@ -443,8 +451,7 @@ fn verify_graph_inner(
 impl BytecodeProgram {
     pub fn dependency_fingerprints(
         &self,
-        definitions: &DefinitionTable,
-    ) -> Result<Vec<DependencyFingerprint>, DefinitionMappingError> {
+    ) -> Result<Vec<DependencyFingerprint>, DefinitionReferenceError> {
         self.modules
             .iter()
             .enumerate()
@@ -452,14 +459,14 @@ impl BytecodeProgram {
             .map(|(_, module)| {
                 Ok(DependencyFingerprint {
                     module_id: module.identity.clone(),
-                    fingerprint: ArtifactFingerprint::of_module(module, definitions)?,
+                    fingerprint: ArtifactFingerprint::of_module(module)?,
                 })
             })
             .collect()
     }
 }
 
-mod mapping;
+mod references;
 
 #[cfg(test)]
 mod tests;

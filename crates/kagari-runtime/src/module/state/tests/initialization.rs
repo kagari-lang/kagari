@@ -20,8 +20,8 @@ use crate::{
 
 use std::{num::NonZeroUsize, sync::Arc};
 
-fn access_program() -> DefinitionMetadata<BytecodeProgram> {
-    let (definitions, mut code) = program(scalar(), false).into_parts();
+fn access_program() -> BytecodeProgram {
+    let mut code = program(scalar(), false);
     let main = &mut code.modules[0].functions[0];
     main.metadata.slots = vec![ValueType::I32];
     main.metadata.roots = RootSlotLayout::from_types(&[ValueType::I32]);
@@ -36,9 +36,7 @@ fn access_program() -> DefinitionMetadata<BytecodeProgram> {
     let mut origin = main.metadata.origins[0].clone();
     origin.instruction = 1;
     main.metadata.origins.push(origin);
-    ProgramFixture::from(code)
-        .metadata(definitions, &Default::default())
-        .unwrap()
+    ProgramFixture::from(code).build()
 }
 
 // The quarantine case cannot use an execution-admitted public snapshot. Inspect

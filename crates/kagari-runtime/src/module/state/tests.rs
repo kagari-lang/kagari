@@ -1,6 +1,7 @@
 #[cfg(test)]
 use crate::test_support::bytecode::load_bytecode;
 use crate::test_support::native::program::ProgramFixture;
+use kagari_common::identity::definition::DefinitionId;
 use rstest::rstest;
 mod compatibility;
 mod contracts;
@@ -30,9 +31,7 @@ use kagari_bytecode::{
     },
     program::{BytecodeProgram, ModuleRef},
 };
-use kagari_common::identity::{
-    DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::DefinitionKind;
 use kagari_contract::{
     representation::semantic_representation,
     statics::{StaticContract, StaticDescriptor},
@@ -43,17 +42,14 @@ use kagari_types::{declaration::ConstDef, scalar::BuiltinType, ty::Ty};
 use std::{slice, sync::Arc};
 
 pub(crate) fn add_static(
-    context: &DefinitionContext,
     module: &mut BytecodeModule,
     name: &str,
     ty: Ty,
     mutable: bool,
     visibility: Visibility,
 ) {
-    let root = context.intern_root(&module.identity).unwrap();
-    let declaration = context
-        .intern_child(root, DefinitionKind::Static, name, 0)
-        .unwrap();
+    let root = DefinitionId::root((module.identity).clone()).unwrap();
+    let declaration = (root).child(DefinitionKind::Static, name, 0).unwrap();
     let contract = StaticContract {
         declaration,
         supplier: module.identity.clone(),
@@ -102,8 +98,7 @@ pub(crate) fn add_static(
     });
 }
 
-pub(crate) fn program(ty: Ty, mutable: bool) -> DefinitionMetadata<BytecodeProgram> {
-    let context = DefinitionContext::new().unwrap();
+pub(crate) fn program(ty: Ty, mutable: bool) -> BytecodeProgram {
     let mut module = BytecodeModule {
         types: vec![ValueType::Unit, ValueType::HeapObject],
         ..Default::default()
@@ -136,21 +131,13 @@ pub(crate) fn program(ty: Ty, mutable: bool) -> DefinitionMetadata<BytecodeProgr
         return_type: ValueType::Unit,
         effects: Default::default(),
     });
-    add_static(
-        &context,
-        &mut module,
-        "state",
-        ty,
-        mutable,
-        Visibility::Private,
-    );
+    add_static(&mut module, "state", ty, mutable, Visibility::Private);
     ProgramFixture {
         exports: Default::default(),
         root: ModuleRef::new(0),
         modules: vec![module],
     }
-    .metadata(context.snapshot(), &Default::default())
-    .unwrap()
+    .build()
 }
 
 fn scalar() -> Ty {
@@ -378,7 +365,7 @@ fn replacement_updates_edges_and_detached_snapshots_keep_the_old_value_alive() {
 fn reload_shares_cells_preserves_recipe_and_isolates_candidate_and_new_installations() {
     let mut runtime = Runtime::default();
     let code = program(scalar(), true);
-    let prepared = VerifiedProgram::new(code.clone(), runtime.definition_context()).unwrap();
+    let prepared = VerifiedProgram::new(code.clone(), &Default::default()).unwrap();
     let baseline_program = runtime
         .load_verified_program("state", prepared.clone())
         .unwrap();
@@ -395,7 +382,7 @@ fn reload_shares_cells_preserves_recipe_and_isolates_candidate_and_new_installat
     let other_runtime = &mut Runtime::default();
     let foreign_program = load_bytecode(other_runtime, "state", code.clone()).unwrap();
     let foreign = other_runtime.select_program(&foreign_program).unwrap();
-    let (definitions, mut updated) = code.into_parts();
+    let mut updated = code;
     let module = &mut updated.modules[0];
     let mut initializer = module.functions[1].clone();
     initializer.id = FunctionRef::new(2);
@@ -417,9 +404,7 @@ fn reload_shares_cells_preserves_recipe_and_isolates_candidate_and_new_installat
     module.function_table[1] = filler_record;
     module.functions.push(initializer);
     module.function_table.push(record);
-    let code = ProgramFixture::from(updated)
-        .metadata(definitions, &Default::default())
-        .unwrap();
+    let code = ProgramFixture::from(updated).build();
     let candidate = runtime
         .stage_reload_program(&baseline_program, None, code.clone())
         .unwrap();
@@ -526,13 +511,8 @@ fn additions_reordering_and_stale_publication_are_transactional_and_deletion_is_
             RetentionOrigin::Current,
         )
         .unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let mut updated = original
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+    let mut updated = original.clone();
     add_static(
-        &context,
         &mut updated.modules[0],
         "added",
         scalar(),
@@ -540,9 +520,7 @@ fn additions_reordering_and_stale_publication_are_transactional_and_deletion_is_
         Visibility::Public,
     );
     updated.modules[0].module_slots.swap(0, 1);
-    let updated = ProgramFixture::from(updated)
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap();
+    let updated = ProgramFixture::from(updated).build();
     let abandoned = runtime
         .stage_reload_program(&baseline_program, None, updated.clone())
         .unwrap();
@@ -605,7 +583,7 @@ fn private_contract_changes_remain_rejected(#[case] mutation: StaticContractChan
     let baseline_program = load_bytecode(&mut runtime, "state", code.clone()).unwrap();
     let baseline = runtime.select_program(&baseline_program).unwrap();
     ready(&mut runtime, &baseline, 0, &RootedValue::from(7));
-    let (definitions, mut candidate) = code.into_parts();
+    let mut candidate = code;
     match mutation {
         StaticContractChange::Removed => candidate.modules[0].module_slots.clear(),
         StaticContractChange::Mutability => {
@@ -628,9 +606,7 @@ fn private_contract_changes_remain_rejected(#[case] mutation: StaticContractChan
             .stage_reload_program(
                 &baseline_program,
                 None,
-                ProgramFixture::from(candidate)
-                    .metadata(definitions, &Default::default())
-                    .unwrap()
+                ProgramFixture::from(candidate).build()
             )
             .is_err()
     );
@@ -650,14 +626,10 @@ fn public_constant_additions_preserve_contracts_and_lazy_static_state_source_fre
     if initialized {
         ready(&mut runtime, &baseline, 0, &RootedValue::from(7));
     }
-    let context = DefinitionContext::new().unwrap();
-    let mut candidate = code
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
-    let root = context.intern_root(&candidate.modules[0].identity).unwrap();
-    context
-        .intern_child(root, DefinitionKind::Const, "added_constant", 0)
+    let mut candidate = code.clone();
+    let root = DefinitionId::root((candidate.modules[0].identity).clone()).unwrap();
+    (root)
+        .child(DefinitionKind::Const, "added_constant", 0)
         .unwrap();
     let added = PublicItem::Const(ConstDef {
         name: "added_constant".into(),
@@ -665,17 +637,11 @@ fn public_constant_additions_preserve_contracts_and_lazy_static_state_source_fre
         value: "7".into(),
     });
     candidate.modules[0].public_items.push(added.clone());
-    let candidate = ProgramFixture::from(candidate).build(&context);
-    VerifiedProgram::new(
-        DefinitionMetadata::checked(context.snapshot(), candidate.clone(), &Default::default())
-            .unwrap(),
-        &context,
-    )
-    .unwrap();
+    let candidate = ProgramFixture::from(candidate).build();
+    VerifiedProgram::new(candidate.clone(), &Default::default()).unwrap();
     let artifact =
-        KbcArtifact::from_program(candidate, Default::default(), &context, &Default::default())
-            .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
+        KbcArtifact::from_program(candidate, Default::default(), &Default::default()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let staged = runtime
         .stage_reload_artifact(
             &baseline_program,

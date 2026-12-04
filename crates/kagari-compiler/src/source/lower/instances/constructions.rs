@@ -41,32 +41,28 @@ impl InstancePlanner<'_> {
             if !contract.associated_type_parameters.contains_key(member) {
                 applied
                     .associated_types
-                    .entry(*member)
+                    .entry(member.clone())
                     .or_insert_with(|| TypeId::Projection {
                         receiver: Box::new(receiver.clone()),
                         interface: Box::new(interface.clone()),
-                        member: *member,
+                        member: member.clone(),
                         arguments: vec![],
                     });
             }
         }
-        let definitions = self.definitions();
-        let TypeId::Trait(applied) = self
-            .catalog
-            .normalize_type(&definitions, &TypeId::Trait(applied))
-        else {
+        let TypeId::Trait(applied) = self.catalog.normalize_type(&TypeId::Trait(applied)) else {
             return Err(invalid());
         };
         if self
             .catalog
-            .interface_incompatibility(&definitions, &applied, &self.options.cancel)
+            .interface_incompatibility(&applied, &self.options.cancel)
             .map_err(|_| invalid())?
             .is_some()
         {
             return Ok(None);
         }
         Ok(Some(ConstructionRequirement {
-            receiver: self.encode_type(&self.catalog.normalize_type(&definitions, receiver)),
+            receiver: self.encode_type(&self.catalog.normalize_type(receiver)),
             interface: self.encode_nominal(&applied),
         }))
     }
@@ -81,17 +77,15 @@ impl InstancePlanner<'_> {
                 "construction composition depth",
             ));
         }
-        let definitions = self.definitions();
         let mut failure = None;
         requirements.sort_by(|left, right| {
             let order = left
                 .receiver
-                .canonical_cmp(&right.receiver, &definitions, &self.options.cancel)
+                .canonical_cmp(&right.receiver, &self.options.cancel)
                 .and_then(|order| {
                     if order.is_eq() {
                         Ty::Trait(left.interface.clone()).canonical_cmp(
                             &Ty::Trait(right.interface.clone()),
-                            &definitions,
                             &self.options.cancel,
                         )
                     } else {
@@ -130,7 +124,7 @@ impl InstancePlanner<'_> {
         if let TypeId::Tuple(items) = &receiver
             && !receiver.is_concrete()
             && matches!(
-                Protocol::from_definition(&interface.declaration, &self.definitions()),
+                Protocol::from_definition(&interface.declaration),
                 Some(Protocol::PartialEq | Protocol::Eq | Protocol::Hash)
             )
         {
@@ -153,7 +147,7 @@ impl InstancePlanner<'_> {
         if let TypeId::Trait(source) = &receiver
             && self
                 .catalog
-                .interface_closure(&self.definitions(), source, &receiver, &self.options.cancel)
+                .interface_closure(source, &receiver, &self.options.cancel)
                 .map_err(|_| invalid())?
                 .iter()
                 .any(|view| view.satisfies(&interface))
@@ -175,7 +169,6 @@ impl InstancePlanner<'_> {
         let mut selected = self
             .catalog
             .concrete_interface_implementation(
-                &self.definitions(),
                 &interface,
                 &receiver,
                 &Default::default(),
@@ -200,12 +193,10 @@ impl InstancePlanner<'_> {
                 operations: evidence.operations,
                 constructions: evidence.constructions,
             }
-        } else if self.catalog.intrinsic_implementation(
-            &self.definitions(),
-            &interface,
-            &receiver,
-            &Default::default(),
-        ) {
+        } else if self
+            .catalog
+            .intrinsic_implementation(&interface, &receiver, &Default::default())
+        {
             let declaration = self.intrinsic_interface_bridge(&receiver, &interface, span)?;
             ConstructionSelection::Declared {
                 implementation: ConcreteFunctionIdentity {

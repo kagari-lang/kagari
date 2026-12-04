@@ -9,7 +9,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata},
+    identity::{ModuleIdentity, PackageId},
 };
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::{
@@ -97,16 +97,11 @@ pub(super) fn with_bindings(
         bindings
             .bind_contract(
                 NativeTarget::Function { name: "vector" },
-                move |signature, _| {
-                    Ok(DefinitionMetadata::checked(
-                        signature.definitions().clone(),
-                        NativeCallableContract {
-                            host_policy: Some(policy),
-                            ..Default::default()
-                        },
-                        &Default::default(),
-                    )
-                    .unwrap())
+                move |_, _| {
+                    Ok(NativeCallableContract {
+                        host_policy: Some(policy),
+                        ..Default::default()
+                    })
                 },
                 pending,
             )

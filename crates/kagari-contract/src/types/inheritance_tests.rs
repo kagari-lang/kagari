@@ -1,7 +1,5 @@
 use kagari_common::cancellation::CancellationToken;
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, table::DefinitionId,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::ty::inheritance::*;
 use kagari_types::{
     declaration::TraitDef,
@@ -10,45 +8,29 @@ use kagari_types::{
 use std::collections::BTreeMap;
 use {
     crate::types::{PublicItem, TraitContract, trait_contract},
-    kagari_types::{language, language::Protocol, scalar::BuiltinType, ty::GenericParam},
+    kagari_types::{language::Protocol, scalar::BuiltinType, ty::GenericParam},
 };
 
-fn id(context: &DefinitionContext, name: &str) -> DefinitionId {
-    let root = context
-        .intern_root(&ModuleIdentity::single_file("inheritance.kgr"))
-        .unwrap();
-    context
-        .intern_child(root, DefinitionKind::Trait, name, 0)
-        .unwrap()
+fn id(name: &str) -> DefinitionId {
+    let root = DefinitionId::root(ModuleIdentity::single_file("inheritance.kgr")).unwrap();
+    root.child(DefinitionKind::Trait, name, 0).unwrap()
 }
 
 fn applied(owner: &DefinitionId, arguments: Vec<Ty>) -> NominalTy {
     NominalTy {
-        declaration: *owner,
+        declaration: owner.clone(),
         arguments,
         associated_types: BTreeMap::new(),
     }
 }
 
-fn contract(
-    context: &DefinitionContext,
-    owner: &DefinitionId,
-    arity: usize,
-    parents: Vec<NominalTy>,
-) -> TraitDef {
+fn contract(owner: &DefinitionId, arity: usize, parents: Vec<NominalTy>) -> TraitDef {
     TraitDef {
         conversion_adapter: None,
-        name: context
-            .snapshot()
-            .resolve(*owner)
-            .unwrap()
-            .last()
-            .unwrap()
-            .name
-            .to_owned(),
+        name: owner.name().unwrap().to_owned(),
         generic_params: (0..arity)
             .map(|position| GenericParam {
-                owner: *owner,
+                owner: owner.clone(),
                 position,
             })
             .collect(),
@@ -62,34 +44,32 @@ fn contract(
 
 #[test]
 fn applied_ancestry_substitutes_outputs_parameters_and_receiver_before_deduplicating() {
-    let context = DefinitionContext::new().unwrap();
-    let derived = id(&context, "Derived");
-    let left = id(&context, "Left");
-    let right = id(&context, "Right");
-    let base = id(&context, "Base");
-    let item = context
-        .intern_child(derived, DefinitionKind::AssociatedType, "Item", 0)
+    let derived = id("Derived");
+    let left = id("Left");
+    let right = id("Right");
+    let base = id("Base");
+    let item = derived
+        .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
     let parameter = Ty::Parameter {
-        owner: derived,
+        owner: derived.clone(),
         position: 0,
     };
     let mut root = applied(&derived, vec![Ty::Builtin(BuiltinType::I32)]);
     root.associated_types
-        .insert(item, Ty::Builtin(BuiltinType::Bool));
+        .insert(item.clone(), Ty::Builtin(BuiltinType::Bool));
     let projection = Ty::Projection {
-        receiver: Box::new(Ty::SelfType(derived)),
+        receiver: Box::new(Ty::SelfType(derived.clone())),
         interface: Box::new(applied(&derived, vec![parameter.clone()])),
         member: item,
         arguments: vec![],
     };
     let receiver = Ty::Builtin(BuiltinType::String);
-    let input = Ty::Tuple(vec![parameter, projection, Ty::SelfType(derived)]);
+    let input = Ty::Tuple(vec![parameter, projection, Ty::SelfType(derived.clone())]);
     let records: BTreeMap<_, _> = [
         (
-            derived,
+            derived.clone(),
             contract(
-                &context,
                 &derived,
                 1,
                 vec![
@@ -99,36 +79,34 @@ fn applied_ancestry_substitutes_outputs_parameters_and_receiver_before_deduplica
             ),
         ),
         (
-            left,
+            left.clone(),
             contract(
-                &context,
                 &left,
                 1,
                 vec![applied(
                     &base,
                     vec![Ty::Parameter {
-                        owner: left,
+                        owner: left.clone(),
                         position: 0,
                     }],
                 )],
             ),
         ),
         (
-            right,
+            right.clone(),
             contract(
-                &context,
                 &right,
                 1,
                 vec![applied(
                     &base,
                     vec![Ty::Parameter {
-                        owner: right,
+                        owner: right.clone(),
                         position: 0,
                     }],
                 )],
             ),
         ),
-        (base, contract(&context, &base, 1, vec![])),
+        (base.clone(), contract(&base, 1, vec![])),
     ]
     .into();
     let closure = trait_closure(&root, &receiver, &CancellationToken::default(), &|id| {
@@ -151,22 +129,20 @@ fn applied_ancestry_substitutes_outputs_parameters_and_receiver_before_deduplica
 
 #[test]
 fn ancestry_rejects_expanding_cycles_missing_contracts_and_wrong_arity() {
-    let context = DefinitionContext::new().unwrap();
-    let recursive = id(&context, "Recursive");
+    let recursive = id("Recursive");
     let root = applied(&recursive, vec![Ty::Builtin(BuiltinType::I32)]);
     let record = contract(
-        &context,
         &recursive,
         1,
         vec![applied(
             &recursive,
             vec![Ty::Array(Box::new(Ty::Parameter {
-                owner: recursive,
+                owner: recursive.clone(),
                 position: 0,
             }))],
         )],
     );
-    let receiver = Ty::SelfType(recursive);
+    let receiver = Ty::SelfType(recursive.clone());
     assert_eq!(
         trait_closure(&root, &receiver, &CancellationToken::default(), &|_| Some(
             &record
@@ -190,14 +166,13 @@ fn ancestry_rejects_expanding_cycles_missing_contracts_and_wrong_arity() {
 
 #[test]
 fn standard_ids_require_carried_contracts_and_obey_cancellation() {
-    let context = DefinitionContext::new().unwrap();
     for kind in Protocol::ALL {
-        let owner = context.intern(&language::identity(kind)).unwrap();
+        let owner = kind.definition();
         let root = applied(&owner, vec![]);
         assert_eq!(
             trait_closure(
                 &root,
-                &Ty::SelfType(owner),
+                &Ty::SelfType(owner.clone()),
                 &CancellationToken::default(),
                 &|_| None
             ),
@@ -216,22 +191,20 @@ fn standard_ids_require_carried_contracts_and_obey_cancellation() {
 
 #[test]
 fn executable_trait_lookup_requires_exact_owner_and_declaration_identity() {
-    let context = DefinitionContext::new().unwrap();
-    let owner = id(&context, "Read");
-    let record = contract(&context, &owner, 0, vec![]);
+    let owner = id("Read");
+    let record = contract(&owner, 0, vec![]);
     let public = [PublicItem::Trait(record.clone())];
     assert_eq!(
         trait_contract(
             &ModuleIdentity::single_file("inheritance.kgr"),
             &public,
             &[],
-            &owner,
-            &context.snapshot()
+            &owner
         ),
         Some(&record)
     );
     let private = [TraitContract {
-        declaration: owner,
+        declaration: owner.clone(),
         abi: record.clone(),
     }];
     assert_eq!(
@@ -239,60 +212,37 @@ fn executable_trait_lookup_requires_exact_owner_and_declaration_identity() {
             &ModuleIdentity::single_file("inheritance.kgr"),
             &[],
             &private,
-            &owner,
-            &context.snapshot()
+            &owner
         ),
         Some(&record)
     );
-    let foreign = context
-        .intern_child(
-            context
-                .intern_root(&ModuleIdentity::single_file("other.kgr"))
-                .unwrap(),
-            DefinitionKind::Trait,
-            "Read",
-            0,
-        )
+    let foreign = DefinitionId::root(ModuleIdentity::single_file("other.kgr"))
+        .unwrap()
+        .child(DefinitionKind::Trait, "Read", 0)
         .unwrap();
     assert!(
         trait_contract(
             &ModuleIdentity::single_file("inheritance.kgr"),
             &public,
             &private,
-            &foreign,
-            &context.snapshot()
+            &foreign
         )
         .is_none()
     );
-    let repeated = context
-        .intern_child(
-            context.snapshot().parent(owner).unwrap().unwrap(),
-            DefinitionKind::Trait,
-            "Read",
-            1,
-        )
+    let repeated = owner
+        .parent()
+        .unwrap()
+        .child(DefinitionKind::Trait, "Read", 1)
         .unwrap();
     assert!(
         trait_contract(
             &ModuleIdentity::single_file("inheritance.kgr"),
             &public,
             &private,
-            &repeated,
-            &context.snapshot()
+            &repeated
         )
         .is_none()
     );
-    let standard = context
-        .intern(&language::identity(Protocol::PartialEq))
-        .unwrap();
-    assert!(
-        trait_contract(
-            context.snapshot().resolve(standard).unwrap().module(),
-            &[],
-            &[],
-            &standard,
-            &context.snapshot()
-        )
-        .is_none()
-    );
+    let standard = Protocol::PartialEq.definition();
+    assert!(trait_contract(standard.module(), &[], &[], &standard).is_none());
 }

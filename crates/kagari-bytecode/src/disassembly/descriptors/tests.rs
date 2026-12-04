@@ -19,10 +19,7 @@ use crate::{
     program::{BytecodeProgram, ModuleRef},
 };
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity,
-    table::{DefinitionId, DefinitionTable, DefinitionTableBuilder},
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::{
     callable::{shared::SharedCall, witness::OperationWitness},
     effects::EffectSet,
@@ -80,13 +77,8 @@ fn body(instructions: Vec<I>) -> BytecodeFunction {
     }
 }
 
-fn child(
-    builder: &mut DefinitionTableBuilder,
-    owner: DefinitionId,
-    kind: DefinitionKind,
-    name: &str,
-) -> DefinitionId {
-    builder.intern_child(owner, kind, name, 0).unwrap()
+fn child(owner: &DefinitionId, kind: DefinitionKind, name: &str) -> DefinitionId {
+    owner.child(kind, name, 0).unwrap()
 }
 
 fn identity(declaration: DefinitionId) -> ConcreteFunctionIdentity {
@@ -108,15 +100,11 @@ fn integer() -> Ty {
     Ty::Builtin(BuiltinType::I32)
 }
 
-fn render(
-    program: &BytecodeProgram,
-    selected: &[(usize, usize)],
-    definitions: &DefinitionTable,
-) -> String {
+fn render(program: &BytecodeProgram, selected: &[(usize, usize)]) -> String {
     let mut output = Vec::new();
-    let resolution = Resolution::new(program, definitions);
+    let resolution = Resolution::new(program);
     References::collect(&resolution, selected)
-        .write(&mut output, &DisplayContext { definitions }, &resolution)
+        .write(&mut output, &DisplayContext, &resolution)
         .unwrap();
     String::from_utf8(output).unwrap()
 }
@@ -150,8 +138,8 @@ fn constants_preserve_bits_and_escape_text_once_in_slot_order() {
         })
         .collect();
     owner.functions.push(body(instructions));
-    let definitions = DefinitionTableBuilder::new().unwrap().freeze();
-    let output = render(&program(vec![owner]), &[(0, 0), (0, 0)], &definitions);
+
+    let output = render(&program(vec![owner]), &[(0, 0), (0, 0)]);
     assert_eq!(
         output,
         include_str!("../../../tests/fixtures/disassembly/constants.txt")
@@ -161,24 +149,19 @@ fn constants_preserve_bits_and_escape_text_once_in_slot_order() {
 #[test]
 fn layouts_and_module_slots_have_access_types_and_nested_dependencies() {
     let mut owner = module("layouts");
-    let mut builder = DefinitionTableBuilder::new().unwrap();
-    let root = builder.intern_root(&owner.identity).unwrap();
-    let structure = child(&mut builder, root, DefinitionKind::Struct, "Box");
-    let enumeration = child(&mut builder, root, DefinitionKind::Enum, "State");
-    let field = child(&mut builder, structure, DefinitionKind::Field, "state\n");
-    let variant = child(
-        &mut builder,
-        enumeration,
-        DefinitionKind::Variant,
-        "Failure",
-    );
+
+    let root = DefinitionId::root(owner.identity.clone()).unwrap();
+    let structure = child(&root, DefinitionKind::Struct, "Box");
+    let enumeration = child(&root, DefinitionKind::Enum, "State");
+    let field = child(&structure, DefinitionKind::Field, "state\n");
+    let variant = child(&enumeration, DefinitionKind::Variant, "Failure");
     owner.structures.push(StructLayout {
-        declaration: structure,
+        declaration: structure.clone(),
         arguments: vec![],
         fields: vec![StructFieldLayout {
             declaration: field,
             name: "state\n".into(),
-            ty: Ty::Enum(nominal(enumeration)),
+            ty: Ty::Enum(nominal(enumeration.clone())),
             visibility: Visibility::PublicSuper,
             mutable: true,
         }],
@@ -196,7 +179,7 @@ fn layouts_and_module_slots_have_access_types_and_nested_dependencies() {
     });
     owner.module_slots.push(StaticDescriptor {
         contract: StaticContract {
-            declaration: child(&mut builder, root, DefinitionKind::Static, "counter\n"),
+            declaration: child(&root, DefinitionKind::Static, "counter\n"),
             supplier: owner.identity.clone(),
             name: "counter\n".into(),
             ty: Ty::Builtin(BuiltinType::I64),
@@ -220,7 +203,7 @@ fn layouts_and_module_slots_have_access_types_and_nested_dependencies() {
             },
         },
     ]));
-    let output = render(&program(vec![owner]), &[(0, 0)], &builder.freeze());
+    let output = render(&program(vec![owner]), &[(0, 0)]);
     assert!(output.contains("field#0 layouts::Box::\"state\\n\" name=\"state\\n\" type=enum layouts::State visibility=pub(super) mutable=true"));
     assert!(output.contains("variant#0 layouts::State::Failure reports_failure=false"));
     assert!(output.contains("payload#0 type=struct layouts::Box"));
@@ -235,17 +218,17 @@ fn layouts_and_module_slots_have_access_types_and_nested_dependencies() {
 fn static_descriptors_resolve_supplier_initializers_and_unused_declarations() {
     let mut caller = module("caller");
     let mut supplier = module("supplier");
-    let mut builder = DefinitionTableBuilder::new().unwrap();
-    let root = builder.intern_root(&supplier.identity).unwrap();
-    let structure = child(&mut builder, root, DefinitionKind::Struct, "State");
+
+    let root = DefinitionId::root(supplier.identity.clone()).unwrap();
+    let structure = child(&root, DefinitionKind::Struct, "State");
     supplier.structures.push(StructLayout {
-        declaration: structure,
+        declaration: structure.clone(),
         arguments: vec![],
         fields: vec![],
     });
     let descriptor = StaticDescriptor {
         contract: StaticContract {
-            declaration: child(&mut builder, root, DefinitionKind::Static, "STATE"),
+            declaration: child(&root, DefinitionKind::Static, "STATE"),
             supplier: supplier.identity.clone(),
             name: "STATE".into(),
             ty: Ty::Struct(nominal(structure)),
@@ -270,14 +253,14 @@ fn static_descriptors_resolve_supplier_initializers_and_unused_declarations() {
         constant: ConstantId::new(0),
     }]));
     let program = program(vec![caller, supplier]);
-    let definitions = builder.freeze();
-    let read = render(&program, &[(0, 0)], &definitions);
+
+    let read = render(&program, &[(0, 0)]);
     assert!(read.contains("@0:slot#0 supplier::STATE name=\"STATE\" type=struct supplier::State physical=heap_object visibility=pub mutable=true supplier=@1 supplier initializer=@1:0 state=runtime-only"), "{read}");
     assert!(read.contains("@1:struct#0 supplier::State"));
     assert!(!read.contains("initializer-only"));
 
     // Selecting an otherwise unused initializer still exposes its static contract.
-    let initializer = render(&program, &[(1, 0)], &definitions);
+    let initializer = render(&program, &[(1, 0)]);
     assert!(
         initializer.contains("@1:slot#0 supplier::STATE"),
         "{initializer}"
@@ -291,36 +274,36 @@ fn static_descriptors_resolve_supplier_initializers_and_unused_declarations() {
 fn interface_closure_crosses_modules_but_does_not_follow_callee_bodies() {
     let mut caller = module("caller");
     let mut owner = module("owner");
-    let mut builder = DefinitionTableBuilder::new().unwrap();
-    let root = builder.intern_root(&owner.identity).unwrap();
-    let first = child(&mut builder, root, DefinitionKind::Function, "first_table");
-    let second = child(&mut builder, root, DefinitionKind::Function, "second_table");
-    let trait_id = child(&mut builder, root, DefinitionKind::Trait, "Reader");
-    let method = child(&mut builder, trait_id, DefinitionKind::Method, "read");
+
+    let root = DefinitionId::root(owner.identity.clone()).unwrap();
+    let first = child(&root, DefinitionKind::Function, "first_table");
+    let second = child(&root, DefinitionKind::Function, "second_table");
+    let trait_id = child(&root, DefinitionKind::Trait, "Reader");
+    let method = child(&trait_id, DefinitionKind::Method, "read");
     owner.public_items.extend([
-        interface_declaration(first, trait_id),
-        interface_declaration(second, trait_id),
+        interface_declaration(first.clone(), trait_id.clone()),
+        interface_declaration(second.clone(), trait_id.clone()),
     ]);
     let parent = |target| InterfaceParentRecord {
-        interface: nominal(trait_id),
+        interface: nominal(trait_id.clone()),
         implementation: identity(target),
         view: false,
     };
     owner.interface_tables = vec![
         InterfaceTableRecord {
-            declaration: first,
+            declaration: first.clone(),
             arguments: vec![],
             methods: vec![InterfaceMethodSlot {
-                method,
+                method: method.clone(),
                 target: CallableTarget::Script(FunctionRef::new(0)),
                 arguments: vec![integer()],
             }],
-            parents: vec![parent(second)],
+            parents: vec![parent(second.clone())],
             view: Some(InterfaceViewRecord {
-                interface: nominal(trait_id),
+                interface: nominal(trait_id.clone()),
                 results: vec![InterfaceResultAdapter {
                     method,
-                    implementation: identity(second),
+                    implementation: identity(second.clone()),
                 }],
             }),
         },
@@ -351,8 +334,8 @@ fn interface_closure_crosses_modules_but_does_not_follow_callee_bodies() {
         },
     }]));
     let program = program(vec![caller, owner]);
-    let definitions = builder.freeze();
-    let resolution = Resolution::new(&program, &definitions);
+
+    let resolution = Resolution::new(&program);
     let references = References::collect(&resolution, &[(0, 0)]);
     assert!(
         references
@@ -361,7 +344,7 @@ fn interface_closure_crosses_modules_but_does_not_follow_callee_bodies() {
             .copied()
             .eq([(1, Category::Interface, 0), (1, Category::Interface, 1)])
     );
-    let output = render(&program, &[(0, 0)], &definitions);
+    let output = render(&program, &[(0, 0)]);
     assert!(output.contains("member#0 owner::Reader::read target=@1:0 arguments=[i32]"));
     assert!(output.contains("template trait_type=trait owner::Reader for_type=i32"));
     assert!(output.contains("parent#0 @1:interface#1"));
@@ -440,38 +423,38 @@ fn native_import(declaration: DefinitionId, binding: DefinitionId) -> NativeImpo
 fn native_dependencies_use_declaration_owner_and_print_offline_contracts() {
     let mut caller = module("caller");
     let mut owner = module("host");
-    let mut builder = DefinitionTableBuilder::new().unwrap();
-    let root = builder.intern_root(&owner.identity).unwrap();
-    let declaration = child(&mut builder, root, DefinitionKind::Function, "entry");
-    let binding = child(&mut builder, root, DefinitionKind::Function, "rust_entry");
-    let interface = child(&mut builder, root, DefinitionKind::Trait, "Read");
-    let method = child(&mut builder, interface, DefinitionKind::Method, "read");
-    let table = child(&mut builder, root, DefinitionKind::Function, "read_table");
+
+    let root = DefinitionId::root(owner.identity.clone()).unwrap();
+    let declaration = child(&root, DefinitionKind::Function, "entry");
+    let binding = child(&root, DefinitionKind::Function, "rust_entry");
+    let interface = child(&root, DefinitionKind::Trait, "Read");
+    let method = child(&interface, DefinitionKind::Method, "read");
+    let table = child(&root, DefinitionKind::Function, "read_table");
     let required = NativeCallableRequirement {
         receiver: integer(),
-        interface: nominal(interface),
-        member: method,
+        interface: nominal(interface.clone()),
+        member: method.clone(),
         arguments: vec![],
     };
     let selected = OperationWitness::Selected(Box::new(NativeCallableApplication {
         origin: NativeCallableOrigin::Implementation,
         requirement: required.clone(),
-        instance: identity(declaration),
-        implementation: CallableImplementation::Native(binding),
+        instance: identity(declaration.clone()),
+        implementation: CallableImplementation::Native(binding.clone()),
         signature: Signature {
             params: vec![integer()],
             result: integer(),
         },
         effects: EffectSet::native_call(),
     }));
-    let mut import = native_import(declaration, binding);
+    let mut import = native_import(declaration.clone(), binding.clone());
     import.result_adapter = Some(NativeResultAdapter {
         receiver: integer(),
-        implementation: identity(table),
+        implementation: identity(table.clone()),
     });
     import.requirements.push(GenericBound {
         ty: integer(),
-        constraints: vec![nominal(interface)],
+        constraints: vec![nominal(interface.clone())],
     });
     import.callables = vec![
         selected.clone(),
@@ -480,12 +463,12 @@ fn native_dependencies_use_declaration_owner_and_print_offline_contracts() {
     // An earlier consumer copy must not steal a witness's owner-native slot.
     caller.native_imports.push(import.clone());
     owner.native_imports.push(import);
-    let mut declaration_record = native_declaration(declaration, binding);
+    let mut declaration_record = native_declaration(declaration.clone(), binding);
     declaration_record.callable_requirements.push(required);
     owner.native_declarations.push(declaration_record);
     owner
         .public_items
-        .push(interface_declaration(table, interface));
+        .push(interface_declaration(table.clone(), interface));
     owner.interface_tables.push(InterfaceTableRecord {
         declaration: table,
         arguments: vec![],
@@ -518,7 +501,7 @@ fn native_dependencies_use_declaration_owner_and_print_offline_contracts() {
         args: vec![],
     }]));
     let program = program(vec![caller, owner]);
-    let output = render(&program, &[(0, 0)], &builder.freeze());
+    let output = render(&program, &[(0, 0)]);
     assert!(!output.contains("@0:native"));
     assert_eq!(output.matches("  @1:native#0").count(), 1);
     assert!(
@@ -539,13 +522,13 @@ fn native_dependencies_use_declaration_owner_and_print_offline_contracts() {
 #[test]
 fn paths_show_retained_facts_without_rebuilding_declarations() {
     let mut owner = module("host");
-    let mut builder = DefinitionTableBuilder::new().unwrap();
-    let root = builder.intern_root(&owner.identity).unwrap();
-    let player = child(&mut builder, root, DefinitionKind::HostType, "Player");
-    let field = child(&mut builder, player, DefinitionKind::Field, "values");
+
+    let root = DefinitionId::root(owner.identity.clone()).unwrap();
+    let player = child(&root, DefinitionKind::HostType, "Player");
+    let field = child(&player, DefinitionKind::Field, "values");
     let array = Ty::Array(Box::new(integer()));
     owner.external_types.push(TypeDeclaration {
-        declaration: player,
+        declaration: player.clone(),
         definition: TypeDef {
             name: "Player".into(),
             kind: TypeDefKind::Host(HostTypePolicy {
@@ -588,7 +571,7 @@ fn paths_show_retained_facts_without_rebuilding_declarations() {
             }),
         ],
     };
-    let definitions = builder.freeze();
+
     // Pure presentation fixture: even unrelated unadmitted declarations must not
     // be rebuilt by the renderer. Production admission remains with the verifier.
     let fingerprint = 0x1234;
@@ -609,7 +592,7 @@ fn paths_show_retained_facts_without_rebuilding_declarations() {
         path: PathId::new(0),
         dynamic_args: vec![],
     }]));
-    let output = render(&program(vec![owner]), &[(0, 0)], &definitions);
+    let output = render(&program(vec![owner]), &[(0, 0)]);
     assert!(output.contains(&format!("@0:path#0 id=0 fingerprint=0x{fingerprint:016x} root_physical=host_handle result_physical=i32 read_only=true")));
     assert!(output.contains("name=\"player\\nvalues\""));
     assert_eq!(output.matches("@0:path#0").count(), 1);
@@ -626,11 +609,11 @@ fn every_direct_table_operand_is_collected_without_rendering_unselected_bodies()
     };
     let mut owner = module("operands");
     // Only the referenced categories whose closure is inspected need records.
-    let mut builder = DefinitionTableBuilder::new().unwrap();
-    let root = builder.intern_root(&owner.identity).unwrap();
-    let structure = child(&mut builder, root, DefinitionKind::Struct, "S");
-    let enumeration = child(&mut builder, root, DefinitionKind::Enum, "E");
-    let native = child(&mut builder, root, DefinitionKind::Function, "native");
+
+    let root = DefinitionId::root(owner.identity.clone()).unwrap();
+    let structure = child(&root, DefinitionKind::Struct, "S");
+    let enumeration = child(&root, DefinitionKind::Enum, "E");
+    let native = child(&root, DefinitionKind::Function, "native");
     owner.structures.push(StructLayout {
         declaration: structure,
         arguments: vec![],
@@ -641,10 +624,12 @@ fn every_direct_table_operand_is_collected_without_rendering_unselected_bodies()
         arguments: vec![],
         variants: vec![],
     });
-    owner.native_imports.push(native_import(native, native));
+    owner
+        .native_imports
+        .push(native_import(native.clone(), native));
     owner.module_slots.push(StaticDescriptor {
         contract: StaticContract {
-            declaration: child(&mut builder, root, DefinitionKind::Static, "STATE"),
+            declaration: child(&root, DefinitionKind::Static, "STATE"),
             supplier: owner.identity.clone(),
             name: "STATE".into(),
             ty: integer(),
@@ -780,10 +765,10 @@ fn every_direct_table_operand_is_collected_without_rendering_unselected_bodies()
     ];
     owner.functions.extend([body(vec![]), body(vec![])]);
     let mut program = program(vec![owner]);
-    let definitions = builder.freeze();
+
     for (category, instruction) in cases {
         program.modules[0].functions[0].instructions = vec![instruction];
-        let resolution = Resolution::new(&program, &definitions);
+        let resolution = Resolution::new(&program);
         let references = References::collect(&resolution, &[(0, 0)]);
         assert!(references.entries.iter().copied().eq([(0, category, 0)]));
     }
@@ -792,31 +777,31 @@ fn every_direct_table_operand_is_collected_without_rendering_unselected_bodies()
 #[test]
 fn symbolic_result_adapters_select_the_canonical_generic_table() {
     let mut owner = module("generic");
-    let mut builder = DefinitionTableBuilder::new().unwrap();
-    let root = builder.intern_root(&owner.identity).unwrap();
-    let declaration = child(&mut builder, root, DefinitionKind::Function, "entry");
-    let table_id = child(&mut builder, root, DefinitionKind::Impl, "table");
-    let trait_id = child(&mut builder, root, DefinitionKind::Trait, "Read");
+
+    let root = DefinitionId::root(owner.identity.clone()).unwrap();
+    let declaration = child(&root, DefinitionKind::Function, "entry");
+    let table_id = child(&root, DefinitionKind::Impl, "table");
+    let trait_id = child(&root, DefinitionKind::Trait, "Read");
     let parameter = GenericParam {
-        owner: table_id,
+        owner: table_id.clone(),
         position: 0,
     };
     let symbolic = Ty::Parameter {
-        owner: declaration,
+        owner: declaration.clone(),
         position: 0,
     };
-    let mut import = native_import(declaration, declaration);
+    let mut import = native_import(declaration.clone(), declaration.clone());
     import.result_adapter = Some(NativeResultAdapter {
         receiver: symbolic.clone(),
         implementation: ConcreteFunctionIdentity {
-            declaration: table_id,
+            declaration: table_id.clone(),
             arguments: vec![symbolic],
         },
     });
     owner.native_imports.push(import);
     owner
         .native_declarations
-        .push(native_declaration(declaration, declaration));
+        .push(native_declaration(declaration.clone(), declaration));
     owner
         .public_items
         .push(PublicItem::InterfaceTable(Box::new(InterfaceTable {
@@ -824,7 +809,7 @@ fn symbolic_result_adapters_select_the_canonical_generic_table() {
             associated_type_families: vec![],
             associated_consts: vec![],
             bridge: None,
-            declaration: table_id,
+            declaration: table_id.clone(),
             name: "table".into(),
             generic_params: vec![parameter.clone()],
             bounds: vec![],
@@ -836,7 +821,7 @@ fn symbolic_result_adapters_select_the_canonical_generic_table() {
         owner.interface_tables.push(InterfaceTableRecord {
             view: None,
             arguments: vec![argument],
-            declaration: table_id,
+            declaration: table_id.clone(),
             methods: vec![],
             parents: vec![],
         });
@@ -847,8 +832,8 @@ fn symbolic_result_adapters_select_the_canonical_generic_table() {
         args: vec![],
     }]));
     let program = program(vec![owner]);
-    let definitions = builder.freeze();
-    let resolution = Resolution::new(&program, &definitions);
+
+    let resolution = Resolution::new(&program);
     let references = References::collect(&resolution, &[(0, 0)]);
     assert!(
         references
@@ -857,7 +842,7 @@ fn symbolic_result_adapters_select_the_canonical_generic_table() {
             .copied()
             .eq([(0, Category::Interface, 1), (0, Category::Native, 0)])
     );
-    let output = render(&program, &[(0, 0)], &definitions);
+    let output = render(&program, &[(0, 0)]);
     assert!(output.contains("target=@0:interface#1"));
     assert!(!output.contains("@0:interface#0"));
 }
@@ -886,12 +871,10 @@ fn writer_errors_stop_immediately_and_empty_selection_writes_nothing() {
         constant: ConstantId::new(0),
     }]));
     let program = program(vec![owner]);
-    let definitions = DefinitionTableBuilder::new().unwrap().freeze();
-    let context = DisplayContext {
-        definitions: &definitions,
-    };
+
+    let context = DisplayContext;
     let mut writer = Closed { calls: 0 };
-    let resolution = Resolution::new(&program, &definitions);
+    let resolution = Resolution::new(&program);
     References::collect(&resolution, &[])
         .write(&mut writer, &context, &resolution)
         .unwrap();

@@ -13,7 +13,7 @@ use crate::{
     lower::lower_module,
     resolver::table::NameTable,
 };
-use kagari_common::{cancellation::CancellationToken, identity::map::DefinitionContext};
+use kagari_common::cancellation::CancellationToken;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -138,7 +138,7 @@ fn pending_glob_only_defers_weak_lookups_for_importers_that_can_see_it() {
     let lowered: Vec<_> = input.files().map(|file| lower_module(file)).collect();
     let module = |id| lowered.iter().find(|m| m.source.id() == id).unwrap();
     let cancel = CancellationToken::default();
-    let graph = ModuleGraph::build(&lowered, &DefinitionContext::new().unwrap(), &cancel).unwrap();
+    let graph = ModuleGraph::build(&lowered, &cancel).unwrap();
     let unit = |id| graph.catalog.unit_for_lowering(module(id)).unwrap();
     let ns = NamespaceId::Module(unit(facade));
     let mut draft = (*graph.catalog).clone();
@@ -226,12 +226,7 @@ fn failed_relative_imports_observe_access_to_successful_prefixes() {
         .files()
         .map(|source| lower_module(source))
         .collect::<Vec<_>>();
-    let graph = ModuleGraph::build(
-        lowered.iter(),
-        &DefinitionContext::new().unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
+    let graph = ModuleGraph::build(lowered.iter(), &Default::default()).unwrap();
     let module = lowered
         .iter()
         .find(|module| module.source.id() == leaf)
@@ -328,12 +323,7 @@ fn solver_workload_measurements() {
             .collect::<Vec<_>>();
         let prepare = prepare_start.elapsed();
         let solve_start = Instant::now();
-        let graph = ModuleGraph::build(
-            &lowered,
-            &kagari_common::identity::map::DefinitionContext::new().unwrap(),
-            &Default::default(),
-        )
-        .unwrap();
+        let graph = ModuleGraph::build(&lowered, &Default::default()).unwrap();
         let solve = solve_start.elapsed();
         if shape == "removal" {
             assert_eq!(

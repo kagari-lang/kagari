@@ -310,9 +310,7 @@ fn signature_bounds_stay_stable_across_body_edits_and_govern_calls() {
         .as_ref()
         .facts()
         .assert_same_source_facts(
-            changed.file(id).unwrap().definitions(),
             fresh.file(id).unwrap().signatures().as_ref().facts(),
-            fresh.file(id).unwrap().definitions(),
             changed
                 .file(id)
                 .unwrap()
@@ -434,7 +432,10 @@ fn signatures_add_imported_type_facts_without_changing_declarations() {
     let TypeId::Struct(nominal) = &pass.return_type else {
         panic!("expected the imported Data type");
     };
-    assert_eq!(data.id, DeclarationId::Definition(nominal.declaration));
+    assert_eq!(
+        data.id,
+        DeclarationId::Definition(nominal.declaration.clone())
+    );
     assert_eq!(pass.params[0].ty, pass.return_type);
 }
 

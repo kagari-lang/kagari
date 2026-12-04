@@ -124,8 +124,11 @@ fn supplied_foundation_resolves_without_replacing_client_source_identity() {
         .unwrap();
     assert_eq!(enumeration.declaration, option.declaration);
     assert_eq!(
-        Some(enumeration.id),
-        facts.declarations.definitions().lookup(&canonical)
+        Some(enumeration.id.clone()),
+        facts
+            .declarations
+            .canonical_source_name(&canonical)
+            .cloned()
     );
 }
 
@@ -206,15 +209,7 @@ fn declaration_paths_distinguish_kinds_duplicates_and_method_owners() {
             let DeclarationId::Definition(id) = &decl.id else {
                 unreachable!()
             };
-            let segment = facts
-                .declarations
-                .definitions()
-                .resolve(*id)
-                .unwrap()
-                .segments()
-                .next()
-                .unwrap();
-            (segment.kind, segment.occurrence)
+            (id.kind().unwrap(), id.occurrence().unwrap())
         })
         .collect::<HashSet<_>>();
     assert_eq!(

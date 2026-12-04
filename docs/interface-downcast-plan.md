@@ -168,7 +168,7 @@ Valid incompatible types yield mismatch; invalid ownership/liveness still traps.
 | --- | --- |
 | syntax / HIR / analysis | Parse existing call syntax; resolve names, target types and eligibility; record an explicit checked operation; provide diagnostics, completion and target-type navigation. |
 | types / contract | Own source-independent admissibility and operand/result contracts, including generic environments and Option identity. No source-analysis dependency. |
-| MIR / compiler / bytecode | Carry and verify the checked operation and complete target identity through lowering, serialization and definition remapping. Do not rediscover it from member names. |
+| MIR / compiler / bytecode | Carry and verify the checked operation and complete target identity through lowering, file-local serialization and linked declaration checks. Do not rediscover it from member names. |
 | runtime | Own receiver validity, concrete matching, version compatibility, payload recovery and root/metadata lifetime. Both operations share one semantic predicate. |
 | VM / native preparation | Execute the checked operation through runtime semantics. Unsupported native bodies select the interpreter before entry; no partial native execution followed by fallback. |
 
@@ -213,8 +213,8 @@ inspection gate, not a claim that executable behavior exists.
 
 ### DC02 — Implement verified executable and runtime semantics
 
-- Add source-independent operation contracts, MIR/bytecode validation and codec
-  remapping; update affected consumers coherently.
+- Add source-independent operation contracts, MIR/bytecode validation and bounded
+  codec support; check the target in the declaring module or linked dependency closure.
 - Implement the shared receiver-validation/matching/recovery path with checked
   generic/version provenance and traced result construction.
 - Wire interpreter execution and native support selection. Exercise operations
@@ -272,7 +272,7 @@ distinct evidence even when they share a script fixture.
 | Evaluation/lifetime | Once-only receiver effects, unchanged trap order, roots during result allocation, result surviving wrapper release, and cleanup on failure. |
 | Access/host | Ordinary List-to-Vec recovery, wrapper non-transparency, durable registered host recovery, revoked/foreign handles and preserved scoped borrow/member checks. |
 | Versions | Compatible body reload, incompatible concrete contracts, retained generic provenance, old interface dispatch and subsequent recovered-value calls. |
-| Executable products | Source-free serialized execution, definition remapping, forged target/result/generic evidence rejection and pre-entry backend selection. |
+| Executable products | Source-free serialized execution, rejection of undeclared or unreachable targets, forged target/result/generic evidence rejection and pre-entry backend selection. |
 
 At each phase, record exact selected commands, rationale, outcomes and skipped
 cases in the ledger. Test names for new operations are established with their

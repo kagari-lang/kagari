@@ -54,9 +54,7 @@ fn full_body_checks_follow_current_signatures_without_changing_old_facts() {
     let current_facts = current_file.result().facts();
     let fresh_facts = fresh_file.result().facts();
     current_facts.typed.type_table.assert_same_source_facts(
-        current_file.definitions(),
         &fresh_facts.typed.type_table,
-        fresh_file.definitions(),
         current_facts.lowered.module.nodes.arena(),
         fresh_facts.lowered.module.nodes.arena(),
     );

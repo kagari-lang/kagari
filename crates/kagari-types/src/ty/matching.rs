@@ -12,7 +12,7 @@ use crate::{
         substitution::{MAX_TYPE_NODES, TypeSubstitution, TypeTransformError},
     },
 };
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionId};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use std::iter::once;
 
 /// Can two headers for the same trait have a common receiver and applied arguments?

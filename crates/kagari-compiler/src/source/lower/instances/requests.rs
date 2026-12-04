@@ -21,7 +21,7 @@ impl InstancePlanner<'_> {
         }
         for request in requests.functions.iter().chain(&requests.constructions) {
             self.check()?;
-            if !self.owns(request.declaration) {
+            if !self.owns(&request.declaration) {
                 return Err(MirLoweringError::MissingBinding("requested instance owner"));
             }
             if let Some(bridge) = self.interface_bridges.iter().find(|bridge| {
@@ -58,7 +58,7 @@ impl InstancePlanner<'_> {
         for application in &requests.shared {
             self.check()?;
             let body = &application.body;
-            if !self.owns(body.declaration) {
+            if !self.owns(&body.declaration) {
                 return Err(MirLoweringError::MissingBinding(
                     "requested shared body owner",
                 ));
@@ -73,7 +73,7 @@ impl InstancePlanner<'_> {
                 .chain((0..application.arguments.len()).map(|position| {
                     raise_type(
                         &GenericParam {
-                            owner: body.declaration,
+                            owner: body.declaration.clone(),
                             position,
                         }
                         .as_type(),
@@ -111,29 +111,26 @@ impl InstancePlanner<'_> {
         if method.generic_params.len() != interface.arguments.len() + request.arguments.len() {
             return Err(invalid());
         }
-        let member = method.id;
-        let definitions = self.definitions();
+        let member = &method.id.clone();
         let limits = ImplementationSearchLimits {
             max_checks: 100_000,
             max_depth: 64,
         };
         if let Some((declaration, arguments)) = self.catalog.concrete_interface_implementation(
-            &definitions,
             &interface,
             &receiver,
             &Default::default(),
             limits,
             &self.options.cancel,
         )? {
-            if !self.owns(declaration) {
+            if !self.owns(&declaration) {
                 return Err(invalid());
             }
             self.record_interface(&declaration, &arguments, span)?;
             let (method, mut arguments) = self
                 .catalog
                 .implementation_method(
-                    &definitions,
-                    &member,
+                    member,
                     &interface,
                     &receiver,
                     ImplementationSearchContext {
@@ -147,7 +144,7 @@ impl InstancePlanner<'_> {
             if !self.prepare_native_target(&method, &arguments, span)? {
                 // Receiver methods already have their canonical shared entry from
                 // record_interface. Static methods need their requested application.
-                let is_static = self.catalog.trait_method(&member).is_some_and(|method| {
+                let is_static = self.catalog.trait_method(member).is_some_and(|method| {
                     method
                         .params
                         .first()
@@ -157,12 +154,10 @@ impl InstancePlanner<'_> {
                     self.enqueue_declaration(&method, arguments, span)?;
                 }
             }
-        } else if self.catalog.intrinsic_implementation(
-            &definitions,
-            &interface,
-            &receiver,
-            &Default::default(),
-        ) {
+        } else if self
+            .catalog
+            .intrinsic_implementation(&interface, &receiver, &Default::default())
+        {
             self.intrinsic_interface_bridge(&receiver, &interface, span)?;
         } else {
             return Err(invalid());

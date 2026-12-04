@@ -62,7 +62,7 @@ impl Drop for ResetRequest {
 #[test]
 fn interrupted_analysis_returns_no_result_and_preserves_readable_snapshots() {
     let text = format!(
-        "const START: i32 = 1 + 2; fn id<T>(x: T) -> T {{ x }} fn main() -> i32 {{ var sum = START; {} id(sum) }}",
+        "const START: i32 = 1 + 2; trait Marker {{}} impl Marker for i32 {{}} fn id<T: Marker>(x: T) -> T {{ x }} fn main() -> i32 {{ var sum = START; {} id(sum) }}",
         "sum += 1; ".repeat(128),
     );
     let mut sources = SourceDatabase::default();
@@ -141,7 +141,7 @@ fn interrupted_analysis_returns_no_result_and_preserves_readable_snapshots() {
         old.file(file).unwrap().source().revision(),
         fresh.file(file).unwrap().source().revision()
     );
-    let DeclarationId::Definition(owner) = fresh
+    let DeclarationId::Definition(ref owner) = fresh
         .file(file)
         .unwrap()
         .result()
@@ -155,7 +155,7 @@ fn interrupted_analysis_returns_no_result_and_preserves_readable_snapshots() {
         panic!("function definition")
     };
     let previous_body = db
-        .body(sources.snapshot(), &owner, &Default::default())
+        .body(sources.snapshot(), owner, &Default::default())
         .unwrap()
         .unwrap();
     sources
@@ -176,11 +176,11 @@ fn interrupted_analysis_returns_no_result_and_preserves_readable_snapshots() {
             cancel: cancel.clone(),
         })
     });
-    let result = db.body(sources.snapshot(), &owner, &cancel);
+    let result = db.body(sources.snapshot(), owner, &cancel);
     assert!(REQUEST.with(|request| request.borrow_mut().take().unwrap().triggered));
     assert!(matches!(result, Err(AnalysisError::Cancelled)));
     let current = db
-        .body(sources.snapshot(), &owner, &Default::default())
+        .body(sources.snapshot(), owner, &Default::default())
         .unwrap()
         .unwrap();
     assert_eq!(

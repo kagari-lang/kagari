@@ -14,8 +14,8 @@ use crate::{
 use bincode::Options;
 use kagari_abi::representation::ValueType;
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, mapping::DefinitionMappingError,
-    metadata::DefinitionMetadata, scoped::DefinitionReferences,
+    DefinitionKind, ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError,
+    references::DefinitionReferences, wire::PortableDefinitionTable,
 };
 use kagari_contract::{
     contracts::ContractError,
@@ -38,12 +38,10 @@ use kagari_types::{
 };
 use std::collections::HashSet;
 
-fn module(context: &DefinitionContext, name: &str) -> MirModule {
+fn module(name: &str) -> MirModule {
     let identity = ModuleIdentity::single_file(name);
-    let root = context.intern_root(&identity).unwrap();
-    let declaration = context
-        .intern_child(root, DefinitionKind::Function, "main", 0)
-        .unwrap();
+    let root = DefinitionId::root(identity.clone()).unwrap();
+    let declaration = root.child(DefinitionKind::Function, "main", 0).unwrap();
     MirModule {
         native_targets: vec![],
         interface_instances: vec![],
@@ -90,26 +88,24 @@ fn module(context: &DefinitionContext, name: &str) -> MirModule {
 
 // Test-only access to the real file records permits malformed semantic facts
 // without exposing an unverified encoder through the production codec API.
-fn forged(context: &DefinitionContext, modules: &[MirModule]) -> Vec<u8> {
+fn forged(modules: &[MirModule]) -> Vec<u8> {
     let cancel = Default::default();
     let mut modules = modules.to_vec();
     // Malformed extraction inputs are intentional on this unverified encoder route.
     // Successful fixtures carry real evidence; malformed ones still cross all
     // ordinary executable validation before the mandatory evidence boundary.
-    let update_evidence = crate::program::updates::fixtures::evidence(&mut modules, context)
+    let update_evidence = crate::program::updates::fixtures::evidence(&mut modules)
         .unwrap_or_else(|_| crate::program::updates::empty());
     let mut references = HashSet::new();
-    modules
-        .to_vec()
-        .visit_definition_ids(
-            &mut |id| {
-                references.insert(*id);
-                Ok(())
-            },
-            &cancel,
-        )
+    let mut visit = |id: &DefinitionId| {
+        references.insert(id.clone());
+        Ok(())
+    };
+    modules.visit_definition_ids(&mut visit, &cancel).unwrap();
+    update_evidence
+        .visit_definition_ids(&mut visit, &cancel)
         .unwrap();
-    let encoding = context.snapshot().encode(references).unwrap();
+    let encoding = PortableDefinitionTable::encode(&references).unwrap();
     let record = ProgramRecord {
         root: modules[0].identity.clone(),
         modules: modules
@@ -131,8 +127,7 @@ fn forged(context: &DefinitionContext, modules: &[MirModule]) -> Vec<u8> {
 
 #[test]
 fn retired_instruction_tag_is_rejected_without_renumbering_make_range() {
-    let context = DefinitionContext::new().unwrap();
-    let encoding = context.snapshot().encode([]).unwrap();
+    let encoding = PortableDefinitionTable::encode([]).unwrap();
     let instruction = Instruction::MakeRange {
         dst: MirValue {
             temp: TempId::new(0),
@@ -163,14 +158,13 @@ fn retired_instruction_tag_is_rejected_without_renumbering_make_range() {
     assert!(options().serialize(&retired).is_err());
     assert!(matches!(
         retired.decode(&decoding, &cancel),
-        Err(DefinitionMappingError::InvalidContract)
+        Err(DefinitionReferenceError::InvalidContract)
     ));
 }
 
 #[test]
 fn dynamic_call_wire_tag_survives_retired_reflection_helpers() {
-    let context = DefinitionContext::new().unwrap();
-    let encoding = context.snapshot().encode([]).unwrap();
+    let encoding = PortableDefinitionTable::encode([]).unwrap();
     let cancel = Default::default();
     let target = CallTarget::RuntimeHelper(RuntimeHelper::DynamicCall);
     let record = CallTargetRecord::encode(&target, &encoding, &cancel).unwrap();
@@ -187,28 +181,42 @@ fn dynamic_call_wire_tag_survives_retired_reflection_helpers() {
     assert!(options().serialize(&retired).is_err());
     assert!(matches!(
         retired.decode(&decoding, &cancel),
-        Err(DefinitionMappingError::InvalidContract)
+        Err(DefinitionReferenceError::InvalidContract)
+    ));
+}
+
+#[test]
+fn wire_ancestor_cannot_supply_a_missing_body_owner() {
+    let cancel = Default::default();
+    let mut module = module("body-owner");
+    verify_mir(module.clone(), &cancel).unwrap();
+    let function = &mut module.functions[0];
+    let root = function.instance.declaration.parent().unwrap();
+    let absent = root.child(DefinitionKind::Function, "absent", 0).unwrap();
+    function.instance.declaration = absent.child(DefinitionKind::Function, "main", 0).unwrap();
+    let bytes = forged(&[module]);
+    let error = decode_program(&bytes, &cancel).unwrap_err();
+    assert!(matches!(
+        error,
+        MirCodecError::Verification(error)
+            if matches!(error.kind, ProgramErrorKind::Verification(ref cause)
+                if cause.kind == MirVerificationErrorKind::InvalidInstance)
     ));
 }
 
 #[test]
 fn private_types_codec_checks_enum_payloads_without_exporting_the_declaration() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = module(&context, "private-enum");
+    let mut module = module("private-enum");
     module.functions.clear();
-    let root = context.intern_root(&module.identity).unwrap();
-    let choice = context
-        .intern_child(root, DefinitionKind::Enum, "Choice", 0)
-        .unwrap();
-    let variant = context
-        .intern_child(choice, DefinitionKind::Variant, "Value", 0)
-        .unwrap();
+    let root = DefinitionId::root(module.identity.clone()).unwrap();
+    let choice = root.child(DefinitionKind::Enum, "Choice", 0).unwrap();
+    let variant = choice.child(DefinitionKind::Variant, "Value", 0).unwrap();
     let parameter = GenericParam {
-        owner: choice,
+        owner: choice.clone(),
         position: 0,
     };
     module.abi.private_types.push(TypeDeclaration {
-        declaration: choice,
+        declaration: choice.clone(),
         definition: TypeDef {
             name: "Choice".into(),
             kind: TypeDefKind::Enum,
@@ -224,7 +232,7 @@ fn private_types_codec_checks_enum_payloads_without_exporting_the_declaration() 
         },
     });
     module.enumerations.push(EnumLayout {
-        declaration: choice,
+        declaration: choice.clone(),
         arguments: vec![parameter.as_type()],
         variants: vec![EnumVariantLayout {
             declaration: variant,
@@ -233,7 +241,7 @@ fn private_types_codec_checks_enum_payloads_without_exporting_the_declaration() 
             payload: vec![parameter.as_type()],
         }],
     });
-    let bytes = forged(&context, &[module.clone()]);
+    let bytes = forged(&[module.clone()]);
     let decoded = decode_program(&bytes, &Default::default()).unwrap();
     let owner = &decoded.modules()[0];
     assert!(owner.abi.public_items.is_empty());
@@ -263,7 +271,7 @@ fn private_types_codec_checks_enum_payloads_without_exporting_the_declaration() 
             2 => invalid.abi.private_types[0].definition.variants[0].name = "Other".into(),
             3 => {
                 invalid.enumerations[0].arguments[0] = Ty::Parameter {
-                    owner: root,
+                    owner: root.clone(),
                     position: 0,
                 }
             }
@@ -274,7 +282,7 @@ fn private_types_codec_checks_enum_payloads_without_exporting_the_declaration() 
             }
             _ => unreachable!(),
         }
-        let error = decode_program(&forged(&context, &[invalid]), &Default::default()).unwrap_err();
+        let error = decode_program(&forged(&[invalid]), &Default::default()).unwrap_err();
         assert!(
             matches!(&error, MirCodecError::Verification(error) if matches!(&error.kind,
             ProgramErrorKind::Verification(error) if error.kind == MirVerificationErrorKind::InvalidPublicAbi)),
@@ -285,8 +293,7 @@ fn private_types_codec_checks_enum_payloads_without_exporting_the_declaration() 
 
 #[test]
 fn char_codec_roundtrips_scalar_endpoints_and_rejects_invalid_payloads() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = module(&context, "char");
+    let mut module = module("char");
     let function = &mut module.functions[0];
     function.return_type = ValueType::Char;
     function.semantic.result = Some(Ty::Builtin(BuiltinType::Char));
@@ -314,7 +321,7 @@ fn char_codec_roundtrips_scalar_endpoints_and_rejects_invalid_payloads() {
             dst: value,
             constant: Constant::Char(scalar),
         };
-        let bytes = forged(&context, &[module.clone()]);
+        let bytes = forged(&[module.clone()]);
         let decoded = decode_program(&bytes, &Default::default()).unwrap();
         assert!(matches!(
             &decoded.modules()[0].functions[0].blocks[0].instructions[0],
@@ -326,7 +333,7 @@ fn char_codec_roundtrips_scalar_endpoints_and_rejects_invalid_payloads() {
         );
     }
     // Serde char uses canonical UTF-8, not an integer with unchecked high bits.
-    let bytes = forged(&context, &[module.clone()]);
+    let bytes = forged(&[module.clone()]);
     let needle = options().serialize(&Constant::Char('\u{10ffff}')).unwrap();
     let positions: Vec<_> = bytes
         .windows(needle.len())
@@ -380,7 +387,7 @@ fn char_codec_roundtrips_scalar_endpoints_and_rejects_invalid_payloads() {
         block.instruction_spans.push(Default::default());
         block.instruction_scopes.push(0);
         assert!(matches!(
-            decode_program(&forged(&context, &[invalid]), &Default::default()),
+            decode_program(&forged(&[invalid]), &Default::default()),
             Err(MirCodecError::Verification(_))
         ));
     }
@@ -389,24 +396,15 @@ fn char_codec_roundtrips_scalar_endpoints_and_rejects_invalid_payloads() {
         dst: value,
         constant: Constant::I64(65),
     };
-    assert!(
-        verify_mir(
-            DefinitionMetadata::checked(context.snapshot(), module, &Default::default()).unwrap(),
-            &Default::default(),
-        )
-        .is_err()
-    );
+    assert!(verify_mir(module, &Default::default(),).is_err());
 }
 
 #[test]
 fn codec_preserves_static_identity_supplier_and_hidden_initializer_contract() {
-    let context = DefinitionContext::new().unwrap();
-    let mut owner = module(&context, "owner");
-    let root = context.intern_root(&owner.identity).unwrap();
+    let mut owner = module("owner");
+    let root = DefinitionId::root(owner.identity.clone()).unwrap();
     let contract = StaticContract {
-        declaration: context
-            .intern_child(root, DefinitionKind::Static, "state", 0)
-            .unwrap(),
+        declaration: root.child(DefinitionKind::Static, "state", 0).unwrap(),
         supplier: owner.identity.clone(),
         name: "state".into(),
         ty: Ty::Builtin(BuiltinType::Unit),
@@ -419,34 +417,21 @@ fn codec_preserves_static_identity_supplier_and_hidden_initializer_contract() {
         initializer: InstanceId::new(0),
     });
     owner.abi.public_items.push(PublicItem::Static(contract));
-    let mut importer = module(&context, "importer");
+    let mut importer = module("importer");
     importer.dependencies.push(owner.identity.clone());
     importer.module_slots = owner.module_slots.clone();
     owner.dependencies.push(importer.identity.clone());
-    verify_mir(
-        DefinitionMetadata::checked(context.snapshot(), owner.clone(), &Default::default())
-            .unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
+    verify_mir(owner.clone(), &Default::default()).unwrap();
     let modules = vec![owner, importer];
-    let decoded = decode_program(&forged(&context, &modules), &Default::default()).unwrap();
+    let decoded = decode_program(&forged(&modules), &Default::default()).unwrap();
     let records = decoded.into_unverified();
-    let descriptor = &records.records().modules[0].module_slots[0];
+    let descriptor = &records.modules[0].module_slots[0];
     assert_eq!(descriptor.contract.supplier, modules[0].identity);
     assert_eq!(
-        records
-            .definitions()
-            .resolve(descriptor.contract.declaration)
-            .unwrap()
-            .to_name(),
-        context
-            .snapshot()
-            .resolve(modules[0].module_slots[0].contract.declaration)
-            .unwrap()
-            .to_name()
+        descriptor.contract.declaration,
+        modules[0].module_slots[0].contract.declaration
     );
-    assert_eq!(descriptor, &records.records().modules[1].module_slots[0]);
+    assert_eq!(descriptor, &records.modules[1].module_slots[0]);
     for mutation in 0..4 {
         let mut invalid = modules.clone();
         match mutation {
@@ -456,47 +441,31 @@ fn codec_preserves_static_identity_supplier_and_hidden_initializer_contract() {
             _ => invalid[1].module_slots[0].contract.mutable = true,
         }
         assert!(
-            decode_program(&forged(&context, &invalid), &Default::default()).is_err(),
+            decode_program(&forged(&invalid), &Default::default()).is_err(),
             "static contract mutation {mutation}"
         );
         if mutation < 2 {
-            assert!(
-                verify_mir(
-                    DefinitionMetadata::checked(
-                        context.snapshot(),
-                        invalid[0].clone(),
-                        &Default::default()
-                    )
-                    .unwrap(),
-                    &Default::default()
-                )
-                .is_err()
-            );
+            assert!(verify_mir(invalid[0].clone(), &Default::default()).is_err());
         }
     }
 }
 
 #[test]
 fn codec_rejects_forged_control_flow_instead_of_accepting_serialized_proof() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = module(&context, "root");
+    let mut module = module("root");
     verify_program(
-        crate::program::updates::fixtures::certify(
-            MirProgram {
-                update_evidence: crate::program::updates::empty(),
-                root: module.identity.clone(),
-                modules: vec![module.clone()],
-                exports: Default::default(),
-            },
-            &context,
-        ),
-        &context,
+        crate::program::updates::fixtures::certify(MirProgram {
+            update_evidence: crate::program::updates::empty(),
+            root: module.identity.clone(),
+            modules: vec![module.clone()],
+            exports: Default::default(),
+        }),
         &Default::default(),
     )
     .unwrap();
     module.functions[0].blocks[0].terminator = Some(Terminator::Jump(BlockId::new(999)));
     assert!(matches!(
-        decode_program(&forged(&context, &[module]), &Default::default()),
+        decode_program(&forged(&[module]), &Default::default()),
         Err(MirCodecError::Verification(error)) if matches!(error.kind,
             ProgramErrorKind::Verification(ref error)
                 if error.kind == MirVerificationErrorKind::InvalidBlock(BlockId::new(999)))
@@ -504,17 +473,18 @@ fn codec_rejects_forged_control_flow_instead_of_accepting_serialized_proof() {
 }
 
 #[test]
-fn source_free_array_elements_require_exact_host_identity() {
-    let context = DefinitionContext::new().unwrap();
+fn source_free_array_elements_require_exact_host_identity_in_consumer_closure() {
     let cancel = Default::default();
-    let mut module = module(&context, "array-element");
-    let root = context.intern_root(&module.identity).unwrap();
-    let host = context
-        .intern_child(root, DefinitionKind::HostType, "Player", 0)
-        .unwrap();
-    let structure = context
-        .intern_child(root, DefinitionKind::Struct, "Player", 0)
-        .unwrap();
+    let mut entry = module("entry");
+    let mut provider = module("host-provider");
+    let mut consumer = module("array-element");
+    let mut facade = module("facade");
+    entry.dependencies = vec![consumer.identity.clone(), provider.identity.clone()];
+    consumer.dependencies.push(facade.identity.clone());
+    facade.dependencies.push(provider.identity.clone());
+    let root = DefinitionId::root(provider.identity.clone()).unwrap();
+    let host = root.child(DefinitionKind::HostType, "Player", 0).unwrap();
+    let structure = root.child(DefinitionKind::Struct, "Player", 0).unwrap();
     let definition = TypeDef {
         name: "Player".into(),
         kind: TypeDefKind::Host(HostTypePolicy {
@@ -527,11 +497,11 @@ fn source_free_array_elements_require_exact_host_identity() {
         fields: vec![],
         variants: vec![],
     };
-    module.external_types.push(TypeDeclaration {
-        declaration: host,
+    consumer.external_types.push(TypeDeclaration {
+        declaration: host.clone(),
         definition: definition.clone(),
     });
-    module.abi.public_items.push(PublicItem::Type(definition));
+    provider.abi.public_items.push(PublicItem::Type(definition));
     // No element values or destination semantic facts can independently reject the operand.
     let array = |declaration| Instruction::MakeArray {
         dst: MirValue {
@@ -541,20 +511,34 @@ fn source_free_array_elements_require_exact_host_identity() {
         element: Ty::Host(declaration),
         elements: Default::default(),
     };
-    let function = &mut module.functions[0];
+    let function = &mut consumer.functions[0];
     function.temps.push(MirTemp {
         ty: ValueType::HeapObject,
     });
-    function.effects = array(host).effects();
+    function.effects = array(host.clone()).effects();
     function.blocks[0].instructions.push(array(host));
     function.blocks[0]
         .instruction_spans
         .push(Default::default());
     function.blocks[0].instruction_scopes.push(0);
-    decode_program(&forged(&context, std::slice::from_ref(&module)), &cancel).unwrap();
+    let mut modules = [entry, provider, consumer, facade];
+    decode_program(&forged(&modules), &cancel).unwrap();
 
-    module.functions[0].blocks[0].instructions[0] = array(structure);
-    let Err(error) = decode_program(&forged(&context, &[module]), &cancel) else {
+    // The provider and its exact declaration are still in the program and in
+    // the wire table, but only the entry module can reach it now.
+    modules[3].dependencies.clear();
+    verify_mir(modules[2].clone(), &cancel).unwrap();
+    assert!(matches!(
+        decode_program(&forged(&modules), &cancel),
+        Err(MirCodecError::Verification(error)) if *error.module == modules[2].identity
+            && matches!(error.kind, ProgramErrorKind::Verification(ref cause)
+                if cause.kind == MirVerificationErrorKind::InvalidInstance)
+    ));
+    let provider = modules[1].identity.clone();
+    modules[3].dependencies.push(provider);
+
+    modules[2].functions[0].blocks[0].instructions[0] = array(structure);
+    let Err(error) = decode_program(&forged(&modules), &cancel) else {
         panic!("wrong-kind element was admitted");
     };
     assert!(
@@ -568,10 +552,9 @@ fn source_free_array_elements_require_exact_host_identity() {
 
 #[test]
 fn whole_program_analysis_budget_cannot_be_reset_by_splitting_modules() {
-    let context = DefinitionContext::new().unwrap();
     let mut modules = (0..24)
         .map(|index| {
-            let mut module = module(&context, &format!("member{index}"));
+            let mut module = module(&format!("member{index}"));
             let function = &mut module.functions[0];
             // Keep each canonical layout operand within its evidence byte limit;
             // grow point count instead to exhaust the aggregate analysis matrix.
@@ -598,16 +581,12 @@ fn whole_program_analysis_budget_cannot_be_reset_by_splitting_modules() {
         })
         .collect::<Vec<_>>();
     verify_program(
-        crate::program::updates::fixtures::certify(
-            MirProgram {
-                update_evidence: crate::program::updates::empty(),
-                root: modules[0].identity.clone(),
-                modules: vec![modules[0].clone()],
-                exports: Default::default(),
-            },
-            &context,
-        ),
-        &context,
+        crate::program::updates::fixtures::certify(MirProgram {
+            update_evidence: crate::program::updates::empty(),
+            root: modules[0].identity.clone(),
+            modules: vec![modules[0].clone()],
+            exports: Default::default(),
+        }),
         &Default::default(),
     )
     .unwrap();
@@ -616,7 +595,7 @@ fn whole_program_analysis_budget_cannot_be_reset_by_splitting_modules() {
         .skip(1)
         .map(|module| module.identity.clone())
         .collect();
-    let error = decode_program(&forged(&context, &modules), &Default::default()).unwrap_err();
+    let error = decode_program(&forged(&modules), &Default::default()).unwrap_err();
     assert!(
         matches!(error, MirCodecError::Verification(error) if matches!(error.kind,
             ProgramErrorKind::Verification(ref error) if matches!(error.kind,

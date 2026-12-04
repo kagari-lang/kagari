@@ -21,7 +21,6 @@ use kagari_abi::{
     },
 };
 use kagari_bytecode::program::BytecodeProgram;
-use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{lower::instances::MirLoweringOptions, program::lower_program_to_mir},
@@ -36,7 +35,7 @@ use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use rstest::rstest;
 use std::sync::Arc;
 
-fn compile(source: &str, optimize: bool) -> DefinitionMetadata<BytecodeProgram> {
+fn compile(source: &str, optimize: bool) -> BytecodeProgram {
     let mut sources = SourceDatabase::default();
     let root = sources
         .set("test.kgr", source.into(), SourceLayer::Base)
@@ -58,7 +57,7 @@ fn compile(source: &str, optimize: bool) -> DefinitionMetadata<BytecodeProgram> 
         .into_unverified()
 }
 
-fn setup(bytecode: DefinitionMetadata<BytecodeProgram>) -> (Runtime, InstalledProgram) {
+fn setup(bytecode: BytecodeProgram) -> (Runtime, InstalledProgram) {
     let mut runtime = Runtime::new(RuntimeConfig {
         limits: RuntimeLimits {
             ..Default::default()

@@ -6,7 +6,7 @@ use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
     module::CallableTarget,
 };
-use kagari_common::identity::DefinitionKind;
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_contract::callable::witness::OperationWitness;
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
@@ -55,7 +55,7 @@ fn unused_interface_methods_do_not_increase_repeated_dispatch_allocations() {
         let program = lower_program_to_bytecode(&mir, &Default::default())
             .map(|program| program.into_unverified())
             .unwrap();
-        let main = program.records().modules[program.records().root.index()]
+        let main = program.modules[program.root.index()]
             .functions
             .iter()
             .find(|function| function.name == "call")
@@ -78,9 +78,9 @@ fn unused_interface_methods_do_not_increase_repeated_dispatch_allocations() {
             .iter()
             .find(|contract| contract.abi.name == "Bench")
             .unwrap();
-        let method = loaded
-            .definitions()
-            .lookup_child(contract.declaration, DefinitionKind::Method, "m0", 0)
+        let method = contract
+            .declaration
+            .child(DefinitionKind::Method, "m0", 0)
             .unwrap();
         let mut vm = runtime;
         vm.collect_garbage().unwrap();
@@ -156,14 +156,9 @@ fn inherited_closed_dispatch_cost_does_not_scale_with_unused_methods() {
             .iter()
             .find(|contract| contract.abi.name == "Parent")
             .unwrap();
-        let method = loaded
-            .definitions()
-            .lookup_child(
-                declaration.declaration,
-                DefinitionKind::Method,
-                "identity",
-                0,
-            )
+        let method = declaration
+            .declaration
+            .child(DefinitionKind::Method, "identity", 0)
             .unwrap();
         let receiver = vm
             .execute(&installed, "make", &[], &Default::default())
@@ -220,9 +215,9 @@ fn cached_native_receiver_defaults_release_their_program_and_gc_values() {
         provider.clone(),
         include_str!("../fixtures/native/allocation-receiver-provider.kgr"),
         include_str!("../fixtures/native/allocation-native-receiver-default.kgr"),
-        |definitions, _, signature| {
+        |_, signature| {
             assert_eq!(signature.name, "snapshot");
-            let required = checked_provider::receiver_requirement(definitions, signature, "copy");
+            let required = checked_provider::receiver_requirement(signature, "copy");
             let callback = PendingBinding::implementation_with_send(|view| {
                 let selected = SelectedCall::at_slot(view.declaration(), 0)?;
                 Ok(NativeBinding::declared(
@@ -239,15 +234,10 @@ fn cached_native_receiver_defaults_release_their_program_and_gc_values() {
     let mut vm = installation.runtime(dispatch_config());
     let installed = load_bytecode(&mut vm, "native-interface-cache", program).unwrap();
     let loaded = vm.select_program(&installed).unwrap();
-    let definitions = loaded.definitions();
-    let owner = definitions.lookup_root(&provider).unwrap();
+    let owner = DefinitionId::root(provider).unwrap();
     let method = |interface, name| {
-        let interface = definitions
-            .lookup_child(owner, DefinitionKind::Trait, interface, 0)
-            .unwrap();
-        definitions
-            .lookup_child(interface, DefinitionKind::Method, name, 0)
-            .unwrap()
+        let interface = owner.child(DefinitionKind::Trait, interface, 0).unwrap();
+        interface.child(DefinitionKind::Method, name, 0).unwrap()
     };
     let snapshot = method("Snapshot", "snapshot");
     let value = method("Payload", "value");

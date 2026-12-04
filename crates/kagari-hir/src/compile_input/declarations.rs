@@ -16,7 +16,7 @@ use crate::{
     typeck::{GenericBounds, constraints, scalar::ScalarValue, table::TypeTable},
     types::{GenericParameterType, NominalType, TypeId},
 };
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use std::borrow::Cow;
 
 /// Borrowed source declaration metadata in one admitted module.
@@ -112,7 +112,7 @@ pub struct ImplementationInput<'a> {
 impl<'a> ImplementationInput<'a> {
     pub(super) fn trait_implementation(signature: &'a ImplementationSignature) -> Self {
         Self {
-            declaration: signature.id,
+            declaration: signature.id.clone(),
             receiver: &signature.for_type,
             interface: Some(&signature.trait_type),
             generic_params: Cow::Borrowed(&signature.generic_params),
@@ -127,7 +127,10 @@ impl<'a> ImplementationInput<'a> {
         types: &'a TypeTable,
     ) -> Result<Self, AdmissionError> {
         let invalid = || AdmissionError::InvalidModule("incomplete inherent implementation header");
-        let declaration = *declarations.impl_identity(header.id).ok_or_else(invalid)?;
+        let declaration = declarations
+            .impl_identity(header.id)
+            .ok_or_else(invalid)?
+            .clone();
         let receiver = &types
             .type_ref(header.for_type.ok_or_else(invalid)?)
             .ok_or_else(invalid)?

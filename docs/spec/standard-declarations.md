@@ -70,8 +70,8 @@ bindings and mismatched contracts reject. To author independent Runtime modules
 against verified built-in contracts without a frontend, use `portable::core_catalog`
 or `portable::catalog`. Neither function installs providers.
 
-`ModuleBuilder::from_declaration` still adopts structured `ModuleDecl` records
-from `kagari_types` into its own definition scope. `declared_function(name)` selects a free function;
+`ModuleBuilder::from_declaration` uses structured `ModuleDecl` records from
+`kagari_types` with the explicitly supplied providers. `declared_function(name)` selects a free function;
 `declared_method(implementation, name)` selects a member using its position in that
 declaration's implementation list. Both return the same binding token for `bind`.
 Missing implementation/member selections reject immediately, and `finish` rejects
@@ -178,11 +178,11 @@ Kagari declaration from a Rust callback.
 ### Module-owned assembly
 
 `ModuleDefinition` contains one canonical owner and one consumed recipe.
-`ModuleSetBuilder` adopts external providers once into a shared definition context;
+`ModuleSetBuilder` retains the explicitly supplied provider catalog;
 its owner-scoped `ModuleDraft` records complete declarations, docs, exports,
 storage and deferred bindings. `finish()` runs recipes and seals semantic facts
 without invoking adapter factories. Duplicate/external owners, unfulfilled forward
-references, invalid scopes/categories/binders, unsupported exports and missing
+references, invalid owners/categories/binders, unsupported exports and missing
 binding/storage coverage reject rather than producing weaker declaration-only data.
 
 `MethodDecl` and `FunctionDecl` use fluent `configure`, `produces`, documentation

@@ -7,7 +7,7 @@ use kagari_types::ty::Ty;
 fn artifact_inheritance_cycles_and_missing_parent_implementations_are_rejected() {
     let artifact = compile("pub trait Parent {} pub trait Child: Parent {} struct S {} impl Parent for S {} impl Child for S {} fn main() {}").unwrap();
     for cycle in [true, false] {
-        let mut program = artifact.records().program.clone();
+        let mut program = artifact.program.clone();
         let module = &mut program.modules[program.root.index()];
         if cycle {
             let parent = module
@@ -28,8 +28,8 @@ fn artifact_inheritance_cycles_and_missing_parent_implementations_are_rejected()
             };
             ty.supertraits.push(parent);
         } else {
-            module.public_items.retain(|item| !matches!(item, PublicItem::InterfaceTable(table) if matches!(&table.trait_type, Ty::Trait(ty) if artifact.definitions().resolve(ty.declaration).unwrap().last().unwrap().name == "Parent")));
+            module.public_items.retain(|item| !matches!(item, PublicItem::InterfaceTable(table) if matches!(&table.trait_type, Ty::Trait(ty) if ty.declaration.clone().name().unwrap() == "Parent")));
         }
-        assert!(verify_program(&program, artifact.definitions(), &Default::default()).is_err());
+        assert!(verify_program(&program, &Default::default()).is_err());
     }
 }

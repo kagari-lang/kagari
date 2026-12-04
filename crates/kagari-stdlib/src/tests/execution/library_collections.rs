@@ -20,7 +20,6 @@ use kagari_runtime::{
 };
 
 use kagari_bytecode::program::BytecodeProgram;
-use kagari_common::identity::metadata::DefinitionMetadata;
 use std::sync::Arc;
 use std::sync::{
     Mutex,
@@ -33,7 +32,7 @@ mod list_failures;
 const PROBE: &str =
     include_str!("../../../tests/fixtures/collections/collection-probe-provider.kgr");
 
-fn program(text: &str, probes: &[&NativeModule]) -> DefinitionMetadata<BytecodeProgram> {
+fn program(text: &str, probes: &[&NativeModule]) -> BytecodeProgram {
     let providers = probes
         .iter()
         .map(|&module| (module, PROBE))

@@ -1,6 +1,7 @@
 use super::*;
 #[cfg(test)]
 use crate::test_support::bytecode::load_bytecode;
+use crate::test_support::layouts::detached_metadata_owner;
 use crate::{
     Runtime, RuntimeConfig,
     error::RuntimeErrorKind,
@@ -67,10 +68,10 @@ fn dictionary_objects_contribute_to_runtime_collection_pressure(#[case] threshol
 #[test]
 fn dictionary_edges_survive_source_retirement_without_reviving_old_capabilities() {
     let mut runtime = Runtime::default();
+    let loaded = detached_metadata_owner(&mut runtime);
     let source = runtime.memory.enter_execution(&runtime.resources).unwrap();
     let dictionary = runtime.alloc_operation_group(source, vec![], &[]).unwrap();
-    let mut record =
-        EnvironmentRecord::new(&runtime.definition_context().snapshot(), vec![], vec![]).unwrap();
+    let mut record = EnvironmentRecord::new(&loaded, vec![], vec![]).unwrap();
     record.add_receiver(dictionary.record()).unwrap();
     let destination = runtime.memory.enter_execution(&runtime.resources).unwrap();
     let environment = runtime
@@ -203,9 +204,7 @@ fn rooted_operation_application_releases_its_old_provider_graph_after_reload() {
         let (mut runtime, installed, loaded, execution, dictionary) = selections();
         let operation_id = dictionary.record().operation_ids().next().unwrap();
         let operation = dictionary.record().get(operation_id).unwrap();
-        let mut record =
-            EnvironmentRecord::new(&runtime.definition_context().snapshot(), vec![], vec![])
-                .unwrap();
+        let mut record = EnvironmentRecord::new(&loaded, vec![], vec![]).unwrap();
         if selected {
             record
                 .add_operation(dictionary.record(), operation_id)
@@ -335,7 +334,7 @@ fn selections() -> (
             table
                 .methods
                 .iter()
-                .any(|method| loaded.definition_name(method.method) == Some("read"))
+                .any(|method| method.method.name() == Some("read"))
         })
         .unwrap();
     let binding = InterfaceResultBinding {
@@ -360,15 +359,14 @@ fn selections() -> (
 
 #[test]
 fn selected_witnesses_keep_the_group_without_exposing_siblings() {
-    let (mut runtime, _installed, _loaded, source, dictionary) = selections();
+    let (mut runtime, _installed, loaded, source, dictionary) = selections();
     runtime.collect_garbage().unwrap();
     let ids: Vec<_> = dictionary.record().operation_ids().collect();
     assert_eq!(ids.len(), 2);
     let first = dictionary.record().get(ids[0]).unwrap();
     let sibling = dictionary.record().get(ids[1]).unwrap();
     let destination = runtime.memory.enter_execution(&runtime.resources).unwrap();
-    let mut environment =
-        EnvironmentRecord::new(&runtime.definition_context().snapshot(), vec![], vec![]).unwrap();
+    let mut environment = EnvironmentRecord::new(&loaded, vec![], vec![]).unwrap();
     environment
         .add_operation(dictionary.record(), ids[0])
         .unwrap();
@@ -380,8 +378,7 @@ fn selected_witnesses_keep_the_group_without_exposing_siblings() {
         )
         .unwrap();
     // Whole-receiver selection deliberately exposes its complete verified table.
-    let mut receiver =
-        EnvironmentRecord::new(&runtime.definition_context().snapshot(), vec![], vec![]).unwrap();
+    let mut receiver = EnvironmentRecord::new(&loaded, vec![], vec![]).unwrap();
     receiver.add_receiver(dictionary.record()).unwrap();
     let receiver = runtime
         .alloc_environment(
@@ -460,15 +457,14 @@ fn selected_witnesses_keep_the_group_without_exposing_siblings() {
 
 #[test]
 fn operation_members_require_bounds_and_the_actual_supplying_dictionary() {
-    let (mut runtime, _installed, _loaded, source, dictionary) = selections();
+    let (mut runtime, _installed, loaded, source, dictionary) = selections();
     let id = dictionary.record().operation_ids().next().unwrap();
     let invalid = OperationId {
         group: id.group,
         member: usize::MAX,
     };
     assert!(dictionary.record().get(invalid).is_none());
-    let mut record =
-        EnvironmentRecord::new(&runtime.definition_context().snapshot(), vec![], vec![]).unwrap();
+    let mut record = EnvironmentRecord::new(&loaded, vec![], vec![]).unwrap();
     let types = record.types.clone();
     assert_eq!(
         record
@@ -543,7 +539,7 @@ fn associated_type_snapshots_survive_selection_collection_without_owning_environ
             table
                 .methods
                 .iter()
-                .any(|method| loaded.definition_name(method.method) == Some("read"))
+                .any(|method| method.method.name() == Some("read"))
         })
         .unwrap();
     let value = runtime
@@ -561,16 +557,15 @@ fn associated_type_snapshots_survive_selection_collection_without_owning_environ
     let receiver = description.concrete_type.clone();
     let interface = description.interface_type().clone();
     let (member, expected) = interface.associated_types.iter().next().unwrap();
-    let member = *member;
+    let member = member.clone();
     let expected = expected.clone();
     drop((description, value));
-    let mut record =
-        EnvironmentRecord::new(&runtime.definition_context().snapshot(), vec![], vec![]).unwrap();
+    let mut record = EnvironmentRecord::new(&loaded, vec![], vec![]).unwrap();
     let before = record.types.clone();
     record.add_receiver(dictionary.record()).unwrap();
     assert!(
         before
-            .associated_output(&receiver, &interface, member)
+            .associated_output(&receiver, &interface, &member)
             .is_none()
     );
     let environment = runtime
@@ -581,8 +576,7 @@ fn associated_type_snapshots_survive_selection_collection_without_owning_environ
         )
         .unwrap();
     let snapshot = runtime.environment_snapshot(&environment).unwrap();
-    let mut child =
-        EnvironmentRecord::new(&runtime.definition_context().snapshot(), vec![], vec![]).unwrap();
+    let mut child = EnvironmentRecord::new(&loaded, vec![], vec![]).unwrap();
     child.include(Some(environment.facts().clone())).unwrap();
     let retained = child.types.clone();
     drop(child);
@@ -605,7 +599,7 @@ fn associated_type_snapshots_survive_selection_collection_without_owning_environ
         RuntimeErrorKind::ModuleValidation
     );
     let actual = retained
-        .associated_output(&receiver, &interface, member)
+        .associated_output(&receiver, &interface, &member)
         .unwrap();
     assert_eq!(actual.closed().unwrap().as_ref(), &expected);
     assert_eq!(actual.owner.key(), loaded.key());
@@ -624,8 +618,7 @@ fn associated_type_snapshots_survive_selection_collection_without_owning_environ
         &expected,
     );
     // Facts remain usable after collection, but cannot authenticate publication.
-    let mut invalid =
-        EnvironmentRecord::new(&runtime.definition_context().snapshot(), vec![], vec![]).unwrap();
+    let mut invalid = EnvironmentRecord::new(&loaded, vec![], vec![]).unwrap();
     invalid.add_receiver(dictionary.record()).unwrap();
     assert!(!invalid.operations().is_empty());
     let destination = runtime.memory.enter_execution(&runtime.resources).unwrap();
@@ -665,7 +658,7 @@ fn associated_type_snapshots_survive_selection_collection_without_owning_environ
         .unwrap();
     let transported = snapshot
         .record
-        .transported(&runtime, &selected, &mapping, &snapshot.groups)
+        .transported(&runtime, &selected, &snapshot.groups)
         .unwrap();
     let projection = mapping
         .remap_applied(&projection, &Default::default())
@@ -698,7 +691,7 @@ fn witness_cache_reuses_protected_dictionaries_and_replaces_expired_optional_bac
         signature: operation.signature.clone(),
         effects: EffectSet::native_call(),
     }));
-    assert!(witness.structurally_valid(&[], loaded.definitions()));
+    assert!(witness.structurally_valid(&[]));
     let witnesses = [witness];
     let mut sources = vec![MetadataSource::Revision {
         owner: &loaded,

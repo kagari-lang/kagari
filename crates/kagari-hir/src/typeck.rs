@@ -39,7 +39,7 @@ use crate::{
     types::{NominalType, TypeId},
 };
 
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionId};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 pub(crate) mod aliases;
 pub(crate) mod applications;
 pub(crate) mod associated;
@@ -147,8 +147,6 @@ pub(crate) struct BodyTypeEnv {
     /// Assumed constraints for generic parameters and associated projections.
     pub(crate) generic_bounds: HashMap<TypeId, Vec<NominalType>>,
 }
-
-mod mapping;
 
 impl ModuleSignatures {
     /// Borrows constraints for a known nominal owner, or `None` if absent.

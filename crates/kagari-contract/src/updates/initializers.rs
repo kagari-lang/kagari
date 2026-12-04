@@ -6,7 +6,7 @@ use crate::{
         limits::{Budget, UpdateError},
     },
 };
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use std::collections::{HashMap, HashSet};
 
 struct Index<'a> {
@@ -28,13 +28,17 @@ impl<'a> Index<'a> {
         };
         for source in &evidence.sources {
             budget.visit()?;
-            if index.sources.insert(source.declaration, source).is_some() {
+            if index
+                .sources
+                .insert(source.declaration.clone(), source)
+                .is_some()
+            {
                 return Err(UpdateError::InvalidEvidence);
             }
         }
         for initializer in &evidence.initializers {
             budget.visit()?;
-            if !index.initializers.insert(initializer.declaration) {
+            if !index.initializers.insert(initializer.declaration.clone()) {
                 return Err(UpdateError::InvalidEvidence);
             }
         }
@@ -46,7 +50,11 @@ impl<'a> Index<'a> {
             }
             match &body.classification {
                 BodyClassification::StaticInitializer(declaration) => {
-                    index.recipes.entry(*declaration).or_default().push(origin);
+                    index
+                        .recipes
+                        .entry(declaration.clone())
+                        .or_default()
+                        .push(origin);
                 }
                 BodyClassification::Closure(parent)
                 | BodyClassification::Async(parent)
@@ -127,8 +135,10 @@ pub fn compare_initializers(
     let new = Index::new(candidate, budget)?;
     for initializer in &previous.initializers {
         budget.visit()?;
-        let declaration = initializer.declaration;
-        let changed = || UpdateError::InitializerChange { declaration };
+        let declaration = initializer.declaration.clone();
+        let changed = || UpdateError::InitializerChange {
+            declaration: declaration.clone(),
+        };
         let source = old
             .sources
             .get(&declaration)
@@ -142,8 +152,8 @@ pub fn compare_initializers(
         {
             return Err(changed());
         }
-        let owned = old.owned(declaration, budget)?;
-        let replacement = new.owned(declaration, budget)?;
+        let owned = old.owned(declaration.clone(), budget)?;
+        let replacement = new.owned(declaration.clone(), budget)?;
         if owned != replacement {
             return Err(changed());
         }

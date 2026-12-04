@@ -1,4 +1,5 @@
 //! Bounded file-local source records. The enclosing artifact supplies the byte limit.
+use crate::types::identity::wire_error;
 use crate::{
     source::{
         AuthoredDeclaration, AuthoredKind, ExecutableOrigin, ExecutableSource, MAX_SOURCE_BYTES,
@@ -11,9 +12,8 @@ use bincode::{DefaultOptions, Options};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
-        wire::PortableDefinitionRef,
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
     span::Span,
 };
@@ -44,7 +44,7 @@ impl SourceManifestRecord {
         value: &SourceManifest,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         value.validate_limits(cancel)?;
         let mut result = Self {
             documents: value.documents.clone(),
@@ -65,7 +65,7 @@ impl SourceManifestRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<SourceManifest, DefinitionMappingError> {
+    ) -> Result<SourceManifest, DefinitionReferenceError> {
         check_cancel(cancel)?;
         charge(&self, &mut (MAX_SOURCE_BYTES as u64))?;
         let declarations = self
@@ -98,9 +98,9 @@ impl DeclarationRecord {
     fn encode(
         value: &AuthoredDeclaration,
         encoding: &DefinitionEncoding,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         Ok(Self {
-            declaration: encoding.reference(value.declaration)?,
+            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             kind: value.kind,
             document: value.document,
             range: value.range,
@@ -111,9 +111,9 @@ impl DeclarationRecord {
     fn decode(
         self,
         decoding: &DefinitionDecoding,
-    ) -> Result<AuthoredDeclaration, DefinitionMappingError> {
+    ) -> Result<AuthoredDeclaration, DefinitionReferenceError> {
         Ok(AuthoredDeclaration {
-            declaration: decoding.resolve(self.declaration)?,
+            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             kind: self.kind,
             document: self.document,
             range: self.range,
@@ -135,7 +135,7 @@ impl SourcePackageRecord {
         value: &SourcePackage,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         value.validate_limits(cancel)?;
         let mut result = Self {
             executable_fingerprint: value.executable_fingerprint,
@@ -161,11 +161,13 @@ impl SourcePackageRecord {
                 )?,
                 authored: executable
                     .authored
-                    .map(|id| encoding.reference(id))
+                    .as_ref()
+                    .map(|id| encoding.reference(id).map_err(wire_error))
                     .transpose()?,
                 native_binding: executable
                     .native_binding
-                    .map(|id| encoding.reference(id))
+                    .as_ref()
+                    .map(|id| encoding.reference(id).map_err(wire_error))
                     .transpose()?,
                 origin: executable.origin,
             };
@@ -179,7 +181,7 @@ impl SourcePackageRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<SourcePackage, DefinitionMappingError> {
+    ) -> Result<SourcePackage, DefinitionReferenceError> {
         check_cancel(cancel)?;
         charge(&self, &mut (MAX_SOURCE_BYTES as u64))?;
         let declarations = self
@@ -189,7 +191,7 @@ impl SourcePackageRecord {
                 check_cancel(cancel)?;
                 record.decode(decoding)
             })
-            .collect::<Result<_, DefinitionMappingError>>()?;
+            .collect::<Result<_, DefinitionReferenceError>>()?;
         let executables = self
             .executables
             .into_iter()
@@ -197,15 +199,18 @@ impl SourcePackageRecord {
                 check_cancel(cancel)?;
                 Ok(ExecutableSource {
                     target: record.target.decode(decoding, cancel)?,
-                    authored: record.authored.map(|id| decoding.resolve(id)).transpose()?,
+                    authored: record
+                        .authored
+                        .map(|id| decoding.resolve(id).map_err(wire_error))
+                        .transpose()?,
                     native_binding: record
                         .native_binding
-                        .map(|id| decoding.resolve(id))
+                        .map(|id| decoding.resolve(id).map_err(wire_error))
                         .transpose()?,
                     origin: record.origin,
                 })
             })
-            .collect::<Result<_, DefinitionMappingError>>()?;
+            .collect::<Result<_, DefinitionReferenceError>>()?;
         let result = SourcePackage {
             executable_fingerprint: self.executable_fingerprint,
             documents: self.documents,
@@ -217,15 +222,15 @@ impl SourcePackageRecord {
     }
 }
 
-fn charge(value: &impl Serialize, remaining: &mut u64) -> Result<(), DefinitionMappingError> {
+fn charge(value: &impl Serialize, remaining: &mut u64) -> Result<(), DefinitionReferenceError> {
     let bytes = DefaultOptions::new()
         .with_fixint_encoding()
         .with_little_endian()
         .with_limit(*remaining)
         .serialized_size(value)
-        .map_err(|_| DefinitionMappingError::LimitExceeded)?;
+        .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
     *remaining = remaining
         .checked_sub(bytes)
-        .ok_or(DefinitionMappingError::LimitExceeded)?;
+        .ok_or(DefinitionReferenceError::LimitExceeded)?;
     Ok(())
 }

@@ -15,6 +15,14 @@ use thiserror::Error;
 ///
 /// Equality does not require shared allocation. A name by itself does not establish
 /// that a declaration exists or is accessible in a particular program.
+/// Portable records must resolve it through the file's identity dictionary.
+///
+/// ```compile_fail
+/// use kagari_common::identity::definition::DefinitionId;
+/// fn serialize_id(id: DefinitionId) {
+///     let _ = bincode::serialize(&id);
+/// }
+/// ```
 #[derive(Clone)]
 pub struct DefinitionId(Arc<DefinitionNode>);
 

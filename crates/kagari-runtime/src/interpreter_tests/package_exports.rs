@@ -8,7 +8,7 @@ use crate::{
 };
 use kagari_abi::native::BackendId;
 use kagari_bytecode::artifact::KbcArtifact;
-use kagari_common::identity::map::DefinitionContext;
+
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -35,24 +35,15 @@ fn direct_calls_use_public_paths_and_require_explicit_private_entry_selection() 
         &Default::default(),
     )
     .unwrap();
-    let context = DefinitionContext::new().unwrap();
     let bytecode = lower_program_to_bytecode(&mir, &Default::default())
         .map(|program| program.into_unverified())
-        .unwrap()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+        .unwrap();
     let artifact =
-        KbcArtifact::from_program(bytecode, Default::default(), &context, &Default::default())
-            .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
-    let receiver = DefinitionContext::new().unwrap();
+        KbcArtifact::from_program(bytecode, Default::default(), &Default::default()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let decoded = KbcArtifact::from_bytes(&bytes)
         .unwrap()
-        .import_into(&receiver, &Default::default())
-        .unwrap()
-        .into_records()
-        .into_verified(&Default::default(), &receiver, &Default::default())
+        .into_verified(&Default::default(), &Default::default())
         .unwrap();
     let mut runtime = Runtime::default();
     let loaded = runtime

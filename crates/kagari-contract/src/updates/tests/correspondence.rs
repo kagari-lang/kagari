@@ -10,7 +10,7 @@ use crate::{
     },
     updates::correspondence::import_verified_evidence,
 };
-use kagari_common::{identity::mapping::DefinitionMappingError, span::Span};
+use kagari_common::{identity::references::DefinitionReferenceError, span::Span};
 use kagari_types::visibility::Visibility;
 
 struct SplitHeaders {
@@ -27,8 +27,8 @@ impl SplitHeaders {
         let owners: Vec<_> = (0..if split { 2 } else { 1 })
             .map(|index| {
                 fixture
-                    .context
-                    .intern_child(fixture.root, DefinitionKind::Impl, "", 10 + index)
+                    .root
+                    .child(DefinitionKind::Impl, "", 10 + index)
                     .unwrap()
             })
             .collect();
@@ -36,28 +36,25 @@ impl SplitHeaders {
             .into_iter()
             .enumerate()
             .map(|(index, name)| {
-                fixture
-                    .context
-                    .intern_child(
-                        owners[if split { index } else { 0 }],
-                        DefinitionKind::Method,
-                        name,
-                        0,
-                    )
+                owners[if split { index } else { 0 }]
+                    .child(DefinitionKind::Method, name, 0)
                     .unwrap()
             })
             .collect();
         let source_inventory = [fixture.identity("hash").declaration]
             .into_iter()
-            .chain(owners.iter().copied())
-            .chain(members.iter().copied())
+            .chain(owners.iter().cloned())
+            .chain(members.iter().cloned())
             .collect();
         let mut headers = Vec::new();
         for owner in owners {
-            let parameter = GenericParam { owner, position: 0 };
+            let parameter = GenericParam {
+                owner: owner.clone(),
+                position: 0,
+            };
             let receiver = Ty::Tuple(vec![parameter.as_type()]);
             headers.push(NamedDeclaration {
-                declaration: owner,
+                declaration: owner.clone(),
                 visibility: Visibility::Private,
                 ambiguous_local_body: None,
                 contract: NamedContract::Implementation(ImplementationContract {
@@ -79,8 +76,8 @@ impl SplitHeaders {
         }
         for (member, name) in members.into_iter().zip(["a", "b"]) {
             let mut body = fixture.body(name, vec![]);
-            body.requirement.origin.declaration = member;
-            body.classification = BodyClassification::Named(member);
+            body.requirement.origin.declaration = member.clone();
+            body.classification = BodyClassification::Named(member.clone());
             evidence.sources.push(SourceRecord {
                 declaration: member,
                 generic: None,
@@ -108,15 +105,7 @@ impl SplitHeaders {
     fn attach_manifest(&mut self) {
         self.evidence.source_manifest = Some(SourceManifest {
             documents: vec![SourceDocumentAnchor {
-                modules: vec![
-                    self.fixture
-                        .context
-                        .snapshot()
-                        .resolve(self.fixture.root)
-                        .unwrap()
-                        .module()
-                        .clone(),
-                ],
+                modules: vec![self.fixture.root.module().clone()],
                 uri: "update.kgr".into(),
                 byte_length: 100,
                 fingerprint: 1,
@@ -127,7 +116,7 @@ impl SplitHeaders {
                 .iter()
                 .enumerate()
                 .map(|(index, source)| AuthoredDeclaration {
-                    declaration: source.declaration,
+                    declaration: source.declaration.clone(),
                     kind: AuthoredKind::Declaration,
                     document: 0,
                     range: Span::new(index * 10, index * 10 + 5),
@@ -153,7 +142,6 @@ impl SplitHeaders {
                 initializers: &self.evidence.initializers,
                 selections: &self.evidence.selections,
             },
-            &self.fixture.context.snapshot(),
             &mut self.fixture.budget(),
         )
     }
@@ -168,24 +156,22 @@ fn equal_split_headers_coalesce_without_losing_member_provenance() {
     let original_manifest = split.evidence.source_manifest.clone();
     split.admit().unwrap();
     merged.admit().unwrap();
-    let mut correspondence = DeclarationCorrespondence::new().unwrap();
+    let mut correspondence = DeclarationCorrespondence::new();
     let raw = correspondence
         .import(
             &split.evidence,
             split.headers.iter().cloned(),
-            &split.fixture.context.snapshot(),
             &split.fixture.cancel,
         )
         .unwrap();
     assert_eq!(
-        compare_initializers(raw.records(), raw.records(), &mut split.fixture.budget()),
+        compare_initializers(&raw, &raw, &mut split.fixture.budget()),
         Err(UpdateError::InvalidEvidence)
     );
     let old = import_verified_evidence(
         &mut correspondence,
         &split.evidence,
         &split.headers,
-        &split.fixture.context.snapshot(),
         &mut split.fixture.budget(),
     )
     .unwrap();
@@ -193,27 +179,26 @@ fn equal_split_headers_coalesce_without_losing_member_provenance() {
         &mut correspondence,
         &merged.evidence,
         &merged.headers,
-        &merged.fixture.context.snapshot(),
         &mut merged.fixture.budget(),
     )
     .unwrap();
     assert_eq!(split.evidence.source_manifest, original_manifest);
-    assert!(old.records().source_manifest.is_none());
-    assert!(new.records().source_manifest.is_none());
+    assert!(old.source_manifest.is_none());
+    assert!(new.source_manifest.is_none());
     assert_eq!(split.evidence.sources.len(), 5);
-    assert_eq!(old.records().sources.len(), 4);
-    assert_eq!(old.records(), new.records());
-    for source in &old.records().sources[2..] {
+    assert_eq!(old.sources.len(), 4);
+    assert_eq!(old, new);
+    for source in &old.sources[2..] {
         assert_eq!(source.bodies.len(), 1);
-        assert!(old.records().bodies.iter().any(|body| {
+        assert!(old.bodies.iter().any(|body| {
             body.requirement.origin == source.bodies[0]
-                && body.classification == BodyClassification::Named(source.declaration)
+                && body.classification == BodyClassification::Named(source.declaration.clone())
         }));
     }
-    compare_initializers(old.records(), new.records(), &mut split.fixture.budget()).unwrap();
-    let mut changed = new.records().clone();
+    compare_initializers(&old, &new, &mut split.fixture.budget()).unwrap();
+    let mut changed = new.clone();
     changed.bodies[3].actual_instructions[0].opcode = 99;
-    compare_initializers(old.records(), &changed, &mut split.fixture.budget()).unwrap();
+    compare_initializers(&old, &changed, &mut split.fixture.budget()).unwrap();
 }
 
 #[test]
@@ -225,21 +210,19 @@ fn corresponding_header_provenance_is_unioned_without_merging_executable_bodies(
     }
     split.admit().unwrap();
     let imported = import_verified_evidence(
-        &mut DeclarationCorrespondence::new().unwrap(),
+        &mut DeclarationCorrespondence::new(),
         &split.evidence,
         &split.headers,
-        &split.fixture.context.snapshot(),
         &mut split.fixture.budget(),
     )
     .unwrap();
-    let header = &imported.records().sources[1];
+    let header = &imported.sources[1];
     assert_eq!(header.bodies.len(), 2);
     assert_ne!(header.bodies[0], header.bodies[1]);
-    assert_eq!(imported.records().bodies.len(), split.evidence.bodies.len());
+    assert_eq!(imported.bodies.len(), split.evidence.bodies.len());
     for body in &header.bodies {
         assert!(
             imported
-                .records()
                 .bodies
                 .iter()
                 .any(|record| &record.requirement.origin == body)
@@ -250,10 +233,9 @@ fn corresponding_header_provenance_is_unioned_without_merging_executable_bodies(
     split.evidence.sources[2].bodies.push(duplicate);
     assert_eq!(
         import_verified_evidence(
-            &mut DeclarationCorrespondence::new().unwrap(),
+            &mut DeclarationCorrespondence::new(),
             &split.evidence,
             &split.headers,
-            &split.fixture.context.snapshot(),
             &mut split.fixture.budget(),
         )
         .unwrap_err(),
@@ -271,17 +253,18 @@ fn comparison_projection_validates_physical_manifest_before_coalescing() {
         let manifest = split.evidence.source_manifest.as_mut().unwrap();
         match invalid_case {
             0 => manifest.declarations[0].range.end = 101,
-            1 => manifest.declarations[1].declaration = manifest.declarations[0].declaration,
+            1 => {
+                manifest.declarations[1].declaration = manifest.declarations[0].declaration.clone()
+            }
             2 => {
                 manifest.declarations.pop();
             }
             _ => unreachable!(),
         }
         let result = import_verified_evidence(
-            &mut DeclarationCorrespondence::new().unwrap(),
+            &mut DeclarationCorrespondence::new(),
             &split.evidence,
             &split.headers,
-            &split.fixture.context.snapshot(),
             &mut split.fixture.budget(),
         );
         assert_eq!(
@@ -289,7 +272,7 @@ fn comparison_projection_validates_physical_manifest_before_coalescing() {
             if invalid_case == 2 {
                 UpdateError::InvalidEvidence
             } else {
-                UpdateError::Identity(DefinitionMappingError::InvalidContract)
+                UpdateError::Identity(DefinitionReferenceError::InvalidContract)
             }
         );
     }
@@ -321,10 +304,9 @@ fn initializer_facts_on_corresponding_headers_are_not_silently_dropped() {
         }
         split.admit().unwrap();
         let result = import_verified_evidence(
-            &mut DeclarationCorrespondence::new().unwrap(),
+            &mut DeclarationCorrespondence::new(),
             &split.evidence,
             &split.headers,
-            &split.fixture.context.snapshot(),
             &mut split.fixture.budget(),
         );
         assert_eq!(
@@ -347,10 +329,9 @@ fn only_distinct_original_authored_inherent_headers_can_coalesce() {
     assert!(split.admit().is_err());
     assert_eq!(
         import_verified_evidence(
-            &mut DeclarationCorrespondence::new().unwrap(),
+            &mut DeclarationCorrespondence::new(),
             &split.evidence,
             &split.headers,
-            &split.fixture.context.snapshot(),
             &mut split.fixture.budget()
         )
         .unwrap_err(),
@@ -358,10 +339,9 @@ fn only_distinct_original_authored_inherent_headers_can_coalesce() {
     );
     split.evidence = original;
     // Two distinct original members with the same name collapse too, but are not headers.
-    let duplicate = split
-        .fixture
-        .context
-        .intern_child(split.headers[1].declaration, DefinitionKind::Method, "a", 0)
+    let duplicate = split.headers[1]
+        .declaration
+        .child(DefinitionKind::Method, "a", 0)
         .unwrap();
     split.evidence.sources[4] = SourceRecord {
         declaration: duplicate,
@@ -370,10 +350,9 @@ fn only_distinct_original_authored_inherent_headers_can_coalesce() {
     split.evidence.sources[4].bodies.clear();
     assert_eq!(
         import_verified_evidence(
-            &mut DeclarationCorrespondence::new().unwrap(),
+            &mut DeclarationCorrespondence::new(),
             &split.evidence,
             &split.headers,
-            &split.fixture.context.snapshot(),
             &mut split.fixture.budget()
         )
         .unwrap_err(),
@@ -388,10 +367,9 @@ fn only_distinct_original_authored_inherent_headers_can_coalesce() {
     }
     assert_eq!(
         import_verified_evidence(
-            &mut DeclarationCorrespondence::new().unwrap(),
+            &mut DeclarationCorrespondence::new(),
             &split.evidence,
             &split.headers,
-            &split.fixture.context.snapshot(),
             &mut split.fixture.budget()
         )
         .unwrap_err(),
@@ -399,8 +377,8 @@ fn only_distinct_original_authored_inherent_headers_can_coalesce() {
     );
     let trait_id = split
         .fixture
-        .context
-        .intern_child(split.fixture.root, DefinitionKind::Trait, "Marker", 0)
+        .root
+        .child(DefinitionKind::Trait, "Marker", 0)
         .unwrap();
     for record in &mut split.headers {
         let NamedContract::Implementation(header) = &mut record.contract else {
@@ -408,17 +386,16 @@ fn only_distinct_original_authored_inherent_headers_can_coalesce() {
         };
         header.bridge = None;
         header.trait_type = Some(Ty::Trait(NominalTy {
-            declaration: trait_id,
+            declaration: trait_id.clone(),
             arguments: vec![],
             associated_types: Default::default(),
         }));
     }
     assert_eq!(
         import_verified_evidence(
-            &mut DeclarationCorrespondence::new().unwrap(),
+            &mut DeclarationCorrespondence::new(),
             &split.evidence,
             &split.headers,
-            &split.fixture.context.snapshot(),
             &mut split.fixture.budget()
         )
         .unwrap_err(),
@@ -442,10 +419,9 @@ fn import_normalization_observes_the_shared_budget_and_cancellation() {
         let mut budget = Budget::new(limits, &split.fixture.cancel).unwrap();
         assert_eq!(
             import_verified_evidence(
-                &mut DeclarationCorrespondence::new().unwrap(),
+                &mut DeclarationCorrespondence::new(),
                 &split.evidence,
                 &split.headers,
-                &split.fixture.context.snapshot(),
                 &mut budget
             )
             .unwrap_err(),
@@ -456,10 +432,9 @@ fn import_normalization_observes_the_shared_budget_and_cancellation() {
     split.fixture.cancel.cancel();
     assert_eq!(
         import_verified_evidence(
-            &mut DeclarationCorrespondence::new().unwrap(),
+            &mut DeclarationCorrespondence::new(),
             &split.evidence,
             &split.headers,
-            &split.fixture.context.snapshot(),
             &mut budget
         )
         .unwrap_err(),

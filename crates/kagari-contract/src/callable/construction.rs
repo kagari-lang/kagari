@@ -133,7 +133,7 @@ pub fn closed_constructions(
                 }
                 ConstructionStep::Interface(instance) => {
                     let instance = ConcreteFunctionIdentity {
-                        declaration: instance.declaration,
+                        declaration: instance.declaration.clone(),
                         arguments: apply(&bindings, &instance.arguments, cancel)?,
                     };
                     if instance.arguments.iter().all(Ty::is_concrete)
@@ -254,7 +254,7 @@ fn selected_constructions(
         };
         if let Some(selected) = selected {
             results.push(ConcreteFunctionIdentity {
-                declaration: selected.declaration,
+                declaration: selected.declaration.clone(),
                 arguments: apply(bindings, &selected.arguments, cancel)?,
             });
         }

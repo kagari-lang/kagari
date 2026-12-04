@@ -14,8 +14,8 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::DefinitionId,
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
     span::Span,
 };
@@ -110,22 +110,47 @@ pub struct SourceInitializer {
 
 /// Complete authored body inventory and static-only comparison roots.
 ///
-/// Compilation admission derives these records from each checked module. Definition IDs
-/// keep that analysis's identity scope; collecting evidence does not create or
-/// import a definition table. [`CheckedModule::provenance`](crate::compile_input::program::CheckedModule::provenance)
-/// exposes it to the compiler in the same scope when
-/// constructing independently validated update records.
+/// Compilation admission derives these records from each checked module.
+/// [`CheckedModule::provenance`](crate::compile_input::program::CheckedModule::provenance)
+/// exposes them to the compiler for constructing independently validated update records.
 ///
 /// For `static val N: i32 = helper();`, the initializer records the call to
 /// `helper`, while the helper's own body remains outside the comparison roots.
-/// Comparisons between source revisions require a shared definition context.
-/// This transient projection deliberately has no general identity-remapping API.
+/// Revisions use the same canonical declaration names, while the checked program
+/// continues to own the exact source and lowering used to collect the evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SourceEvidence {
     /// Authored declarations, with local expression evidence only for static initializers.
     pub bodies: Vec<SourceBody>,
     /// Static declarations whose initializer expressions participate in update checks.
     pub initializers: Vec<SourceInitializer>,
+}
+
+impl DefinitionReferences for SourceEvidence {
+    fn visit_definition_ids(
+        &self,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
+        check_cancel(cancel)?;
+        for body in &self.bodies {
+            check_cancel(cancel)?;
+            visit(&body.declaration)?;
+            for fact in &body.facts {
+                check_cancel(cancel)?;
+                for target in &fact.targets {
+                    check_cancel(cancel)?;
+                    visit(target)?;
+                }
+                fact.types.visit_definition_ids(visit, cancel)?;
+            }
+        }
+        for initializer in &self.initializers {
+            check_cancel(cancel)?;
+            visit(&initializer.declaration)?;
+        }
+        Ok(())
+    }
 }
 
 /// One bounded source collection, shared across a publication's modules.
@@ -144,16 +169,16 @@ impl<'a> SourceBudget<'a> {
         }
     }
 
-    fn charge(&mut self, records: usize, bytes: usize) -> Result<(), DefinitionMappingError> {
+    fn charge(&mut self, records: usize, bytes: usize) -> Result<(), DefinitionReferenceError> {
         check_cancel(self.cancel)?;
         self.records = self
             .records
             .checked_sub(records)
-            .ok_or(DefinitionMappingError::LimitExceeded)?;
+            .ok_or(DefinitionReferenceError::LimitExceeded)?;
         self.bytes = self
             .bytes
             .checked_sub(bytes)
-            .ok_or(DefinitionMappingError::LimitExceeded)?;
+            .ok_or(DefinitionReferenceError::LimitExceeded)?;
         Ok(())
     }
 }
@@ -184,12 +209,12 @@ impl BodyBuilder {
         targets: Vec<DefinitionId>,
         types: Vec<Ty>,
         budget: &mut SourceBudget<'_>,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         if targets.len() > 4096
             || types.len() > 4096
             || types.iter().any(|ty| !ty.within_wire_limits())
         {
-            return Err(DefinitionMappingError::LimitExceeded);
+            return Err(DefinitionReferenceError::LimitExceeded);
         }
         budget.charge(1 + targets.len() + types.len(), 0)?;
         self.body.facts.push(SourceFact {
@@ -206,10 +231,10 @@ impl BodyBuilder {
 fn definition(
     module: &CheckedAnalysis,
     name: ResolvedName,
-) -> Result<DefinitionId, DefinitionMappingError> {
+) -> Result<DefinitionId, DefinitionReferenceError> {
     match module.declarations.target(name).map(|item| &item.id) {
-        Some(DeclarationId::Definition(id)) => Ok(*id),
-        _ => Err(DefinitionMappingError::InvalidContract),
+        Some(DeclarationId::Definition(id)) => Ok(id.clone()),
+        _ => Err(DefinitionReferenceError::InvalidContract),
     }
 }
 
@@ -218,7 +243,7 @@ fn provenance(
     name: ResolvedName,
     kind: SourceBodyKind,
     budget: &mut SourceBudget<'_>,
-) -> Result<SourceBody, DefinitionMappingError> {
+) -> Result<SourceBody, DefinitionReferenceError> {
     budget.charge(1, 0)?;
     Ok(SourceBody {
         declaration: definition(module, name)?,
@@ -235,17 +260,17 @@ fn builder(
     name: ResolvedName,
     span: Span,
     budget: &mut SourceBudget<'_>,
-) -> Result<BodyBuilder, DefinitionMappingError> {
+) -> Result<BodyBuilder, DefinitionReferenceError> {
     let text = module
         .lowered
         .source
         .text()
         .get(span.start..span.end)
-        .ok_or(DefinitionMappingError::InvalidContract)?;
+        .ok_or(DefinitionReferenceError::InvalidContract)?;
     // Bound lexer allocation as well as retained spelling before lexing.
     budget.charge(1, text.len())?;
     let lexed = lex_with_cancellation(text, budget.cancel)
-        .map_err(|_| DefinitionMappingError::Cancelled)?;
+        .map_err(|_| DefinitionReferenceError::Cancelled)?;
     let mut tokens = Vec::new();
     let mut token_spans = Vec::new();
     for token in lexed {
@@ -291,7 +316,7 @@ fn builder(
 pub(crate) fn collect(
     module: &CheckedAnalysis,
     budget: &mut SourceBudget<'_>,
-) -> Result<SourceEvidence, DefinitionMappingError> {
+) -> Result<SourceEvidence, DefinitionReferenceError> {
     let hir = &module.lowered.module;
     let mut result = SourceEvidence::default();
     for function in &hir.functions {
@@ -301,7 +326,7 @@ pub(crate) fn collect(
             .functions()
             .iter()
             .find(|typed| typed.id == function.id)
-            .ok_or(DefinitionMappingError::InvalidContract)?;
+            .ok_or(DefinitionReferenceError::InvalidContract)?;
         let kind = match &typed.implementation {
             FunctionImplementation::Native(_) => SourceBodyKind::Native,
             FunctionImplementation::Script if function.is_async => SourceBodyKind::AsyncFunction,
@@ -327,7 +352,7 @@ pub(crate) fn collect(
     for item in &hir.statics {
         let initializer = item
             .initializer_span
-            .ok_or(DefinitionMappingError::InvalidContract)?;
+            .ok_or(DefinitionReferenceError::InvalidContract)?;
         let body = builder(
             module,
             BodyOwner::Static(item.id),
@@ -337,7 +362,7 @@ pub(crate) fn collect(
         )?;
         budget.charge(1, 0)?;
         result.initializers.push(SourceInitializer {
-            declaration: body.body.declaration,
+            declaration: body.body.declaration.clone(),
         });
         builders.push(body);
     }
@@ -352,6 +377,6 @@ pub(crate) fn collect(
     result
         .bodies
         .extend(builders.into_iter().map(|body| body.body));
-    result.canonical_order(module.definitions(), budget.cancel)?;
+    result.canonical_order(budget.cancel)?;
     Ok(result)
 }

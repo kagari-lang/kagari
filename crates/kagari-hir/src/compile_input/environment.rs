@@ -13,7 +13,7 @@ use crate::{
     typeck::scalar::ScalarValue,
     types::TypeId,
 };
-use kagari_common::identity::table::{DefinitionId, DefinitionTable};
+use kagari_common::identity::definition::DefinitionId;
 
 /// Borrowed declaration environment of one admitted module.
 ///
@@ -46,8 +46,8 @@ impl<'a> CheckedEnvironment<'a> {
     }
 
     /// Returns the canonical declaration selected by a resolved local/imported name.
-    pub fn definition(self, name: ResolvedName) -> Option<DefinitionId> {
-        self.declarations.definition(name).copied()
+    pub fn definition(self, name: ResolvedName) -> Option<&'a DefinitionId> {
+        self.declarations.definition(name)
     }
 
     /// Borrows the already evaluated scalar selected by a local or imported constant binding.
@@ -79,20 +79,15 @@ impl<'a> CheckedEnvironment<'a> {
     ///
     /// This only projects the checked declaration/type contract. It neither allocates
     /// a runtime slot nor executes an initializer; instance planning owns that demand.
-    pub fn static_declaration(self, binding: &ResolvedName) -> Option<DefinitionId> {
+    pub fn static_declaration(self, binding: &ResolvedName) -> Option<&'a DefinitionId> {
         match binding {
             ResolvedName::Static(id) => {
                 self.signatures.static_type(*id)?;
                 self.definition(*binding)
             }
-            ResolvedName::Source(source) => self.statics.get(source).map(|item| item.declaration),
+            ResolvedName::Source(source) => self.statics.get(source).map(|item| &item.declaration),
             _ => None,
         }
-    }
-
-    /// Resolves the scoped definition identities in this environment.
-    pub fn definitions(self) -> &'a DefinitionTable {
-        self.declarations.definitions()
     }
 
     /// Borrows declaration identities, binders and source sites.

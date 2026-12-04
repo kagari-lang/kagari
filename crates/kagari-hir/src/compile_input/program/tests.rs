@@ -2,10 +2,14 @@ use super::*;
 use crate::{
     analysis::AnalysisDatabase,
     compile_input::body::{BodyRoot, bindings::BindingId},
-    hir::ids::{FunctionId, HirOwner, ParamId},
+    hir::{
+        ids::{FunctionId, HirOwner, ParamId},
+        stmt::StmtKind,
+    },
     program::ProgramCheckError,
     resolver::resolved::ResolvedName,
     tests::{edit_source, with_foundation_sources},
+    typeck::table::CallTarget,
     types::TypeId,
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity};
@@ -58,19 +62,16 @@ fn reserved_native_admission_uses_the_private_abi_not_packaged_source_bytes() {
     }
 }
 
-fn host_provider(identity: &ModuleIdentity) -> (ExecutableModule, DefinitionContext, DefinitionId) {
-    let context = DefinitionContext::new().unwrap();
-    let owner = context.intern_root(identity).unwrap();
-    let player = context
-        .intern_child(owner, DefinitionKind::HostType, "Player", 0)
-        .unwrap();
+fn host_provider(identity: &ModuleIdentity) -> (ExecutableModule, DefinitionId) {
+    let owner = DefinitionId::root(identity.clone()).unwrap();
+    let player = owner.child(DefinitionKind::HostType, "Player", 0).unwrap();
     let provider = ExecutableModule {
         identity: identity.clone(),
         native_declarations: vec![],
         native_storage: vec![],
         host_paths: vec![],
         host_schemas: vec![TypeDeclaration {
-            declaration: player,
+            declaration: player.clone(),
             definition: TypeDef {
                 name: "Player".into(),
                 kind: TypeDefKind::Host(HostTypePolicy {
@@ -85,7 +86,7 @@ fn host_provider(identity: &ModuleIdentity) -> (ExecutableModule, DefinitionCont
             },
         }],
     };
-    (provider, context, player)
+    (provider, player)
 }
 
 #[test]
@@ -113,8 +114,7 @@ fn source_host_needs_its_own_schema_and_cannot_be_constructed() {
     assert_eq!(path.name(), Some("Player"));
 
     let identity = checked.root().lowered.source.module_identity();
-    let (provider, context, provider_player) = host_provider(identity);
-    let provider = DefinitionMetadata::checked(context.snapshot(), provider, &cancel).unwrap();
+    let (provider, provider_player) = host_provider(identity);
     let admitted = CheckedCompilation::from_program_with_provider_evidence(
         &checked,
         &[(identity, &provider)],
@@ -125,15 +125,9 @@ fn source_host_needs_its_own_schema_and_cannot_be_constructed() {
     let [schema] = module.registered_host_schemas() else {
         panic!("exactly one projected Host schema")
     };
-    assert_ne!(schema.declaration, provider_player);
-    assert_eq!(
-        schema.declaration,
-        checked.root().definitions().lookup(&path).unwrap()
-    );
-    assert_eq!(
-        schema.definition,
-        provider.records().host_schemas[0].definition
-    );
+    assert_eq!(schema.declaration, provider_player);
+    assert_eq!(schema.declaration, path);
+    assert_eq!(schema.definition, provider.host_schemas[0].definition);
     assert!(module.registered_host_paths().is_empty());
     assert_eq!(admitted.exports().namespaces()[identity].types.len(), 1);
     assert!(
@@ -160,18 +154,14 @@ fn source_host_needs_its_own_schema_and_cannot_be_constructed() {
         );
     }
 
-    let mut originless = checked
-        .root()
-        .to_unverified(&cancel)
-        .unwrap()
-        .into_records();
+    let mut originless = checked.root().to_unverified();
     Arc::make_mut(&mut originless.lowered).module.native_types[0].name_span = None;
-    let originless =
-        CheckedAnalysis::adopt_scoped(&originless, checked.root().definitions(), &cancel).unwrap();
+    let originless = CheckedAnalysis::from_analyzed(&originless);
     assert!(matches!(
         CheckedModule::admit(
             &originless,
             Some(&provider),
+            &|id| checked.declares(id),
             &cancel,
             &mut SourceBudget::new(&cancel),
         ),
@@ -215,15 +205,15 @@ fn source_host_evidence_rejects_wrong_owner_and_mismatched_contracts() {
     let snapshot = database.snapshot(sources.snapshot(), &cancel).unwrap();
     let checked = snapshot.check_program(file, &cancel).unwrap();
     let identity = checked.root().lowered.source.module_identity();
-    let (provider, context, player) = host_provider(identity);
+    let (provider, player) = host_provider(identity);
     let other_identity = identity.child("other").unwrap();
-    let (wrong_owner, other_context, _) = host_provider(&other_identity);
+    let (wrong_owner, _) = host_provider(&other_identity);
     let mut generic = provider.clone();
     generic.host_schemas[0]
         .definition
         .generic_params
         .push(GenericParam {
-            owner: player,
+            owner: player.clone(),
             position: 0,
         });
     let mut with_field = provider.clone();
@@ -239,11 +229,11 @@ fn source_host_evidence_rejects_wrong_owner_and_mismatched_contracts() {
     });
     let mut with_path = provider.clone();
     with_path.host_paths.push(HostPathDeclaration {
-        root: player,
+        root: player.clone(),
         segments: vec![HostPathSegmentDeclaration::Index(
             HostIndexSegmentDeclaration {
                 slot: 0,
-                collection: Ty::Host(player),
+                collection: Ty::Host(player.clone()),
                 index: Ty::Builtin(BuiltinType::I32),
                 result: Ty::Builtin(BuiltinType::I32),
                 access: PathAccess::ReadOnly,
@@ -254,8 +244,6 @@ fn source_host_evidence_rejects_wrong_owner_and_mismatched_contracts() {
     });
     let mut readable_path = with_path.clone();
     readable_path.host_paths[0].access = PathAccess::ReadOnly;
-    let readable_path =
-        DefinitionMetadata::checked(context.snapshot(), readable_path, &cancel).unwrap();
     let admitted = CheckedCompilation::from_program_with_provider_evidence(
         &checked,
         &[(identity, &readable_path)],
@@ -270,38 +258,55 @@ fn source_host_evidence_rejects_wrong_owner_and_mismatched_contracts() {
         panic!("the projected path retains its index step");
     };
     assert_eq!(path.root, module.registered_host_schemas()[0].declaration);
-    assert_eq!(index.collection, Ty::Host(path.root));
+    assert_eq!(index.collection, Ty::Host(path.root.clone()));
     assert_eq!(index.index, Ty::Builtin(BuiltinType::I32));
     assert_eq!(path.schema_epoch, 1);
 
+    let foreign_module = ModuleIdentity::root("detached-provider");
+    sources
+        .bind_module("detached-provider.kgr", foreign_module.clone())
+        .unwrap();
+    let foreign_file = sources
+        .set(
+            "detached-provider.kgr",
+            "pub native host type Player;".into(),
+            SourceLayer::Base,
+        )
+        .unwrap();
+    let snapshot = database.snapshot(sources.snapshot(), &cancel).unwrap();
+    let checked = snapshot.check_program(file, &cancel).unwrap();
+    let foreign = snapshot
+        .file(foreign_file)
+        .unwrap()
+        .declarations()
+        .top_level(&foreign_module, DefinitionKind::HostType, "Player")
+        .unwrap();
+    assert!(checked.dependencies(&foreign_module).is_none());
+    let mut foreign_path = readable_path;
+    let [HostPathSegmentDeclaration::Index(index)] =
+        foreign_path.host_paths[0].segments.as_mut_slice()
+    else {
+        panic!("the provider path has one index step");
+    };
+    index.result = Ty::Host(foreign.clone());
     let mut duplicate = provider.clone();
     duplicate
         .host_schemas
         .push(provider.host_schemas[0].clone());
-    for (records, scope, reason) in [
-        (
-            wrong_owner,
-            &other_context,
-            "provider module identity mismatch",
-        ),
-        (
-            generic,
-            &context,
-            "Host declaration and provider schema disagree",
-        ),
-        (
-            with_field,
-            &context,
-            "Host declaration and provider schema disagree",
-        ),
+    for (provider, reason) in [
+        (wrong_owner, "provider module identity mismatch"),
+        (generic, "Host declaration and provider schema disagree"),
+        (with_field, "Host declaration and provider schema disagree"),
         (
             with_path,
-            &context,
             "provider path disagrees with checked Host schemas or access",
         ),
-        (duplicate, &context, "duplicate provider Host schema"),
+        (duplicate, "duplicate provider Host schema"),
+        (
+            foreign_path,
+            "definition reference or contract missing from checked scope",
+        ),
     ] {
-        let provider = DefinitionMetadata::checked(scope.snapshot(), records, &cancel).unwrap();
         assert_eq!(
             CheckedCompilation::from_program_with_provider_evidence(
                 &checked,
@@ -322,7 +327,6 @@ fn source_host_evidence_rejects_wrong_owner_and_mismatched_contracts() {
         .unwrap();
     let snapshot = database.snapshot(sources.snapshot(), &cancel).unwrap();
     let checked = snapshot.check_program(file, &cancel).unwrap();
-    let provider = DefinitionMetadata::checked(context.snapshot(), provider, &cancel).unwrap();
     assert_eq!(
         CheckedCompilation::from_program_with_provider_evidence(
             &checked,
@@ -351,7 +355,7 @@ fn source_host_evidence_rejects_wrong_owner_and_mismatched_contracts() {
             &cancel
         ),
         Err(AdmissionError::InvalidModule(
-            "provider schema has no checked Host declaration"
+            "definition reference or contract missing from checked scope"
         )),
     ));
 }
@@ -420,7 +424,7 @@ fn admitted_bodies_keep_owner_arena_and_completion_evidence_together() {
         .environment()
         .declarations()
         .imported_types()
-        .alias(&declaration)
+        .alias(declaration)
         .unwrap();
     assert!(matches!(template.target, TypeId::Struct(_)));
     let span = module.declaration_span(Item::TypeAlias(alias.id)).unwrap();
@@ -457,7 +461,13 @@ fn admitted_bodies_keep_owner_arena_and_completion_evidence_together() {
     let BodyRoot::Block(root) = first.root() else {
         panic!("function block")
     };
-    let value = first.block(root).unwrap().tail_expr.unwrap();
+    let first_block = first.block(root).unwrap();
+    let StmtKind::Expr(call_site) = &first.statement(first_block.statements[0]).unwrap().kind
+    else {
+        panic!("the first statement calls a sibling function");
+    };
+    let call_site = *call_site;
+    let value = first_block.tail_expr.unwrap();
     assert_eq!(
         first.expression_facts(value).unwrap().ty,
         Some(TypeId::Builtin(BuiltinType::I32))
@@ -616,14 +626,32 @@ fn admitted_bodies_keep_owner_arena_and_completion_evidence_together() {
     // A separate analysis of the same lowering must not accept a key to these facts.
     let cancel = CancellationToken::default();
     let root = program.root();
-    let mut rechecked = root.to_unverified(&cancel).unwrap().into_records();
+    let mut rechecked = root.to_unverified();
     rechecked.declarations =
         rechecked
             .declarations
             .with_bindings(&rechecked.lowered, &rechecked.names, &cancel);
-    let rechecked = CheckedAnalysis::adopt_scoped(&rechecked, root.definitions(), &cancel).unwrap();
-    let rechecked =
-        CheckedModule::admit(&rechecked, None, &cancel, &mut SourceBudget::new(&cancel)).unwrap();
+    let parameter_name = ResolvedName::Param(parameter);
+    let old_binding = root.declarations.target(parameter_name).unwrap();
+    let new_binding = rechecked.declarations.target(parameter_name).unwrap();
+    assert_ne!(new_binding.id, old_binding.id);
+    assert_eq!(new_binding.origin, old_binding.origin);
+    assert_eq!(root.declarations.get(&old_binding.id), Some(old_binding));
+    assert_eq!(
+        rechecked.declarations.get(&new_binding.id),
+        Some(new_binding)
+    );
+    assert!(rechecked.declarations.get(&old_binding.id).is_none());
+
+    let rechecked = CheckedAnalysis::from_analyzed(&rechecked);
+    let rechecked = CheckedModule::admit(
+        &rechecked,
+        None,
+        &|id| program.declares(id),
+        &cancel,
+        &mut SourceBudget::new(&cancel),
+    )
+    .unwrap();
     let rechecked_key = rechecked.body_for(first.key().owner).unwrap().key();
     assert_ne!(rechecked_key.analysis, first.key().analysis);
     assert_eq!(
@@ -635,24 +663,49 @@ fn admitted_bodies_keep_owner_arena_and_completion_evidence_together() {
     );
     assert!(rechecked.body(first.key()).is_none());
 
+    // Only the selected target changes; the body and applied signature still match.
+    let call = first.expression_facts(call_site).unwrap().call.unwrap();
+    assert_eq!(
+        call.target,
+        CallTarget::Function(second.enclosing_signature().unwrap().id),
+    );
+    let absent = root
+        .declarations
+        .root()
+        .unwrap()
+        .child(DefinitionKind::Function, "absent", 0)
+        .unwrap();
+    assert!(!program.declares(&absent));
+    let mut unbacked_call = root.to_unverified();
+    let table = &mut unbacked_call.typed.type_table;
+    table.insert_call(call_site, CallTarget::SourceFunction(absent), call.receiver);
+    table.insert_type_arguments(call_site, call.type_arguments);
+    table.insert_call_signature(call_site, call.signature.unwrap());
+    let unbacked_call = CheckedAnalysis::from_analyzed(&unbacked_call);
+    assert_eq!(
+        CheckedModule::admit(
+            &unbacked_call,
+            None,
+            &|id| program.declares(id),
+            &cancel,
+            &mut SourceBudget::new(&cancel),
+        )
+        .err(),
+        Some(AdmissionError::InvalidModule(
+            "definition reference or contract missing from checked scope",
+        )),
+    );
+
     // Simulate an internal producer dropping completion evidence after checking.
     // Admission must reject even though the former checked envelope had no diagnostics.
-    let mut incomplete = program
-        .root()
-        .to_unverified(&Default::default())
-        .unwrap()
-        .into_records();
+    let mut incomplete = program.root().to_unverified();
     incomplete.typed.valid_bodies.remove(&first_function.id);
-    let incomplete = CheckedAnalysis::adopt_scoped(
-        &incomplete,
-        program.root().definitions(),
-        &Default::default(),
-    )
-    .unwrap();
+    let incomplete = CheckedAnalysis::from_analyzed(&incomplete);
     assert!(matches!(
         CheckedModule::admit(
             &incomplete,
             None,
+            &|id| program.declares(id),
             &Default::default(),
             &mut SourceBudget::new(&Default::default())
         ),
@@ -677,19 +730,15 @@ fn admitted_bodies_keep_owner_arena_and_completion_evidence_together() {
             module.lowered.source.module_identity() == native.0.source().module_identity()
         })
         .unwrap();
-    let mut inconsistent = source
-        .to_unverified(&Default::default())
-        .unwrap()
-        .into_records();
+    let mut inconsistent = source.to_unverified();
     Arc::make_mut(&mut inconsistent.lowered).module.functions[native.1.index()].implementation =
         HirImplementation::Required;
-    let inconsistent =
-        CheckedAnalysis::adopt_scoped(&inconsistent, source.definitions(), &Default::default())
-            .unwrap();
+    let inconsistent = CheckedAnalysis::from_analyzed(&inconsistent);
     assert!(matches!(
         CheckedModule::admit(
             &inconsistent,
             None,
+            &|id| program.declares(id),
             &Default::default(),
             &mut SourceBudget::new(&Default::default())
         ),

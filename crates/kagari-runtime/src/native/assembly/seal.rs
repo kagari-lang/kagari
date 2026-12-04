@@ -10,10 +10,7 @@ use crate::native::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata,
-        scoped::DefinitionReferences, table::DefinitionTable,
-    },
+    identity::{DefinitionKind, references::DefinitionReferences},
 };
 use kagari_types::{
     callable::CallableImplementation,
@@ -34,14 +31,13 @@ mod documentation_tests;
 mod validation_tests;
 
 pub(super) fn seal(
-    context: &DefinitionContext,
     providers: &DeclarationCatalog,
     drafts: &mut [DraftState],
 ) -> NativeResult<DeclarationSnapshot> {
     // Collect every trait before lowering defaults. This is not a public provider
     // snapshot: defaults and implementations may still be unexpanded intents.
     let mut contracts =
-        DeclarationCatalog::declared(drafts.iter().map(|draft| &draft.declaration), context)?;
+        DeclarationCatalog::declared(drafts.iter().map(|draft| &draft.declaration))?;
     contracts.merge(providers)?;
     for draft in drafts.iter() {
         for reference in &draft.references {
@@ -52,12 +48,12 @@ pub(super) fn seal(
         }
     }
     for draft in drafts.iter_mut() {
-        lower_defaults(context, draft)?;
+        lower_defaults(draft)?;
     }
     // Implementation expansion must see the lowered default applications, not the
     // required-method placeholders used during authoring.
     let mut contracts =
-        DeclarationCatalog::declared(drafts.iter().map(|draft| &draft.declaration), context)?;
+        DeclarationCatalog::declared(drafts.iter().map(|draft| &draft.declaration))?;
     contracts.merge(providers)?;
     for draft in drafts.iter_mut() {
         let implementations = mem::take(&mut draft.declaration.implementations);
@@ -66,47 +62,40 @@ pub(super) fn seal(
                 let interface = implementation.trait_type.as_ref().expect("trait intent");
                 let contract = contracts
                     .traits
-                    .get_id(interface.declaration)
+                    .get(&interface.declaration)
                     .ok_or_else(|| conflict("unresolved implementation trait"))?;
                 let bindings = intents
                     .iter()
-                    .map(|intent| (intent.name.as_str(), intent.id))
+                    .map(|intent| (intent.name.as_str(), intent.id.clone()))
                     .collect::<Vec<_>>();
                 draft
                     .declaration
-                    .implement_trait(contract, implementation, &bindings, context)
+                    .implement_trait(contract, implementation, &bindings)
                     .map_err(conflict)?;
-                lower_overrides(
-                    context,
-                    &contracts,
-                    &mut draft.declaration,
-                    contract,
-                    index,
-                    intents,
-                )?;
+                lower_overrides(&contracts, &mut draft.declaration, contract, index, intents)?;
             } else {
                 draft.declaration.implementations.push(implementation);
             }
         }
     }
-    let mut catalog =
-        DeclarationCatalog::declared(drafts.iter().map(|draft| &draft.declaration), context)?;
+    let mut catalog = DeclarationCatalog::declared(drafts.iter().map(|draft| &draft.declaration))?;
     catalog.merge(providers)?;
     // Provider constructor ownership must also be consistent for an empty batch.
     catalog.receiver_owners(None)?;
-    let definitions = catalog.definitions();
+
     let cancel = CancellationToken::default();
     for draft in drafts.iter_mut() {
         let module = &mut draft.declaration;
         let declarations = catalog.validate_module_declarations(module)?;
         let mut targets = BTreeSet::new();
         for declaration in &declarations {
-            let CallableImplementation::Native(target) = declaration.function.implementation else {
+            let CallableImplementation::Native(target) = &declaration.function.implementation
+            else {
                 return Err(conflict("native declaration has no direct binding target"));
             };
-            targets.insert(target);
+            targets.insert(target.clone());
         }
-        if targets != draft.bindings.keys().copied().collect() {
+        if targets != draft.bindings.keys().cloned().collect() {
             return Err(conflict(
                 "missing, duplicate or foreign pending native binding",
             ));
@@ -124,10 +113,10 @@ pub(super) fn seal(
             .collect::<Vec<_>>();
         if storage.len() != draft.storage.len()
             || storage.iter().any(|(ty, layout)| {
-                let id = definitions.lookup_root(&module.identity).and_then(|root| {
-                    definitions.lookup_child(root, ty.kind.definition_kind(), &ty.name, 0)
-                });
-                id.and_then(|id| draft.storage.get(&id))
+                module
+                    .definition(ty.kind.definition_kind(), &ty.name)
+                    .ok()
+                    .and_then(|id| draft.storage.get(&id))
                     .is_none_or(|storage| storage.layout() != *layout)
             })
         {
@@ -140,7 +129,7 @@ pub(super) fn seal(
         let trait_ids = module
             .traits
             .iter()
-            .map(|contract| module.definition(DefinitionKind::Trait, &contract.name, &definitions))
+            .map(|contract| module.definition(DefinitionKind::Trait, &contract.name))
             .collect::<Result<Vec<_>, _>>()
             .map_err(conflict)?;
         let closure = catalog.dependency_closure(trait_ids, &declarations, [&*module])?;
@@ -151,7 +140,7 @@ pub(super) fn seal(
         for body in module.script_bodies.values() {
             body.visit_definition_ids(
                 &mut |id| {
-                    script_references.insert(*id);
+                    script_references.insert(id.clone());
                     Ok(())
                 },
                 &cancel,
@@ -160,18 +149,24 @@ pub(super) fn seal(
         }
         let ids = dependencies
             .types
-            .ids()
-            .chain(dependencies.traits.ids())
-            .chain(dependencies.declarations.ids())
-            .chain(dependencies.implementations.ids())
-            .chain(dependencies.source_impls.ids())
-            .chain(module.exports.values().copied())
-            .chain(draft.references.iter().map(|reference| reference.id))
-            .chain(draft.members.iter().map(|member| member.id))
+            .keys()
+            .cloned()
+            .chain(dependencies.traits.keys().cloned())
+            .chain(dependencies.declarations.keys().cloned())
+            .chain(dependencies.implementations.keys().cloned())
+            .chain(dependencies.source_impls.keys().cloned())
+            .chain(module.exports.values().cloned())
+            .chain(
+                draft
+                    .references
+                    .iter()
+                    .map(|reference| reference.id.clone()),
+            )
+            .chain(draft.members.iter().map(|member| member.id.clone()))
             .chain(script_references);
         let mut edges = BTreeSet::new();
         for id in ids {
-            let owner = definitions.resolve(id).map_err(conflict)?.module().clone();
+            let owner = id.module().clone();
             if owner != module.identity {
                 edges.insert(owner);
             }
@@ -187,14 +182,11 @@ pub(super) fn seal(
     catalog.check_implementations(drafts.iter().map(|draft| &draft.declaration))?;
     catalog.validate_callable_contracts()?;
     catalog.validate_paths()?;
-    inherit_documentation(&definitions, drafts)?;
+    inherit_documentation(drafts)?;
     let modules = drafts
         .iter()
-        .map(|draft| {
-            DefinitionMetadata::checked(definitions.clone(), draft.declaration.clone(), &cancel)
-                .map_err(conflict)
-        })
-        .collect::<NativeResult<Vec<_>>>()?;
+        .map(|draft| draft.declaration.clone())
+        .collect::<Vec<_>>();
     Ok(DeclarationSnapshot {
         modules: modules.into(),
         catalog,
@@ -204,14 +196,11 @@ pub(super) fn seal(
 /// Inherit authored documentation from traits in this batch after implementation
 /// expansion. External catalogs do not retain prose. Explicit implementation docs
 /// take precedence, and forward references do not impose recipe ordering.
-fn inherit_documentation(
-    definitions: &DefinitionTable,
-    drafts: &mut [DraftState],
-) -> NativeResult<()> {
+fn inherit_documentation(drafts: &mut [DraftState]) -> NativeResult<()> {
     let documents = drafts
         .iter()
         .flat_map(|draft| &draft.declaration.documentation)
-        .map(|(id, text)| (*id, text.clone()))
+        .map(|(id, text)| (id.clone(), text.clone()))
         .collect::<BTreeMap<_, _>>();
     for draft in drafts {
         let module = &mut draft.declaration;
@@ -219,16 +208,12 @@ fn inherit_documentation(
             let Some(interface) = &implementation.trait_type else {
                 continue;
             };
-            let owner = module
-                .implementation_id(index, definitions)
-                .map_err(conflict)?;
+            let owner = module.implementation_id(index).map_err(conflict)?;
             for method in &implementation.methods {
-                let source =
-                    ModuleDecl::method_id(interface.declaration, &method.name, definitions)
-                        .map_err(conflict)?;
+                let source = ModuleDecl::method_id(&interface.declaration, &method.name)
+                    .map_err(conflict)?;
                 if let Some(text) = documents.get(&source) {
-                    let target = ModuleDecl::method_id(owner, &method.name, definitions)
-                        .map_err(conflict)?;
+                    let target = ModuleDecl::method_id(&owner, &method.name).map_err(conflict)?;
                     module
                         .documentation
                         .entry(target)

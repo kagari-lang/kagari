@@ -5,9 +5,7 @@ use crate::{
         methods::{InherentMember, receiver::AppliedReceiver},
     },
 };
-use kagari_common::identity::{
-    DefinitionKind, definition::DefinitionId as DeclarationName, table::DefinitionId,
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_contract::types::PublicItem;
 use kagari_types::ty::matching::match_receiver;
 
@@ -18,19 +16,14 @@ impl AppliedReceiver {
 
     pub(crate) fn method_declaration(
         &self,
-        declaration: &DeclarationName,
+        declaration: &DefinitionId,
     ) -> NativeResult<InherentMember> {
-        let declaration = self
-            .owner()
-            .definitions()
-            .lookup(declaration)
-            .ok_or_else(|| RuntimeError::module_validation("unknown public inherent member"))?;
         self.find_member(|_, candidate| candidate == declaration)
     }
 
     fn find_member(
         &self,
-        matches: impl Fn(&str, DefinitionId) -> bool,
+        matches: impl Fn(&str, &DefinitionId) -> bool,
     ) -> NativeResult<InherentMember> {
         let mut found = None;
         for owner in self.owner().members() {
@@ -38,12 +31,9 @@ impl AppliedReceiver {
                 let PublicItem::InherentTable(table) = item else {
                     continue;
                 };
-                let canonical = owner
-                    .identity_admission()
-                    .runtime(table.as_ref(), &Default::default())?;
                 if match_receiver(
-                    &canonical.generic_params,
-                    &canonical.for_type,
+                    &table.generic_params,
+                    &table.for_type,
                     self.type_argument().ty(),
                     &Default::default(),
                 )
@@ -53,13 +43,13 @@ impl AppliedReceiver {
                     continue;
                 }
                 for method in &table.methods {
-                    let declaration = owner
-                        .definitions()
-                        .lookup_child(table.declaration, DefinitionKind::Method, &method.name, 0)
-                        .ok_or_else(|| {
-                            RuntimeError::module_validation("missing inherent member identity")
+                    let declaration = table
+                        .declaration
+                        .child(DefinitionKind::Method, &method.name, 0)
+                        .map_err(|_| {
+                            RuntimeError::module_validation("invalid inherent member identity")
                         })?;
-                    if !matches(&method.name, declaration) {
+                    if !matches(&method.name, &declaration) {
                         continue;
                     }
                     if found.is_some() {

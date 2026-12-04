@@ -39,14 +39,11 @@ impl InstancePlanner<'_> {
         {
             substitution.bind(&parameter.owner, parameter.position, argument);
         }
-        let receiver = self.catalog.normalize_type(
-            &self.definitions(),
-            &raise_type(
-                &substitution
-                    .apply(receiver, &self.options.cancel)
-                    .map_err(|_| invalid())?,
-            ),
-        );
+        let receiver = self.catalog.normalize_type(&raise_type(
+            &substitution
+                .apply(receiver, &self.options.cancel)
+                .map_err(|_| invalid())?,
+        ));
         let assumptions: GenericBounds = import
             .requirements
             .iter()
@@ -60,7 +57,6 @@ impl InstancePlanner<'_> {
         let (implementation, arguments) = self
             .catalog
             .concrete_interface_implementation(
-                &self.definitions(),
                 &raise_nominal_type(interface),
                 &receiver,
                 &assumptions,

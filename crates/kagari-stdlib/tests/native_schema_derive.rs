@@ -36,7 +36,8 @@ fn derived_mixed_dto_keeps_opaque_identity_and_checked_data_capabilities() {
     assert_eq!(module.declaration().types.len(), 2);
     assert!(module.declaration().functions.is_empty());
     assert!(module.declaration().implementations.is_empty());
-    let mapping = Opaque::<GameConfig>::kagari_type(&module.catalog()).unwrap();
+    let catalog = module.catalog();
+    let mapping = Opaque::<GameConfig>::kagari_type(&catalog).unwrap();
     let program = program_for_source(
         &module,
         include_str!("fixtures/native/schema_mixed.kgr"),
@@ -55,13 +56,9 @@ fn derived_mixed_dto_keeps_opaque_identity_and_checked_data_capabilities() {
     let Ty::NativeObject(nominal) = mapping.abi() else {
         panic!("opaque mapping")
     };
+    let declaration = catalog.type_reference(&nominal.declaration).unwrap();
     let descriptor = runtime
-        .bind_native_type_declaration::<GameConfig>(
-            &owner_program.root(),
-            nominal.declaration,
-            mapping.definitions().unwrap(),
-            &[],
-        )
+        .bind_native_type::<GameConfig>(&owner_program.root(), &declaration, &[])
         .unwrap();
     let config = descriptor
         .create(

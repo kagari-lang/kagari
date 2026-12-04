@@ -1,3 +1,5 @@
+use kagari_common::identity::wire::PortableDefinitionTable;
+
 use super::{EvidenceRecord, Node, Selection};
 use crate::callable::construction::{
     evidence::ConstructionRequirement, wire::ConstructionRequirementRecord,
@@ -12,8 +14,9 @@ use crate::{
     types::ConcreteFunctionIdentity,
 };
 use bincode::{DefaultOptions, Options};
+use kagari_common::identity::definition::DefinitionId;
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, mapping::DefinitionMappingError,
+    DefinitionKind, ModuleIdentity, references::DefinitionReferenceError,
 };
 use kagari_types::{
     callable::{CallableImplementation, Signature},
@@ -26,23 +29,13 @@ use kagari_types::{
 
 #[test]
 fn flat_operation_records_reject_invalid_tree_shapes_and_depth() {
-    let context = DefinitionContext::new().unwrap();
-    let root = context
-        .intern_root(&ModuleIdentity::single_file("operation-wire.kgr"))
-        .unwrap();
-    let declaration = context
-        .intern_child(root, DefinitionKind::Trait, "Protocol", 0)
-        .unwrap();
-    let member = context
-        .intern_child(declaration, DefinitionKind::Method, "eq", 0)
-        .unwrap();
-    let function = context
-        .intern_child(root, DefinitionKind::Function, "adapter", 0)
-        .unwrap();
-    let encoding = context
-        .snapshot()
-        .encode([declaration, member, function])
-        .unwrap();
+    let root = DefinitionId::root(ModuleIdentity::single_file("operation-wire.kgr")).unwrap();
+    let declaration = root.child(DefinitionKind::Trait, "Protocol", 0).unwrap();
+    let member = declaration.child(DefinitionKind::Method, "eq", 0).unwrap();
+    let function = root.child(DefinitionKind::Function, "adapter", 0).unwrap();
+    let encoding =
+        PortableDefinitionTable::encode(&[declaration.clone(), member.clone(), function.clone()])
+            .unwrap();
     let decoding = encoding.table.decode().unwrap();
     // Codec shape is independent of the later semantic adapter proof.
     let requirement = NativeCallableRequirement {
@@ -114,7 +107,7 @@ fn flat_operation_records_reject_invalid_tree_shapes_and_depth() {
     ] {
         assert!(matches!(
             EvidenceRecord { nodes }.decode_operation(&decoding, &Default::default()),
-            Err(DefinitionMappingError::InvalidContract)
+            Err(DefinitionReferenceError::InvalidContract)
         ));
     }
     for depth in [64, 65] {
@@ -136,7 +129,7 @@ fn flat_operation_records_reject_invalid_tree_shapes_and_depth() {
         } else {
             assert!(matches!(
                 decoded,
-                Err(DefinitionMappingError::LimitExceeded)
+                Err(DefinitionReferenceError::LimitExceeded)
             ));
         }
     }
@@ -175,7 +168,7 @@ fn flat_operation_records_reject_invalid_tree_shapes_and_depth() {
     ] {
         assert!(matches!(
             EvidenceRecord { nodes }.decode_operation(&decoding, &Default::default()),
-            Err(DefinitionMappingError::InvalidContract)
+            Err(DefinitionReferenceError::InvalidContract)
         ));
     }
     for depth in [64, 65] {
@@ -199,7 +192,7 @@ fn flat_operation_records_reject_invalid_tree_shapes_and_depth() {
         } else {
             assert!(matches!(
                 decoded,
-                Err(DefinitionMappingError::LimitExceeded)
+                Err(DefinitionReferenceError::LimitExceeded)
             ));
         }
     }

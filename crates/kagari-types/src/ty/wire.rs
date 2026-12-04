@@ -16,11 +16,8 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        table::{
-            DefinitionId,
-            wire::{DefinitionDecoding, DefinitionEncoding},
-        },
-        wire::PortableDefinitionRef,
+        definition::DefinitionId,
+        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -71,7 +68,7 @@ pub struct WireType {
 }
 
 impl WireType {
-    /// Encode scoped types using the artifact's canonical file table.
+    /// Encode semantic types using the artifact's canonical file table.
     /// Returns identity, bounded shape or cancellation errors.
     pub fn encode(
         ty: &Ty,
@@ -80,13 +77,13 @@ impl WireType {
     ) -> Result<Self, IdentityTransformError> {
         Ok(Self {
             nodes: ty.wire_nodes_with(
-                &mut |id| encoding.reference(*id).map_err(Into::into),
+                &mut |id| encoding.reference(id).map_err(Into::into),
                 Some(cancel),
             )?,
         })
     }
 
-    /// Resolve bounded nodes into the decoded table's scope, without verification.
+    /// Resolve bounded nodes into context-free types, without verification.
     /// Returns identity, bounded shape, canonical binding or cancellation errors.
     pub fn decode(
         self,
@@ -356,10 +353,7 @@ mod tests {
     use super::*;
     use crate::ty::identity::PortableTypes;
     use bincode::Options;
-    use kagari_common::identity::{
-        DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
-        table::DefinitionTableBuilder,
-    };
+    use kagari_common::identity::{DefinitionKind, ModuleIdentity, wire::PortableDefinitionTable};
 
     fn codec() -> impl Options {
         bincode::DefaultOptions::new()
@@ -369,9 +363,8 @@ mod tests {
 
     #[test]
     fn character_wire_type_is_distinct_from_u32() {
-        let definitions = DefinitionTableBuilder::new().unwrap().freeze();
-        let encoding = definitions.encode([]).unwrap();
-        let decoding = encoding.table.clone().decode().unwrap();
+        let encoding = PortableDefinitionTable::encode([]).unwrap();
+        let decoding = encoding.table.decode().unwrap();
         let cancel = CancellationToken::default();
         let character = Ty::Builtin(BuiltinType::Char);
         let wire = WireType::encode(&character, &encoding, &cancel).unwrap();
@@ -384,7 +377,7 @@ mod tests {
 
     #[test]
     fn associated_type_wire_preserves_identity_and_rejects_noncanonical_bindings() {
-        let trait_name = DeclarationName::root(ModuleIdentity::single_file("associated.kgr"))
+        let trait_name = DefinitionId::root(ModuleIdentity::single_file("associated.kgr"))
             .unwrap()
             .child(DefinitionKind::Trait, "Read", 0)
             .unwrap();
@@ -394,17 +387,12 @@ mod tests {
         let other_name = trait_name
             .child(DefinitionKind::AssociatedType, "Other", 0)
             .unwrap();
-        let mut definitions = DefinitionTableBuilder::new().unwrap();
-        let owner = definitions.intern_name(&trait_name).unwrap();
-        let item = definitions.intern_name(&item_name).unwrap();
-        let other = definitions.intern_name(&other_name).unwrap();
-        let encoding = definitions.freeze().encode([owner, item, other]).unwrap();
-        let scoped_owner = owner;
-        let scoped_item = item;
-        let owner = encoding.reference(owner).unwrap();
-        let item = encoding.reference(item).unwrap();
-        let other = encoding.reference(other).unwrap();
-        let decoding = encoding.table.clone().decode().unwrap();
+        let encoding =
+            PortableDefinitionTable::encode([&trait_name, &item_name, &other_name]).unwrap();
+        let owner = encoding.reference(&trait_name).unwrap();
+        let item = encoding.reference(&item_name).unwrap();
+        let other = encoding.reference(&other_name).unwrap();
+        let decoding = encoding.table.decode().unwrap();
         for bindings in [
             vec![item, item],
             vec![other, item],
@@ -421,9 +409,9 @@ mod tests {
             }
         }
         let invalid = Ty::Struct(NominalTy {
-            declaration: scoped_owner,
+            declaration: trait_name,
             arguments: Vec::new(),
-            associated_types: [(scoped_item, Ty::Builtin(BuiltinType::I32))].into(),
+            associated_types: [(item_name, Ty::Builtin(BuiltinType::I32))].into(),
         });
         assert!(!invalid.within_wire_limits());
         assert!(WireType::encode(&invalid, &encoding, &Default::default()).is_err());
@@ -431,8 +419,11 @@ mod tests {
 
     #[test]
     fn abi_type_wire_rejects_malformed_and_oversized_nodes() {
-        let empty = DefinitionTableBuilder::new().unwrap().freeze();
-        let decoding = empty.encode([]).unwrap().table.decode().unwrap();
+        let decoding = PortableDefinitionTable::encode([])
+            .unwrap()
+            .table
+            .decode()
+            .unwrap();
         let reject = |nodes: Vec<Node<PortableDefinitionRef>>| {
             let bytes = codec().serialize(&nodes).unwrap();
             match codec().deserialize::<WireType>(&bytes) {
@@ -459,20 +450,20 @@ mod tests {
         );
         let at_limit = Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32); MAX_NODES - 1]);
         assert!(at_limit.within_wire_limits());
-        assert!(PortableTypes::encode(&empty, &[at_limit], &Default::default()).is_ok());
+        assert!(PortableTypes::encode(&[at_limit], &Default::default()).is_ok());
         let too_wide: Ty = Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32); MAX_NODES]);
         assert!(!too_wide.within_wire_limits());
-        assert!(PortableTypes::encode(&empty, &[too_wide], &Default::default()).is_err());
+        assert!(PortableTypes::encode(&[too_wide], &Default::default()).is_err());
 
         let mut deep = Ty::Builtin(BuiltinType::I32);
         for _ in 1..MAX_DEPTH {
             deep = Ty::Array(Box::new(deep));
         }
         assert!(deep.within_wire_limits());
-        assert!(PortableTypes::encode(&empty, &[deep.clone()], &Default::default()).is_ok());
+        assert!(PortableTypes::encode(&[deep.clone()], &Default::default()).is_ok());
         deep = Ty::Array(Box::new(deep));
         assert!(!deep.within_wire_limits());
-        assert!(PortableTypes::encode(&empty, &[deep], &Default::default()).is_err());
+        assert!(PortableTypes::encode(&[deep], &Default::default()).is_err());
         let mut nodes = (0..MAX_DEPTH).map(|_| Node::Array).collect::<Vec<_>>();
         nodes.push(Node::Builtin(BuiltinType::I32));
         reject(nodes);

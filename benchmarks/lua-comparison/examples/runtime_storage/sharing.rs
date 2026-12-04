@@ -14,7 +14,7 @@ use kagari_runtime::diagnostics::allocations::{self, Counts};
 struct Options {
     runtimes: usize,
     extra_functions: usize,
-    fresh_domain: bool,
+    fresh_engine: bool,
     mir: bool,
 }
 
@@ -30,7 +30,7 @@ impl Options {
         let extra_functions = args[1].parse().expect("extra function count");
         assert!((1..=128).contains(&runtimes));
         assert!([0, 32, 128].contains(&extra_functions));
-        let fresh_domain = match args[2].as_str() {
+        let fresh_engine = match args[2].as_str() {
             "shared" => false,
             "fresh" => true,
             _ => panic!("expected shared|fresh"),
@@ -43,7 +43,7 @@ impl Options {
         Self {
             runtimes,
             extra_functions,
-            fresh_domain,
+            fresh_engine,
             mir,
         }
     }
@@ -84,7 +84,6 @@ fn snapshot(start: Instant) -> Snapshot {
 
 struct Measurement {
     phases: [Snapshot; 5],
-    domains: usize,
     root_backings: usize,
 }
 
@@ -92,12 +91,12 @@ fn lifecycle(engine: &KagariEngine, program: &Program, options: &Options) -> Mea
     let context = ExecutionContext::default();
     let mut runtimes = Vec::with_capacity(options.runtimes);
     let mut installed = Vec::with_capacity(options.runtimes);
-    let mut domains = HashSet::with_capacity(options.runtimes);
+
     let mut backings = HashSet::with_capacity(options.runtimes);
     let start = Instant::now();
     let initial = snapshot(start);
     for _ in 0..options.runtimes {
-        let runtime = if options.fresh_domain {
+        let runtime = if options.fresh_engine {
             // The temporary engine is dropped before the empty-runtime snapshot.
             standard_engine(Default::default()).runtime(context.clone())
         } else {
@@ -109,8 +108,7 @@ fn lifecycle(engine: &KagariEngine, program: &Program, options: &Options) -> Mea
     for runtime in &mut runtimes {
         let loaded = runtime.load_program(program, Default::default()).unwrap();
         let selected = runtime.select_program(&loaded).unwrap();
-        // Code keeps product IDs; measure the recipient identity domain independently.
-        domains.insert(runtime.host().definitions().id());
+
         backings.insert(Arc::as_ptr(&selected.bytecode) as usize);
         installed.push(loaded);
     }
@@ -128,14 +126,13 @@ fn lifecycle(engine: &KagariEngine, program: &Program, options: &Options) -> Mea
         }
     }
     let initialized = snapshot(start);
-    let domains = domains.len();
+
     let root_backings = backings.len();
     drop(installed);
     drop(runtimes);
     let released = snapshot(start);
     Measurement {
         phases: [initial, empty, loaded, initialized, released],
-        domains,
         root_backings,
     }
 }
@@ -159,8 +156,8 @@ fn print_sample(index: usize, value: &Measurement) {
         );
     }
     println!(
-        "sharing_identity,sample={index},domains={},root_backings={}",
-        value.domains, value.root_backings
+        "sharing_identity,sample={index},root_backings={}",
+        value.root_backings
     );
 }
 
@@ -190,8 +187,8 @@ pub(super) fn run() {
         "sharing_preparation,engine_ns={engine_ns},analysis_ns={analysis_ns},product_ns={product_ns}"
     );
     println!(
-        "sharing_setup,runtimes={},extra_functions={},fresh_domain={},mir={}",
-        options.runtimes, options.extra_functions, options.fresh_domain, options.mir
+        "sharing_setup,runtimes={},extra_functions={},fresh_engine={},mir={}",
+        options.runtimes, options.extra_functions, options.fresh_engine, options.mir
     );
     // Warm immutable/shared caches separately; output is outside phase snapshots.
     let mut samples = Vec::with_capacity(11);

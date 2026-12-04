@@ -13,10 +13,7 @@ use crate::{
     native::{builder::ModuleBuilder, module::NativeModule},
 };
 use kagari_bytecode::{instruction::BinaryOp, module::BytecodeModule, program::ModuleRef};
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
-    table::DefinitionId,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 
 use kagari_types::{
     declaration::{
@@ -35,7 +32,6 @@ use kagari_types::{
 use std::sync::{Arc, Mutex};
 
 fn allocation_owner(runtime: &mut Runtime) -> ExecutableModule {
-    let context = DefinitionContext::new().unwrap();
     let program = load_bytecode(
         runtime,
         "allocation-owner",
@@ -44,8 +40,7 @@ fn allocation_owner(runtime: &mut Runtime) -> ExecutableModule {
             root: ModuleRef::new(0),
             modules: vec![BytecodeModule::default()],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .unwrap();
     runtime.select_program(&program).unwrap()
@@ -84,23 +79,16 @@ fn root_module(name: &str, access: PathAccess, fields: Vec<(&str, Ty)>) -> Nativ
         .unwrap();
     for (name, ty) in fields {
         owner
-            .field(
-                DefinitionMetadata::checked(
-                    DefinitionContext::new().unwrap().snapshot(),
-                    FieldDef {
-                        name: name.into(),
-                        ty,
-                        visibility: Visibility::Public,
-                        mutable: access == PathAccess::ReadWrite,
-                        host_policy: Some(HostFieldPolicy {
-                            readable: true,
-                            path_access: access,
-                        }),
-                    },
-                    &Default::default(),
-                )
-                .unwrap(),
-            )
+            .field(FieldDef {
+                name: name.into(),
+                ty,
+                visibility: Visibility::Public,
+                mutable: access == PathAccess::ReadWrite,
+                host_policy: Some(HostFieldPolicy {
+                    readable: true,
+                    path_access: access,
+                }),
+            })
             .unwrap();
     }
     owner.finish().unwrap();
@@ -121,36 +109,21 @@ fn register_host_root_type(runtime: &mut Runtime, name: &str, access: PathAccess
     runtime.types().get_by_name(name).unwrap().id
 }
 
-fn nominal(context: &DefinitionContext, name: &str) -> DefinitionId {
+fn nominal(name: &str) -> DefinitionId {
     let (package, name) = name.split_once("::").unwrap();
-    let root = context.intern_root(&ModuleIdentity::root(package)).unwrap();
-    context
-        .intern_child(root, DefinitionKind::HostType, name, 0)
+    DefinitionId::root(ModuleIdentity::root(package))
+        .unwrap()
+        .child(DefinitionKind::HostType, name, 0)
         .unwrap()
 }
 
 fn host_declaration(runtime: &Runtime, ty: TypeId) -> DefinitionId {
-    let name = runtime.types().get(ty).unwrap().name;
-    let (package, name) = name.split_once("::").unwrap();
-    let definitions = runtime.host().definitions();
-    let root = definitions
-        .lookup_root(&ModuleIdentity::root(package))
-        .unwrap();
-    definitions
-        .lookup_child(root, DefinitionKind::HostType, name, 0)
-        .unwrap()
+    nominal(&runtime.types().get(ty).unwrap().name)
 }
 
 fn host_field(runtime: &Runtime, ty: TypeId, name: &str) -> DefinitionId {
-    runtime
-        .host()
-        .definitions()
-        .lookup_child(
-            host_declaration(runtime, ty),
-            DefinitionKind::Field,
-            name,
-            0,
-        )
+    host_declaration(runtime, ty)
+        .child(DefinitionKind::Field, name, 0)
         .unwrap()
 }
 
@@ -162,7 +135,6 @@ fn register_hp_descriptor(
 ) -> HostPathDescriptorId {
     runtime
         .register_host_path_descriptor(HostPathDescriptorRegistration {
-            definitions: runtime.host().definitions(),
             root_type: player_id,
             result_type: i32_id,
             segments: vec![HostPathSegmentDeclaration::Field(host_field(

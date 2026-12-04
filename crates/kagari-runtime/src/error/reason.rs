@@ -28,11 +28,8 @@ pub enum CancellationReason {
     #[error("initial demand preparation cancelled")]
     InitialDemandPreparationCancelled,
 
-    #[error("program identity admission cancelled")]
-    ProgramIdentityAdmissionCancelled,
-
-    #[error("program identity import cancelled")]
-    ProgramIdentityImportCancelled,
+    #[error("program declaration inventory preparation cancelled")]
+    ProgramDeclarationInventoryCancelled,
 
     #[error("runtime is closed")]
     RuntimeIsClosed,

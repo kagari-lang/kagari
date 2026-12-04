@@ -1,10 +1,7 @@
 //! Explicit Kagari trait registration can use a Rust trait as its callback body.
 //! Run with `cargo run -p kagari-stdlib --example host_trait_table`.
 use kagari_bytecode::artifact::KbcArtifact;
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata},
-};
+use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_contract::types::PublicItem;
 use kagari_hir::{
@@ -63,26 +60,21 @@ fn prepare_provider(
     };
     let mut get = get.clone();
     assert_eq!(get.name, "get");
-    let CallableImplementation::Native(declaration) = get.implementation else {
+    let CallableImplementation::Native(declaration) = &get.implementation else {
         unreachable!("projected Native method")
     };
     get.method_policy.receiver_access = Some(ReferenceAccess::Shared);
-    let binding = DefinitionMetadata::checked(
-        provider.definitions.clone(),
-        NativeDeclaration {
-            declaration,
-            function: get,
-            path_operation: None,
-            concrete_result: None,
-            callable_requirements: vec![],
-        },
-        cancel,
-    )?;
+    let binding = NativeDeclaration {
+        declaration: declaration.clone(),
+        function: get,
+        path_operation: None,
+        concrete_result: None,
+        callable_requirements: vec![],
+    };
     let demo = provider.identity.clone();
     let catalog = DeclarationCatalog::from_checked_source(
         [CheckedSourceModule {
             identity: provider.identity,
-            definitions: provider.definitions,
             types: provider.types,
             traits: provider.traits,
             implementations: provider.implementations,
@@ -176,7 +168,7 @@ fn compile_example(
     let bytecode = lower_program_to_bytecode(&mir, &Default::default()).expect("checked bytecode");
     // The artifact contains declarations and checked trait tables, never Rust code.
     let artifact = KbcArtifact::from_verified(bytecode, Default::default(), &Default::default())?;
-    let bytes = artifact.records().to_bytes(artifact.definitions())?;
+    let bytes = artifact.to_bytes()?;
     Ok((bytes, installation, counter))
 }
 
@@ -184,21 +176,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let demo = ModuleIdentity::root("demo");
     let (bytes, installation, counter) = compile_example(&demo)?;
     let decoded = KbcArtifact::from_bytes(&bytes)?;
-    let definitions = DefinitionContext::new()?;
-    let decoded = decoded.import_into(&definitions, &Default::default())?;
-    decoded.records().validate_for_loader(
-        &Default::default(),
-        &definitions,
-        &Default::default(),
-    )?;
-    let (snapshot, decoded) = decoded.into_parts();
+    let verified = decoded.into_verified(&Default::default(), &Default::default())?;
     let mut runtime = installation.runtime(Default::default());
     let loaded_program = runtime.load_verified_program(
         "trait-table",
-        VerifiedProgram::new(
-            DefinitionMetadata::checked(snapshot, decoded.program, &Default::default())?,
-            &definitions,
-        )?,
+        VerifiedProgram::from_bytecode(verified.into_bytecode()),
     )?;
     let loaded = runtime.select_program(&loaded_program)?;
     let tables: usize = loaded
@@ -215,23 +197,18 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let Ty::Trait(interface) = &table.trait_type else {
                         return false;
                     };
-                    let definitions = member.definitions();
-                    let Ok(trait_id) = definitions.resolve(interface.declaration) else {
-                        return false;
-                    };
-                    if trait_id.module() != &demo
-                        || !trait_id.last().is_some_and(|part| part.name == "Readable")
-                    {
+                    let trait_id = &interface.declaration;
+                    if trait_id.module() != &demo || trait_id.name() != Some("Readable") {
                         return false;
                     }
                     let [get] = table.methods.as_slice() else {
                         panic!("one Readable method")
                     };
                     assert_eq!(get.name, "get");
-                    let CallableImplementation::Native(declaration) = get.implementation else {
+                    let CallableImplementation::Native(declaration) = &get.implementation else {
                         panic!("get must link to a Native callback")
                     };
-                    assert_eq!(definitions.resolve(declaration).unwrap().module(), &demo);
+                    assert_eq!(declaration.module(), &demo);
                     assert_eq!(
                         get.method_policy.receiver_access,
                         Some(ReferenceAccess::Shared)

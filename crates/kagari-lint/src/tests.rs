@@ -5,14 +5,24 @@ use kagari_common::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentity};
 use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot};
 use kagari_source::{
     diagnostic::Severity,
-    source_database::{SourceDatabase, SourceLayer},
+    source::SourceFile,
+    source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
 };
+use std::{convert::identity, sync::Arc};
 
 use rstest::rstest;
 
 fn analyze(
     files: &[(&str, &str)],
     limit: usize,
+) -> (AnalysisDatabase, SourceDatabase, AnalysisSnapshot, FileId) {
+    analyze_with(files, limit, identity)
+}
+
+fn analyze_with(
+    files: &[(&str, &str)],
+    limit: usize,
+    prepare: fn(SourceSnapshot) -> SourceSnapshot,
 ) -> (AnalysisDatabase, SourceDatabase, AnalysisSnapshot, FileId) {
     let mut sources = SourceDatabase::default();
     let mut root = None;
@@ -35,9 +45,26 @@ fn analyze(
 
     database.set_max_semantic_diagnostics(limit);
     let snapshot = database
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(prepare(sources.snapshot()), &Default::default())
         .unwrap();
     (database, sources, snapshot, root.unwrap())
+}
+
+fn with_core_future(source: SourceSnapshot) -> SourceSnapshot {
+    // Async selects this canonical owner; the fixture's written import also needs its alias.
+    let module = ModuleIdentity::new("kagari-core", ["future"]).unwrap();
+    let aliases = [("core".to_owned(), module.package().clone())].into();
+    let future = SourceFile::new_in_module(
+        "kagari-core:///core/future.kgr",
+        include_str!("../../../library/core/core/future.kgr"),
+        module,
+    )
+    .unwrap();
+    let mut assembly = source.assembly();
+    assembly
+        .add_files([Arc::new(future)])
+        .add_common_aliases(&aliases);
+    assembly.finish(&Default::default()).unwrap()
 }
 
 fn codes(records: &[DiagnosticRecord], code: &str) -> usize {
@@ -286,14 +313,18 @@ fn patterns_and_struct_update_capture_preserve_usage() {
 }
 
 #[rstest]
-#[case::reads_shadowing_captures_places(include_str!("../tests/fixtures/rules/reads-shadowing-captures-places.kgr"), &[("unused_binding", 2), ("unused_parameter", 1), ("unnecessary_var", 2)])]
-#[case::async_block_capture(include_str!("../tests/fixtures/rules/async-block-capture.kgr"), &[("unused_binding", 1), ("unused_parameter", 0), ("unnecessary_var", 0)])]
-#[case::declaration_naming_and_trait_contracts(include_str!("../tests/fixtures/rules/declaration-naming-and-trait-contracts.kgr"), &[("non_upper_camel_case", 7), ("KG_LINT_POLICY", 0), ("non_upper_case_globals", 1), ("non_snake_case", 5), ("unused_parameter", 0)])]
-#[case::local_function_usage_and_lexical_policy(include_str!("../tests/fixtures/rules/local-function-usage-and-lexical-policy.kgr"), &[("unused_binding", 1), ("unused_parameter", 2), ("non_snake_case", 1)])]
-#[case::eligible_static_initializers(include_str!("../tests/fixtures/rules/eligible-static-initializers.kgr"), &[("non_upper_case_globals", 1), ("non_snake_case", 1), ("unused_binding", 1), ("unnecessary_var", 1), ("KG_LINT_POLICY", 0)])]
-#[case::valid_names_and_malformed_policy(include_str!("../tests/fixtures/rules/valid-names-and-malformed-policy.kgr"), &[("KG_LINT_POLICY", 5), ("non_upper_camel_case", 0), ("non_upper_case_globals", 0), ("non_snake_case", 1), ("unused_parameter", 1), ("unused_binding", 1)])]
-fn ordinary_rules(#[case] source: &str, #[case] expected: &[(&str, usize)]) {
-    let (_, _, snapshot, root) = analyze(&[("root", source)], 100);
+#[case::reads_shadowing_captures_places(include_str!("../tests/fixtures/rules/reads-shadowing-captures-places.kgr"), &[("unused_binding", 2), ("unused_parameter", 1), ("unnecessary_var", 2)], identity)]
+#[case::async_block_capture(include_str!("../tests/fixtures/rules/async-block-capture.kgr"), &[("unused_binding", 1), ("unused_parameter", 0), ("unnecessary_var", 0)], with_core_future)]
+#[case::declaration_naming_and_trait_contracts(include_str!("../tests/fixtures/rules/declaration-naming-and-trait-contracts.kgr"), &[("non_upper_camel_case", 7), ("KG_LINT_POLICY", 0), ("non_upper_case_globals", 1), ("non_snake_case", 5), ("unused_parameter", 0)], identity)]
+#[case::local_function_usage_and_lexical_policy(include_str!("../tests/fixtures/rules/local-function-usage-and-lexical-policy.kgr"), &[("unused_binding", 1), ("unused_parameter", 2), ("non_snake_case", 1)], identity)]
+#[case::eligible_static_initializers(include_str!("../tests/fixtures/rules/eligible-static-initializers.kgr"), &[("non_upper_case_globals", 1), ("non_snake_case", 1), ("unused_binding", 1), ("unnecessary_var", 1), ("KG_LINT_POLICY", 0)], identity)]
+#[case::valid_names_and_malformed_policy(include_str!("../tests/fixtures/rules/valid-names-and-malformed-policy.kgr"), &[("KG_LINT_POLICY", 5), ("non_upper_camel_case", 0), ("non_upper_case_globals", 0), ("non_snake_case", 1), ("unused_parameter", 1), ("unused_binding", 1)], identity)]
+fn ordinary_rules(
+    #[case] source: &str,
+    #[case] expected: &[(&str, usize)],
+    #[case] prepare: fn(SourceSnapshot) -> SourceSnapshot,
+) {
+    let (_, _, snapshot, root) = analyze_with(&[("root", source)], 100, prepare);
     snapshot.check_program(root, &Default::default()).unwrap();
     let records = lint(&snapshot, root, &Policy::default(), &Default::default()).unwrap();
     for &(code, count) in expected {

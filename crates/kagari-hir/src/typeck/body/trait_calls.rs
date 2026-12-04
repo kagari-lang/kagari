@@ -92,7 +92,7 @@ impl BodyChecker<'_> {
                 continue;
             };
             let requested = NominalType {
-                declaration: contract.id,
+                declaration: contract.id.clone(),
                 arguments,
                 associated_types: Default::default(),
             };
@@ -116,7 +116,6 @@ impl BodyChecker<'_> {
         env: &BodyTypeEnv,
     ) -> Option<NominalType> {
         match self.aggregates.selected_declared_interface(
-            self.declarations.definitions(),
             requested,
             receiver,
             &env.generic_bounds,
@@ -221,8 +220,7 @@ impl BodyChecker<'_> {
                 .or_else(|| {
                     let contract = self.aggregates.trait_(&interface.declaration)?;
                     if contract.conversion_adapter.is_none()
-                        && Protocol::from_definition(&contract.id, self.declarations.definitions())
-                            .is_none()
+                        && Protocol::from_definition(&contract.id).is_none()
                     {
                         return None;
                     }
@@ -235,9 +233,8 @@ impl BodyChecker<'_> {
         }
         self.diagnostics.push(
             Diagnostic::error(DiagnosticKind::GenericBoundNotSatisfied {
-                type_name: receiver.display_name(self.declarations.definitions()),
-                trait_name: TypeId::Trait(interface.clone())
-                    .display_name(self.declarations.definitions()),
+                type_name: receiver.display_name(),
+                trait_name: TypeId::Trait(interface.clone()).display_name(),
             })
             .with_span(self.lowered.module.expr(callee).origin.diagnostic_span()),
         );

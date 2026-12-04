@@ -16,7 +16,6 @@ use kagari::{
 use kagari_bytecode::artifact::{ArtifactBuildOptions, KbcArtifact};
 use kagari_codegen::{BackendFunctionInput, CodegenBackend};
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_common::identity::map::DefinitionContext;
 use kagari_compiler::native_input::verify_native_input;
 use kagari_contract::native::NativeCompilationProduct;
 
@@ -119,7 +118,6 @@ fn main() {
     );
     // Obtain the diagnostic (unoptimized) MIR through the same checked provider
     // handoff used for bytecode emission; keep decoding outside the measurements.
-    let definitions = DefinitionContext::new().unwrap();
     let diagnostic = engine
         .compile_to_artifact(
             SourceFile::new("baseline.kgr", SOURCE),
@@ -129,10 +127,7 @@ fn main() {
             },
         )
         .unwrap()
-        .import_into(&definitions, &Default::default())
-        .unwrap()
-        .into_records()
-        .into_verified(&Default::default(), &definitions, &Default::default())
+        .into_verified(&Default::default(), &Default::default())
         .unwrap();
     let mir_program = verify_native_input(
         &diagnostic.portable_mir().unwrap().bytes,
@@ -161,31 +156,20 @@ fn main() {
     let artifact = engine
         .compile_to_artifact(SourceFile::new("baseline.kgr", SOURCE), Default::default())
         .unwrap();
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
-    let definitions = DefinitionContext::new().unwrap();
-    let artifact = artifact
-        .import_into(&definitions, &Default::default())
-        .unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let bytecode_only = KbcArtifact::from_program(
-        artifact.records().program.clone(),
+        artifact.program.clone(),
         ArtifactBuildOptions::default(),
-        &definitions,
         &Default::default(),
     )
     .unwrap()
-    .to_bytes(&definitions.snapshot())
+    .to_bytes()
     .unwrap();
     println!(
         "artifact_bytes={} bytecode_only_bytes={} portable_mir_payload_bytes={}",
         bytes.len(),
         bytecode_only.len(),
-        artifact
-            .records()
-            .portable_mir
-            .as_ref()
-            .unwrap()
-            .bytes
-            .len()
+        artifact.portable_mir.as_ref().unwrap().bytes.len()
     );
     sample(
         || {

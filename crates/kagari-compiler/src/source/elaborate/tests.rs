@@ -175,25 +175,13 @@ fn main() -> i32 { CURRENT += STEP; CURRENT }
         .iter()
         .find(|slot| slot.contract.name == "VALUE")
         .unwrap();
-    let identity = emitted_module
-        .definitions()
-        .resolve(slot.contract.declaration)
-        .unwrap()
-        .to_name();
+    let identity = slot.contract.declaration.clone();
     let mut read = false;
     let mut constant = false;
     for operation in &body.operations {
         match &operation.kind {
             CheckedExprKind::Read(ValueBinding::Static(declaration)) => {
-                assert_eq!(
-                    input
-                        .environment()
-                        .definitions()
-                        .resolve(*declaration)
-                        .unwrap()
-                        .to_name(),
-                    identity
-                );
+                assert_eq!(declaration.clone(), identity);
                 assert_eq!(
                     &module.source().text()[operation.span.start..operation.span.end],
                     "CURRENT"
@@ -208,20 +196,14 @@ fn main() -> i32 { CURRENT += STEP; CURRENT }
     let target = body
         .places
         .values()
-        .find_map(|place| match place.kind {
-            CheckedPlaceKind::Binding(ValueBinding::Static(declaration)) => Some(declaration),
+        .find_map(|place| match &place.kind {
+            CheckedPlaceKind::Binding(ValueBinding::Static(declaration)) => {
+                Some(declaration.clone())
+            }
             _ => None,
         })
         .unwrap();
-    assert_eq!(
-        input
-            .environment()
-            .definitions()
-            .resolve(target)
-            .unwrap()
-            .to_name(),
-        identity
-    );
+    assert_eq!(target, identity);
     let main = emitted_module
         .functions
         .iter()
@@ -273,7 +255,6 @@ fn main() -> i32 {
         .iter()
         .find(|emitted| &emitted.identity == module.source().module_identity())
         .unwrap();
-    let definitions = module.environment().definitions();
     let source = module.source().text();
     let mut seen = HashSet::new();
     for input in module.bodies() {
@@ -331,26 +312,14 @@ fn main() -> i32 {
                         panic!("direct call: {target:?}");
                     };
                     let callee = &emitted_module.functions[instance.index()];
-                    assert_eq!(
-                        definitions.resolve(*declaration).unwrap().to_name(),
-                        mir.definitions()
-                            .resolve(callee.instance.declaration)
-                            .unwrap()
-                            .to_name()
-                    );
+                    assert_eq!(declaration.clone(), callee.instance.declaration.clone());
                     assert_eq!(arguments.len(), callee.instance.arguments.len());
                     for (argument, emitted) in arguments.iter().zip(&callee.instance.arguments) {
                         let (TypeId::Struct(argument), Ty::Struct(emitted)) = (argument, emitted)
                         else {
                             panic!("expected the concrete Number application");
                         };
-                        assert_eq!(
-                            definitions.resolve(argument.declaration).unwrap().to_name(),
-                            mir.definitions()
-                                .resolve(emitted.declaration)
-                                .unwrap()
-                                .to_name()
-                        );
+                        assert_eq!(argument.declaration.clone(), emitted.declaration.clone());
                     }
 
                     for (ty, argument) in call.signature.params.iter().zip(args.iter()) {
@@ -405,13 +374,7 @@ fn main() -> i32 {
                         panic!("bound receiver lost binder");
                     };
                     assert_eq!(parameter.position, 0);
-                    assert_eq!(
-                        definitions.resolve(parameter.owner).unwrap().to_name(),
-                        mir.definitions()
-                            .resolve(caller.instance.declaration)
-                            .unwrap()
-                            .to_name()
-                    );
+                    assert_eq!(parameter.owner.clone(), caller.instance.declaration.clone());
                     assert_eq!(&call.signature.params[0], receiver);
                     assert_eq!(call.signature.params[1], TypeId::Builtin(BuiltinType::I32));
                     // Only the old instance planner substitutes Number and selects its implementation.

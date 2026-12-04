@@ -22,35 +22,32 @@ impl BodyChecker<'_> {
             self.aggregates.language_trait(Protocol::Iterable)?,
             env,
         )?;
-        let member = self.declarations.definitions().lookup_child(
-            interface.declaration,
-            DefinitionKind::AssociatedType,
-            "Item",
-            0,
-        )?;
+        let member = self
+            .declarations
+            .member(
+                &interface.declaration,
+                DefinitionKind::AssociatedType,
+                "Item",
+                0,
+            )
+            .cloned()?;
         let item = interface
             .associated_types
             .get(&member)
             .cloned()
             .unwrap_or_else(|| {
-                self.aggregates.normalize_type(
-                    self.declarations.definitions(),
-                    &TypeId::Projection {
-                        receiver: Box::new(receiver.clone()),
-                        interface: Box::new(interface.clone()),
-                        member,
-                        arguments: vec![],
-                    },
-                )
+                self.aggregates.normalize_type(&TypeId::Projection {
+                    receiver: Box::new(receiver.clone()),
+                    interface: Box::new(interface.clone()),
+                    member,
+                    arguments: vec![],
+                })
             });
         let mut next = self.aggregates.language_trait(Protocol::Iterator)?;
         next.associated_types.insert(
-            self.declarations.definitions().lookup_child(
-                next.declaration,
-                DefinitionKind::AssociatedType,
-                "Item",
-                0,
-            )?,
+            self.declarations
+                .member(&next.declaration, DefinitionKind::AssociatedType, "Item", 0)
+                .cloned()?,
             item.clone(),
         );
         self.type_table.insert_iteration(

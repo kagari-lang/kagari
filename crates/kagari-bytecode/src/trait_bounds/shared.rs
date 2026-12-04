@@ -51,7 +51,7 @@ pub(crate) fn entry(module: &BytecodeModule, target: CallableTarget) -> Option<S
                 identity: &import.instance,
                 body: import.generic.as_ref()?,
                 signature: import.signature.clone(),
-                implementation: CallableImplementation::Native(import.binding),
+                implementation: CallableImplementation::Native(import.binding.clone()),
             }
         }
     })
@@ -86,11 +86,7 @@ pub(super) fn valid(
             };
             if let CallableTarget::Native(id) = target
                 && owner.native_imports.get(id.index()).is_some_and(|import| {
-                    !FoundationNative::import_allowed(
-                        import,
-                        &module.identity,
-                        catalog.definitions(),
-                    )
+                    !FoundationNative::import_allowed(import, &module.identity)
                 })
             {
                 return Ok(false);
@@ -113,7 +109,7 @@ pub(super) fn valid(
                 return Ok(false);
             }
             for operation in &contract.operations {
-                if !callables::witness_valid(operation, closure, catalog.definitions()) {
+                if !callables::witness_valid(operation, closure) {
                     return Ok(false);
                 }
             }

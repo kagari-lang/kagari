@@ -15,10 +15,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{
-        ModuleIdentity,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::declaration::conversion::ConversionAdapter;
 use std::{
@@ -166,7 +163,6 @@ impl AggregateCatalog {
             cancel.check()?;
             functions.insert(function.id, function);
         }
-        let try_from = conversion::try_from(declarations.definitions());
         for item in &lowered.module.traits {
             cancel.check()?;
             let declaration = declarations
@@ -201,7 +197,8 @@ impl AggregateCatalog {
                         ty: param.ty.clone(),
                     });
                 }
-                self.methods.insert(*method_id, (*id, methods.len()));
+                self.methods
+                    .insert(method_id.clone(), (id.clone(), methods.len()));
                 methods.push(MethodSignature {
                     default: match function.implementation.clone() {
                         FunctionImplementation::Native(binding) => {
@@ -210,8 +207,8 @@ impl AggregateCatalog {
                         FunctionImplementation::Script => Some(MethodDefault::Script),
                         FunctionImplementation::Required => None,
                     },
-                    id: *method_id,
-                    owner: *id,
+                    id: method_id.clone(),
+                    owner: id.clone(),
                     slot,
                     name: method.name.clone(),
                     bounds: function.bounds.clone(),
@@ -222,10 +219,10 @@ impl AggregateCatalog {
                 });
             }
             self.traits.insert(
-                *id,
+                id.clone(),
                 Arc::new(TraitSignature {
-                    conversion_adapter: if Some(*id) == try_from {
-                        conversion::relationship(*id, &methods, declarations.definitions())
+                    conversion_adapter: if conversion::is_try_from(id) {
+                        conversion::relationship(id, &methods)
                     } else {
                         item.conversion_adapter.clone()
                     },
@@ -234,16 +231,16 @@ impl AggregateCatalog {
                         .iter()
                         .filter(|member| !member.generic_params.is_empty())
                         .filter_map(|member| {
-                            let DeclarationId::Definition(id) =
+                            let DeclarationId::Definition(ref id) =
                                 declarations.associated_type(member.name_ref)?.id
                             else {
                                 return None;
                             };
                             Some((
-                                id,
+                                id.clone(),
                                 signatures
                                     .type_table()
-                                    .associated_type_parameters(&id)?
+                                    .associated_type_parameters(id)?
                                     .clone(),
                             ))
                         })
@@ -255,18 +252,18 @@ impl AggregateCatalog {
                             let declaration = declarations
                                 .associated_const(member.name_ref)
                                 .expect("collected associated constant");
-                            let DeclarationId::Definition(identity) = declaration.id else {
+                            let DeclarationId::Definition(ref identity) = declaration.id else {
                                 unreachable!("associated constant definition");
                             };
                             (
-                                identity,
+                                identity.clone(),
                                 AssociatedConstSignature {
                                     declaration: declaration.clone(),
                                     ty: signatures
                                         .type_table()
                                         .type_ref(member.ty)
                                         .map_or(TypeId::Error, |ty| ty.ty.clone()),
-                                    initializer: member.initializer.map(|_| identity),
+                                    initializer: member.initializer.map(|_| identity.clone()),
                                 },
                             )
                         })
@@ -280,7 +277,7 @@ impl AggregateCatalog {
                         .associated_types
                         .iter()
                         .map(|member| {
-                            let DeclarationId::Definition(member) = declarations
+                            let DeclarationId::Definition(ref member) = declarations
                                 .associated_type(member.name_ref)
                                 .expect("collected associated type")
                                 .id
@@ -290,13 +287,13 @@ impl AggregateCatalog {
                             let bounds = signatures
                                 .type_table()
                                 .associated_bounds
-                                .get(&member)
+                                .get(member)
                                 .cloned()
                                 .unwrap_or_default();
-                            (member, bounds)
+                            (member.clone(), bounds)
                         })
                         .collect(),
-                    id: *id,
+                    id: id.clone(),
                     generic_params,
                     bounds,
                     methods,
@@ -311,24 +308,21 @@ impl AggregateCatalog {
         &self,
         result: &mut Self,
         reachable: &BTreeSet<ModuleIdentity>,
-        definitions: &DefinitionTable,
+
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         for (id, item) in &self.traits {
             cancel.check()?;
-            if !reachable.contains(
-                definitions
-                    .resolve(*id)
-                    .expect("scoped trait identity")
-                    .module(),
-            ) {
+            if !reachable.contains(id.module()) {
                 continue;
             }
             for (index, method) in item.methods.iter().enumerate() {
                 cancel.check()?;
-                result.methods.insert(method.id, (*id, index));
+                result
+                    .methods
+                    .insert(method.id.clone(), (id.clone(), index));
             }
-            result.traits.insert(*id, item.clone());
+            result.traits.insert(id.clone(), item.clone());
         }
         Ok(())
     }
@@ -368,10 +362,13 @@ pub fn trait_inheritance_closure(
             .into_iter()
             .zip(applied.arguments.iter().cloned())
             .collect();
-        path.push(applied.declaration);
+        path.push(applied.declaration.clone());
         for parent in supertraits.iter().rev() {
             let TypeId::Trait(parent) = TypeId::Trait(parent.clone())
-                .with_associated_types(&applied, &TypeId::SelfType(applied.declaration))
+                .with_associated_types(
+                    &applied.clone(),
+                    &TypeId::SelfType(applied.declaration.clone()),
+                )
                 .with_self(&applied.declaration, receiver)
                 .instantiate(&substitution)
             else {
@@ -383,8 +380,6 @@ pub fn trait_inheritance_closure(
     }
     Ok(result)
 }
-
-mod mapping;
 
 impl AggregateCatalog {
     /// Visits trait contracts in definition-key order.

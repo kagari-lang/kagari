@@ -11,10 +11,7 @@ use kagari_runtime::{
 };
 use kagari_stdlib::namespaces;
 #[cfg(test)]
-use kagari_types::{
-    language::{self, Protocol},
-    scalar::BuiltinType,
-};
+use kagari_types::{language::Protocol, scalar::BuiltinType};
 
 #[cfg(test)]
 pub fn module(catalog: &DeclarationCatalog) -> NativeResult<NativeModule> {
@@ -33,13 +30,13 @@ pub fn module(catalog: &DeclarationCatalog) -> NativeResult<NativeModule> {
         let item = implementation.parameter("T")?.ty();
         implementation.trait_impl(
             catalog
-                .trait_reference(&language::identity(Protocol::FromResidual))?
+                .trait_reference(&Protocol::FromResidual.definition())?
                 .apply([residual.clone()])?,
             |methods| methods.bind("from_residual", from_residual(&carrier, &option)?),
         )?;
         implementation.trait_impl(
             catalog
-                .trait_reference(&language::identity(Protocol::Try))?
+                .trait_reference(&Protocol::Try.definition())?
                 .apply([])?,
             |methods| {
                 methods.associated_type("Output", item)?;

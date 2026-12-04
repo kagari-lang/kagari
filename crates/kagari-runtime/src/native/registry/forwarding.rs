@@ -1,13 +1,8 @@
 //! Admit only the installed forwarding implementation or the exact source-owned blanket.
 use super::{NativeRegistry, dependencies::implementation_matches};
-use crate::{
-    error::RuntimeError, module::admission::DefinitionAdmission, native::binding::NativeResult,
-};
+use crate::{error::RuntimeError, native::binding::NativeResult};
 use kagari_bytecode::module::BytecodeModule;
-use kagari_common::identity::{
-    DefinitionKind,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_contract::types::{InterfaceTable, PublicItem, named::NamedContract};
 use kagari_types::{
     callable::{CallableImplementation, MethodPolicy},
@@ -19,10 +14,7 @@ use std::collections::HashSet;
 
 /// Bytecode verification ties the member signature to the trait and the table to
 /// its named header. Additionally require the library domain and a direct script body.
-pub(super) fn source_member(
-    table: &InterfaceTable,
-    defs: &DefinitionTable,
-) -> Option<DefinitionId> {
+pub(super) fn source_member(table: &InterfaceTable) -> Option<DefinitionId> {
     let Ty::Trait(interface) = &table.trait_type else {
         return None;
     };
@@ -46,8 +38,7 @@ pub(super) fn source_member(
         || !method.bounds.is_empty()
         || !method.generic_params.is_empty()
         || !library_forwarding_header_valid(
-            defs,
-            table.declaration,
+            &table.declaration,
             &table.generic_params,
             &table.for_type,
             interface,
@@ -56,22 +47,19 @@ pub(super) fn source_member(
     {
         return None;
     }
-    defs.lookup_child(table.declaration, DefinitionKind::Method, name, 0)
+    table
+        .declaration
+        .child(DefinitionKind::Method, name, 0)
+        .ok()
 }
 
 impl NativeRegistry {
-    pub(super) fn validate_forwarding(
-        &self,
-        module: &BytecodeModule,
-        admission: &DefinitionAdmission,
-    ) -> NativeResult<()> {
+    pub(super) fn validate_forwarding(&self, module: &BytecodeModule) -> NativeResult<()> {
         let invalid = || {
             RuntimeError::module_validation(
                 "conversion blanket differs from its installed implementation",
             )
         };
-        let defs = admission.source();
-        let installed = admission.target();
         let source_owner = !self.catalog.contains_module(&Protocol::From.module());
         let mut tables = HashSet::new();
         let mut interfaces = HashSet::new();
@@ -82,39 +70,38 @@ impl NativeRegistry {
             let Ty::Trait(interface) = &table.trait_type else {
                 continue;
             };
-            if !is_library_forwarding_trait(defs, interface.declaration) {
+            if !is_library_forwarding_trait(&interface.declaration) {
                 continue;
             }
-            if !tables.insert(table.declaration) || !interfaces.insert(interface.declaration) {
+            if !tables.insert(table.declaration.clone())
+                || !interfaces.insert(interface.declaration.clone())
+            {
                 return Err(invalid());
             }
             if source_owner {
-                if module.identity != Protocol::From.module()
-                    || source_member(table, defs).is_none()
-                {
+                if module.identity != Protocol::From.module() || source_member(table).is_none() {
                     return Err(invalid());
                 }
                 continue;
             }
-            let table = admission.runtime(table.as_ref(), &Default::default())?;
             let expected = self
                 .catalog
                 .implementations
-                .get_id(table.declaration)
+                .get(&table.declaration)
                 .ok_or_else(invalid)?;
             let [method] = expected.methods.as_slice() else {
                 return Err(invalid());
             };
-            let member = installed
-                .lookup_child(table.declaration, DefinitionKind::Method, &method.name, 0)
-                .ok_or_else(invalid)?;
-            let interface = admission.runtime_id(interface.declaration)?;
-            if !implementation_matches(&table.declaration, expected, &table, installed)
-                || !self.owned_traits.contains(&interface)
+            let member = table
+                .declaration
+                .child(DefinitionKind::Method, &method.name, 0)
+                .map_err(|_| invalid())?;
+            if !implementation_matches(&table.declaration, expected, table)
+                || !self.owned_traits.contains(&interface.declaration)
                 || table.methods.len() != 1
                 || !table.method_origins.is_empty()
                 || method.implementation != CallableImplementation::Script
-                || self.scripts.get_id(member).is_none()
+                || !self.scripts.contains_key(&member)
             {
                 return Err(invalid());
             }
@@ -124,7 +111,7 @@ impl NativeRegistry {
         for record in &module.named_declarations {
             if let NamedContract::Implementation(header) = &record.contract
                 && let Some(Ty::Trait(interface)) = &header.trait_type
-                && is_library_forwarding_trait(defs, interface.declaration)
+                && is_library_forwarding_trait(&interface.declaration)
                 && !tables.contains(&record.declaration)
             {
                 return Err(invalid());
@@ -137,17 +124,13 @@ impl NativeRegistry {
             for (id, contract) in self
                 .catalog
                 .traits
-                .entries()
-                .filter(|(id, _)| is_library_forwarding_trait(installed, *id))
+                .iter()
+                .filter(|(id, _)| is_library_forwarding_trait(id))
             {
                 let public = module.public_items.iter().any(|item| {
                     matches!(item, PublicItem::Trait(actual) if actual.name == contract.name)
                 });
-                if !public
-                    || !admission
-                        .product_id(id)
-                        .is_some_and(|product| interfaces.contains(&product))
-                {
+                if !public || !interfaces.contains(id) {
                     return Err(invalid());
                 }
             }
@@ -160,23 +143,27 @@ impl NativeRegistry {
 mod tests {
     use crate::{
         Runtime,
-        interpreter_tests::common::{compile_test_bytecode, round_trip_bytecode},
+        interpreter_tests::common::round_trip_bytecode,
         module::entry::ProgramEntry,
-        test_support::bytecode::load_bytecode,
+        test_support::{authored, bytecode::load_bytecode},
     };
 
     use kagari_bytecode::{
         instruction::{BytecodeInstruction, CallTarget},
         program::updates::{self, EvidenceInputs},
     };
-    use kagari_common::identity::metadata::DefinitionMetadata;
     use kagari_types::language::Protocol;
 
     #[test]
     fn authored_blanket_rejects_a_linked_call_to_a_same_signature_wrapper() {
-        let input = round_trip_bytecode(compile_test_bytecode(include_str!(
-            "../../../tests/fixtures/native/installed-conversion.kgr"
-        )));
+        let input = round_trip_bytecode(
+            authored::compile(
+                "installed-conversion.kgr",
+                include_str!("../../../tests/fixtures/native/installed-conversion.kgr"),
+                &[],
+            )
+            .into_unverified(),
+        );
         let mut runtime = Runtime::default();
         let loaded = load_bytecode(&mut runtime, "forward", input.clone()).unwrap();
         let result: i64 = runtime
@@ -185,7 +172,7 @@ mod tests {
         assert_eq!(result, 42);
         // Redirect the closed i32 -> Token call, not its signature. The wrapper
         // even calls the same implementation, but it is not the selected member.
-        let (definitions, mut forged) = input.into_parts();
+        let mut forged = input;
         let root = forged.root;
         let functions = &forged.modules[root.index()].functions;
         let target = |name: &str| functions.iter().find(|f| f.name == name).unwrap().id;
@@ -223,11 +210,10 @@ mod tests {
                     .map(|body| (body.requirement.origin, body.classification))
                     .collect(),
             },
-            &definitions,
             &Default::default(),
         )
         .unwrap();
-        let forged = DefinitionMetadata::checked(definitions, forged, &Default::default()).unwrap();
+
         let error = load_bytecode(&mut Runtime::default(), "forged", forged).unwrap_err();
         assert!(
             error

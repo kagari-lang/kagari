@@ -8,14 +8,11 @@ use kagari::{
         source_bindings::{NativeBindings, NativeTarget},
     },
 };
-use kagari_common::identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata};
-use kagari_runtime::{
-    error::RuntimeError,
-    native::{
-        assembly::authoring::PendingBinding,
-        binding::{NativeBinding, NativeResult},
-        catalog::DeclarationCatalog,
-    },
+use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_runtime::native::{
+    assembly::authoring::PendingBinding,
+    binding::{NativeBinding, NativeResult},
+    catalog::DeclarationCatalog,
 };
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
@@ -24,7 +21,7 @@ use kagari_source::{
 
 const ENTRY: &str = "memory://feature-artifact.kgr";
 
-pub fn emit(script: &str) -> DefinitionMetadata<BytecodeArtifact> {
+pub fn emit(script: &str) -> BytecodeArtifact {
     let cancel = Default::default();
     let external = PackageId::new("external");
     let declarations = [
@@ -195,14 +192,7 @@ fn bind_with(
     bindings
         .bind_contract(
             target,
-            |function, _| {
-                DefinitionMetadata::checked(
-                    function.definitions().clone(),
-                    Default::default(),
-                    &Default::default(),
-                )
-                .map_err(|error| RuntimeError::module_validation(error.to_string()))
-            },
+            |_, _| Ok(Default::default()),
             PendingBinding::implementation_with(move |preparation| factory(preparation.catalog())),
         )
         .unwrap();

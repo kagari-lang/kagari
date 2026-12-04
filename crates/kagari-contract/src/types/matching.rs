@@ -31,9 +31,7 @@ pub fn match_implementation<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kagari_common::identity::{
-        DefinitionKind, ModuleIdentity, map::DefinitionContext, table::DefinitionId,
-    };
+    use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
     use kagari_types::{
         declaration::AssociatedTypeFamily,
         scalar::BuiltinType,
@@ -41,30 +39,27 @@ mod tests {
     };
     use std::slice;
 
-    fn id(context: &DefinitionContext, kind: DefinitionKind, name: &str) -> DefinitionId {
-        let root = context
-            .intern_root(&ModuleIdentity::single_file("match.kgr"))
-            .unwrap();
-        context.intern_child(root, kind, name, 0).unwrap()
+    fn id(kind: DefinitionKind, name: &str) -> DefinitionId {
+        let root = DefinitionId::root(ModuleIdentity::single_file("match.kgr")).unwrap();
+        root.child(kind, name, 0).unwrap()
     }
 
     #[test]
     fn implementation_matching_keeps_repeated_binders_consistent_and_applies_families() {
-        let context = DefinitionContext::new().unwrap();
-        let implementation = id(&context, DefinitionKind::Impl, "");
-        let interface_id = id(&context, DefinitionKind::Trait, "Read");
+        let implementation = id(DefinitionKind::Impl, "");
+        let interface_id = id(DefinitionKind::Trait, "Read");
         let parameter = GenericParam {
-            owner: implementation,
+            owner: implementation.clone(),
             position: 0,
         };
         let family_parameter = GenericParam {
-            owner: context
-                .intern_child(implementation, DefinitionKind::AssociatedType, "Item", 0)
+            owner: implementation
+                .child(DefinitionKind::AssociatedType, "Item", 0)
                 .unwrap(),
             position: 0,
         };
-        let member = context
-            .intern_child(interface_id, DefinitionKind::AssociatedType, "Item", 0)
+        let member = interface_id
+            .child(DefinitionKind::AssociatedType, "Item", 0)
             .unwrap();
         let table = InterfaceTable {
             method_origins: Vec::new(),
@@ -76,12 +71,12 @@ mod tests {
             associated_consts: vec![],
             for_type: Ty::Tuple(vec![parameter.as_type(), parameter.as_type()]),
             trait_type: Ty::Trait(NominalTy {
-                declaration: interface_id,
+                declaration: interface_id.clone(),
                 arguments: vec![parameter.as_type()],
                 associated_types: Default::default(),
             }),
             associated_type_families: vec![AssociatedTypeFamily {
-                declaration: member,
+                declaration: member.clone(),
                 generic_params: vec![family_parameter.clone()],
                 bounds: vec![],
                 value: Ty::Tuple(vec![parameter.as_type(), family_parameter.as_type()]),

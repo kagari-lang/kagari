@@ -206,12 +206,8 @@ fn selected_associated_tuple_results_keep_their_supplying_scope() {
             "../../../../../tests/fixtures/native/function-associated-selected-provider.kgr"
         ),
         include_str!("../../../../../tests/fixtures/native/function-associated-tuple-scope.kgr"),
-        |definitions, _, signature| {
-            let requirements = vec![checked_provider::receiver_requirement(
-                definitions,
-                signature,
-                "items",
-            )];
+        |_, signature| {
+            let requirements = vec![checked_provider::receiver_requirement(signature, "items")];
             let callback = PendingBinding::implementation_with_send(|view| {
                 let selected = SelectedCall::at_slot(view.declaration(), 0)?;
                 Ok(NativeBinding::declared(

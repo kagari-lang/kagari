@@ -4,7 +4,7 @@ use crate::{
     io::OutputBindings,
     namespaces,
 };
-use kagari_common::identity::{ModuleIdentity, metadata::DefinitionMetadata};
+use kagari_common::identity::ModuleIdentity;
 use kagari_runtime::native::{
     assembly::authoring::PendingBinding, binding::NativeResult, catalog::DeclarationCatalog,
 };
@@ -30,12 +30,8 @@ pub enum Target {
     Method { header: String, method: String },
 }
 
-pub type Requirements = Box<
-    dyn FnOnce(
-        &DefinitionMetadata<FnDecl>,
-        &DeclarationCatalog,
-    ) -> NativeResult<DefinitionMetadata<Vec<NativeCallableRequirement>>>,
->;
+pub type Requirements =
+    Box<dyn FnOnce(&FnDecl, &DeclarationCatalog) -> NativeResult<Vec<NativeCallableRequirement>>>;
 
 pub struct Binding {
     pub target: Target,
@@ -75,10 +71,9 @@ impl Binding {
     pub(crate) fn with_requirements(
         mut self,
         configure: impl FnOnce(
-            &DefinitionMetadata<FnDecl>,
+            &FnDecl,
             &DeclarationCatalog,
-        )
-            -> NativeResult<DefinitionMetadata<Vec<NativeCallableRequirement>>>
+        ) -> NativeResult<Vec<NativeCallableRequirement>>
         + 'static,
     ) -> Self {
         self.requirements = Some(Box::new(configure));

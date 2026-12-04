@@ -1,5 +1,6 @@
 //! Inventory reconciliation and local evidence validation, shared by extractors.
 mod semantic;
+use crate::types::identity::wire_error;
 use crate::{
     native_import::NativeImport,
     types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
@@ -11,9 +12,8 @@ use crate::{
     },
 };
 use kagari_common::identity::{
-    mapping::DefinitionMappingError,
-    scoped::DefinitionReferences,
-    table::{DefinitionId, DefinitionTable},
+    definition::DefinitionId, references::DefinitionReferenceError,
+    references::DefinitionReferences, wire::PortableDefinitionTable,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -32,14 +32,13 @@ pub struct Inventory<'a> {
 pub fn validate_inventory(
     evidence: &UpdateEvidence,
     inventory: &Inventory<'_>,
-    definitions: &DefinitionTable,
     budget: &mut Budget<'_>,
 ) -> Result<(), UpdateError> {
-    validate_shape(evidence, definitions, budget)?;
+    validate_shape(evidence, budget)?;
     let mut sources = HashSet::new();
     for source in &evidence.sources {
         budget.visit()?;
-        if !sources.insert(source.declaration) {
+        if !sources.insert(source.declaration.clone()) {
             return Err(UpdateError::InvalidEvidence);
         }
     }
@@ -73,23 +72,32 @@ pub fn validate_inventory(
     {
         return Err(UpdateError::InvalidEvidence);
     }
-    charge_evidence(evidence, definitions, budget)
+    charge_evidence(evidence, budget)
 }
 
 /// Validate signature scopes and every executable semantic call/witness using the
 /// existing linked proof catalog. Source templates remain the checked collector's
 /// responsibility; independent inventory reconciliation is also mandatory.
+/// `direct_declarations` must come from checked named callable records and
+/// verified inherited method records, not from call edges or materialized targets.
 /// `native_imports` must enumerate the actual executable native-import inventory,
 /// including templates used only through shared calls or function values. Every
 /// variant is checked against its registered declaration; explicit native edges
-/// must retain an exact supplied import. All records share the catalog's ID scope.
+/// must retain an exact supplied import.
 pub fn validate_semantics<'a>(
     evidence: &'a UpdateEvidence,
+    direct_declarations: &HashSet<DefinitionId>,
     native_imports: impl IntoIterator<Item = &'a NativeImport>,
     catalog: &ProofCatalog<'_>,
     budget: &mut Budget<'_>,
 ) -> Result<(), UpdateError> {
-    semantic::validate(evidence, native_imports, catalog, budget)
+    semantic::validate(
+        evidence,
+        direct_declarations,
+        native_imports,
+        catalog,
+        budget,
+    )
 }
 
 /// Compare independently extracted emitted instructions with the declared actual
@@ -155,7 +163,6 @@ pub fn validate_executable_edges(
 
 pub(crate) fn charge_evidence(
     evidence: &UpdateEvidence,
-    definitions: &DefinitionTable,
     budget: &mut Budget<'_>,
 ) -> Result<(), UpdateError> {
     let mut references = HashSet::new();
@@ -163,23 +170,21 @@ pub(crate) fn charge_evidence(
     evidence.visit_definition_ids(
         &mut |id| {
             budget.visit().map_err(mapping_error)?;
-            references.insert(*id);
+            references.insert(id.clone());
             Ok(())
         },
         cancel,
     )?;
-    let encoding = definitions
-        .encode(references)
-        .map_err(DefinitionMappingError::from)?;
+    let encoding = PortableDefinitionTable::encode(&references).map_err(wire_error)?;
     let _ = UpdateEvidenceRecord::encode(evidence, &encoding, budget)?;
     Ok(())
 }
 
-fn mapping_error(error: UpdateError) -> DefinitionMappingError {
+fn mapping_error(error: UpdateError) -> DefinitionReferenceError {
     match error {
-        UpdateError::Cancelled => DefinitionMappingError::Cancelled,
-        UpdateError::LimitExceeded => DefinitionMappingError::LimitExceeded,
-        _ => DefinitionMappingError::InvalidContract,
+        UpdateError::Cancelled => DefinitionReferenceError::Cancelled,
+        UpdateError::LimitExceeded => DefinitionReferenceError::LimitExceeded,
+        _ => DefinitionReferenceError::InvalidContract,
     }
 }
 
@@ -193,16 +198,15 @@ pub(crate) fn nested(length: usize) -> Result<(), UpdateError> {
 
 pub(crate) fn validate_shape(
     evidence: &UpdateEvidence,
-    definitions: &DefinitionTable,
     budget: &mut Budget<'_>,
 ) -> Result<(), UpdateError> {
     budget.check()?;
     if let Some(manifest) = &evidence.source_manifest {
-        manifest.validate(definitions, budget.cancel)?;
+        manifest.validate(budget.cancel)?;
         let declarations = manifest
             .declarations
             .iter()
-            .map(|record| record.declaration)
+            .map(|record| record.declaration.clone())
             .collect::<HashSet<_>>();
         for source in &evidence.sources {
             budget.visit()?;
@@ -235,7 +239,7 @@ pub(crate) fn validate_shape(
         if let Some(generic) = &body.requirement.generic {
             nested(generic.parameters.len())?;
             nested(generic.bounds.len())?;
-            if !generic.valid(&body.requirement.origin, budget.cancel, definitions) {
+            if !generic.valid(&body.requirement.origin, budget.cancel) {
                 return Err(UpdateError::InvalidEvidence);
             }
         }
@@ -257,7 +261,7 @@ pub(crate) fn validate_shape(
         let body = body_ids
             .get(&target.body)
             .ok_or_else(|| UpdateError::MissingBody(target.body.clone()))?;
-        if !matches!(body.classification, BodyClassification::Named(id) if id == target.application.declaration)
+        if !matches!(&body.classification, BodyClassification::Named(id) if id == &target.application.declaration)
         {
             return Err(UpdateError::InvalidEvidence);
         }
@@ -265,7 +269,7 @@ pub(crate) fn validate_shape(
     let source_ids: HashMap<_, _> = evidence
         .sources
         .iter()
-        .map(|source| (source.declaration, source))
+        .map(|source| (source.declaration.clone(), source))
         .collect();
     if source_ids.len() != evidence.sources.len() {
         return Err(UpdateError::InvalidEvidence);
@@ -277,7 +281,7 @@ pub(crate) fn validate_shape(
             if !body_ids.contains_key(body) {
                 return Err(UpdateError::MissingBody(body.clone()));
             }
-            if owners.insert(body, source.declaration).is_some() {
+            if owners.insert(body, source.declaration.clone()).is_some() {
                 return Err(UpdateError::InvalidEvidence);
             }
         }
@@ -285,7 +289,7 @@ pub(crate) fn validate_shape(
     let mut initializers = HashSet::new();
     for initializer in &evidence.initializers {
         budget.visit()?;
-        if !initializers.insert(initializer.declaration)
+        if !initializers.insert(initializer.declaration.clone())
             || source_ids
                 .get(&initializer.declaration)
                 .is_none_or(|source| source.tokens.is_empty())
@@ -303,7 +307,7 @@ pub(crate) fn validate_shape(
                 {
                     return Err(UpdateError::InvalidEvidence);
                 }
-                recipes.insert(*declaration);
+                recipes.insert(declaration.clone());
             }
             BodyClassification::Closure(parent)
             | BodyClassification::Async(parent)

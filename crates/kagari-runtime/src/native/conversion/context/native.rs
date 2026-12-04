@@ -56,7 +56,7 @@ impl<'runtime> ConversionContext<'runtime> {
             .runtime
             .native_entries
             .storage
-            .get_id(nominal.declaration)
+            .get(&nominal.declaration)
             .is_some_and(|installed| installed.same_registration(contract.storage))
         {
             return Err(RuntimeError::module_validation(

@@ -1,13 +1,11 @@
 //! External dependencies retain the original common type schema and identity.
 //! Local validation proves shape; linked validation proves the defining provider.
+use crate::types::identity::last_segment;
 use crate::{
     layout::LayoutValidationError,
     types::{PublicItem, verify},
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::declaration::{TypeDeclaration, TypeDef, TypeDefKind};
 use std::{collections::BTreeSet, slice};
 
@@ -16,26 +14,23 @@ use std::{collections::BTreeSet, slice};
 pub fn validate(
     types: &[TypeDeclaration],
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<(), LayoutValidationError> {
     let mut ids = BTreeSet::new();
     for ty in types {
         cancel
             .check()
             .map_err(|_| LayoutValidationError::Cancelled)?;
-        let view = definitions
-            .resolve(ty.declaration)
-            .map_err(|_| LayoutValidationError::Invalid)?;
+        let view = &ty.declaration;
         let kind = ty.definition.kind.definition_kind();
-        if !ids.insert(ty.declaration)
+        if !ids.insert(ty.declaration.clone())
             || !matches!(ty.definition.kind, TypeDefKind::Host(_))
-            || !view.last().is_some_and(|part| {
+            || !last_segment(view).is_some_and(|part| {
                 part.kind == kind && part.name == ty.definition.name && part.occurrence == 0
             })
-            || definitions
-                .lookup_root(view.module())
-                .and_then(|root| definitions.lookup_child(root, kind, &ty.definition.name, 0))
-                != Some(ty.declaration)
+            || DefinitionId::root((view.module()).clone())
+                .ok()
+                .and_then(|root| (root).child(kind, &ty.definition.name, 0).ok())
+                != Some(ty.declaration.clone())
         {
             return Err(LayoutValidationError::Invalid);
         }
@@ -43,7 +38,6 @@ pub fn validate(
             slice::from_ref(&PublicItem::Type(ty.definition.clone())),
             view.module(),
             cancel,
-            definitions,
         )?;
     }
     Ok(())
@@ -60,7 +54,7 @@ pub fn bindings_match<'declaration>(
         cancel
             .check()
             .map_err(|_| LayoutValidationError::Cancelled)?;
-        if provider(ty.declaration) != Some(&ty.definition) {
+        if provider(ty.declaration.clone()) != Some(&ty.definition) {
             return Ok(false);
         }
     }

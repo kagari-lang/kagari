@@ -8,7 +8,7 @@ use crate::{
     },
 };
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
+    DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId,
 };
 use kagari_runtime::native::{
     assembly::authoring::PendingBinding, binding::NativeBinding,
@@ -119,46 +119,29 @@ pub(super) fn bind_host(
     bindings
         .bind_contract(
             target,
-            move |function, _| {
-                Ok(DefinitionMetadata::checked(
-                    function.definitions().clone(),
-                    NativeCallableContract {
-                        host_policy: Some(policy),
-                        ..Default::default()
-                    },
-                    &Default::default(),
-                )
-                .unwrap())
+            move |_, _| {
+                Ok(NativeCallableContract {
+                    host_policy: Some(policy),
+                    ..Default::default()
+                })
             },
             PendingBinding::implementation(adapter),
         )
         .unwrap();
 }
 
-pub(super) fn host_type(
-    decl: &ModuleDecl,
-    name: &str,
-    policy: HostTypePolicy,
-) -> DefinitionMetadata<TypeDeclaration> {
-    let context = DefinitionContext::new().unwrap();
-    let owner = context.intern_root(decl.identity()).unwrap();
-    let declaration = context
-        .intern_child(owner, DefinitionKind::HostType, name, 0)
-        .unwrap();
-    DefinitionMetadata::checked(
-        context.snapshot(),
-        TypeDeclaration {
-            declaration,
-            definition: TypeDef {
-                name: name.into(),
-                kind: TypeDefKind::Host(policy),
-                generic_params: vec![],
-                bounds: vec![],
-                fields: vec![],
-                variants: vec![],
-            },
+pub(super) fn host_type(decl: &ModuleDecl, name: &str, policy: HostTypePolicy) -> TypeDeclaration {
+    let owner = DefinitionId::root(decl.identity().clone()).unwrap();
+    let declaration = owner.child(DefinitionKind::HostType, name, 0).unwrap();
+    TypeDeclaration {
+        declaration,
+        definition: TypeDef {
+            name: name.into(),
+            kind: TypeDefKind::Host(policy),
+            generic_params: vec![],
+            bounds: vec![],
+            fields: vec![],
+            variants: vec![],
         },
-        &Default::default(),
-    )
-    .unwrap()
+    }
 }

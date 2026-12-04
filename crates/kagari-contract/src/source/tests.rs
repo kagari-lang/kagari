@@ -1,3 +1,5 @@
+use kagari_common::identity::wire::PortableDefinitionTable;
+
 use super::*;
 use crate::{
     decode_limits::MAX_TABLE_RECORDS,
@@ -7,7 +9,8 @@ use crate::{
     },
 };
 use bincode::{DefaultOptions, Options};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
+use kagari_common::identity::definition::DefinitionId;
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, substitution::MAX_TYPE_DEPTH},
@@ -34,7 +37,7 @@ fn source_budget_bounds_bytes_tables_type_depth_and_aggregate_type_work() {
     });
     assert_eq!(
         package.validate_limits(&cancel),
-        Err(DefinitionMappingError::LimitExceeded)
+        Err(DefinitionReferenceError::LimitExceeded)
     );
     package.documents.clear();
     package
@@ -47,23 +50,18 @@ fn source_budget_bounds_bytes_tables_type_depth_and_aggregate_type_work() {
         });
     assert_eq!(
         package.validate_limits(&cancel),
-        Err(DefinitionMappingError::LimitExceeded)
+        Err(DefinitionReferenceError::LimitExceeded)
     );
     package.documents.clear();
-    let context = DefinitionContext::new().unwrap();
-    let root = context
-        .intern_root(&ModuleIdentity::single_file("bounded"))
-        .unwrap();
-    let declaration = context
-        .intern_child(root, DefinitionKind::Function, "f", 0)
-        .unwrap();
+    let root = DefinitionId::root(ModuleIdentity::single_file("bounded")).unwrap();
+    let declaration = root.child(DefinitionKind::Function, "f", 0).unwrap();
     let mut deep = Ty::Builtin(BuiltinType::I32);
     for _ in 0..MAX_TYPE_DEPTH + 1 {
         deep = Ty::Array(Box::new(deep));
     }
     package.executables.push(ExecutableSource {
         target: ConcreteFunctionIdentity {
-            declaration,
+            declaration: declaration.clone(),
             arguments: vec![deep],
         },
         authored: Some(declaration),
@@ -72,13 +70,13 @@ fn source_budget_bounds_bytes_tables_type_depth_and_aggregate_type_work() {
     });
     assert_eq!(
         package.validate_limits(&cancel),
-        Err(DefinitionMappingError::LimitExceeded)
+        Err(DefinitionReferenceError::LimitExceeded)
     );
     package.executables[0].target.arguments =
         vec![Ty::Builtin(BuiltinType::I32); MAX_NESTED_RECORDS + 1];
     assert_eq!(
         package.validate_limits(&cancel),
-        Err(DefinitionMappingError::LimitExceeded)
+        Err(DefinitionReferenceError::LimitExceeded)
     );
     let mut bytes = 0;
     let mut nodes = MAX_TABLE_RECORDS;
@@ -89,7 +87,7 @@ fn source_budget_bounds_bytes_tables_type_depth_and_aggregate_type_work() {
             &mut nodes,
             &cancel
         ),
-        Err(DefinitionMappingError::LimitExceeded)
+        Err(DefinitionReferenceError::LimitExceeded)
     );
     let text = "π\r\n".repeat(20_000);
     assert_eq!(
@@ -99,24 +97,20 @@ fn source_budget_bounds_bytes_tables_type_depth_and_aggregate_type_work() {
     cancel.cancel();
     assert_eq!(
         checked_text_fingerprint(&text, &cancel),
-        Err(DefinitionMappingError::Cancelled)
+        Err(DefinitionReferenceError::Cancelled)
     );
     assert_eq!(
         empty().validate_limits(&cancel),
-        Err(DefinitionMappingError::Cancelled)
+        Err(DefinitionReferenceError::Cancelled)
     );
 }
 
 #[test]
 fn manifest_bounds_identity_authorities_wire_and_cancellation() {
     let cancel = CancellationToken::default();
-    let context = DefinitionContext::new().unwrap();
     let module = ModuleIdentity::single_file("anchors");
-    let root = context.intern_root(&module).unwrap();
-    let declaration = context
-        .intern_child(root, DefinitionKind::Function, "f", 0)
-        .unwrap();
-    let definitions = context.snapshot();
+    let root = DefinitionId::root(module.clone()).unwrap();
+    let declaration = root.child(DefinitionKind::Function, "f", 0).unwrap();
     let document = SourceDocument::new(
         vec![module],
         "src/lib.kgr".into(),
@@ -125,15 +119,15 @@ fn manifest_bounds_identity_authorities_wire_and_cancellation() {
     let manifest = SourceManifest {
         documents: vec![SourceDocumentAnchor::from_document(&document)],
         declarations: vec![AuthoredDeclaration {
-            declaration,
+            declaration: declaration.clone(),
             kind: AuthoredKind::Function,
             document: 0,
             range: Span::new(document.text.find("fn").unwrap(), document.text.len()),
             fingerprint: text_fingerprint("fn f() {}"),
         }],
     };
-    manifest.validate(&definitions, &cancel).unwrap();
-    let encoding = definitions.encode([declaration]).unwrap();
+    manifest.validate(&cancel).unwrap();
+    let encoding = PortableDefinitionTable::encode([&declaration]).unwrap();
     let codec = || {
         DefaultOptions::new()
             .with_fixint_encoding()
@@ -149,21 +143,18 @@ fn manifest_bounds_identity_authorities_wire_and_cancellation() {
         .unwrap()
         .decode(&decoding, &cancel)
         .unwrap();
-    decoded.validate(&decoding.table, &cancel).unwrap();
+    decoded.validate(&cancel).unwrap();
     assert_eq!(decoded.documents, manifest.documents);
     assert_eq!(
         decoded.declarations[0].range,
         manifest.declarations[0].range
     );
-    assert_eq!(
-        decoding
-            .table
-            .resolve(decoded.declarations[0].declaration)
-            .unwrap()
-            .to_name(),
-        definitions.resolve(declaration).unwrap().to_name()
-    );
-    let empty = definitions.encode([]).unwrap().table.decode().unwrap();
+    assert_eq!(decoded.declarations[0].declaration, declaration);
+    let empty = PortableDefinitionTable::encode([])
+        .unwrap()
+        .table
+        .decode()
+        .unwrap();
     assert!(
         codec()
             .deserialize::<SourceManifestRecord>(&bytes)
@@ -173,10 +164,10 @@ fn manifest_bounds_identity_authorities_wire_and_cancellation() {
     );
     let mut bad = manifest.clone();
     bad.documents.push(bad.documents[0].clone());
-    assert!(bad.validate(&definitions, &cancel).is_err());
+    assert!(bad.validate(&cancel).is_err());
     let mut bad = manifest.clone();
     bad.declarations.push(bad.declarations[0].clone());
-    assert!(bad.validate(&definitions, &cancel).is_err());
+    assert!(bad.validate(&cancel).is_err());
     for range in [
         Span::new(1, 1),
         Span::new(4, 3),
@@ -184,16 +175,16 @@ fn manifest_bounds_identity_authorities_wire_and_cancellation() {
     ] {
         let mut bad = manifest.clone();
         bad.declarations[0].range = range;
-        assert!(bad.validate(&definitions, &cancel).is_err());
+        assert!(bad.validate(&cancel).is_err());
     }
     let mut bad = manifest.clone();
     bad.declarations[0].document = u32::MAX;
-    assert!(bad.validate(&definitions, &cancel).is_err());
+    assert!(bad.validate(&cancel).is_err());
     let mut bad = manifest.clone();
     bad.documents[0].byte_length = MAX_SOURCE_BYTES as u64;
     assert_eq!(
         bad.validate_limits(&cancel),
-        Err(DefinitionMappingError::LimitExceeded)
+        Err(DefinitionReferenceError::LimitExceeded)
     );
     let mut bad = manifest.clone();
     bad.documents[0].modules.resize(
@@ -202,7 +193,7 @@ fn manifest_bounds_identity_authorities_wire_and_cancellation() {
     );
     assert_eq!(
         bad.validate_limits(&cancel),
-        Err(DefinitionMappingError::LimitExceeded)
+        Err(DefinitionReferenceError::LimitExceeded)
     );
     let mut oversized = bytes.clone();
     oversized[..8].copy_from_slice(&((MAX_TABLE_RECORDS + 1) as u64).to_le_bytes());
@@ -213,34 +204,28 @@ fn manifest_bounds_identity_authorities_wire_and_cancellation() {
     );
     cancel.cancel();
     assert_eq!(
-        manifest.validate(&definitions, &cancel),
-        Err(DefinitionMappingError::Cancelled)
+        manifest.validate(&cancel),
+        Err(DefinitionReferenceError::Cancelled)
     );
     assert!(matches!(
         SourceManifestRecord::encode(&manifest, &encoding, &cancel),
-        Err(DefinitionMappingError::Cancelled)
+        Err(DefinitionReferenceError::Cancelled)
     ));
     assert!(matches!(
         codec()
             .deserialize::<SourceManifestRecord>(&bytes)
             .unwrap()
             .decode(&decoding, &cancel),
-        Err(DefinitionMappingError::Cancelled)
+        Err(DefinitionReferenceError::Cancelled)
     ));
 }
 
 #[test]
-fn portable_source_records_remap_identity_and_reject_missing_references_and_counts() {
+fn portable_source_records_preserve_exact_identity_and_reject_missing_references_and_counts() {
     let cancel = CancellationToken::default();
-    let context = DefinitionContext::new().unwrap();
-    let root = context
-        .intern_root(&ModuleIdentity::single_file("source"))
-        .unwrap();
-    let declaration = context
-        .intern_child(root, DefinitionKind::Function, "f", 0)
-        .unwrap();
-    let definitions = context.snapshot();
-    let encoding = definitions.encode([declaration]).unwrap();
+    let root = DefinitionId::root(ModuleIdentity::single_file("source")).unwrap();
+    let declaration = root.child(DefinitionKind::Function, "f", 0).unwrap();
+    let encoding = PortableDefinitionTable::encode([&declaration]).unwrap();
     let mut package = empty();
     package.documents.push(SourceDocument::new(
         vec![ModuleIdentity::single_file("source")],
@@ -248,7 +233,7 @@ fn portable_source_records_remap_identity_and_reject_missing_references_and_coun
         "// π\r\nfn f() {}".into(),
     ));
     package.declarations.push(AuthoredDeclaration {
-        declaration,
+        declaration: declaration.clone(),
         kind: AuthoredKind::Function,
         document: 0,
         range: Span::new(7, 16),
@@ -266,15 +251,8 @@ fn portable_source_records_remap_identity_and_reject_missing_references_and_coun
     let record: SourcePackageRecord = codec().deserialize(&bytes).unwrap();
     let decoded = record.decode(&decoding, &cancel).unwrap();
     assert_eq!(decoded.documents, package.documents);
-    assert_eq!(
-        decoding
-            .table
-            .resolve(decoded.declarations[0].declaration)
-            .unwrap()
-            .to_name(),
-        definitions.resolve(declaration).unwrap().to_name()
-    );
-    let empty_encoding = definitions.encode([]).unwrap();
+    assert_eq!(decoded.declarations[0].declaration, declaration);
+    let empty_encoding = PortableDefinitionTable::encode([]).unwrap();
     let record: SourcePackageRecord = codec().deserialize(&bytes).unwrap();
     assert!(
         record
@@ -295,7 +273,7 @@ fn portable_source_records_remap_identity_and_reject_missing_references_and_coun
     );
     assert_eq!(
         oversized.validate_limits(&cancel),
-        Err(DefinitionMappingError::LimitExceeded)
+        Err(DefinitionReferenceError::LimitExceeded)
     );
     let mut malformed = codec()
         .serialize(&SourcePackageRecord::encode(&empty(), &empty_encoding, &cancel).unwrap())

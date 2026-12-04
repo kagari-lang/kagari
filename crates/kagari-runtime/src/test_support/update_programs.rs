@@ -12,7 +12,7 @@ use kagari_bytecode::{
     module::BytecodeModule,
     program::{BytecodeProgram, ModuleRef},
 };
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
+
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::program::{lower_program_to_mir, lower_program_to_mir_with_demands},
@@ -21,13 +21,10 @@ use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedComp
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 pub(crate) fn source_code(text: &str) -> VerifiedProgram {
-    VerifiedProgram::new(bytecode(text, None), &DefinitionContext::new().unwrap()).unwrap()
+    VerifiedProgram::new(bytecode(text, None), &Default::default()).unwrap()
 }
 
-pub(crate) fn bytecode(
-    text: &str,
-    baseline: Option<&ExecutableModule>,
-) -> DefinitionMetadata<BytecodeProgram> {
+pub(crate) fn bytecode(text: &str, baseline: Option<&ExecutableModule>) -> BytecodeProgram {
     let mut source = SourceDatabase::default();
     let root = source
         .set("exports.kgr", text.into(), SourceLayer::Base)
@@ -65,49 +62,30 @@ pub(crate) fn source_free_reload_results(
     source_free_program_results(loaded, bytecode(source, None))
 }
 
-pub(crate) fn source_free_artifact(
-    input: DefinitionMetadata<BytecodeProgram>,
-) -> DefinitionMetadata<KbcArtifact> {
-    let context = DefinitionContext::new().unwrap();
-    let program = input
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+pub(crate) fn source_free_artifact(input: BytecodeProgram) -> KbcArtifact {
     let artifact =
-        KbcArtifact::from_program(program, Default::default(), &context, &Default::default())
-            .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
-    KbcArtifact::from_bytes(&bytes).unwrap()
+        KbcArtifact::from_program(input, Default::default(), &Default::default()).unwrap();
+    KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
 }
 
 pub(crate) fn source_free_program_results(
     loaded: &ExecutableModule,
-    input: DefinitionMetadata<BytecodeProgram>,
+    input: BytecodeProgram,
 ) -> [Result<(), ReloadValidationError>; 2] {
     let artifact = source_free_artifact(input.clone());
-    let context = DefinitionContext::new().unwrap();
-    let program = input
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
-    let raw = validate_reload_candidate(loaded, program, Some(loaded), &context);
-    let decoded_context = DefinitionContext::new().unwrap();
-    let decoded = artifact
-        .import_into(&decoded_context, &Default::default())
-        .unwrap()
-        .into_records();
-    let artifact = validate_reload_artifact_candidate(
+    let cancel = Default::default();
+    let raw = validate_reload_candidate(loaded, input, Some(loaded), &cancel);
+    let decoded = validate_reload_artifact_candidate(
         loaded,
-        decoded,
+        artifact,
         &Default::default(),
         Some(loaded),
-        &decoded_context,
+        &cancel,
     );
-    [raw.map(|_| ()), artifact.map(|_| ())]
+    [raw.map(|_| ()), decoded.map(|_| ())]
 }
 
 pub(crate) fn load_empty(runtime: &mut Runtime, name: &str) -> InstalledProgram {
-    let context = DefinitionContext::new().unwrap();
     load_bytecode(
         runtime,
         name,
@@ -118,8 +96,7 @@ pub(crate) fn load_empty(runtime: &mut Runtime, name: &str) -> InstalledProgram 
                 ..Default::default()
             }],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .unwrap()
 }

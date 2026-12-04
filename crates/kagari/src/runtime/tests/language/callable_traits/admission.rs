@@ -2,9 +2,9 @@ use crate::BytecodeArtifact;
 use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
-    program::{identity, verify_program},
+    program::verify_program,
 };
-use kagari_common::identity::map::DefinitionContext;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::callable::witness::OperationWitness;
 use kagari_source::source::SourceFile;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -25,18 +25,8 @@ fn main() -> i32 { val runner: Invoke = Runner {}; runner.invoke(|x| x * 2) }
             Default::default(),
         )
         .unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let artifact = artifact
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
-    let table = identity::collect(
-        &artifact.program.modules.iter().collect::<Vec<_>>(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    verify_program(&artifact.program, &table, &Default::default()).unwrap();
+
+    verify_program(&artifact.program, &Default::default()).unwrap();
     for mutation in 0..5 {
         let mut program = artifact.program.clone();
         let contract = program
@@ -65,12 +55,12 @@ fn main() -> i32 { val runner: Invoke = Runner {}; runner.invoke(|x| x * 2) }
                 let OperationWitness::Selected(selected) = &mut contract.operations[0] else {
                     panic!("selected operation");
                 };
-                let view = table.resolve(selected.instance.declaration).unwrap();
-                let mut parent = context.intern_root(view.module()).unwrap();
-                for (index, segment) in view.segments().enumerate() {
+                let view = selected.instance.declaration.clone();
+                let mut parent = DefinitionId::root(view.module().clone()).unwrap();
+                for (index, segment) in view.segments().into_iter().enumerate() {
                     let name = if index == 0 { "main" } else { segment.name };
-                    parent = context
-                        .intern_child(parent, segment.kind, name, segment.occurrence)
+                    parent = parent
+                        .child(segment.kind, name, segment.occurrence)
                         .unwrap();
                 }
                 selected.instance.declaration = parent;
@@ -82,13 +72,8 @@ fn main() -> i32 { val runner: Invoke = Runner {}; runner.invoke(|x| x * 2) }
             }
         }
         assert!(
-            BytecodeArtifact::from_program(
-                program,
-                Default::default(),
-                &context,
-                &Default::default()
-            )
-            .is_err(),
+            BytecodeArtifact::from_program(program, Default::default(), &Default::default())
+                .is_err(),
             "forged witness {mutation}"
         );
     }

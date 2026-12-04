@@ -90,7 +90,7 @@ impl AotBundle {
             return Err(AotError("bundle content digest mismatch".into()));
         }
         let artifact = KbcArtifact::from_bytes(&bytecode).map_err(|e| AotError(e.to_string()))?;
-        if artifact.records().portable_mir.is_some() {
+        if artifact.portable_mir.is_some() {
             return Err(AotError(
                 "deployment bytecode must not contain compiler input".into(),
             ));

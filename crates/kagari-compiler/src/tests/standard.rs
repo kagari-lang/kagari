@@ -1,4 +1,3 @@
-use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_core_source::add_foundation;
 use kagari_runtime::host::HostError;
 use kagari_source::source_database::SourceSnapshot;
@@ -7,7 +6,7 @@ use kagari_stdlib::{io, portable};
 use kagari_types::declaration::executable::ExecutableModule;
 use std::sync::{Arc, LazyLock, Mutex};
 
-pub(super) type ProviderEvidence = DefinitionMetadata<ExecutableModule>;
+pub(super) type ProviderEvidence = ExecutableModule;
 
 pub(crate) fn capture(source: SourceSnapshot) -> SourceSnapshot {
     let recipients = source.package_ids();

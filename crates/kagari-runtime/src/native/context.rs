@@ -514,7 +514,7 @@ impl<'call> NativeCall<'call> {
     /// Borrow checked evidence retained by this call. Escaping typed handles
     /// explicitly promote the selection to independent ownership.
     pub fn selected(&self, key: &DeclaredCall) -> NativeResult<&'call LinkedCallable> {
-        self.function.check_requirement(self.owner, key)?;
+        self.function.check_requirement(key)?;
         self.selected_at(key.slot)
     }
 

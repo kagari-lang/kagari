@@ -8,8 +8,8 @@ use kagari_abi::representation::ValueType;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
 use kagari_contract::{
@@ -38,7 +38,7 @@ impl FieldRefRecord {
         value: &FieldRef,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             structure: value.structure,
@@ -46,7 +46,7 @@ impl FieldRefRecord {
                 .arguments
                 .iter()
                 .map(|value| {
-                    Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                    Ok::<_, DefinitionReferenceError>(WireType::encode(value, encoding, cancel)?)
                 })
                 .collect::<Result<_, _>>()?,
             slot: value.slot,
@@ -60,14 +60,14 @@ impl FieldRefRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<FieldRef, DefinitionMappingError> {
+    ) -> Result<FieldRef, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(FieldRef {
             structure: self.structure,
             arguments: self
                 .arguments
                 .into_iter()
-                .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                 .collect::<Result<_, _>>()?,
             slot: self.slot,
         })
@@ -124,7 +124,7 @@ impl CallTargetRecord {
         value: &CallTarget,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match value {
             CallTarget::Shared {
@@ -177,7 +177,7 @@ impl CallTargetRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<CallTarget, DefinitionMappingError> {
+    ) -> Result<CallTarget, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match self {
             Self::Shared {
@@ -212,7 +212,7 @@ impl CallTargetRecord {
             Self::RuntimeHelper(RuntimeHelperRecord::DynamicCall) => {
                 CallTarget::RuntimeHelper(RuntimeHelper::DynamicCall)
             }
-            Self::RuntimeHelper(_) => return Err(DefinitionMappingError::InvalidContract),
+            Self::RuntimeHelper(_) => return Err(DefinitionReferenceError::InvalidContract),
         })
     }
 }
@@ -225,12 +225,13 @@ mod tests {
         instruction::{CallTarget, RuntimeHelper},
     };
     use bincode::Options;
-    use kagari_common::identity::{map::DefinitionContext, mapping::DefinitionMappingError};
+    use kagari_common::identity::{
+        references::DefinitionReferenceError, wire::PortableDefinitionTable,
+    };
 
     #[test]
     fn dynamic_call_wire_tag_survives_retired_reflection_helpers() {
-        let context = DefinitionContext::new().unwrap();
-        let encoding = context.snapshot().encode([]).unwrap();
+        let encoding = PortableDefinitionTable::encode([]).unwrap();
         let cancel = Default::default();
         let target = CallTarget::RuntimeHelper(RuntimeHelper::DynamicCall);
         let record = CallTargetRecord::encode(&target, &encoding, &cancel).unwrap();
@@ -244,7 +245,7 @@ mod tests {
         assert!(codec().serialize(&retired).is_err());
         assert!(matches!(
             retired.decode(&decoding, &cancel),
-            Err(DefinitionMappingError::InvalidContract)
+            Err(DefinitionReferenceError::InvalidContract)
         ));
     }
 }

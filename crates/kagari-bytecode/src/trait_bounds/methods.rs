@@ -59,13 +59,7 @@ pub(super) fn valid(
                     )
                 }
             };
-            let Some(name) = catalog
-                .definitions()
-                .resolve(slot.method)
-                .ok()
-                .and_then(|view| view.last())
-                .map(|part| part.name)
-            else {
+            let Some(name) = slot.method.name() else {
                 return Ok(false);
             };
             let Some(method) = abi.methods.iter().find(|method| method.name == name) else {
@@ -79,7 +73,7 @@ pub(super) fn valid(
                 .collect();
             let parameters = body.map_or(&[][..], |body| body.parameters.as_slice());
             if slot.arguments.len() != parameters.len()
-                || !types_in_scope(&slot.arguments, &scope, cancel, catalog.definitions())
+                || !types_in_scope(&slot.arguments, &scope, cancel)
             {
                 return Ok(false);
             }
@@ -116,15 +110,10 @@ pub(super) fn valid(
             if actual != expected {
                 return Ok(false);
             }
-            let mut assumptions =
-                applied.apply_bounds(&abi.bounds, catalog.definitions(), cancel)?;
-            assumptions.extend(applied.apply_bounds(
-                &method.bounds,
-                catalog.definitions(),
-                cancel,
-            )?);
+            let mut assumptions = applied.apply_bounds(&abi.bounds, cancel)?;
+            assumptions.extend(applied.apply_bounds(&method.bounds, cancel)?);
             if let Some(body) = body {
-                for bound in entry.apply_bounds(&body.bounds, catalog.definitions(), cancel)? {
+                for bound in entry.apply_bounds(&body.bounds, cancel)? {
                     if !catalog.constraints_hold(
                         &bound.ty,
                         &bound.constraints,
@@ -136,7 +125,7 @@ pub(super) fn valid(
                 }
             }
             let target = ConcreteFunctionIdentity {
-                declaration: identity.declaration,
+                declaration: identity.declaration.clone(),
                 arguments: identity
                     .arguments
                     .iter()

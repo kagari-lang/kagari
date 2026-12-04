@@ -97,8 +97,7 @@ fn duplicate_declarations_have_no_winner_in_any_semantic_consumer() {
                     .is_none()
             );
             let diagnostics = analysis.result().diagnostics();
-            let authoring_facts = analysis.to_unverified(&Default::default()).unwrap();
-            let facts = authoring_facts.records().facts();
+            let facts = analysis.result().facts();
             let valid = facts
                 .aggregates
                 .structures()
@@ -109,18 +108,18 @@ fn duplicate_declarations_have_no_winner_in_any_semantic_consumer() {
                     facts
                         .aggregates
                         .implementation_count_bounded(
-                            analysis.definitions(),
                             &kagari_hir::types::NominalType {
                                 associated_types: Default::default(),
-                                declaration: *facts
+                                declaration: facts
                                     .declarations
                                     .definition(ResolvedName::Trait(item.id))
-                                    .unwrap(),
+                                    .unwrap()
+                                    .clone(),
                                 arguments: Vec::new(),
                             },
                             &TypeId::Struct(kagari_hir::types::NominalType {
                                 associated_types: Default::default(),
-                                declaration: valid.id,
+                                declaration: valid.id.clone(),
                                 arguments: Vec::new()
                             }),
                             ImplementationSearchContext {

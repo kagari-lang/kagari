@@ -22,11 +22,11 @@ use crate::{
     value::view::ValueView,
 };
 use kagari_bytecode::{instruction::NativeImportId, program::BytecodeProgram};
-use kagari_common::identity::metadata::DefinitionMetadata;
+
 use kagari_gc::heap::HeapStats;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
-fn compile(source: &str) -> DefinitionMetadata<BytecodeProgram> {
+fn compile(source: &str) -> BytecodeProgram {
     authored::compile("memory.kgr", source, &[]).into_unverified()
 }
 
@@ -171,7 +171,7 @@ fn assert_reclaimed(runtime: &mut Runtime, baseline: HeapStats) {
 
 fn native_lifecycle(
     provider: &NativeModule,
-    code: &DefinitionMetadata<BytecodeProgram>,
+    code: &BytecodeProgram,
     applications: usize,
     prepare: bool,
 ) -> (Phases, Counts) {
@@ -211,12 +211,7 @@ fn native_lifecycle(
                 runtime
                     .alloc_environment(
                         input_source.execution,
-                        EnvironmentRecord::new(
-                            &runtime.definition_context().snapshot(),
-                            body.parameters.clone(),
-                            arguments,
-                        )
-                        .unwrap(),
+                        EnvironmentRecord::new(&owner, body.parameters.clone(), arguments).unwrap(),
                         &[MetadataSource::Revision {
                             owner: &owner,
                             source: RevisionSource::Current,

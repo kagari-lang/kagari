@@ -2,10 +2,7 @@
 //! Collections and library traits are proved from carried implementation records.
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_types::{
     conversion as numeric,
@@ -18,15 +15,9 @@ use kagari_types::{
 };
 use std::collections::BTreeMap;
 
-pub fn applied(
-    kind: Protocol,
-    arguments: Vec<Ty>,
-    definitions: &DefinitionTable,
-) -> Result<NominalTy, TypeTransformError> {
+pub fn applied(kind: Protocol, arguments: Vec<Ty>) -> Result<NominalTy, TypeTransformError> {
     Ok(NominalTy {
-        declaration: kind
-            .definition(definitions)
-            .ok_or(TypeTransformError::InvalidContract)?,
+        declaration: kind.definition(),
         arguments,
         associated_types: BTreeMap::new(),
     })
@@ -36,43 +27,37 @@ pub fn requirements(
     interface: &NominalTy,
     receiver: &Ty,
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<Option<Vec<GenericBound>>, TypeTransformError> {
     let copier = TypeSubstitution::default();
     copier.apply_nominal(interface, cancel)?;
     copier.apply(receiver, cancel)?;
 
-    if Protocol::from_definition(&interface.declaration, definitions) == Some(Protocol::From)
+    if Protocol::from_definition(&interface.declaration) == Some(Protocol::From)
         && interface.associated_types.is_empty()
         && (interface.arguments.as_slice() == [receiver.clone()]
             || matches!((receiver, interface.arguments.as_slice()), (Ty::Builtin(target), [Ty::Builtin(source)]) if numeric::lossless_from(*source, *target)))
     {
         return Ok(Some(vec![]));
     }
-    if let Some(output) = operator_output(interface, receiver, definitions) {
+    if let Some(output) = operator_output(interface, receiver) {
         return Ok(interface
             .associated_types
             .iter()
             .all(|(member, ty)| {
-                Some(*member)
-                    == definitions.lookup_child(
-                        interface.declaration,
-                        DefinitionKind::AssociatedType,
-                        "Output",
-                        0,
-                    )
+                Some(member.clone())
+                    == (interface.declaration)
+                        .child(DefinitionKind::AssociatedType, "Output", 0)
+                        .ok()
                     && *ty == output
             })
             .then(Vec::new));
     }
-    Ok(
-        identity_iterator(interface, receiver, definitions).map(|required| {
-            vec![GenericBound {
-                ty: receiver.clone(),
-                constraints: vec![required],
-            }]
-        }),
-    )
+    Ok(identity_iterator(interface, receiver).map(|required| {
+        vec![GenericBound {
+            ty: receiver.clone(),
+            constraints: vec![required],
+        }]
+    }))
 }
 
 pub fn associated_output(
@@ -80,34 +65,26 @@ pub fn associated_output(
     receiver: &Ty,
     member: &DefinitionId,
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<Option<Ty>, TypeTransformError> {
     let copier = TypeSubstitution::default();
     copier.apply_nominal(interface, cancel)?;
     copier.apply(receiver, cancel)?;
 
     Ok(
-        if Some(*member)
-            == definitions.lookup_child(
-                interface.declaration,
-                DefinitionKind::AssociatedType,
-                "Output",
-                0,
-            )
+        if Some(member.clone())
+            == (interface.declaration)
+                .child(DefinitionKind::AssociatedType, "Output", 0)
+                .ok()
         {
-            operator_output(interface, receiver, definitions)
+            operator_output(interface, receiver)
         } else {
             None
         },
     )
 }
 
-fn operator_output(
-    interface: &NominalTy,
-    receiver: &Ty,
-    definitions: &DefinitionTable,
-) -> Option<Ty> {
-    let kind = Protocol::from_definition(&interface.declaration, definitions)?;
+fn operator_output(interface: &NominalTy, receiver: &Ty) -> Option<Ty> {
+    let kind = Protocol::from_definition(&interface.declaration)?;
     if kind == Protocol::Fn
         && let Ty::Function { params, result } = receiver
     {
@@ -152,42 +129,29 @@ fn operator_output(
     binary.then(|| receiver.clone())
 }
 
-pub fn identity_iterator(
-    interface: &NominalTy,
-    receiver: &Ty,
-    definitions: &DefinitionTable,
-) -> Option<NominalTy> {
-    if Protocol::from_definition(&interface.declaration, definitions) != Some(Protocol::Iterable)
+pub fn identity_iterator(interface: &NominalTy, receiver: &Ty) -> Option<NominalTy> {
+    if Protocol::from_definition(&interface.declaration) != Some(Protocol::Iterable)
         || !interface.arguments.is_empty()
     {
         return None;
     }
-    let mut required = applied(Protocol::Iterator, vec![], definitions).ok()?;
+    let mut required = applied(Protocol::Iterator, vec![]).ok()?;
     for (member, ty) in &interface.associated_types {
-        if Some(*member)
-            == definitions.lookup_child(
-                interface.declaration,
-                DefinitionKind::AssociatedType,
-                "Item",
-                0,
-            )
+        if Some(member.clone())
+            == (interface.declaration)
+                .child(DefinitionKind::AssociatedType, "Item", 0)
+                .ok()
         {
             required.associated_types.insert(
-                definitions.lookup_child(
-                    required.declaration,
-                    DefinitionKind::AssociatedType,
-                    "Item",
-                    0,
-                )?,
+                (required.declaration)
+                    .child(DefinitionKind::AssociatedType, "Item", 0)
+                    .ok()?,
                 ty.clone(),
             );
-        } else if Some(*member)
-            != definitions.lookup_child(
-                interface.declaration,
-                DefinitionKind::AssociatedType,
-                "Iter",
-                0,
-            )
+        } else if Some(member.clone())
+            != (interface.declaration)
+                .child(DefinitionKind::AssociatedType, "Iter", 0)
+                .ok()
             || ty != receiver
         {
             return None;

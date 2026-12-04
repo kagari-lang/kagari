@@ -32,7 +32,7 @@ use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
     program::BytecodeProgram,
 };
-use kagari_common::{cancellation::CancellationToken, identity::metadata::DefinitionMetadata};
+use kagari_common::cancellation::CancellationToken;
 
 use std::{
     num::NonZeroUsize,
@@ -61,7 +61,7 @@ fn module() -> NativeModule {
     module.finish().unwrap()
 }
 
-fn compile_test_bytecode(text: &str) -> DefinitionMetadata<BytecodeProgram> {
+fn compile_test_bytecode(text: &str) -> BytecodeProgram {
     let native = module();
     authored_standard::compile_with(
         "test.kgr",
@@ -103,10 +103,7 @@ fn runtime(
     runtime
 }
 
-fn route(
-    program: &DefinitionMetadata<BytecodeProgram>,
-    encoded: bool,
-) -> DefinitionMetadata<BytecodeProgram> {
+fn route(program: &BytecodeProgram, encoded: bool) -> BytecodeProgram {
     if encoded {
         round_trip_bytecode(program.clone())
     } else {
@@ -231,7 +228,7 @@ fn cancellation_in_callback_keeps_the_effect_and_is_sticky_only_in_its_session()
 fn callback_trap_preserves_the_public_caller_origin_and_debug_frames() {
     let source = include_str!("../../../../tests/fixtures/native/native-control-trap.kgr");
     let program = compile_test_bytecode(source);
-    let caller_offset = program.records().modules[program.records().root.index()]
+    let caller_offset = program.modules[program.root.index()]
         .functions
         .iter()
         .find(|function| function.name == "main")
@@ -333,7 +330,7 @@ fn host_reentry_returns_to_the_synchronous_native_caller() {
     let program = compile_test_bytecode(include_str!(
         "../../../../tests/fixtures/native/native-control-reentry.kgr"
     ));
-    let root = &program.records().modules[program.records().root.index()];
+    let root = &program.modules[program.root.index()];
     let inner = root
         .functions
         .iter()
@@ -420,7 +417,7 @@ fn main() -> i32 {{ print("invoke"); 0 }}
     };
     let old_program = program(41);
     let new_program = program(42);
-    let consume = new_program.records().modules[new_program.records().root.index()]
+    let consume = new_program.modules[new_program.root.index()]
         .functions
         .iter()
         .find(|function| function.name == "consume")

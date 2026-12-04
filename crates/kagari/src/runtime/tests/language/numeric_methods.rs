@@ -45,7 +45,7 @@ fn compile(source: &str) -> Program {
             Default::default(),
         )
         .unwrap_or_else(|error| panic!("{error:?}\n{source}"));
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let decoded = BytecodeArtifact::from_bytes(&bytes).unwrap();
     Program::from_artifact(decoded, &Default::default(), &Default::default()).unwrap()
 }

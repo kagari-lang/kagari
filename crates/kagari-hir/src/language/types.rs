@@ -10,12 +10,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind,
-        mapping::{DefinitionMapper, DefinitionMappingError},
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
@@ -48,15 +43,10 @@ pub(crate) fn validate_constructors(
         let owner = declarations
             .definition(ResolvedName::NativeType(item.id))
             .expect("collected native declaration");
-        let definitions = declarations.definitions();
         let constructor = if item.is_host {
-            // A Host cannot claim a reserved Native constructor's name.
-            let view = definitions
-                .resolve(*owner)
-                .map_err(DefinitionMappingError::from)?;
-            NativeTypeConstructor::reserved_name(view.module(), &item.name)
+            NativeTypeConstructor::reserved_name(owner.module(), &item.name)
         } else {
-            NativeTypeConstructor::from_definition(*owner, definitions)
+            NativeTypeConstructor::from_definition(owner)
         };
         let Some(constructor) = constructor else {
             continue;
@@ -83,7 +73,7 @@ pub(crate) fn validate_constructors(
 }
 
 /// Checked constructor identity, independent of registration storage/layout policy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TypeConstructor {
     Native {
         declaration: DefinitionId,
@@ -95,16 +85,12 @@ pub(crate) enum TypeConstructor {
 }
 
 impl TypeConstructor {
-    pub(crate) fn declaration(
-        declaration: DefinitionId,
-        arity: usize,
-        definitions: &DefinitionTable,
-    ) -> Option<Self> {
-        let kind = definitions.resolve(declaration).ok()?.last()?.kind;
+    pub(crate) fn declaration(declaration: DefinitionId, arity: usize) -> Option<Self> {
+        let kind = declaration.kind()?;
         Some(match kind {
             DefinitionKind::HostType => Self::Host(declaration),
             DefinitionKind::NativeType => {
-                match NativeTypeConstructor::from_definition(declaration, definitions) {
+                match NativeTypeConstructor::from_definition(&declaration) {
                     Some(NativeTypeConstructor::String) => Self::String,
                     Some(NativeTypeConstructor::Range(kind)) => Self::Range(kind),
                     None => Self::Native { declaration, arity },
@@ -114,9 +100,9 @@ impl TypeConstructor {
         })
     }
 
-    pub(crate) fn arity(self) -> usize {
+    pub(crate) fn arity(&self) -> usize {
         match self {
-            Self::Native { arity, .. } => arity,
+            Self::Native { arity, .. } => *arity,
             Self::Host(_) | Self::String | Self::Range(RangeKind::Full) => 0,
             Self::Range(_) => 1,
         }
@@ -142,39 +128,5 @@ impl TypeConstructor {
             ),
             Self::Range(kind) => TypeId::Range(first(), kind),
         })
-    }
-}
-
-impl RemapDefinitions for TypeConstructor {
-    fn remap_definitions(
-        &self,
-        mapper: &mut DefinitionMapper<'_>,
-    ) -> Result<Self, DefinitionMappingError> {
-        mapper.check()?;
-        Ok(match self {
-            Self::Native { declaration, arity } => Self::Native {
-                declaration: mapper.reference(declaration)?,
-                arity: *arity,
-            },
-            Self::Host(id) => Self::Host(mapper.reference(id)?),
-            _ => *self,
-        })
-    }
-}
-
-impl DefinitionReferences for TypeConstructor {
-    fn visit_definition_ids(
-        &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionMappingError>,
-        cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
-        cancel
-            .check()
-            .map_err(|_| DefinitionMappingError::Cancelled)?;
-        match self {
-            Self::Native { declaration, .. } | Self::Host(declaration) => visit(declaration)?,
-            _ => {}
-        }
-        Ok(())
     }
 }

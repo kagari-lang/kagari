@@ -22,10 +22,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_contract::{
     callable::interface::dynamic_interface_valid,
@@ -47,21 +44,15 @@ use kagari_types::{
 
 use std::{borrow::Cow, collections::HashSet};
 
-fn contract<'a>(
-    id: &DefinitionId,
-    closure: &[&'a BytecodeModule],
-    definitions: &DefinitionTable,
-) -> Option<&'a TraitDef> {
-    let identity = definitions.resolve(*id).ok()?;
+fn contract<'a>(id: &DefinitionId, closure: &[&'a BytecodeModule]) -> Option<&'a TraitDef> {
     let owner = closure
         .iter()
-        .find(|module| &module.identity == identity.module())?;
+        .find(|module| &module.identity == id.module())?;
     abi::trait_contract(
         &owner.identity,
         &owner.public_items,
         &owner.trait_contracts,
         id,
-        definitions,
     )
 }
 
@@ -70,10 +61,9 @@ pub fn interface_ancestors(
     interface: &NominalTy,
     receiver: &Ty,
     closure: &[&BytecodeModule],
-    definitions: &DefinitionTable,
 ) -> Option<Vec<NominalTy>> {
     trait_inheritance::trait_closure(interface, receiver, &CancellationToken::default(), &|id| {
-        contract(id, closure, definitions)
+        contract(id, closure)
     })
     .ok()
 }
@@ -83,15 +73,10 @@ pub fn interface_views(
     interface: &NominalTy,
     receiver: &Ty,
     closure: &[&BytecodeModule],
-    definitions: &DefinitionTable,
 ) -> Option<Vec<NominalTy>> {
-    trait_inheritance::interface_views(
-        interface,
-        receiver,
-        &CancellationToken::default(),
-        definitions,
-        &|id| contract(id, closure, definitions),
-    )
+    trait_inheritance::interface_views(interface, receiver, &CancellationToken::default(), &|id| {
+        contract(id, closure)
+    })
     .ok()
 }
 
@@ -99,32 +84,22 @@ fn executable_interface(
     scope: &[GenericParam],
     applied: &NominalTy,
     closure: &[&BytecodeModule],
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> bool {
-    dynamic_interface_valid(
-        scope,
-        applied,
-        &|id| contract(id, closure, definitions),
-        definitions,
-        cancel,
-    )
-    .unwrap_or(false)
+    dynamic_interface_valid(scope, applied, &|id| contract(id, closure), cancel).unwrap_or(false)
 }
 
-fn declarations<'a>(
-    module: &'a BytecodeModule,
-    definitions: &DefinitionTable,
-) -> Result<Vec<(DefinitionId, &'a TraitDef)>, LinkedValidationError> {
-    let root = definitions
-        .lookup_root(&module.identity)
-        .ok_or(LinkedValidationError::Contract)?;
+fn declarations(
+    module: &BytecodeModule,
+) -> Result<Vec<(DefinitionId, &TraitDef)>, LinkedValidationError> {
+    let root =
+        DefinitionId::root(module.identity.clone()).map_err(|_| LinkedValidationError::Contract)?;
     let mut declarations = Vec::new();
     for item in &module.public_items {
         if let PublicItem::Trait(record) = item {
-            let id = definitions
-                .lookup_child(root, DefinitionKind::Trait, &record.name, 0)
-                .ok_or(LinkedValidationError::Contract)?;
+            let id = root
+                .child(DefinitionKind::Trait, &record.name, 0)
+                .map_err(|_| LinkedValidationError::Contract)?;
             declarations.push((id, record));
         }
     }
@@ -132,7 +107,7 @@ fn declarations<'a>(
         module
             .trait_contracts
             .iter()
-            .map(|record| (record.declaration, &record.abi)),
+            .map(|record| (record.declaration.clone(), &record.abi)),
     );
     Ok(declarations)
 }
@@ -192,11 +167,8 @@ fn linked_bounds_match(
     let catalog = &scope.catalog;
     let declarations = &resources.declarations[index];
     let tables = &resources.tables[index];
-    let definitions = catalog.definitions();
-    applications::validate(catalog, module, closure, cancel, definitions)?;
-    if !views::valid(module, closure, cancel, definitions)
-        .map_err(|_| LinkedValidationError::InterfaceTable)?
-    {
+    applications::validate(catalog, module, closure, cancel)?;
+    if !views::valid(module, closure, cancel).map_err(|_| LinkedValidationError::InterfaceTable)? {
         return Err(LinkedValidationError::InterfaceTable);
     }
     if !methods::valid(module, catalog, cancel)
@@ -207,7 +179,7 @@ fn linked_bounds_match(
     if !shared::valid(module, closure, program, catalog, cancel)? {
         return Ok(false);
     }
-    if !instruction_contracts_match(module, closure, program, definitions, cancel) {
+    if !instruction_contracts_match(module, closure, program, cancel) {
         return Ok(false);
     }
     for function in &module.functions {
@@ -333,7 +305,6 @@ fn linked_bounds_match(
                         table.instantiate(
                             arguments,
                             body.map_or(&[], |body| body.parameters.as_slice()),
-                            definitions,
                         )
                     }
                     _ => None,
@@ -356,8 +327,7 @@ fn linked_bounds_match(
                 ..
             } = instruction
             {
-                let Some(declaration) = contract(&call.interface.declaration, closure, definitions)
-                else {
+                let Some(declaration) = contract(&call.interface.declaration, closure) else {
                     return Ok(false);
                 };
                 let body = function.metadata.semantic.generic.as_ref();
@@ -371,7 +341,7 @@ fn linked_bounds_match(
                     return Ok(false);
                 }
                 for operation in &call.operations {
-                    if !callables::witness_valid(operation, closure, definitions) {
+                    if !callables::witness_valid(operation, closure) {
                         return Ok(false);
                     }
                 }
@@ -380,7 +350,7 @@ fn linked_bounds_match(
         if !function
             .metadata
             .semantic
-            .protocol_adapter_valid(function.identity.as_ref(), definitions)
+            .protocol_adapter_valid(function.identity.as_ref())
         {
             return Ok(false);
         }
@@ -410,30 +380,29 @@ fn linked_bounds_match(
         return Ok(false);
     }
     if module.native_declarations.iter().any(|declaration| {
-        if let Some(entry) = FoundationNative::for_id(declaration.declaration, definitions) {
-            !entry.declaration_matches(declaration, definitions)
-                || !entry.schema_matches(&module.identity, &module.public_items, definitions)
+        if let Some(entry) = FoundationNative::for_id(&declaration.declaration) {
+            !entry.declaration_matches(declaration)
+                || !entry.schema_matches(&module.identity, &module.public_items)
         } else {
-            matches!(declaration.function.implementation, CallableImplementation::Native(binding)
-                if FoundationNative::for_id(binding, definitions).is_some())
+            matches!(&declaration.function.implementation, CallableImplementation::Native(binding)
+                if FoundationNative::for_id(binding).is_some())
         }
     }) || module.public_items.iter().any(|item| {
         matches!(item, PublicItem::Function(function)
-            if matches!(function.implementation, CallableImplementation::Native(binding)
-                if FoundationNative::for_id(binding, definitions).is_some()))
+            if matches!(&function.implementation, CallableImplementation::Native(binding)
+                if FoundationNative::for_id(binding).is_some()))
     }) {
         return Ok(false);
     }
     let required_paths: HashSet<_> = module.path_declarations.iter().collect();
     for import in &module.native_imports {
-        if !FoundationNative::import_allowed(import, &module.identity, definitions) {
+        if !FoundationNative::import_allowed(import, &module.identity) {
             return Ok(false);
         }
-        let Some(owner) = closure.iter().find(|owner| {
-            definitions
-                .resolve(import.instance.declaration)
-                .is_ok_and(|view| view.module() == &owner.identity)
-        }) else {
+        let Some(owner) = closure
+            .iter()
+            .find(|owner| import.instance.declaration.module() == &owner.identity)
+        else {
             return Ok(false);
         };
         let Some(declaration) = owner
@@ -451,25 +420,25 @@ fn linked_bounds_match(
             return Err(LinkedValidationError::Path);
         }
         if !import.matches_declaration(declaration, catalog, cancel)?
-            || !views::native_result_valid(import, closure, definitions, cancel)
+            || !views::native_result_valid(import, closure, cancel)
         {
             return Ok(false);
         }
         if import
             .callables
             .iter()
-            .any(|call| !callables::witness_valid(call, closure, definitions))
+            .any(|call| !callables::witness_valid(call, closure))
         {
             return Ok(false);
         }
     }
     // Validate unused declaration graphs and constructor references too.
-    for &(id, record) in declarations {
+    for (id, record) in declarations {
         cancel
             .check()
             .map_err(|_| LinkedValidationError::Cancelled)?;
         let applied = NominalTy {
-            declaration: id,
+            declaration: id.clone(),
             arguments: record
                 .generic_params
                 .iter()
@@ -477,7 +446,7 @@ fn linked_bounds_match(
                 .collect(),
             associated_types: Default::default(),
         };
-        catalog.ancestry(&applied, &Ty::SelfType(id), cancel)?;
+        catalog.ancestry(&applied, &Ty::SelfType(id.clone()), cancel)?;
     }
     for table in tables {
         cancel
@@ -508,7 +477,7 @@ fn linked_bounds_match(
         let Ty::Trait(interface) = &table.trait_type else {
             return Ok(false);
         };
-        let Some(record) = contract(&interface.declaration, closure, definitions) else {
+        let Some(record) = contract(&interface.declaration, closure) else {
             return Ok(false);
         };
         if interface.associated_types.len()
@@ -517,14 +486,13 @@ fn linked_bounds_match(
                 .iter()
                 .filter(|member| member.generic_params.is_empty())
                 .count()
-            || !verify::interface_constants_match(table, record, definitions)
-            || !verify::interface_families_match(table, record, cancel, definitions)
+            || !verify::interface_constants_match(table, record)
+            || !verify::interface_families_match(table, record, cancel)
             || !verify::interface_methods_match(
                 table,
                 record,
                 &|ty| catalog.normalize(ty, cancel),
                 cancel,
-                definitions,
             )
         {
             return Ok(false);
@@ -548,7 +516,7 @@ fn linked_bounds_match(
         }
         let Some(table) = module.public_items.iter().find_map(|item| match item {
             PublicItem::InterfaceTable(table) if table.declaration == linked.declaration => {
-                table.instantiate(&linked.arguments, &table.generic_params, definitions)
+                table.instantiate(&linked.arguments, &table.generic_params)
             }
             _ => None,
         }) else {
@@ -572,11 +540,10 @@ fn parents_proven(
     closure: &[&BytecodeModule],
     cancel: &CancellationToken,
 ) -> Result<bool, TypeTransformError> {
-    let definitions = catalog.definitions();
     // Offline host declarations may advertise traits outside this program.
     if matches!(receiver, Ty::Host(_))
-        && Protocol::from_definition(&interface.declaration, definitions).is_none()
-        && contract(&interface.declaration, closure, definitions).is_none()
+        && Protocol::from_definition(&interface.declaration).is_none()
+        && contract(&interface.declaration, closure).is_none()
     {
         return Ok(true);
     }
@@ -597,7 +564,6 @@ fn instruction_contracts_match(
     module: &BytecodeModule,
     closure: &[&BytecodeModule],
     program: Option<&BytecodeProgram>,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> bool {
     for (function, instruction) in module.functions.iter().flat_map(|function| {
@@ -614,8 +580,7 @@ fn instruction_contracts_match(
                 source,
                 &Ty::Trait(source.clone()),
                 cancel,
-                definitions,
-                &|id| contract(id, closure, definitions),
+                &|id| contract(id, closure),
             ) else {
                 return false;
             };
@@ -653,7 +618,6 @@ fn instruction_contracts_match(
                             .generic
                             .as_ref()
                             .map_or(&[][..], |body| body.parameters.as_slice()),
-                        definitions,
                     )
                 }
                 _ => None,
@@ -672,7 +636,6 @@ fn instruction_contracts_match(
                     .map_or(&[][..], |body| body.parameters.as_slice()),
                 applied,
                 closure,
-                definitions,
                 cancel,
             ) {
                 return false;

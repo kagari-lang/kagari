@@ -10,7 +10,6 @@ use crate::bytecode_fixture::load_bytecode;
 mod native_schema_derive;
 mod native_schema_serde;
 use kagari_bytecode::{artifact::KbcArtifact, program::BytecodeProgram};
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
 use kagari_derive::KagariValue;
 use kagari_runtime::{
     Runtime, RuntimeConfig,
@@ -79,7 +78,7 @@ fn offline_schemas_reserve_recursive_headers_and_keep_ordinary_writable_fields()
         .unwrap();
     assert!(leaf.mutable);
     assert!(
-        matches!(&leaf.ty, Ty::Struct(reference) if module.definitions().resolve(reference.declaration).unwrap().last().is_some_and(|part| part.name == "Leaf"))
+        matches!(&leaf.ty, Ty::Struct(reference) if reference.declaration.name() == Some("Leaf"))
     );
     let children = tree
         .fields
@@ -92,14 +91,7 @@ fn offline_schemas_reserve_recursive_headers_and_keep_ordinary_writable_fields()
     let [Ty::Struct(recursive)] = option.arguments.as_slice() else {
         panic!("recursive Tree")
     };
-    assert!(
-        module
-            .definitions()
-            .resolve(recursive.declaration)
-            .unwrap()
-            .last()
-            .is_some_and(|part| part.name == "Tree")
-    );
+    assert_eq!(recursive.declaration.name(), Some("Tree"));
     assert_eq!(module.declaration().types.len(), 3);
     assert!(module.declaration().functions.is_empty());
     assert!(module.declaration().implementations.is_empty());
@@ -118,12 +110,7 @@ fn catalog_local_rust_identity_rejects_duplicate_module_install_atomically() {
         let Ty::Struct(nominal) = ty.abi() else {
             panic!("struct schema")
         };
-        ty.definitions()
-            .unwrap()
-            .resolve(nominal.declaration)
-            .unwrap()
-            .module()
-            .clone()
+        nominal.declaration.module().clone()
     };
     assert_ne!(owner(&first_type), owner(&second_type));
     let mut runtime = Runtime::default();
@@ -132,7 +119,7 @@ fn catalog_local_rust_identity_rejects_duplicate_module_install_atomically() {
     first.install(&mut runtime).unwrap();
 }
 
-fn program(module: &NativeModule) -> DefinitionMetadata<BytecodeProgram> {
+fn program(module: &NativeModule) -> BytecodeProgram {
     program_for_source(
         module,
         include_str!("fixtures/native/schema_tree.kgr"),
@@ -140,27 +127,14 @@ fn program(module: &NativeModule) -> DefinitionMetadata<BytecodeProgram> {
     )
 }
 
-fn program_for_source(
-    module: &NativeModule,
-    text: &str,
-    provider: &str,
-) -> DefinitionMetadata<BytecodeProgram> {
-    let context = DefinitionContext::new().unwrap();
-    let bytecode = authored::compile("schema.kgr", text, &[(module, provider)])
-        .into_unverified()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+fn program_for_source(module: &NativeModule, text: &str, provider: &str) -> BytecodeProgram {
+    let bytecode = authored::compile("schema.kgr", text, &[(module, provider)]).into_unverified();
     let artifact =
-        KbcArtifact::from_program(bytecode, Default::default(), &context, &Default::default())
-            .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
+        KbcArtifact::from_program(bytecode, Default::default(), &Default::default()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     KbcArtifact::from_bytes(&bytes)
         .unwrap()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records()
-        .into_verified(&Default::default(), &context, &Default::default())
+        .into_verified(&Default::default(), &Default::default())
         .unwrap()
         .into_bytecode()
         .into_unverified()
@@ -176,9 +150,7 @@ fn source_free_loading_checks_registered_schema_without_native_calls() {
     // Compile a separately valid provider with the same identity but a changed
     // field capability. This reaches installed-contract validation rather than
     // only proving that bytecode rejects an internally inconsistent layout.
-    let metadata = module.to_declaration();
-    let definitions = metadata.definitions().clone();
-    let mut declaration = metadata.into_records();
+    let mut declaration = module.to_declaration();
     declaration
         .types
         .iter_mut()
@@ -187,14 +159,10 @@ fn source_free_loading_checks_registered_schema_without_native_calls() {
         .fields[0]
         .mutable = false;
     let providers = catalog();
-    let altered = ModuleBuilder::from_declaration(
-        DefinitionMetadata::checked(definitions, declaration, &Default::default()).unwrap(),
-        providers,
-        BTreeMap::new(),
-    )
-    .unwrap()
-    .finish()
-    .unwrap();
+    let altered = ModuleBuilder::from_declaration(declaration, providers, BTreeMap::new())
+        .unwrap()
+        .finish()
+        .unwrap();
     let failure = load_bytecode(
         &mut runtime,
         "corrupt",

@@ -6,7 +6,6 @@ use crate::{
         assembly::{
             ModuleDefinition, ModuleSetBuilder, SendModuleAssembly,
             authoring::{PendingBinding, SealedPreparation},
-            conflict,
         },
         binding::{Codec, NativeBinding, NativeResult},
         catalog::DeclarationCatalog,
@@ -16,7 +15,7 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_common::identity::{ModuleIdentity, metadata::DefinitionMetadata};
+use kagari_common::identity::ModuleIdentity;
 use kagari_types::declaration::{FnDecl, TypeDefKind, native::NativeStorageLayout};
 use std::{
     cell::Cell,
@@ -90,7 +89,7 @@ fn transfer_drops_local_authoring_and_prepares_once_on_destination_thread() {
             "Payload",
             TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
             0,
-            |_, _| Ok(()),
+            |_| Ok(()),
         )?;
         module.bind_storage(&payload, NativeStorage::data::<Payload>())?;
         module.inherent(payload.apply([])?, |methods| {
@@ -119,7 +118,7 @@ fn transfer_drops_local_authoring_and_prepares_once_on_destination_thread() {
             methods.define(
                 MethodDecl::static_method("factory").implementation_with_send(move |view| {
                     assert_ne!(thread::current().id(), source_thread);
-                    assert_eq!(view.declaration().records().function.params.len(), 0);
+                    assert_eq!(view.declaration().function.params.len(), 0);
                     factory_state.set(factory_state.get() + 1);
                     factory_count.fetch_add(1, Ordering::SeqCst);
                     Ok(LocalAdapter {
@@ -159,17 +158,12 @@ fn transfer_drops_local_authoring_and_prepares_once_on_destination_thread() {
     assert_eq!(factories.load(Ordering::SeqCst), 0);
     assert_eq!(prepares.load(Ordering::SeqCst), 0);
     let before = snapshot.modules()[0]
-        .records()
-        .compiler_input_bytes(snapshot.modules()[0].definitions(), &Default::default())
+        .compiler_input_bytes(&Default::default())
         .unwrap();
     let transferred_snapshot = transferred.declarations();
     assert_eq!(
         transferred_snapshot.modules()[0]
-            .records()
-            .compiler_input_bytes(
-                transferred_snapshot.modules()[0].definitions(),
-                &Default::default(),
-            )
+            .compiler_input_bytes(&Default::default())
             .unwrap(),
         before
     );
@@ -180,7 +174,7 @@ fn transfer_drops_local_authoring_and_prepares_once_on_destination_thread() {
         assert_eq!(
             module
                 .declaration()
-                .compiler_input_bytes(module.definitions(), &Default::default())
+                .compiler_input_bytes(&Default::default())
                 .unwrap(),
             before
         );
@@ -233,7 +227,7 @@ fn local_pending_rejection_reports_canonical_target_without_preparation() {
         );
         assert_eq!(factories.get(), 0);
         assert_eq!(prepares.load(Ordering::SeqCst), 0);
-        assert_eq!(snapshot.modules()[0].records().functions[0].name, "local");
+        assert_eq!(snapshot.modules()[0].functions[0].name, "local");
     }
 }
 
@@ -246,13 +240,10 @@ fn default_wrapper_preserves_local_or_transferable_category_and_authored_signatu
         let prepare_count = prepares.clone();
         let mut set = ModuleSetBuilder::new(&DeclarationCatalog::default()).unwrap();
         set.add(ModuleDefinition::new(owner(), move |module| {
-            let interface = module.define_trait("Run", 0, |_, _| Ok(()))?;
+            let interface = module.define_trait("Run", 0, |_| Ok(()))?;
             let factory = move |view: &SealedPreparation<'_>| {
                 factory_count.fetch_add(1, Ordering::SeqCst);
-                assert_eq!(
-                    view.declaration().records().function.generic_params.len(),
-                    1
-                );
+                assert_eq!(view.declaration().function.generic_params.len(), 1);
                 Ok(LocalAdapter {
                     state: Rc::new(Cell::new(0)),
                     prepares: prepare_count,
@@ -279,14 +270,10 @@ fn default_wrapper_preserves_local_or_transferable_category_and_authored_signatu
                 assert_eq!(
                     modules[0]
                         .declaration()
-                        .compiler_input_bytes(modules[0].definitions(), &Default::default())
+                        .compiler_input_bytes(&Default::default())
                         .unwrap(),
                     snapshot.modules()[0]
-                        .records()
-                        .compiler_input_bytes(
-                            snapshot.modules()[0].definitions(),
-                            &Default::default()
-                        )
+                        .compiler_input_bytes(&Default::default())
                         .unwrap(),
                 );
             })
@@ -321,7 +308,7 @@ fn transferable_default_still_rejects_foreign_token_owners() {
             FunctionDecl::new("foreign"),
             PendingBinding::implementation_send(unit_binding(0)),
         ))?;
-        let interface = module.define_trait("Run", 0, |_, _| Ok(()))?;
+        let interface = module.define_trait("Run", 0, |_| Ok(()))?;
         module.define_trait_default(
             &interface,
             MethodDecl::static_method("run").implementation_with_send(move |view| {
@@ -333,12 +320,7 @@ fn transferable_default_still_rejects_foreign_token_owners() {
                     .find(|declaration| declaration.function.name == "foreign")
                     .unwrap()
                     .clone();
-                let foreign = DefinitionMetadata::checked(
-                    view.catalog().definitions(),
-                    foreign,
-                    &Default::default(),
-                )
-                .map_err(conflict)?;
+
                 Ok(NativeBinding::declared(&foreign, |_, (): ()| Ok(())))
             }),
         )?;

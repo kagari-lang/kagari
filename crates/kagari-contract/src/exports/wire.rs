@@ -1,14 +1,14 @@
 //! Bounded export records with explicit portable definition references.
 
 use crate::exports::{ExportNamespace, MAX_EXPORT_RECORDS, ProgramExports, TypeExport};
+use crate::types::identity::wire_error;
 use kagari_common::{
     cancellation::CancellationToken,
     decode_limits::bounded_vec,
     identity::{
         ModuleIdentity,
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
-        wire::PortableDefinitionRef,
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
 use kagari_types::ty::wire::WireType;
@@ -48,10 +48,12 @@ impl TypeExportRecord {
         value: &TypeExport,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match value {
-            TypeExport::Declaration(id) => Self::Declaration(encoding.reference(*id)?),
+            TypeExport::Declaration(id) => {
+                Self::Declaration(encoding.reference(id).map_err(wire_error)?)
+            }
             TypeExport::Closed(ty) => Self::Closed(WireType::encode(ty, encoding, cancel)?),
             TypeExport::OpenAlias { arity } => Self::OpenAlias { arity: *arity },
         })
@@ -61,10 +63,12 @@ impl TypeExportRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<TypeExport, DefinitionMappingError> {
+    ) -> Result<TypeExport, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match self {
-            Self::Declaration(id) => TypeExport::Declaration(decoding.resolve(id)?),
+            Self::Declaration(id) => {
+                TypeExport::Declaration(decoding.resolve(id).map_err(wire_error)?)
+            }
             Self::Closed(ty) => TypeExport::Closed(ty.decode(decoding, cancel)?),
             Self::OpenAlias { arity } => TypeExport::OpenAlias { arity },
         })
@@ -83,7 +87,7 @@ impl ProgramExportsRecord {
         value: &ProgramExports,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         value.check_shape(cancel)?;
         Ok(Self {
             namespaces: value
@@ -103,9 +107,9 @@ impl ProgramExportsRecord {
                             .iter()
                             .map(|(name, id)| {
                                 check_cancel(cancel)?;
-                                Ok((name.clone(), encoding.reference(*id)?))
+                                Ok((name.clone(), encoding.reference(id).map_err(wire_error)?))
                             })
-                            .collect::<Result<_, DefinitionMappingError>>()?,
+                            .collect::<Result<_, DefinitionReferenceError>>()?,
                         types: namespace
                             .types
                             .iter()
@@ -115,11 +119,15 @@ impl ProgramExportsRecord {
                                     TypeExportRecord::encode(export, encoding, cancel)?,
                                 ))
                             })
-                            .collect::<Result<_, DefinitionMappingError>>()?,
+                            .collect::<Result<_, DefinitionReferenceError>>()?,
                     })
                 })
-                .collect::<Result<_, DefinitionMappingError>>()?,
-            entry: value.entry.map(|id| encoding.reference(id)).transpose()?,
+                .collect::<Result<_, DefinitionReferenceError>>()?,
+            entry: value
+                .entry
+                .as_ref()
+                .map(|id| encoding.reference(id).map_err(wire_error))
+                .transpose()?,
         })
     }
 
@@ -129,10 +137,13 @@ impl ProgramExportsRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<ProgramExports, DefinitionMappingError> {
+    ) -> Result<ProgramExports, DefinitionReferenceError> {
         check_cancel(cancel)?;
         let mut result = ProgramExports {
-            entry: self.entry.map(|id| decoding.resolve(id)).transpose()?,
+            entry: self
+                .entry
+                .map(|id| decoding.resolve(id).map_err(wire_error))
+                .transpose()?,
             ..Default::default()
         };
         let mut count = self.namespaces.len() + usize::from(result.entry.is_some());
@@ -143,22 +154,22 @@ impl ProgramExportsRecord {
                 .and_then(|count| count.checked_add(record.functions.len()))
                 .and_then(|count| count.checked_add(record.types.len()))
                 .filter(|count| *count <= MAX_EXPORT_RECORDS)
-                .ok_or(DefinitionMappingError::LimitExceeded)?;
+                .ok_or(DefinitionReferenceError::LimitExceeded)?;
             let mut namespace = ExportNamespace::default();
             for (name, identity) in record.modules {
                 check_cancel(cancel)?;
                 if namespace.modules.insert(name, identity).is_some() {
-                    return Err(DefinitionMappingError::InvalidContract);
+                    return Err(DefinitionReferenceError::InvalidContract);
                 }
             }
             for (name, id) in record.functions {
                 check_cancel(cancel)?;
                 if namespace
                     .functions
-                    .insert(name, decoding.resolve(id)?)
+                    .insert(name, decoding.resolve(id).map_err(wire_error)?)
                     .is_some()
                 {
-                    return Err(DefinitionMappingError::InvalidContract);
+                    return Err(DefinitionReferenceError::InvalidContract);
                 }
             }
             for (name, export) in record.types {
@@ -168,7 +179,7 @@ impl ProgramExportsRecord {
                     .insert(name, export.decode(decoding, cancel)?)
                     .is_some()
                 {
-                    return Err(DefinitionMappingError::InvalidContract);
+                    return Err(DefinitionReferenceError::InvalidContract);
                 }
             }
             if result
@@ -176,7 +187,7 @@ impl ProgramExportsRecord {
                 .insert(record.identity, namespace)
                 .is_some()
             {
-                return Err(DefinitionMappingError::InvalidContract);
+                return Err(DefinitionReferenceError::InvalidContract);
             }
         }
         result.check_shape(cancel)?;

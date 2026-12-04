@@ -10,7 +10,7 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_common::identity::definition::DefinitionId as DeclarationName;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_types::{language::binding, ty::Ty};
 
 // Rust ownership indirection is transparent to the script type and layout.
@@ -136,7 +136,7 @@ impl<T: KagariType, E: KagariType> KagariType for Result<T, E> {
 fn check_enum_type(
     cx: &ConversionContext<'_>,
     expected: &TypeArgument,
-    declaration: &DeclarationName,
+    declaration: &DefinitionId,
     arity: usize,
 ) -> NativeResult<()> {
     // Check the admitted declaration even for an empty Option or an unselected
@@ -146,7 +146,7 @@ fn check_enum_type(
         .type_reference(declaration)?;
     if let Ty::Enum(nominal) = expected.ty()
         && nominal.arguments.len() == arity
-        && binding::matches(&nominal.declaration, declaration, expected.definitions())
+        && binding::matches(&nominal.declaration, declaration)
     {
         return Ok(());
     }

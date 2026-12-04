@@ -476,12 +476,11 @@ fn task_navigation_uses_canonical_authored_members_and_docs() {
             .queries()
             .documentation_at(file, text.find(occurrence).unwrap())
             .unwrap();
-        let DeclarationId::Definition(actual) = documentation.declaration.id else {
+        let DeclarationId::Definition(actual) = &documentation.declaration.id else {
             panic!("canonical declaration for {name}");
         };
-        let actual = snapshot.definitions().resolve(actual).unwrap();
         assert_eq!(actual.module(), &owner);
-        assert_eq!(actual.last().unwrap().name, name);
+        assert_eq!(actual.name().unwrap(), name);
         let location = documentation.declaration.source_location().unwrap();
         let source = snapshot.source(location.file).unwrap();
         assert_eq!(source.module_identity(), &owner);
@@ -495,14 +494,10 @@ fn task_navigation_uses_canonical_authored_members_and_docs() {
         .queries()
         .documentation_at(file, text.find("Future").unwrap())
         .unwrap();
-    let DeclarationId::Definition(id) = future.declaration.id else {
+    let DeclarationId::Definition(id) = &future.declaration.id else {
         panic!("canonical Future declaration")
     };
-    let identity = snapshot.definitions().resolve(id).unwrap();
-    assert_eq!(
-        identity.module(),
-        &namespaces::module("core", "future").unwrap()
-    );
+    assert_eq!(id.module(), &namespaces::module("core", "future").unwrap());
     let location = future.declaration.source_location().unwrap();
     let source = snapshot.source(location.file).unwrap();
     assert_eq!(source.name(), "kagari-core:///core/future.kgr");

@@ -1,15 +1,15 @@
 //! Authoritative native API declarations shared by compilation, installation and tooling.
-use crate::declaration::script::ScriptExpr;
 use crate::{
     callable::CallableImplementation,
-    declaration::path::{HostPathDeclaration, NativePathOperation},
     declaration::{
         FnDecl, NativeDeclaration, TraitDef, TypeDef, TypeDefKind,
         names::{ExportName, NameNamespace},
         ownership::owns_inherent_methods,
+        path::{HostPathDeclaration, NativePathOperation},
         requirement::NativeCallableRequirement,
+        script::ScriptExpr,
         verify::{
-            Parameters, function_valid, native_bounds_valid, nominal_view, trait_valid,
+            Parameters, function_valid, native_bounds_valid, nominal_identity_valid, trait_valid,
             type_definition_valid, types_in_scope, validate_native_declarations,
         },
     },
@@ -21,8 +21,8 @@ use kagari_common::{
     identifier::is_identifier,
     identity::{
         DefinitionKind, ModuleIdentity,
-        scoped::DefinitionReferences,
-        table::{DefinitionId, DefinitionTable},
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
 use std::{
@@ -139,36 +139,23 @@ impl ModuleDecl {
         owns_inherent_methods(&self.identity, receiver, owner(receiver))
     }
 
-    /// Resolve registered native templates in this module's retained identity scope.
-    pub fn native_declarations(
-        &self,
-        definitions: &DefinitionTable,
-    ) -> Result<Vec<NativeDeclaration>, DeclarationError> {
+    /// Resolve registered native templates in this module's declaration records.
+    pub fn native_declarations(&self) -> Result<Vec<NativeDeclaration>, DeclarationError> {
         let mut result = Vec::new();
         for function in &self.functions {
             if !matches!(function.implementation, CallableImplementation::Native(_)) {
                 continue;
             }
-            let id = self.definition(DefinitionKind::Function, &function.name, definitions)?;
-            result.push(NativeDeclaration {
-                declaration: id,
-                function: function.clone(),
-                path_operation: self.path_operations.get(&id).cloned(),
-                concrete_result: self.concrete_results.get(&id).cloned(),
-                callable_requirements: self
-                    .callable_requirements
-                    .get(&id)
-                    .cloned()
-                    .unwrap_or_default(),
-            });
+            let id = self.definition(DefinitionKind::Function, &function.name)?;
+            result.push(self.native_declaration(id, function.clone()));
         }
         for contract in &self.traits {
-            let owner = self.definition(DefinitionKind::Trait, &contract.name, definitions)?;
+            let owner = self.definition(DefinitionKind::Trait, &contract.name)?;
             for function in &contract.methods {
                 if !matches!(function.implementation, CallableImplementation::Native(_)) {
                     continue;
                 }
-                let id = Self::method_id(owner, &function.name, definitions)?;
+                let id = Self::method_id(&owner, &function.name)?;
                 let mut function = function.clone();
                 function.generic_params = contract
                     .generic_params
@@ -178,32 +165,21 @@ impl ModuleDecl {
                     .collect();
                 function.bounds = GenericBound::normalize(
                     contract.bounds.iter().chain(&function.bounds).cloned(),
-                    definitions,
                     &CancellationToken::default(),
                 )
                 .map_err(|error| {
                     DeclarationError(format!("invalid Native trait bounds: {error:?}"))
                 })?;
-                result.push(NativeDeclaration {
-                    declaration: id,
-                    function,
-                    path_operation: self.path_operations.get(&id).cloned(),
-                    concrete_result: self.concrete_results.get(&id).cloned(),
-                    callable_requirements: self
-                        .callable_requirements
-                        .get(&id)
-                        .cloned()
-                        .unwrap_or_default(),
-                });
+                result.push(self.native_declaration(id, function));
             }
         }
         for (index, implementation) in self.implementations.iter().enumerate() {
-            let owner = self.implementation_id(index, definitions)?;
+            let owner = self.implementation_id(index)?;
             for function in &implementation.methods {
                 if !matches!(function.implementation, CallableImplementation::Native(_)) {
                     continue;
                 }
-                let id = Self::method_id(owner, &function.name, definitions)?;
+                let id = Self::method_id(&owner, &function.name)?;
                 let mut function = function.clone();
                 function.bounds = GenericBound::normalize(
                     implementation
@@ -211,49 +187,51 @@ impl ModuleDecl {
                         .iter()
                         .chain(&function.bounds)
                         .cloned(),
-                    definitions,
                     &CancellationToken::default(),
                 )
                 .map_err(|error| DeclarationError(format!("invalid native bounds: {error:?}")))?;
-                result.push(NativeDeclaration {
-                    declaration: id,
-                    function,
-                    path_operation: self.path_operations.get(&id).cloned(),
-                    concrete_result: self.concrete_results.get(&id).cloned(),
-                    callable_requirements: self
-                        .callable_requirements
-                        .get(&id)
-                        .cloned()
-                        .unwrap_or_default(),
-                });
+                result.push(self.native_declaration(id, function));
             }
         }
         Ok(result)
     }
 
+    fn native_declaration(&self, id: DefinitionId, function: FnDecl) -> NativeDeclaration {
+        NativeDeclaration {
+            function,
+            path_operation: self.path_operations.get(&id).cloned(),
+            concrete_result: self.concrete_results.get(&id).cloned(),
+            callable_requirements: self
+                .callable_requirements
+                .get(&id)
+                .cloned()
+                .unwrap_or_default(),
+            declaration: id,
+        }
+    }
+
     /// Check supplied expression bodies in their callable's binder scope before
-    /// lowering or rendering scoped identities as source names. Script declarations
+    /// lowering or rendering declaration identities as source names. Script declarations
     /// without a structured body may still have separately supplied source.
     pub fn validate_script_bodies(
         &self,
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
     ) -> Result<(), DeclarationError> {
         if self.script_bodies.is_empty() {
             return Ok(());
         }
-        let mut remaining: BTreeSet<_> = self.script_bodies.keys().copied().collect();
+        let mut remaining: BTreeSet<_> = self.script_bodies.keys().collect();
         let mut check = |id,
                          function: &FnDecl,
                          inherited: &[GenericParam],
-                         self_owner: Option<DefinitionId>| {
+                         self_owner: Option<&DefinitionId>| {
             if let Some(body) = self.script_bodies.get(&id) {
                 let params = inherited
                     .iter()
                     .chain(&function.generic_params)
-                    .map(|p| (p.owner, p.position))
+                    .map(|p| (p.owner.clone(), p.position))
                     .collect();
-                body.validate_types(&params, self_owner.as_ref(), definitions, cancel)
+                body.validate_types(&params, self_owner, cancel)
                     .map_err(|error| {
                         DeclarationError(format!(
                             "invalid structured Script body for {}: {error}",
@@ -267,7 +245,7 @@ impl ModuleDecl {
         for function in &self.functions {
             if function.implementation == CallableImplementation::Script {
                 check(
-                    self.definition(DefinitionKind::Function, &function.name, definitions)?,
+                    self.definition(DefinitionKind::Function, &function.name)?,
                     function,
                     &[],
                     None,
@@ -275,27 +253,27 @@ impl ModuleDecl {
             }
         }
         for contract in &self.traits {
-            let owner = self.definition(DefinitionKind::Trait, &contract.name, definitions)?;
+            let owner = self.definition(DefinitionKind::Trait, &contract.name)?;
             for method in &contract.methods {
                 if method.implementation == CallableImplementation::Script {
                     check(
-                        Self::method_id(owner, &method.name, definitions)?,
+                        Self::method_id(&owner, &method.name)?,
                         method,
                         &contract.generic_params,
-                        Some(owner),
+                        Some(&owner),
                     )?;
                 }
             }
         }
         for (index, implementation) in self.implementations.iter().enumerate() {
-            let owner = self.implementation_id(index, definitions)?;
+            let owner = self.implementation_id(index)?;
             for method in &implementation.methods {
                 if method.implementation == CallableImplementation::Script {
                     check(
-                        Self::method_id(owner, &method.name, definitions)?,
+                        Self::method_id(&owner, &method.name)?,
                         method,
                         &[],
-                        Some(owner),
+                        Some(&owner),
                     )?;
                 }
             }
@@ -308,10 +286,11 @@ impl ModuleDecl {
         Ok(())
     }
 
+    /// Validate local declaration records and their references. The caller must
+    /// separately validate external references against its admitted dependency closure.
     pub fn validate(
         &self,
         receiver_owner: &impl Fn(&Ty) -> Option<ModuleIdentity>,
-        definitions: &DefinitionTable,
     ) -> Result<(), DeclarationError> {
         let fail = || DeclarationError("invalid or unsupported native declaration".into());
         if self.dependencies.len() > 4096
@@ -322,23 +301,27 @@ impl ModuleDecl {
         }
         let mut names = HashSet::new();
         let cancel = CancellationToken::default();
-        self.validate_source_names(definitions, &cancel)?;
-        self.visit_definition_ids(&mut |id| Ok(definitions.resolve(*id).map(|_| ())?), &cancel)
-            .map_err(|error| DeclarationError(format!("invalid native identities: {error}")))?;
-        self.validate_script_bodies(definitions, &cancel)?;
+        self.validate_source_names(&cancel)?;
+        let declared = self.declared_definitions(&cancel)?;
+        self.visit_definition_ids(
+            &mut |id| {
+                if id.module() == &self.identity && !declared.contains(id) {
+                    return Err(DefinitionReferenceError::InvalidContract);
+                }
+                Ok(())
+            },
+            &cancel,
+        )
+        .map_err(|error| DeclarationError(format!("invalid native identities: {error}")))?;
+        self.validate_script_bodies(&cancel)?;
         let mut paths = HashSet::new();
         for path in &self.paths {
             if !paths.insert(path)
-                || !definitions
-                    .resolve(path.root)
-                    .is_ok_and(|view| view.module() == &self.identity)
-                || !self.types.iter().any(|ty| {
-                    matches!(ty.kind, TypeDefKind::Host(_))
-                        && self
-                            .definition(DefinitionKind::HostType, &ty.name, definitions)
-                            .ok()
-                            == Some(path.root)
-                })
+                || path.root.module() != &self.identity
+                || path.root.depth() != 1
+                || path.root.kind() != Some(DefinitionKind::HostType)
+                || path.root.occurrence() != Some(0)
+                || !declared.contains(&path.root)
             {
                 return Err(DeclarationError(
                     "manual paths must belong to an owned external root".into(),
@@ -352,7 +335,7 @@ impl ModuleDecl {
                 .map(|field| &field.ty)
                 .chain(ty.variants.iter().flat_map(|variant| &variant.payload))
             {
-                supported_type(payload, definitions)?;
+                supported_type(payload)?;
             }
             if !names.insert((NameNamespace::Type, &ty.name))
                 || !matches!(
@@ -366,8 +349,8 @@ impl ModuleDecl {
             {
                 return Err(fail());
             }
-            let owner = self.definition(ty.kind.definition_kind(), &ty.name, definitions)?;
-            if !type_definition_valid(ty, owner, &cancel, definitions) {
+            let owner = self.definition(ty.kind.definition_kind(), &ty.name)?;
+            if !type_definition_valid(ty, &owner, &cancel) {
                 return Err(fail());
             }
         }
@@ -388,13 +371,13 @@ impl ModuleDecl {
             {
                 return Err(fail());
             }
-            let owner = self.definition(DefinitionKind::Trait, &item.name, definitions)?;
-            if !trait_valid(item, owner, &cancel, definitions) {
+            let owner = self.definition(DefinitionKind::Trait, &item.name)?;
+            if !trait_valid(item, &owner, &cancel) {
                 return Err(fail());
             }
         }
         for function in &self.functions {
-            let owner = self.definition(DefinitionKind::Function, &function.name, definitions)?;
+            let owner = self.definition(DefinitionKind::Function, &function.name)?;
             if !names.insert((NameNamespace::Value, &function.name)) {
                 return Err(fail());
             }
@@ -402,14 +385,7 @@ impl ModuleDecl {
                 function.implementation,
                 CallableImplementation::Native(_) | CallableImplementation::Script
             ) || (function.generic_params.is_empty() && function.bounds.is_empty()))
-                || !function_valid(
-                    function,
-                    owner,
-                    &Parameters::new(),
-                    None,
-                    &cancel,
-                    definitions,
-                )
+                || !function_valid(function, &owner, &Parameters::new(), None, &cancel)
             {
                 return Err(fail());
             }
@@ -431,13 +407,9 @@ impl ModuleDecl {
             return Err(fail());
         }
         for (name, target) in &self.exports {
-            let target = definitions.resolve(*target).map_err(|_| fail())?;
-            let segments = target.segments().collect::<Vec<_>>();
+            let segments = target.segments();
             if !names.insert((name.namespace, &name.name))
-                || target
-                    .last()
-                    .and_then(|part| NameNamespace::of_definition(part.kind))
-                    != Some(name.namespace)
+                || target.kind().and_then(NameNamespace::of_definition) != Some(name.namespace)
                 || *target.module() == self.identity
                 || !(1..=2).contains(&segments.len())
                 || !matches!(
@@ -460,11 +432,11 @@ impl ModuleDecl {
         }
         if self.private_functions.len() > self.functions.len()
             || self.private_functions.iter().any(|id| {
-                !self.functions.iter().any(|function| {
-                    self.definition(DefinitionKind::Function, &function.name, definitions)
-                        .ok()
-                        == Some(*id)
-                })
+                id.module() != &self.identity
+                    || id.depth() != 1
+                    || id.kind() != Some(DefinitionKind::Function)
+                    || id.occurrence() != Some(0)
+                    || !declared.contains(id)
             })
         {
             return Err(fail());
@@ -477,7 +449,7 @@ impl ModuleDecl {
                     "inherent methods belong to the receiver's defining module".into(),
                 ));
             }
-            let owner = self.implementation_id(index, definitions)?;
+            let owner = self.implementation_id(index)?;
             if implementation
                 .generic_params
                 .iter()
@@ -493,7 +465,6 @@ impl ModuleDecl {
                 [&implementation.for_type].into_iter().chain(&interface),
                 &implementation.generic_params,
                 &cancel,
-                definitions,
             ) {
                 return Err(DeclarationError(
                     "invalid scoped implementation header".into(),
@@ -504,11 +475,11 @@ impl ModuleDecl {
                 &implementation.bounds,
                 &implementation.generic_params,
                 &cancel,
-                definitions,
             ) {
                 return Err(fail());
             }
             for method in &implementation.methods {
+                let method_id = Self::method_id(&owner, &method.name)?;
                 // Both source projection and structured HIR use the impl header
                 // for an implicit receiver; never overwrite a different signature.
                 if method.params.iter().enumerate().any(|(index, param)| {
@@ -518,12 +489,9 @@ impl ModuleDecl {
                         "invalid implementation receiver parameter".into(),
                     ));
                 }
-                if Self::method_id(owner, &method.name, definitions)
-                    .ok()
-                    .and_then(|id| self.path_operations.get(&id))
-                    .is_some_and(|op| {
+                if self.path_operations.get(&method_id).is_some_and(|op| {
                         implementation.trait_type.is_some()
-                            || implementation.for_type != Ty::Host(op.path.root)
+                            || !matches!(&implementation.for_type, Ty::Host(root) if root == &op.path.root)
                             || !implementation.generic_params.is_empty()
                     })
                     || !matches!(
@@ -540,43 +508,27 @@ impl ModuleDecl {
                         .iter()
                         .enumerate()
                         .any(|(position, parameter)| {
-                            Self::method_id(owner, &method.name, definitions).ok()
-                                != Some(parameter.owner)
-                                || parameter.position != position
+                            method_id != parameter.owner || parameter.position != position
                         })
-                    || !native_bounds_valid(
-                        &method.bounds,
-                        &method.generic_params,
-                        &cancel,
-                        definitions,
-                    )
+                    || !native_bounds_valid(&method.bounds, &method.generic_params, &cancel)
                 {
                     return Err(fail());
                 }
             }
         }
-        let declarations = self.native_declarations(definitions)?;
+        let declarations = self.native_declarations()?;
         for required in declarations
             .iter()
             .flat_map(|declaration| &declaration.callable_requirements)
         {
-            if definitions
-                .resolve(required.interface.declaration)
-                .map_err(|_| fail())?
-                .module()
-                == &self.identity
+            if required.interface.declaration.module() == &self.identity
                 && !self.traits.iter().any(|contract| {
-                    self.definition(DefinitionKind::Trait, &contract.name, definitions)
-                        .ok()
-                        == Some(required.interface.declaration)
+                    self.definition(DefinitionKind::Trait, &contract.name)
+                        .as_ref()
+                        == Ok(&required.interface.declaration)
                         && contract.methods.iter().any(|method| {
-                            Self::method_id(
-                                required.interface.declaration,
-                                &method.name,
-                                definitions,
-                            )
-                            .ok()
-                                == Some(required.member)
+                            Self::method_id(&required.interface.declaration, &method.name).as_ref()
+                                == Ok(&required.member)
                                 && method.generic_params.len() == required.arguments.len()
                         })
                 })
@@ -607,62 +559,59 @@ impl ModuleDecl {
         }) {
             return Err(fail());
         }
-        validate_native_declarations(&declarations, &self.identity, definitions, &cancel)
+        validate_native_declarations(&declarations, &self.identity, &cancel)
             .map_err(|error| DeclarationError(format!("invalid native declarations: {error:?}")))?;
-        self.validate_implementations(definitions)?;
-        self.validate_supported_types(definitions)?;
+        self.validate_implementations()?;
+        self.validate_supported_types()?;
         Ok(())
     }
 
-    fn validate_supported_types(
-        &self,
-        definitions: &DefinitionTable,
-    ) -> Result<(), DeclarationError> {
+    fn validate_supported_types(&self) -> Result<(), DeclarationError> {
         for bound in self
             .types
             .iter()
             .flat_map(|ty| &ty.bounds)
             .chain(self.traits.iter().flat_map(|contract| &contract.bounds))
         {
-            supported_type(&bound.ty, definitions)?;
+            supported_type(&bound.ty)?;
             for constraint in &bound.constraints {
-                supported_constraint(constraint, definitions)?;
+                supported_constraint(constraint)?;
             }
         }
         let mut functions = self.functions.iter().collect::<Vec<_>>();
         for contract in &self.traits {
             functions.extend(&contract.methods);
             for parent in &contract.supertraits {
-                supported_type(&Ty::Trait(parent.clone()), definitions)?;
+                supported_type(&Ty::Trait(parent.clone()))?;
             }
             for member in &contract.associated_types {
                 for bound in &member.bounds {
-                    supported_constraint(bound, definitions)?;
+                    supported_constraint(bound)?;
                 }
             }
         }
         for implementation in &self.implementations {
             functions.extend(&implementation.methods);
-            supported_type(&implementation.for_type, definitions)?;
+            supported_type(&implementation.for_type)?;
             if let Some(trait_type) = &implementation.trait_type {
-                supported_type(&Ty::Trait(trait_type.clone()), definitions)?;
+                supported_type(&Ty::Trait(trait_type.clone()))?;
             }
             for bound in &implementation.bounds {
-                supported_type(&bound.ty, definitions)?;
+                supported_type(&bound.ty)?;
                 for constraint in &bound.constraints {
-                    supported_constraint(constraint, definitions)?;
+                    supported_constraint(constraint)?;
                 }
             }
         }
         for function in functions {
-            supported_type(&function.return_type, definitions)?;
+            supported_type(&function.return_type)?;
             for parameter in &function.params {
-                supported_type(&parameter.ty, definitions)?;
+                supported_type(&parameter.ty)?;
             }
             for bound in &function.bounds {
-                supported_type(&bound.ty, definitions)?;
+                supported_type(&bound.ty)?;
                 for constraint in &bound.constraints {
-                    supported_constraint(constraint, definitions)?;
+                    supported_constraint(constraint)?;
                 }
             }
         }
@@ -671,24 +620,16 @@ impl ModuleDecl {
 }
 
 // Keep runtime registration independent of declaration text and source analysis.
-fn supported_type(ty: &Ty, definitions: &DefinitionTable) -> Result<(), DeclarationError> {
+fn supported_type(ty: &Ty) -> Result<(), DeclarationError> {
     let invalid = || DeclarationError("unsupported type in initial native API".into());
     if !ty.within_wire_limits() {
         return Err(invalid());
     }
-    let named = |id| {
-        definitions
-            .resolve(id)
-            .ok()
-            .and_then(|view| view.last())
-            .is_some_and(|part| is_identifier(part.name))
-    };
+    let named = |id: &DefinitionId| id.name().is_some_and(is_identifier);
     let mut pending = vec![ty];
     while let Some(ty) = pending.pop() {
         if let Some((id, kind)) = ty.nominal_identity()
-            && !nominal_view(definitions, id, kind)
-                .and_then(|view| view.last())
-                .is_some_and(|part| is_identifier(part.name))
+            && !(nominal_identity_valid(id, kind) && named(id))
         {
             return Err(invalid());
         }
@@ -701,7 +642,7 @@ fn supported_type(ty: &Ty, definitions: &DefinitionTable) -> Result<(), Declarat
             }
             Ty::Function { params, result } => {
                 for parameter in params {
-                    supported_type(parameter, definitions)?;
+                    supported_type(parameter)?;
                 }
                 pending.push(result);
             }
@@ -711,14 +652,14 @@ fn supported_type(ty: &Ty, definitions: &DefinitionTable) -> Result<(), Declarat
                 member,
                 arguments,
             } => {
-                if !arguments.is_empty() || !named(*member) {
+                if !arguments.is_empty() || !named(member) {
                     return Err(invalid());
                 }
                 pending.push(receiver);
-                supported_type(&Ty::Trait(*interface.clone()), definitions)?;
+                supported_type(&Ty::Trait(*interface.clone()))?;
             }
             Ty::Trait(nominal) => {
-                if nominal.associated_types.keys().any(|id| !named(*id)) {
+                if nominal.associated_types.keys().any(|id| !named(id)) {
                     return Err(invalid());
                 }
                 pending.extend(&nominal.arguments);
@@ -735,15 +676,12 @@ fn supported_type(ty: &Ty, definitions: &DefinitionTable) -> Result<(), Declarat
     Ok(())
 }
 
-fn supported_constraint(
-    constraint: &NominalTy,
-    definitions: &DefinitionTable,
-) -> Result<(), DeclarationError> {
-    supported_type(&Ty::Trait(constraint.clone()), definitions)
+fn supported_constraint(constraint: &NominalTy) -> Result<(), DeclarationError> {
+    supported_type(&Ty::Trait(constraint.clone()))
 }
 
 mod identity;
 mod implementation;
 mod input;
-mod mapping;
+mod references;
 mod source_names;

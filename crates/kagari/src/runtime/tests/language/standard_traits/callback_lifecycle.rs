@@ -63,20 +63,16 @@ pub fn make()->(Test,HashSet<Key>) {
         )
         .unwrap();
     let artifact =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
+        BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap())
             .unwrap();
-    let root_module = &artifact.records().program.modules[artifact.records().program.root.index()];
+    let root_module = &artifact.program.modules[artifact.program.root.index()];
     let declaration = root_module
         .trait_contracts
         .iter()
         .find(|c| c.abi.name == "Test")
         .unwrap()
-        .declaration;
-    let query = artifact
-        .definitions()
-        .resolve(declaration)
-        .unwrap()
-        .to_name();
+        .declaration.clone();
+    let query = declaration.clone();
     let mut config = RuntimeConfig::default();
     config.gc.collection_threshold = Some(1);
     let mut runtime = {
@@ -84,17 +80,14 @@ pub fn make()->(Test,HashSet<Key>) {
         NativeModule::install_all(&standard_library().modules().unwrap(), &mut registered).unwrap();
         registered
     };
-    let (definitions, artifact) = artifact.into_parts();
     let program =
-        DefinitionMetadata::checked(definitions, artifact.program, &Default::default()).unwrap();
+        artifact.program;
     let loaded = load_bytecode(&mut runtime, "callback-cleanup", program).unwrap();
     let _loaded_program = loaded;
     let loaded = runtime.select_program(&_loaded_program).unwrap();
-    let declaration = loaded.definitions().lookup(&query).unwrap();
+    let declaration = query;
     let method = |name: &str| {
-        loaded
-            .definitions()
-            .lookup_child(declaration, DefinitionKind::Method, name, 0)
+        declaration.child(DefinitionKind::Method, name, 0)
             .unwrap()
     };
     let mut vm = runtime;

@@ -3,7 +3,7 @@ use crate::ty::{
     Ty,
     substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES},
 };
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -12,7 +12,7 @@ enum Side {
     Right,
 }
 
-type Binder = (Side, DefinitionId, usize);
+type Binder<'a> = (Side, &'a DefinitionId, usize);
 
 #[derive(Clone, Copy)]
 struct Term<'a> {
@@ -20,17 +20,17 @@ struct Term<'a> {
     ty: &'a Ty,
 }
 
-impl Term<'_> {
-    fn binder(self) -> Option<Binder> {
+impl<'a> Term<'a> {
+    fn binder(self) -> Option<Binder<'a>> {
         match self.ty {
-            Ty::Parameter { owner, position } => Some((self.side, *owner, *position)),
+            Ty::Parameter { owner, position } => Some((self.side, owner, *position)),
             _ => None,
         }
     }
 }
 
 pub(super) struct Comparison<'a> {
-    bindings: BTreeMap<Binder, Term<'a>>,
+    bindings: BTreeMap<Binder<'a>, Term<'a>>,
     remaining: usize,
 }
 

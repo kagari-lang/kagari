@@ -47,8 +47,9 @@ impl<'call> ConversionContext<'call> {
     ) -> NativeResult<String> {
         let layout = self.variant_layout(expected, value)?;
         layout
-            .module()
-            .definition_name(layout.variant().declaration)
+            .variant()
+            .declaration
+            .name()
             .map(str::to_owned)
             .ok_or_else(|| RuntimeError::module_validation("enum conversion variant identity"))
     }

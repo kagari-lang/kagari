@@ -37,8 +37,7 @@ impl ProofCatalog<'_> {
                 .filter(|bound| bound.ty == *receiver)
                 .flat_map(|bound| &bound.constraints)
                 .any(|interface| {
-                    Protocol::from_definition(&interface.declaration, &self.definitions)
-                        == Some(Protocol::Eq)
+                    Protocol::from_definition(&interface.declaration) == Some(Protocol::Eq)
                         && interface.arguments.is_empty()
                         && interface.associated_types.is_empty()
                 })
@@ -58,9 +57,7 @@ impl ProofCatalog<'_> {
             }
             Ty::Array(_) => return Ok(kind == Protocol::Debug),
             Ty::Tuple(items) => items.iter().collect(),
-            Ty::Enum(instance)
-                if binding::member_comparison(&instance.declaration, &self.definitions) =>
-            {
+            Ty::Enum(instance) if binding::member_comparison(&instance.declaration) => {
                 let Some(payload) = self.enumerations.get(instance) else {
                     // Core member comparison requires complete layout evidence.
                     return Err(TypeTransformError::InvalidContract);
@@ -69,7 +66,7 @@ impl ProofCatalog<'_> {
             }
             _ => return Ok(false),
         };
-        let interface = intrinsic::applied(kind, vec![], &self.definitions)?;
+        let interface = intrinsic::applied(kind, vec![])?;
         let key = (interface.clone(), receiver.clone());
         if !search.defaults.insert(key.clone()) {
             return Ok(true);

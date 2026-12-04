@@ -1,8 +1,6 @@
 use crate::AnalyzerQueries;
 use crate::query_tests::imports_tests::insert;
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
 use kagari_hir::analysis::AnalysisDatabase;
-use kagari_hir::analysis::signatures::FileSignatures;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -193,20 +191,12 @@ fn transitive_type_alias_swap_changes_the_current_signature_type() {
         .signatures(sources.snapshot(), &Default::default())
         .unwrap();
     let result = current.file(root).unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let scoped_type = |file: &FileSignatures| {
-        DefinitionMetadata::checked(
-            file.definitions().clone(),
-            file.queries().type_at(offset).unwrap(),
-            &Default::default(),
-        )
-        .unwrap()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records()
-    };
-    assert_eq!(scoped_type(result), scoped_type(fresh.file(root).unwrap()));
-    assert_ne!(result.queries().type_at(offset), Some(old_type.clone()));
+    let current_type = result.queries().type_at(offset).unwrap();
+    assert_eq!(
+        fresh.file(root).unwrap().queries().type_at(offset),
+        Some(current_type.clone())
+    );
+    assert_ne!(current_type, old_type);
     assert_eq!(
         first.file(root).unwrap().queries().type_at(offset),
         Some(old_type)

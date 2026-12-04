@@ -64,12 +64,11 @@ fn standard_default_inventory_has_owned_bindings_and_unbounded_elements() {
     let path = identity::trait_id("Default");
     let mut inventory = BTreeSet::new();
     for provider in providers {
-        let default_id = provider.definitions.lookup(&path).unwrap();
         for (owner, implementation) in provider.implementations {
             let Some(interface) = &implementation.trait_type else {
                 continue;
             };
-            if interface.declaration != default_id {
+            if interface.declaration != path {
                 continue;
             }
             assert!(interface.arguments.is_empty());
@@ -94,14 +93,12 @@ fn standard_default_inventory_has_owned_bindings_and_unbounded_elements() {
             assert!(method.bounds.is_empty());
             assert!(method.generic_params.is_empty());
             assert_eq!(method.return_type, Ty::Builtin(kind));
-            let CallableImplementation::Native(binding) = method.implementation else {
+            let CallableImplementation::Native(binding) = &method.implementation else {
                 panic!("Native default")
             };
             assert_eq!(
-                provider
-                    .definitions
-                    .lookup_child(owner, DefinitionKind::Method, "default", 0),
-                Some(binding)
+                &owner.child(DefinitionKind::Method, "default", 0).unwrap(),
+                binding
             );
             assert!(inventory.insert(name));
         }
@@ -124,7 +121,7 @@ fn standard_default_inventory_has_owned_bindings_and_unbounded_elements() {
         .iter()
         .find(|m| m.identity == namespaces::type_owner("Option"))
         .unwrap();
-    let id = core.definitions().lookup(&path).unwrap();
+    let id = path.clone();
     let table = option.public_items.iter().find_map(|item| match item {
         PublicItem::InterfaceTable(table) if matches!(&table.trait_type, Ty::Trait(tr) if tr.declaration == id) => Some(table),
         _ => None,
@@ -138,9 +135,7 @@ fn standard_default_inventory_has_owned_bindings_and_unbounded_elements() {
     };
     assert_eq!(
         receiver.declaration,
-        core.definitions()
-            .lookup(&identity::type_id("Option", DefinitionKind::Enum))
-            .unwrap()
+        identity::type_id("Option", DefinitionKind::Enum)
     );
     assert_eq!(receiver.arguments, [element.as_type()]);
     let [method] = table.methods.as_slice() else {
@@ -163,7 +158,7 @@ fn core_default_is_one_required_static_method() {
     let [PublicItem::Trait(contract)] = owner.public_items.as_slice() else {
         panic!("one authored Default trait")
     };
-    let id = core.definitions().lookup(&path).unwrap();
+    let id = path.clone();
     assert_eq!(contract.name, "Default");
     assert!(contract.conversion_adapter.is_none());
     assert!(contract.supertraits.is_empty());
@@ -182,12 +177,5 @@ fn core_default_is_one_required_static_method() {
     assert_eq!(method.return_type, Ty::SelfType(id));
     assert!(!namespaces::is_language_module(&owner.identity));
     let trusted = crate::test_library::trait_ref("Default");
-    assert_eq!(
-        trusted
-            .definitions()
-            .resolve(trusted.id())
-            .unwrap()
-            .to_name(),
-        path
-    );
+    assert_eq!(trusted.id(), path);
 }

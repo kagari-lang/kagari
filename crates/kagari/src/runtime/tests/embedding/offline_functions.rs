@@ -13,7 +13,7 @@ use crate::{
 };
 use kagari_bytecode::artifact::KbcArtifact;
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, table::DefinitionId,
+    DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId,
 };
 use kagari_contract::types::PublicItem;
 use kagari_runtime::module::entry::ProgramEntry;
@@ -63,11 +63,9 @@ fn echo_engine(returns_bool: bool, calls: Arc<Mutex<Vec<i32>>>) -> KagariEngine 
     )
 }
 
-fn echo_declaration(context: &DefinitionContext) -> DefinitionId {
-    let owner = context.intern_root(&ModuleIdentity::root("demo")).unwrap();
-    context
-        .intern_child(owner, DefinitionKind::Function, "echo", 0)
-        .unwrap()
+fn echo_declaration() -> DefinitionId {
+    let owner = DefinitionId::root(ModuleIdentity::root("demo")).unwrap();
+    owner.child(DefinitionKind::Function, "echo", 0).unwrap()
 }
 
 #[test]
@@ -109,14 +107,9 @@ fn offline_host_facades_preserve_linking_and_backend_call_traces() {
     let artifact = engine
         .emit_artifact(&checked, ArtifactOptions::default())
         .unwrap();
-    let comparison = DefinitionContext::new().unwrap();
-    let artifact = artifact
-        .import_into(&comparison, &Default::default())
-        .unwrap();
-    let expected = echo_declaration(&comparison);
+    let expected = echo_declaration();
     assert_eq!(
         artifact
-            .records()
             .program
             .modules
             .iter()
@@ -125,7 +118,7 @@ fn offline_host_facades_preserve_linking_and_backend_call_traces() {
             .collect::<Vec<_>>(),
         ["facade", "relay", "root"]
     );
-    for module in &artifact.records().program.modules {
+    for module in &artifact.program.modules {
         if module.identity.path_eq(&["root"]) {
             assert_eq!(module.native_imports.len(), 1);
             assert_eq!(module.native_imports[0].instance.declaration, expected);
@@ -138,7 +131,7 @@ fn offline_host_facades_preserve_linking_and_backend_call_traces() {
             let function = &entry.function;
             assert_eq!(
                 function.implementation,
-                CallableImplementation::Native(expected)
+                CallableImplementation::Native(expected.clone())
             );
             assert!(
                 module
@@ -155,8 +148,7 @@ fn offline_host_facades_preserve_linking_and_backend_call_traces() {
     }
     for (encoded, jit) in [(false, false), (true, false), (true, true)] {
         let artifact = if encoded {
-            KbcArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-                .unwrap()
+            KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
             artifact.clone()
         };
@@ -242,19 +234,12 @@ fn offline_declarations_compile_without_a_runtime_then_link_and_execute() {
     let artifact = engine
         .emit_artifact(&checked, ArtifactOptions::default())
         .unwrap();
-    let comparison = DefinitionContext::new().unwrap();
-    let artifact = artifact
-        .import_into(&comparison, &Default::default())
-        .unwrap();
-    let expected = echo_declaration(&comparison);
-    let imports =
-        &artifact.records().program.modules[artifact.records().program.root.index()].native_imports;
+    let expected = echo_declaration();
+    let imports = &artifact.program.modules[artifact.program.root.index()].native_imports;
     assert_eq!(imports.len(), 1);
     assert_eq!(imports[0].instance.declaration, expected);
     assert!(calls.lock().unwrap().is_empty());
-    let artifact =
-        KbcArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
+    let artifact = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     let context = ExecutionContext {
         ..Default::default()
     };

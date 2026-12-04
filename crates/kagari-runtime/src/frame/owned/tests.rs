@@ -27,7 +27,7 @@ use kagari_bytecode::{
     },
     program::ModuleRef,
 };
-use kagari_common::identity::metadata::DefinitionMetadata;
+
 use kagari_contract::ids::FunctionRef;
 use std::{
     hint::black_box,
@@ -83,10 +83,8 @@ pub(in crate::frame) fn module(
             ..Default::default()
         }],
     }
-    .build(runtime.definition_context());
-    let program =
-        DefinitionMetadata::checked(runtime.host().definitions(), program, &Default::default())
-            .unwrap();
+    .build();
+    let program = program;
     let program = load_bytecode(runtime, "parking", program).unwrap();
     runtime.select_program(&program).unwrap()
 }

@@ -7,10 +7,8 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, ModuleIdentity,
-        mapping::DefinitionMappingError,
-        scoped::DefinitionReferences,
-        table::{DefinitionId, DefinitionTable},
+        DefinitionKind, ModuleIdentity, definition::DefinitionId,
+        references::DefinitionReferenceError, references::DefinitionReferences,
     },
 };
 use kagari_types::{
@@ -38,7 +36,6 @@ pub fn validate(
     structures: &[StructLayout],
     enumerations: &[EnumLayout],
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<(), LayoutValidationError> {
     check_cancel(cancel)?;
     limit(declarations.len(), MAX_TABLE_RECORDS)?;
@@ -55,29 +52,25 @@ pub fn validate(
         let ty = &declaration.definition;
         declaration_limits(ty)?;
         declaration
-            .visit_definition_ids(
-                &mut |id| {
-                    definitions.resolve(*id)?;
-                    Ok(())
-                },
-                cancel,
-            )
+            .visit_definition_ids(&mut |_| Ok(()), cancel)
             .map_err(|error| match error {
-                DefinitionMappingError::Cancelled => LayoutValidationError::Cancelled,
-                DefinitionMappingError::LimitExceeded => LayoutValidationError::Limit {
+                DefinitionReferenceError::Cancelled => LayoutValidationError::Cancelled,
+                DefinitionReferenceError::LimitExceeded => LayoutValidationError::Limit {
                     resource: "private type shape",
                     limit: MAX_NESTED_RECORDS,
                 },
                 _ => LayoutValidationError::Invalid,
             })?;
-        let valid = definitions
-            .resolve(declaration.declaration)
-            .is_ok_and(|view| view.module() == module)
-            && !matches!(ty.kind, TypeDefKind::Native(_))
+        let valid = {
+            let view = &declaration.declaration;
+            view.module() == module
+        } && !matches!(ty.kind, TypeDefKind::Native(_))
             && names.insert(ty.name.as_str())
-            && private.insert(declaration.declaration, ty).is_none()
+            && private
+                .insert(declaration.declaration.clone(), ty)
+                .is_none()
             && (!matches!(ty.kind, TypeDefKind::NativeStorage(_)) || ty.fields.is_empty())
-            && type_definition_valid(ty, declaration.declaration, cancel, definitions);
+            && type_definition_valid(ty, &declaration.declaration, cancel);
         check_cancel(cancel)?;
         if !valid {
             return Err(LayoutValidationError::Invalid);
@@ -86,7 +79,7 @@ pub fn validate(
     for layout in structures {
         check_cancel(cancel)?;
         if let Some(ty) = private.get(&layout.declaration) {
-            let valid = struct_matches(layout, ty, cancel, definitions);
+            let valid = struct_matches(layout, ty, cancel);
             check_cancel(cancel)?;
             if !valid {
                 return Err(LayoutValidationError::Invalid);
@@ -96,7 +89,7 @@ pub fn validate(
     for layout in enumerations {
         check_cancel(cancel)?;
         if let Some(ty) = private.get(&layout.declaration) {
-            let valid = enum_matches(layout, ty, cancel, definitions);
+            let valid = enum_matches(layout, ty, cancel);
             check_cancel(cancel)?;
             if !valid {
                 return Err(LayoutValidationError::Invalid);
@@ -153,17 +146,11 @@ fn member_matches(
     owner: DefinitionId,
     kind: DefinitionKind,
     name: &str,
-    definitions: &DefinitionTable,
 ) -> bool {
-    definitions.lookup_child(owner, kind, name, 0) == Some(member)
+    (owner).child(kind, name, 0).ok() == Some(member)
 }
 
-fn struct_matches(
-    layout: &StructLayout,
-    ty: &TypeDef,
-    cancel: &CancellationToken,
-    definitions: &DefinitionTable,
-) -> bool {
+fn struct_matches(layout: &StructLayout, ty: &TypeDef, cancel: &CancellationToken) -> bool {
     if ty.kind != TypeDefKind::Struct
         || !arguments_match(ty, &layout.arguments)
         || layout.fields.len() != ty.fields.len()
@@ -178,11 +165,10 @@ fn struct_matches(
         .all(|(field, declared)| {
             cancel.check().is_ok()
                 && member_matches(
-                    field.declaration,
-                    layout.declaration,
+                    field.declaration.clone(),
+                    layout.declaration.clone(),
                     DefinitionKind::Field,
                     &declared.name,
-                    definitions,
                 )
                 && field.name == declared.name
                 && field.visibility == declared.visibility
@@ -191,12 +177,7 @@ fn struct_matches(
         })
 }
 
-fn enum_matches(
-    layout: &EnumLayout,
-    ty: &TypeDef,
-    cancel: &CancellationToken,
-    definitions: &DefinitionTable,
-) -> bool {
+fn enum_matches(layout: &EnumLayout, ty: &TypeDef, cancel: &CancellationToken) -> bool {
     if ty.kind != TypeDefKind::Enum
         || !arguments_match(ty, &layout.arguments)
         || layout.variants.len() != ty.variants.len()
@@ -211,11 +192,10 @@ fn enum_matches(
         .all(|(variant, declared)| {
             cancel.check().is_ok()
                 && member_matches(
-                    variant.declaration,
-                    layout.declaration,
+                    variant.declaration.clone(),
+                    layout.declaration.clone(),
                     DefinitionKind::Variant,
                     &declared.name,
-                    definitions,
                 )
                 && variant.shape == declared.shape
                 && variant.reports_failure == declared.reports_failure

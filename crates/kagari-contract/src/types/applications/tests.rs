@@ -1,9 +1,7 @@
 use super::*;
 use crate::slots::SemanticSlots;
 use crate::types::type_contract;
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, table::DefinitionId,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
     callable::CallableImplementation,
     declaration::{
@@ -16,21 +14,15 @@ use kagari_types::{
     visibility::Visibility,
 };
 
-fn declaration(context: &DefinitionContext) -> (DefinitionId, TraitDef) {
-    let root = context
-        .intern_root(&ModuleIdentity::single_file("contracts.kgr"))
-        .unwrap();
-    let id = context
-        .intern_child(root, DefinitionKind::Trait, "Read", 0)
-        .unwrap();
-    let member = context
-        .intern_child(id, DefinitionKind::AssociatedType, "Item", 0)
-        .unwrap();
+fn declaration() -> (DefinitionId, TraitDef) {
+    let root = DefinitionId::root(ModuleIdentity::single_file("contracts.kgr")).unwrap();
+    let id = root.child(DefinitionKind::Trait, "Read", 0).unwrap();
+    let member = id.child(DefinitionKind::AssociatedType, "Item", 0).unwrap();
     let record = TraitDef {
         conversion_adapter: None,
         name: "Read".into(),
         generic_params: vec![GenericParam {
-            owner: id,
+            owner: id.clone(),
             position: 0,
         }],
         associated_types: vec![AssociatedTypeDef {
@@ -49,12 +41,11 @@ fn declaration(context: &DefinitionContext) -> (DefinitionId, TraitDef) {
 
 #[test]
 fn linked_trait_arity_and_members_come_from_the_exact_owner() {
-    let context = DefinitionContext::new().unwrap();
-    let (id, record) = declaration(&context);
+    let (id, record) = declaration();
     let cancel = CancellationToken::default();
     let check = ApplicationValidator::new(&cancel, |key| (key == &id).then_some(&record), |_| None);
     let mut applied = NominalTy {
-        declaration: id,
+        declaration: id.clone(),
         arguments: vec![Ty::Builtin(BuiltinType::I32)],
         associated_types: Default::default(),
     };
@@ -66,8 +57,7 @@ fn linked_trait_arity_and_members_come_from_the_exact_owner() {
     );
     applied.arguments.push(Ty::Builtin(BuiltinType::I32));
     applied.associated_types.insert(
-        context
-            .intern_child(id, DefinitionKind::AssociatedType, "Unknown", 0)
+        id.child(DefinitionKind::AssociatedType, "Unknown", 0)
             .unwrap(),
         Ty::Builtin(BuiltinType::Bool),
     );
@@ -76,19 +66,16 @@ fn linked_trait_arity_and_members_come_from_the_exact_owner() {
         Err(TypeTransformError::InvalidContract)
     );
     applied.associated_types.clear();
-    applied.declaration = context
-        .intern_child(
-            context.snapshot().parent(id).unwrap().unwrap(),
-            DefinitionKind::Trait,
-            "Read",
-            1,
-        )
+    applied.declaration = id
+        .parent()
+        .unwrap()
+        .child(DefinitionKind::Trait, "Read", 1)
         .unwrap();
     assert_eq!(
         check.trait_application(&applied),
         Err(TypeTransformError::InvalidContract)
     );
-    applied.declaration = id;
+    applied.declaration = id.clone();
     cancel.cancel();
     assert_eq!(
         check.trait_application(&applied),
@@ -98,24 +85,23 @@ fn linked_trait_arity_and_members_come_from_the_exact_owner() {
 
 #[test]
 fn projections_check_trait_arguments_member_identity_and_family_arity() {
-    let context = DefinitionContext::new().unwrap();
-    let (id, mut record) = declaration(&context);
-    let member = record.associated_types[0].declaration;
+    let (id, mut record) = declaration();
+    let member = record.associated_types[0].declaration.clone();
     record.associated_types[0]
         .generic_params
         .push(GenericParam {
-            owner: member,
+            owner: member.clone(),
             position: 0,
         });
     let cancel = CancellationToken::default();
     let check = ApplicationValidator::new(&cancel, |key| (key == &id).then_some(&record), |_| None);
     let interface = NominalTy {
-        declaration: id,
+        declaration: id.clone(),
         arguments: vec![Ty::Builtin(BuiltinType::I32)],
         associated_types: Default::default(),
     };
     let projection = |interface: NominalTy, member, arguments| Ty::Projection {
-        receiver: Box::new(Ty::SelfType(id)),
+        receiver: Box::new(Ty::SelfType(id.clone())),
         interface: Box::new(interface),
         member,
         arguments,
@@ -123,20 +109,19 @@ fn projections_check_trait_arguments_member_identity_and_family_arity() {
     assert_eq!(
         check.validate_type(&projection(
             interface.clone(),
-            member,
+            member.clone(),
             vec![Ty::Builtin(BuiltinType::Bool)]
         )),
         Ok(())
     );
     assert_eq!(
-        check.validate_type(&projection(interface.clone(), member, vec![])),
+        check.validate_type(&projection(interface.clone(), member.clone(), vec![])),
         Err(TypeTransformError::InvalidContract)
     );
     assert_eq!(
         check.validate_type(&projection(
             interface.clone(),
-            context
-                .intern_child(id, DefinitionKind::AssociatedType, "Unknown", 0)
+            id.child(DefinitionKind::AssociatedType, "Unknown", 0)
                 .unwrap(),
             vec![]
         )),
@@ -154,8 +139,7 @@ fn projections_check_trait_arguments_member_identity_and_family_arity() {
 
 #[test]
 fn unused_declarations_and_semantic_slots_cannot_hide_unknown_traits() {
-    let context = DefinitionContext::new().unwrap();
-    let (id, _) = declaration(&context);
+    let (id, _) = declaration();
     let cancel = CancellationToken::default();
     let check = ApplicationValidator::new(&cancel, |_| None, |_| None);
     let unknown = Ty::Function {
@@ -199,7 +183,7 @@ fn unused_declarations_and_semantic_slots_cannot_hide_unknown_traits() {
     ];
     for item in items {
         assert_eq!(
-            validate_declarations(&check, &[item], &[], &[], &[], &cancel, &context.snapshot()),
+            validate_declarations(&check, &[item], &[], &[], &[], &cancel),
             Err(TypeTransformError::InvalidContract)
         );
     }
@@ -208,7 +192,7 @@ fn unused_declarations_and_semantic_slots_cannot_hide_unknown_traits() {
         ..Default::default()
     };
     assert_eq!(
-        validate_slots(&check, &slots, &cancel, &context.snapshot()),
+        validate_slots(&check, &slots, &cancel),
         Err(TypeTransformError::InvalidContract)
     );
     assert_eq!(
@@ -222,17 +206,14 @@ fn unused_declarations_and_semantic_slots_cannot_hide_unknown_traits() {
 
 #[test]
 fn native_storage_applications_require_the_actual_owner_and_declared_arity() {
-    let context = DefinitionContext::new().unwrap();
     let module = ModuleIdentity::single_file("contracts.kgr");
-    let root = context.intern_root(&module).unwrap();
-    let id = context
-        .intern_child(root, DefinitionKind::NativeType, "Buffer", 0)
-        .unwrap();
+    let root = DefinitionId::root(module.clone()).unwrap();
+    let id = root.child(DefinitionKind::NativeType, "Buffer", 0).unwrap();
     let record = TypeDef {
         name: "Buffer".into(),
         kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
         generic_params: vec![GenericParam {
-            owner: id,
+            owner: id.clone(),
             position: 0,
         }],
         bounds: vec![],
@@ -245,12 +226,12 @@ fn native_storage_applications_require_the_actual_owner_and_declared_arity() {
         &cancel,
         |_| None,
         |key| {
-            type_contract(&module, &items, key, &context.snapshot())
+            type_contract(&module, &items, key)
                 .map(|record| (record.kind, record.generic_params.len()))
         },
     );
     let mut instance = NominalTy {
-        declaration: id,
+        declaration: id.clone(),
         arguments: vec![Ty::Builtin(BuiltinType::I32)],
         associated_types: Default::default(),
     };
@@ -265,9 +246,7 @@ fn native_storage_applications_require_the_actual_owner_and_declared_arity() {
     );
     instance.arguments.push(Ty::Builtin(BuiltinType::I32));
     instance.associated_types.insert(
-        context
-            .intern_child(id, DefinitionKind::AssociatedType, "Item", 0)
-            .unwrap(),
+        id.child(DefinitionKind::AssociatedType, "Item", 0).unwrap(),
         Ty::Builtin(BuiltinType::I32),
     );
     assert_eq!(
@@ -275,9 +254,7 @@ fn native_storage_applications_require_the_actual_owner_and_declared_arity() {
         Err(TypeTransformError::InvalidContract)
     );
     instance.associated_types.clear();
-    instance.declaration = context
-        .intern_child(root, DefinitionKind::NativeType, "Buffer", 1)
-        .unwrap();
+    instance.declaration = root.child(DefinitionKind::NativeType, "Buffer", 1).unwrap();
     assert_eq!(
         check.validate_type(&Ty::NativeObject(instance)),
         Err(TypeTransformError::InvalidContract)
@@ -286,8 +263,7 @@ fn native_storage_applications_require_the_actual_owner_and_declared_arity() {
 
 #[test]
 fn ordinary_enum_applications_require_a_declared_owner_and_exact_arity() {
-    let context = DefinitionContext::new().unwrap();
-    let id = context.intern(&binding::option_declaration()).unwrap();
+    let id = binding::option_declaration().clone();
     let cancel = CancellationToken::default();
     let check = ApplicationValidator::new(
         &cancel,
@@ -296,7 +272,7 @@ fn ordinary_enum_applications_require_a_declared_owner_and_exact_arity() {
     );
     let applied = |arguments| {
         Ty::Enum(NominalTy {
-            declaration: id,
+            declaration: id.clone(),
             arguments,
             associated_types: Default::default(),
         })
@@ -336,13 +312,10 @@ fn ordinary_enum_applications_require_a_declared_owner_and_exact_arity() {
 
 #[test]
 fn incompatible_traits_remain_static_contracts_but_cannot_hide_in_value_positions() {
-    let context = DefinitionContext::new().unwrap();
-    let (id, mut record) = declaration(&context);
+    let (id, mut record) = declaration();
     record.generic_params.clear();
     record.associated_types.clear();
-    context
-        .intern_child(id, DefinitionKind::Method, "read", 0)
-        .unwrap();
+    id.child(DefinitionKind::Method, "read", 0).unwrap();
     record.methods.push(FnDecl {
         host_policy: None,
         name: "read".into(),
@@ -353,13 +326,13 @@ fn incompatible_traits_remain_static_contracts_but_cannot_hide_in_value_position
         params: vec![Param {
             name: "self".into(),
             mutable: false,
-            ty: Ty::SelfType(id),
+            ty: Ty::SelfType(id.clone()),
         }],
-        return_type: Ty::SelfType(id),
+        return_type: Ty::SelfType(id.clone()),
     });
     let cancel = CancellationToken::default();
     let interface = Ty::Trait(NominalTy {
-        declaration: id,
+        declaration: id.clone(),
         arguments: vec![],
         associated_types: Default::default(),
     });
@@ -376,8 +349,7 @@ fn incompatible_traits_remain_static_contracts_but_cannot_hide_in_value_position
                 &[],
                 &[],
                 &[],
-                &cancel,
-                &context.snapshot()
+                &cancel
             )
             .is_ok()
         );
@@ -389,10 +361,7 @@ fn incompatible_traits_remain_static_contracts_but_cannot_hide_in_value_position
             result: Some(nested.clone()),
             ..Default::default()
         };
-        assert_eq!(
-            validate_slots(&check, &slots, &cancel, &context.snapshot()).is_ok(),
-            compatible
-        );
+        assert_eq!(validate_slots(&check, &slots, &cancel).is_ok(), compatible);
         let field = PublicItem::Type(TypeDef {
             name: "Unused".into(),
             kind: TypeDefKind::Struct,
@@ -408,16 +377,7 @@ fn incompatible_traits_remain_static_contracts_but_cannot_hide_in_value_position
             }],
         });
         assert_eq!(
-            validate_declarations(
-                &check,
-                &[field],
-                &[],
-                &[],
-                &[],
-                &cancel,
-                &context.snapshot()
-            )
-            .is_ok(),
+            validate_declarations(&check, &[field], &[], &[], &[], &cancel).is_ok(),
             compatible
         );
     }

@@ -7,7 +7,7 @@ use crate::{
     program::Program,
     runtime::tests::language::library_namespaces::{check_with_provider, install_provider},
 };
-use kagari_common::identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata};
+use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_runtime::module::entry::ProgramEntry;
 
 use rstest::rstest;
@@ -28,7 +28,7 @@ fn engine() -> KagariEngine {
     install_provider(config, provider::bindings(&declaration))
 }
 
-fn artifact(engine: &KagariEngine, body: &str) -> DefinitionMetadata<BytecodeArtifact> {
+fn artifact(engine: &KagariEngine, body: &str) -> BytecodeArtifact {
     let checked = check_with_provider(
         engine,
         &PackageId::new("external"),
@@ -49,9 +49,7 @@ fn native_registered_enums_execute_from_serialized_artifacts_with_traced_payload
         .unwrap_or_else(|error| panic!("failed to read fixture {}: {error}", path.display()));
     let compiler = engine();
     let original = artifact(&compiler, &body);
-    let decoded =
-        BytecodeArtifact::from_bytes(&original.records().to_bytes(original.definitions()).unwrap())
-            .unwrap();
+    let decoded = BytecodeArtifact::from_bytes(&original.to_bytes().unwrap()).unwrap();
     let program =
         Program::from_artifact(decoded, &Default::default(), &Default::default()).unwrap();
     // A fresh Engine loads the executable; it never analyzes the source above.

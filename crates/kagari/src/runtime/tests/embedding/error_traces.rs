@@ -37,10 +37,7 @@ fn interpreter_traps_capture_frames_and_original_source_locations() {
         let artifact = engine
             .compile_to_artifact(SourceFile::new("origin.kgr", source), Default::default())
             .unwrap();
-        let artifact = BytecodeArtifact::from_bytes(
-            &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-        )
-        .unwrap();
+        let artifact = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
         let context = ExecutionContext::default();
         let mut runtime = engine.runtime(context.clone());
         let loaded_program =
@@ -140,10 +137,7 @@ fn run_failure(
         .unwrap();
     for (encoded, jit) in [(false, false), (true, false), (true, true)] {
         let artifact = if encoded {
-            BytecodeArtifact::from_bytes(
-                &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-            )
-            .unwrap()
+            BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
             artifact.clone()
         };
@@ -421,10 +415,8 @@ fn utf8_crlf_and_minimal_artifact_locations_are_portable() {
             Default::default(),
         )
         .unwrap();
-    assert!(artifact.records().debug.is_none());
-    let artifact =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
+    assert!(artifact.debug.is_none());
+    let artifact = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     let context = ExecutionContext::default();
     let mut runtime = engine.runtime(context.clone());
     let loaded_program =
@@ -566,9 +558,7 @@ fn imported_error_frames_keep_their_own_source_locations() {
         )
         .unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-    let artifact =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
+    let artifact = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     let context = ExecutionContext::default();
     let mut runtime = engine.runtime(context.clone());
     let loaded_program =

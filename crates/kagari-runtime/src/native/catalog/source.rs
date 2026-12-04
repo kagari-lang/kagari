@@ -11,10 +11,8 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity,
-        map::DefinitionContext,
-        metadata::DefinitionMetadata,
-        scoped::RemapDefinitions,
-        table::{DefinitionId, DefinitionTable},
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
 use kagari_types::{
@@ -34,7 +32,7 @@ use kagari_types::{
 };
 use std::{slice, sync::Arc};
 
-/// One module's checked source facts; all IDs belong to `definitions`.
+/// One module's checked source declarations and implementation facts.
 ///
 /// Include local Native signatures (not inherited method placements), nominal
 /// schemas and the implementation headers needed to prove callable contracts.
@@ -45,9 +43,8 @@ use std::{slice, sync::Arc};
 /// exact portable layout and generic binder. That tag does not supply a Rust
 /// payload or grant storage authority.
 /// Checking source provenance and obtaining these facts belong to the analysis caller.
-pub struct CheckedSourceModule<'a> {
+pub struct CheckedSourceModule {
     pub identity: ModuleIdentity,
-    pub definitions: &'a DefinitionTable,
     pub types: Vec<TypeDef>,
     pub traits: Vec<TraitDef>,
     pub implementations: Vec<(DefinitionId, ImplDecl)>,
@@ -55,40 +52,31 @@ pub struct CheckedSourceModule<'a> {
 }
 
 impl DeclarationCatalog {
-    /// Adopt a checked provider closure into a single authoring catalog.
+    /// Project a checked provider closure into a single authoring catalog.
     ///
-    /// Rejects duplicate owners or declarations, invalid scoped identities and
+    /// Rejects duplicate owners or declarations, invalid identities and
     /// invalid declaration shapes. This does not publish executable evidence.
-    pub fn from_checked_source<'a>(
-        modules: impl IntoIterator<Item = CheckedSourceModule<'a>>,
+    pub fn from_checked_source(
+        modules: impl IntoIterator<Item = CheckedSourceModule>,
         cancel: &CancellationToken,
     ) -> NativeResult<Self> {
-        let context = DefinitionContext::new().map_err(conflict)?;
-        let mut catalog = Self::in_context(context.clone());
+        let mut catalog = Self::default();
         for module in modules {
             check_cancel(cancel)?;
-            catalog.insert_checked_source(module, &context, cancel)?;
+            catalog.insert_checked_source(module, cancel)?;
         }
-        catalog.collect_implicit_definitions()?;
         catalog.receiver_owners(None)?;
         check_cancel(cancel)?;
         Ok(catalog)
     }
 
-    /// Scope for adopting checked signatures and configuring their additional Host facts.
-    pub fn definition_context(&self) -> &DefinitionContext {
-        self.types.context()
-    }
-
     fn insert_checked_source(
         &mut self,
-        module: CheckedSourceModule<'_>,
-        context: &DefinitionContext,
+        module: CheckedSourceModule,
         cancel: &CancellationToken,
     ) -> NativeResult<()> {
         let CheckedSourceModule {
             identity,
-            definitions,
             types,
             traits,
             implementations,
@@ -99,12 +87,13 @@ impl DeclarationCatalog {
                 "duplicate checked source module: {identity}"
             )));
         }
-        let root = context.intern_root(&identity).map_err(conflict)?;
+        let root = DefinitionId::root(identity.clone()).map_err(conflict)?;
         for ty in types {
-            let id = local_id(definitions, &identity, ty.kind.definition_kind(), &ty.name)?;
-            let id = adopt_id(id, definitions, context)?;
-            let ty = adopt(ty, definitions, context, cancel)?;
-            if self.types.get_id(id).is_some() {
+            check_record_limits(&ty, cancel)?;
+            let id = root
+                .child(ty.kind.definition_kind(), &ty.name, 0)
+                .map_err(conflict)?;
+            if self.types.contains_key(&id) {
                 return Err(conflict("duplicate checked source type"));
             }
             let mut shape = ty.clone();
@@ -119,52 +108,34 @@ impl DeclarationCatalog {
                     });
                 }
             }
-            if !type_definition_valid(&shape, id, cancel, &self.definitions()) {
+            if !type_definition_valid(&shape, &id, cancel) {
                 return Err(conflict("invalid checked source type"));
             }
             self.insert_type(id, ty)?;
         }
         for contract in traits {
-            let source = local_id(
-                definitions,
-                &identity,
-                DefinitionKind::Trait,
-                &contract.name,
-            )?;
-            let id = adopt_id(source, definitions, context)?;
-            let contract = adopt(contract, definitions, context, cancel)?;
-            for method in &contract.methods {
-                let method_id = definitions
-                    .lookup_child(source, DefinitionKind::Method, &method.name, 0)
-                    .ok_or_else(|| conflict("missing checked trait method identity"))?;
-                adopt_id(method_id, definitions, context)?;
-            }
+            check_record_limits(&contract, cancel)?;
+            let id = root
+                .child(DefinitionKind::Trait, &contract.name, 0)
+                .map_err(conflict)?;
             let mut shape = contract.clone();
             for method in &mut shape.methods {
                 allow_unconfigured_host(method);
             }
-            if self.traits.get_id(id).is_some()
-                || !trait_valid(&shape, id, cancel, &self.definitions())
-            {
+            if self.traits.contains_key(&id) || !trait_valid(&shape, &id, cancel) {
                 return Err(conflict("duplicate or invalid checked source trait"));
             }
             self.insert(id, contract)?;
         }
         for (id, implementation) in implementations {
-            let id = adopt_id(id, definitions, context)?;
-            let implementation = adopt(implementation, definitions, context, cancel)?;
-            let table = self.definitions();
-            if table.parent(id) != Ok(Some(root))
-                || !table.resolve(id).is_ok_and(|view| {
-                    view.last()
-                        .is_some_and(|part| part.kind == DefinitionKind::Impl)
-                })
-                || self.implementations.get_id(id).is_some()
+            check_record_limits(&implementation, cancel)?;
+            if id.parent() != Some(&root)
+                || id.kind() != Some(DefinitionKind::Impl)
+                || self.implementations.contains_key(&id)
                 || implementation.trait_type.as_ref().is_some_and(|interface| {
                     trait_impl_orphan_error(
                         &identity,
-                        &table,
-                        interface.declaration,
+                        &interface.declaration,
                         &implementation.for_type,
                         &interface.arguments,
                     )
@@ -181,13 +152,11 @@ impl DeclarationCatalog {
                     &implementation.bounds,
                     &implementation.generic_params,
                     cancel,
-                    &table,
                 )
                 || !types_in_scope(
                     [&implementation.for_type],
                     &implementation.generic_params,
                     cancel,
-                    &table,
                 )
             {
                 return Err(conflict(
@@ -197,33 +166,29 @@ impl DeclarationCatalog {
             self.insert_implementation(id, &implementation)?;
         }
         for function in native_signatures {
-            let function = adopt(function, definitions, context, cancel)?;
-            let CallableImplementation::Native(declaration) = function.implementation else {
+            check_record_limits(&function, cancel)?;
+            let CallableImplementation::Native(declaration) = &function.implementation else {
                 return Err(conflict("expected a checked source Native signature"));
             };
             let declaration = NativeDeclaration {
-                declaration,
+                declaration: declaration.clone(),
                 function,
                 path_operation: None,
                 concrete_result: None,
                 callable_requirements: vec![],
             };
-            if self.declarations.get_id(declaration.declaration).is_some() {
+            if self.declarations.contains_key(&declaration.declaration) {
                 return Err(conflict("duplicate checked source Native signature"));
             }
             let mut shape = declaration.clone();
             allow_unconfigured_host(&mut shape.function);
-            validate_native_declarations(
-                slice::from_ref(&shape),
-                &identity,
-                &self.definitions(),
-                cancel,
-            )
-            .map_err(|error| {
-                conflict(format!(
-                    "invalid checked source Native signature: {error:?}"
-                ))
-            })?;
+            validate_native_declarations(slice::from_ref(&shape), &identity, cancel).map_err(
+                |error| {
+                    conflict(format!(
+                        "invalid checked source Native signature: {error:?}"
+                    ))
+                },
+            )?;
             self.insert_declaration(declaration)?;
         }
         Ok(())
@@ -241,43 +206,19 @@ fn allow_unconfigured_host(function: &mut FnDecl) {
     }
 }
 
-fn local_id(
-    definitions: &DefinitionTable,
-    identity: &ModuleIdentity,
-    kind: DefinitionKind,
-    name: &str,
-) -> NativeResult<DefinitionId> {
-    definitions
-        .lookup_root(identity)
-        .and_then(|root| definitions.lookup_child(root, kind, name, 0))
-        .ok_or_else(|| {
-            conflict(format!(
-                "missing checked source identity: {identity}::{name}"
-            ))
-        })
-}
-
-fn adopt_id(
-    id: DefinitionId,
-    definitions: &DefinitionTable,
-    context: &DefinitionContext,
-) -> NativeResult<DefinitionId> {
-    let path = definitions.resolve(id).map_err(conflict)?.to_name();
-    context.intern(&path).map_err(conflict)
-}
-
-pub(crate) fn adopt<T: RemapDefinitions>(
-    records: T,
-    definitions: &DefinitionTable,
-    context: &DefinitionContext,
+// The input is an editable provider projection, not a wire-decoded or verified
+// artifact. Keep bounded, cancellable traversal even for records not used by a binding.
+pub(in crate::native) fn check_record_limits(
+    record: &impl DefinitionReferences,
     cancel: &CancellationToken,
-) -> NativeResult<T> {
-    DefinitionMetadata::checked(definitions.clone(), records, cancel)
-        .and_then(|records| records.import_into(context, cancel))
-        .map(DefinitionMetadata::into_records)
-        .map_err(|error| match check_cancel(cancel) {
-            Err(cancelled) => cancelled,
-            Ok(()) => conflict(error),
+) -> NativeResult<()> {
+    record
+        .visit_definition_ids(&mut |_| Ok(()), cancel)
+        .map_err(|error| match error {
+            DefinitionReferenceError::Cancelled => RuntimeError::new(ErrorReason::Cancelled(
+                CancellationReason::DeclarationCorrespondenceCancelled,
+            )),
+            other => conflict(other),
         })
 }
 

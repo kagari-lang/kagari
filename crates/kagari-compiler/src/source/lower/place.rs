@@ -1,7 +1,7 @@
 use crate::source::elaborate::model::{CheckedPlaceKind, IndexWrite, ValueBinding};
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::{numeric::NumericOperation, operations::BinaryOp};
 use kagari_hir::{
     compile_input::body::bindings::BindingId,

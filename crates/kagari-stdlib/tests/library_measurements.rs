@@ -5,13 +5,13 @@
 // Shared preparation keeps verifier and linker failures observable.
 #[path = "../src/authored_standard.rs"]
 mod authored_standard;
-use kagari_stdlib::{io, namespaces, portable, source};
+use kagari_stdlib::{io, namespaces, portable};
 #[path = "../../kagari-runtime/tests/support/bytecode.rs"]
 mod bytecode_fixture;
 use crate::bytecode_fixture::load_bytecode;
 #[path = "../../kagari-runtime/tests/native_allocations_counter.rs"]
 mod native_allocations_counter;
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_gc::heap::HeapStats;
 use kagari_runtime::{
     Runtime, RuntimeConfig, module::ExecutableModule,
@@ -58,7 +58,7 @@ fn setup() -> Fixture {
         "script",
         "view",
     ]
-    .map(|name| ModuleDecl::method_id(contract.declaration, name, loaded.definitions()).unwrap())
+    .map(|name| ModuleDecl::method_id(&contract.declaration, name).unwrap())
     .to_vec();
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats();

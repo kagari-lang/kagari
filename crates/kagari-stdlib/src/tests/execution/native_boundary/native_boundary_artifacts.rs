@@ -28,9 +28,7 @@ use kagari_bytecode::{
     program::{BytecodeProgram, verify_program},
     verifier::BytecodeVerificationError,
 };
-use kagari_common::identity::{
-    ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata, table::DefinitionId,
-};
+use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_core_source::add_foundation;
 use kagari_source::{package::PackageEnvironment, source::SourceFile};
 use kagari_std_source::add_standard_defaults;
@@ -119,10 +117,7 @@ fn cell_module() -> NativeModule {
     module.finish().unwrap()
 }
 
-fn fixture(
-    dependency_source: &str,
-    provider: Option<Provider<'_>>,
-) -> DefinitionMetadata<BytecodeProgram> {
+fn fixture(dependency_source: &str, provider: Option<Provider<'_>>) -> BytecodeProgram {
     let providers = provider.as_slice();
     let (input, root) = authored_standard::capture_authored(
         "root.kgr",
@@ -176,7 +171,7 @@ fn cell_runtime(module: &NativeModule) -> Runtime {
     runtime
 }
 
-fn assert_answer(runtime: &mut Runtime, program: DefinitionMetadata<BytecodeProgram>) {
+fn assert_answer(runtime: &mut Runtime, program: BytecodeProgram) {
     let installed = load_bytecode(runtime, "native-import-control", program).unwrap();
     let selected = runtime.select_program(&installed).unwrap();
     assert_eq!(
@@ -195,11 +190,6 @@ fn direct_native_imports_run_from_source_and_decoded_artifacts() {
         include_str!("../../../../tests/fixtures/native/direct-native-imports-dependency.kgr"),
         None,
     );
-    let context = DefinitionContext::new().unwrap();
-    let (definitions, program) = program
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_parts();
     let imports = &program
         .modules
         .iter()
@@ -209,32 +199,16 @@ fn direct_native_imports_run_from_source_and_decoded_artifacts() {
     for expected in ["is_empty", "len"] {
         let import = imports
             .iter()
-            .find(|import| {
-                definitions
-                    .resolve(import.binding)
-                    .unwrap()
-                    .last()
-                    .is_some_and(|part| part.name == expected)
-            })
+            .find(|import| import.binding.name() == Some(expected))
             .unwrap_or_else(|| panic!("missing {expected}"));
         assert_eq!(
             import.signature.params,
             [Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)))]
         );
     }
-    assert!(
-        imports
-            .iter()
-            .all(|import| import.structurally_valid(&definitions))
-    );
-    let decoded = round_trip_program(
-        DefinitionMetadata::checked(definitions.clone(), program.clone(), &Default::default())
-            .unwrap(),
-    );
-    for program in [
-        DefinitionMetadata::checked(definitions.clone(), program, &Default::default()).unwrap(),
-        decoded,
-    ] {
+    assert!(imports.iter().all(|import| import.structurally_valid()));
+    let decoded = round_trip_program(program.clone());
+    for program in [program, decoded] {
         let mut runtime = authored_standard::STANDARD.runtime(Default::default());
         let loaded = load_bytecode(&mut runtime, "native-imports", program).unwrap();
         let _loaded_program = loaded;
@@ -271,11 +245,6 @@ fn forged_native_imports_reject_bindings_signatures_and_obligations(#[case] corr
         include_str!("../../../../tests/fixtures/native/native-artifact-import-obligations.kgr"),
         Some((&module, CELL_PROVIDER)),
     );
-    let context = DefinitionContext::new().unwrap();
-    let (definitions, program) = program
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_parts();
     let (member, slot) = program
         .modules
         .iter()
@@ -284,13 +253,7 @@ fn forged_native_imports_reject_bindings_signatures_and_obligations(#[case] corr
             module
                 .native_imports
                 .iter()
-                .position(|import| {
-                    definitions
-                        .resolve(import.binding)
-                        .unwrap()
-                        .last()
-                        .is_some_and(|part| part.name == "contains")
-                })
+                .position(|import| import.binding.name() == Some("contains"))
                 .map(|slot| (member, slot))
         })
         .unwrap();
@@ -306,25 +269,18 @@ fn forged_native_imports_reject_bindings_signatures_and_obligations(#[case] corr
             .is_empty()
     );
 
-    assert_answer(
-        &mut cell_runtime(&module),
-        DefinitionMetadata::checked(definitions.clone(), program.clone(), &Default::default())
-            .unwrap(),
-    );
+    assert_answer(&mut cell_runtime(&module), program.clone());
     let mut forged = program;
     let import = &mut forged.modules[member].native_imports[slot];
     match corrupt {
-        0 => import.binding = renamed(&context, import.binding, "uninstalled"),
+        0 => import.binding = renamed(&import.binding, "uninstalled"),
         1 => {
             import.signature.params.pop().unwrap();
         }
         2 => import.signature.result = Ty::Builtin(BuiltinType::I32),
         3 => import.requirements.clear(),
         4 => import.instance.arguments.clear(),
-        5 => {
-            import.instance.declaration =
-                renamed(&context, import.instance.declaration, "unpublished")
-        }
+        5 => import.instance.declaration = renamed(&import.instance.declaration, "unpublished"),
         6 => {
             let instruction = forged.modules[member]
                 .functions
@@ -344,29 +300,18 @@ fn forged_native_imports_reject_bindings_signatures_and_obligations(#[case] corr
         _ => unreachable!(),
     }
     assert!(
-        verify_program(&forged, &context.snapshot(), &Default::default()).is_err(),
+        verify_program(&forged, &Default::default()).is_err(),
         "accepted corruption {corrupt}"
     );
     assert!(
-        KbcArtifact::from_program(
-            forged.clone(),
-            Default::default(),
-            &context,
-            &Default::default()
-        )
-        .is_err(),
+        KbcArtifact::from_program(forged.clone(), Default::default(), &Default::default()).is_err(),
         "artifact accepted corruption {corrupt}"
     );
     let mut runtime = cell_runtime(&module);
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats();
     assert!(
-        load_bytecode(
-            &mut runtime,
-            "forged-native",
-            DefinitionMetadata::checked(context.snapshot(), forged, &Default::default()).unwrap()
-        )
-        .is_err(),
+        load_bytecode(&mut runtime, "forged-native", forged).is_err(),
         "runtime accepted corruption {corrupt}"
     );
     runtime.collect_garbage().unwrap();
@@ -383,11 +328,6 @@ fn concrete_native_storage_signatures_preserve_element_types() {
         include_str!("../../../../tests/fixtures/native/native-artifact-concrete-signatures.kgr"),
         Some((&module, CELL_PROVIDER)),
     );
-    let context = DefinitionContext::new().unwrap();
-    let (definitions, program) = program
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_parts();
     assert!(
         program
             .modules
@@ -399,14 +339,8 @@ fn concrete_native_storage_signatures_preserve_element_types() {
                     if nominal.arguments == [Ty::Builtin(BuiltinType::I32)]
             ))
     );
-    let decoded = round_trip_program(
-        DefinitionMetadata::checked(definitions.clone(), program.clone(), &Default::default())
-            .unwrap(),
-    );
-    for program in [
-        DefinitionMetadata::checked(definitions.clone(), program, &Default::default()).unwrap(),
-        decoded,
-    ] {
+    let decoded = round_trip_program(program.clone());
+    for program in [program, decoded] {
         let mut runtime = cell_runtime(&module);
         let loaded = load_bytecode(&mut runtime, "native-storage", program).unwrap();
         let _loaded_program = loaded;
@@ -432,20 +366,11 @@ fn concrete_native_storage_signatures_preserve_element_types() {
 #[test]
 fn native_storage_writes_reject_element_type_forgery() {
     let module = cell_module();
-    let program = fixture(
+    let mut program = fixture(
         include_str!("../../../../tests/fixtures/native/native-artifact-nested-storage.kgr"),
         Some((&module, CELL_PROVIDER)),
     );
-    let context = DefinitionContext::new().unwrap();
-    let (definitions, mut program) = program
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_parts();
-    assert_answer(
-        &mut cell_runtime(&module),
-        DefinitionMetadata::checked(definitions.clone(), program.clone(), &Default::default())
-            .unwrap(),
-    );
+    assert_answer(&mut cell_runtime(&module), program.clone());
     let dependency = program
         .modules
         .iter_mut()
@@ -467,8 +392,7 @@ fn native_storage_writes_reject_element_type_forgery() {
             return None;
         };
         let import = &dependency.native_imports[id.index()];
-        let method = definitions.resolve(import.binding).unwrap().last().unwrap();
-        (method.name == "set").then_some((&import.signature.params, args))
+        (import.binding.name() == Some("set")).then_some((&import.signature.params, args))
     });
     let mut wrong = None;
     let mut destination = None;
@@ -492,32 +416,20 @@ fn native_storage_writes_reject_element_type_forgery() {
     // argument distinguishes the initialized Cell<String> from Cell<i32>.
     *destination.unwrap() = wrong.unwrap();
     assert_eq!(
-        verify_program(&program, &definitions, &Default::default()),
+        verify_program(&program, &Default::default()),
         Err(BytecodeVerificationError::InvalidOperation {
             function,
             reason: "invalid collection access flow",
         })
     );
     assert!(
-        KbcArtifact::from_program(
-            program.clone(),
-            Default::default(),
-            &context,
-            &Default::default()
-        )
-        .is_err()
+        KbcArtifact::from_program(program.clone(), Default::default(), &Default::default())
+            .is_err()
     );
     let mut runtime = cell_runtime(&module);
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats();
-    assert!(
-        load_bytecode(
-            &mut runtime,
-            "forged-storage",
-            DefinitionMetadata::checked(definitions, program, &Default::default()).unwrap()
-        )
-        .is_err()
-    );
+    assert!(load_bytecode(&mut runtime, "forged-storage", program).is_err());
     runtime.collect_garbage().unwrap();
     assert_eq!(
         runtime.gc_stats().root_registrations,
@@ -525,11 +437,9 @@ fn native_storage_writes_reject_element_type_forgery() {
     );
 }
 
-fn renamed(context: &DefinitionContext, id: DefinitionId, name: &str) -> DefinitionId {
-    let definitions = context.snapshot();
-    let parent = definitions.parent(id).unwrap().unwrap();
-    let segment = definitions.resolve(id).unwrap().last().unwrap();
-    context
-        .intern_child(parent, segment.kind, name, segment.occurrence)
+fn renamed(id: &DefinitionId, name: &str) -> DefinitionId {
+    id.parent()
+        .unwrap()
+        .child(id.kind().unwrap(), name, id.occurrence().unwrap())
         .unwrap()
 }

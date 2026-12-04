@@ -9,7 +9,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::table::{DefinitionId, DefinitionTable},
+    identity::definition::DefinitionId,
 };
 use kagari_types::{
     declaration::{FnDecl, NativeDeclaration, TypeDeclaration},
@@ -26,7 +26,6 @@ pub fn validate_path_operations(
     declarations: &[NativeDeclaration],
     named: &[NamedDeclaration],
     schemas: &[TypeDeclaration],
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<(), LayoutValidationError> {
     for declaration in declarations {
@@ -37,28 +36,22 @@ pub fn validate_path_operations(
             .check()
             .map_err(|_| LayoutValidationError::Cancelled)?;
         declaration
-            .validate_path_operation(schemas, definitions)
+            .validate_path_operation(schemas)
             .map_err(|_| LayoutValidationError::Invalid)?;
-        let lookup = |id| {
+        let lookup = |id: &DefinitionId| {
             named
                 .iter()
-                .find(|item| item.declaration == id)
+                .find(|item| &item.declaration == id)
                 .map(|item| &item.contract)
         };
-        if !matches!(lookup(declaration.declaration), Some(NamedContract::Function(function)) if function == &declaration.function)
+        if !matches!(lookup(&declaration.declaration), Some(NamedContract::Function(function)) if function == &declaration.function)
         {
             return Err(LayoutValidationError::Invalid);
         }
-        let parent = definitions
-            .parent(declaration.declaration)
-            .map_err(|_| LayoutValidationError::Invalid)?
+        let parent = (declaration.declaration)
+            .parent()
             .ok_or(LayoutValidationError::Invalid)?;
-        if definitions
-            .resolve(parent)
-            .map_err(|_| LayoutValidationError::Invalid)?
-            .last()
-            .is_some()
-        {
+        if !parent.is_root() {
             let Some(NamedContract::Implementation(header)) = lookup(parent) else {
                 return Err(LayoutValidationError::Invalid);
             };
@@ -66,7 +59,7 @@ pub fn validate_path_operations(
                 || header.trait_type.is_some()
                 || !header.generic_params.is_empty()
                 || !header.bounds.is_empty()
-                || header.receiver != Ty::Host(operation.path.root)
+                || header.receiver != Ty::Host(operation.path.root.clone())
             {
                 return Err(LayoutValidationError::Invalid);
             }
@@ -137,7 +130,7 @@ pub fn type_references<'ty>(
         cancel.check()?;
         match ty {
             Ty::Host(id) => {
-                result.insert(*id);
+                result.insert(id.clone());
             }
             Ty::Tuple(types) => pending.extend(types),
             Ty::Function { params, result } => {
@@ -161,14 +154,16 @@ pub fn validate(
     structures: &[StructLayout],
     enums: &[EnumLayout],
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<(), LayoutValidationError> {
     cancel
         .check()
         .map_err(|_| LayoutValidationError::Cancelled)?;
     let mut ids = BTreeSet::new();
-    external::validate(external_types, cancel, definitions)?;
-    if external_types.iter().any(|ty| !ids.insert(ty.declaration)) {
+    external::validate(external_types, cancel)?;
+    if external_types
+        .iter()
+        .any(|ty| !ids.insert(ty.declaration.clone()))
+    {
         return Err(LayoutValidationError::Invalid);
     }
     let mut required = references(items, structures, enums, cancel)
@@ -196,7 +191,10 @@ pub fn references_present<'ty>(
     types: impl IntoIterator<Item = &'ty Ty>,
     cancel: &CancellationToken,
 ) -> Result<bool, Cancelled> {
-    let ids: BTreeSet<_> = external_types.iter().map(|ty| ty.declaration).collect();
+    let ids: BTreeSet<_> = external_types
+        .iter()
+        .map(|ty| ty.declaration.clone())
+        .collect();
     Ok(type_references(types, cancel)?
         .iter()
         .all(|id| ids.contains(id)))

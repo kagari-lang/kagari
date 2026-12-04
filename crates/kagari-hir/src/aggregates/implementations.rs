@@ -25,10 +25,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{
-        DefinitionKind,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_types::{
     declaration::conversion::is_library_forwarding_trait,
@@ -67,7 +64,6 @@ pub struct ImplementationSearchContext<'a> {
 
 /// Per-search candidate/depth accounting, caller assumptions and guarded intrinsic-default exploration.
 struct SearchBudget<'a> {
-    definitions: &'a DefinitionTable,
     checks_left: usize,
     depth: usize,
     max_depth: usize,
@@ -77,16 +73,12 @@ struct SearchBudget<'a> {
 }
 
 impl<'a> SearchBudget<'a> {
-    fn new(
-        definitions: &'a DefinitionTable,
-        context: ImplementationSearchContext<'a>,
-    ) -> Result<Self, ImplementationSearchError> {
+    fn new(context: ImplementationSearchContext<'a>) -> Result<Self, ImplementationSearchError> {
         context
             .cancel
             .check()
             .map_err(|_| ImplementationSearchError::Cancelled)?;
         Ok(Self {
-            definitions,
             checks_left: context.limits.max_checks,
             depth: 0,
             max_depth: context.limits.max_depth,
@@ -164,19 +156,20 @@ pub struct ImplementationSignature {
     pub bounds: GenericBounds,
     /// Trait method identity to implementation method identity.
     pub methods: BTreeMap<DefinitionId, DefinitionId>,
+    /// Omitted method placements keyed by the authored trait method.
+    pub(crate) default_placements: BTreeMap<DefinitionId, DefinitionId>,
 }
 
 impl AggregateCatalog {
     /// Additional protocol semantics, independent of the package orphan check.
     pub fn standard_override_error(
         &self,
-        definitions: &DefinitionTable,
+
         implementation: &ImplementationSignature,
     ) -> Option<&'static str> {
-        let protocol =
-            Protocol::from_definition(&implementation.trait_type.declaration, definitions);
-        if is_library_forwarding_trait(definitions, implementation.trait_type.declaration) {
-            return (!forwarding::canonical_header(definitions, implementation))
+        let protocol = Protocol::from_definition(&implementation.trait_type.declaration);
+        if is_library_forwarding_trait(&implementation.trait_type.declaration) {
+            return (!forwarding::canonical_header(implementation))
                 .then_some("only the canonical core::convert blanket implementation is allowed");
         }
         if matches!(implementation.for_type, TypeId::Generic(_))
@@ -215,7 +208,7 @@ impl AggregateCatalog {
                 Protocol::Iterator
             };
             if self.implementations.values().any(|candidate| {
-                Some(candidate.trait_type.declaration) == other.definition(definitions)
+                Some(&candidate.trait_type.declaration) == self.protocol(other)
                     && possibly_overlapping_impls(&candidate.for_type, &implementation.for_type)
             }) {
                 return Some("Iterator already supplies identity Iterable");
@@ -236,9 +229,9 @@ impl AggregateCatalog {
                 continue;
             }
             if !matches!(
-                required.nominal(definitions).map(|interface| self
-                    .concrete_interface_implementation(
-                        definitions,
+                required
+                    .nominal(self)
+                    .map(|interface| self.concrete_interface_implementation(
                         &interface,
                         &implementation.for_type,
                         &implementation.bounds,
@@ -261,14 +254,13 @@ impl AggregateCatalog {
     /// Checks a standard protocol with 4,096 candidate checks and depth 64; an exhausted search returns false.
     pub fn standard_protocol_holds(
         &self,
-        definitions: &DefinitionTable,
+
         protocol: Protocol,
         ty: &TypeId,
         assumptions: &GenericBounds,
     ) -> bool {
         let cancel = CancellationToken::default();
         let mut budget = SearchBudget {
-            definitions,
             checks_left: 4096,
             depth: 0,
             max_depth: 64,
@@ -288,7 +280,7 @@ impl AggregateCatalog {
         budget: &mut SearchBudget<'_>,
     ) -> Result<bool, ImplementationSearchError> {
         budget.check_candidate()?;
-        let interface = protocol.nominal(budget.definitions);
+        let interface = protocol.nominal(self);
         if interface
             .as_ref()
             .is_some_and(|interface| visiting.contains(&(interface.clone(), ty.clone())))
@@ -318,7 +310,7 @@ impl AggregateCatalog {
                 let nominal = constraint;
                 if Some(nominal) == interface.as_ref()
                     || protocol == Protocol::PartialEq
-                        && Protocol::Eq.nominal(budget.definitions).as_ref() == Some(nominal)
+                        && Protocol::Eq.nominal(self).as_ref() == Some(nominal)
                 {
                     return Ok(true);
                 }
@@ -350,7 +342,7 @@ impl AggregateCatalog {
                     }
                 }
                 if matches!(protocol, Protocol::Eq | Protocol::Hash)
-                    && let Some(equality) = Protocol::PartialEq.nominal(budget.definitions)
+                    && let Some(equality) = Protocol::PartialEq.nominal(self)
                 {
                     for implementation in self.implementations.values() {
                         if self
@@ -375,7 +367,6 @@ impl AggregateCatalog {
             }
             if !protocol.equality_protocol() {
                 return Ok(traits::intrinsic_holds(
-                    budget.definitions,
                     protocol,
                     ty,
                     None,
@@ -384,9 +375,7 @@ impl AggregateCatalog {
             }
             let members = match ty {
                 TypeId::Tuple(members) => Some(members.clone()),
-                TypeId::Enum(n)
-                    if binding::member_comparison(&n.declaration, budget.definitions) =>
-                {
+                TypeId::Enum(n) if binding::member_comparison(&n.declaration) => {
                     if let Some(declaration) = self.enumeration(&n.declaration) {
                         let substitution = declaration
                             .generic_params
@@ -423,7 +412,6 @@ impl AggregateCatalog {
                 result
             } else {
                 Ok(traits::intrinsic_holds(
-                    budget.definitions,
                     protocol,
                     ty,
                     None,
@@ -436,25 +424,19 @@ impl AggregateCatalog {
     }
 
     /// Normalizes associated projections using available checked implementation/family facts.
-    pub fn normalize_type(&self, definitions: &DefinitionTable, ty: &TypeId) -> TypeId {
+    pub fn normalize_type(&self, ty: &TypeId) -> TypeId {
         associated::normalize(ty, &|interface, receiver, member, arguments| {
             if arguments.is_empty()
-                && let Some(output) =
-                    self.primitive_projection(definitions, interface, receiver, *member)
+                && let Some(output) = self.primitive_projection(interface, receiver, member)
             {
                 return Some(output);
             }
 
             if arguments.is_empty()
-                && let Some(kind) = Protocol::from_definition(&interface.declaration, definitions)
+                && let Some(kind) = Protocol::from_definition(&interface.declaration)
                 && kind.iteration()
-                && let Some(outputs) = traits::iteration_outputs(
-                    definitions,
-                    kind,
-                    receiver,
-                    Some(self),
-                    &Default::default(),
-                )
+                && let Some(outputs) =
+                    traits::iteration_outputs(kind, receiver, self, &Default::default())
                 && let Some(output) = outputs.get(member)
             {
                 return Some(output.clone());
@@ -462,7 +444,7 @@ impl AggregateCatalog {
 
             if let TypeId::Trait(actual) = receiver {
                 return self
-                    .interface_closure(definitions, actual, receiver, &Default::default())
+                    .interface_closure(actual, receiver, &Default::default())
                     .ok()?
                     .into_iter()
                     .find(|parent| parent.satisfies(interface))?
@@ -492,18 +474,11 @@ impl AggregateCatalog {
 
     pub(crate) fn overlapping_implementations(
         &self,
-        definitions: &DefinitionTable,
     ) -> Vec<(&ImplementationSignature, &ImplementationSignature)> {
         let mut by_trait: BTreeMap<_, Vec<(&ImplementationSignature, ImplHeader)>> =
             BTreeMap::new();
         let mut overlaps = Vec::new();
-        let mut implementations = self.implementations.values().collect::<Vec<_>>();
-        implementations.sort_by(|left, right| {
-            definitions
-                .compare(left.id, right.id)
-                .expect("scoped implementation identities")
-        });
-        for implementation in implementations {
+        for implementation in self.implementations.values() {
             let previous = by_trait
                 .entry(&implementation.trait_type.declaration)
                 .or_default();
@@ -540,38 +515,40 @@ impl AggregateCatalog {
                 else {
                     continue;
                 };
-                method_identities.insert(*trait_method, *declaration);
+                method_identities.insert(trait_method.clone(), declaration.clone());
             }
             self.implementations.insert(
-                *id,
+                id.clone(),
                 Arc::new(ImplementationSignature {
                     associated_type_families: signatures
                         .type_table()
                         .associated_type_families
                         .iter()
                         .filter_map(|(member, family)| {
-                            let definitions = declarations.definitions();
-                            if definitions.parent(*member).ok()? != Some(*id) {
+                            if member.parent() != Some(id) {
                                 return None;
                             }
-                            let name = definitions.resolve(*member).ok()?.last()?.name;
+                            let name = member.name()?;
                             Some((
-                                definitions.lookup_child(
-                                    trait_type.declaration,
-                                    DefinitionKind::AssociatedType,
-                                    name,
-                                    0,
-                                )?,
+                                declarations
+                                    .member(
+                                        &trait_type.declaration,
+                                        DefinitionKind::AssociatedType,
+                                        name,
+                                        0,
+                                    )?
+                                    .clone(),
                                 family.clone(),
                             ))
                         })
                         .collect(),
-                    id: *id,
+                    id: id.clone(),
                     trait_type: trait_type.clone(),
                     for_type: for_type.clone(),
                     generic_params: generic_params.to_vec(),
                     bounds: bounds.clone(),
                     methods: method_identities,
+                    default_placements: declarations.implicit_methods(id).collect(),
                 }),
             );
         }
@@ -579,7 +556,6 @@ impl AggregateCatalog {
     }
 
     /// Finds a unique matching method and implementation arguments, including ordinary defaults.
-    /// `definitions` must retain the catalog's scope and its registered implementation members.
     /// Returns `None` for no matching method or ambiguity.
     ///
     /// # Errors
@@ -588,86 +564,74 @@ impl AggregateCatalog {
     /// when the catalog has no candidates.
     pub fn implementation_method(
         &self,
-        definitions: &DefinitionTable,
+
         method: &DefinitionId,
         trait_type: &NominalType,
         receiver: &TypeId,
         context: ImplementationSearchContext<'_>,
     ) -> Result<Option<(DefinitionId, Vec<TypeId>)>, ImplementationSearchError> {
         let Some((implementation, arguments)) =
-            self.selected_application(definitions, trait_type, receiver, context)?
+            self.selected_application(trait_type, receiver, context)?
         else {
             return Ok(None);
         };
         Ok(self
-            .implementation_method_target(definitions, implementation, method)
-            .map(|target| (target, arguments)))
+            .implementation_method_target(implementation, method)
+            .map(|target| (target.clone(), arguments)))
     }
 
     /// Select an explicit method or the ordinary impl-owned placement of its default.
     /// Script and Native defaults use the same selection and applied impl environment.
-    pub fn implementation_method_target(
+    pub fn implementation_method_target<'a>(
         &self,
-        definitions: &DefinitionTable,
-        implementation: &ImplementationSignature,
+        implementation: &'a ImplementationSignature,
         method: &DefinitionId,
-    ) -> Option<DefinitionId> {
+    ) -> Option<&'a DefinitionId> {
         let signature = self.trait_method(method)?;
         if signature.owner != implementation.trait_type.declaration {
             return None;
         }
-        implementation.methods.get(method).copied().or_else(|| {
-            matches!(
-                signature.default,
-                Some(MethodDefault::Script | MethodDefault::Native(_))
-            )
-            .then(|| implementation_member(definitions, implementation.id, *method))
-        })
+        if let Some(target) = implementation.methods.get(method) {
+            return Some(target);
+        }
+        if matches!(
+            signature.default,
+            Some(MethodDefault::Script | MethodDefault::Native(_))
+        ) {
+            return implementation.default_placements.get(method);
+        }
+        None
     }
 
-    /// An omitted method has an impl-owned materialization identity. Its canonical
-    /// Script body or Native declaration is `method.id` in the returned pair;
-    /// consumers must apply the implementation environment before selecting code.
-    /// Foreign or absent targets in `definitions` do not select a default.
+    /// Finds the authored default for a checked, impl-owned materialization identity.
     pub fn default_method(
         &self,
-        definitions: &DefinitionTable,
         target: &DefinitionId,
     ) -> Option<(&ImplementationSignature, &MethodSignature)> {
-        let owner = definitions.parent(*target).ok()??;
-        let name = definitions.resolve(*target).ok()?.last()?;
-        let implementation = self.implementation_signature(&owner)?;
-        let method = self
-            .trait_(&implementation.trait_type.declaration)?
-            .methods
+        let implementation = self.implementation_signature(target.parent()?)?;
+        let method = implementation
+            .default_placements
             .iter()
-            .find(|method| {
-                definitions
-                    .resolve(method.id)
-                    .ok()
-                    .and_then(|view| view.last())
-                    == Some(name)
-            })?;
-        (matches!(
-            method.default,
+            .find_map(|(method, placement)| (placement == target).then_some(method))?;
+        let signature = self.trait_method(method)?;
+        matches!(
+            signature.default,
             Some(MethodDefault::Script | MethodDefault::Native(_))
-        ) && !implementation.methods.contains_key(&method.id))
-        .then_some((implementation, method))
+        )
+        .then_some((implementation, signature))
     }
 
     /// Collects selected implementation/default method identities for a recorded implementation.
-    /// `definitions` must retain the catalog's scope and its registered implementation members.
     pub fn implementation_methods(
         &self,
-        definitions: &DefinitionTable,
+
         implementation: &ImplementationSignature,
     ) -> Vec<DefinitionId> {
         self.trait_(&implementation.trait_type.declaration)
             .into_iter()
             .flat_map(|contract| &contract.methods)
-            .filter_map(|method| {
-                self.implementation_method_target(definitions, implementation, &method.id)
-            })
+            .filter_map(|method| self.implementation_method_target(implementation, &method.id))
+            .cloned()
             .collect()
     }
 
@@ -680,7 +644,7 @@ impl AggregateCatalog {
     /// Returns cancellation or candidate/depth exhaustion.
     pub fn concrete_interface_implementation(
         &self,
-        definitions: &DefinitionTable,
+
         trait_type: &NominalType,
         receiver: &TypeId,
         assumptions: &GenericBounds,
@@ -689,7 +653,6 @@ impl AggregateCatalog {
     ) -> Result<Option<(DefinitionId, Vec<TypeId>)>, ImplementationSearchError> {
         Ok(self
             .selected_application(
-                definitions,
                 trait_type,
                 receiver,
                 ImplementationSearchContext {
@@ -698,30 +661,27 @@ impl AggregateCatalog {
                     cancel,
                 },
             )?
-            .map(|(implementation, arguments)| (implementation.id, arguments)))
+            .map(|(implementation, arguments)| (implementation.id.clone(), arguments)))
     }
 
     /// Select an ordinary impl and carry its associated outputs to the call site.
     /// Projected outputs use the same caller assumptions and budget as selection.
     pub(crate) fn selected_declared_interface(
         &self,
-        definitions: &DefinitionTable,
+
         requested: &NominalType,
         receiver: &TypeId,
         assumptions: &GenericBounds,
         cancel: &CancellationToken,
     ) -> Result<Option<NominalType>, ImplementationSearchError> {
-        let mut budget = SearchBudget::new(
-            definitions,
-            ImplementationSearchContext {
-                assumptions,
-                limits: ImplementationSearchLimits {
-                    max_checks: 4096,
-                    max_depth: 64,
-                },
-                cancel,
+        let mut budget = SearchBudget::new(ImplementationSearchContext {
+            assumptions,
+            limits: ImplementationSearchLimits {
+                max_checks: 4096,
+                max_depth: 64,
             },
-        )?;
+            cancel,
+        })?;
         let Some((implementation, bindings)) =
             self.unique_application(requested, receiver, &mut budget)?
         else {
@@ -756,12 +716,12 @@ impl AggregateCatalog {
 
     fn selected_application(
         &self,
-        definitions: &DefinitionTable,
+
         interface: &NominalType,
         receiver: &TypeId,
         context: ImplementationSearchContext<'_>,
     ) -> Result<Option<(&ImplementationSignature, Vec<TypeId>)>, ImplementationSearchError> {
-        let mut budget = SearchBudget::new(definitions, context)?;
+        let mut budget = SearchBudget::new(context)?;
         let Some((implementation, bindings)) =
             self.unique_application(interface, receiver, &mut budget)?
         else {
@@ -785,12 +745,12 @@ impl AggregateCatalog {
     /// exact implementation search as concrete receivers.
     pub(crate) fn proves_requirement(
         &self,
-        definitions: &DefinitionTable,
+
         required: &NominalType,
         actual: &TypeId,
         context: ImplementationSearchContext<'_>,
     ) -> Result<bool, ImplementationSearchError> {
-        let mut budget = SearchBudget::new(definitions, context)?;
+        let mut budget = SearchBudget::new(context)?;
         let mut visiting = HashSet::default();
         if budget.assumes(required, actual) {
             return Ok(true);
@@ -798,7 +758,7 @@ impl AggregateCatalog {
         let actual = self.normalize_for_search(actual, &mut visiting, &mut budget)?;
         let required = self.normalize_requirement(required.clone(), &mut visiting, &mut budget)?;
         if budget.assumes(&required, &actual)
-            || self.receiver_bound_holds(definitions, &actual, &required, context)?
+            || self.receiver_bound_holds(&actual, &required, context)?
         {
             return Ok(true);
         }
@@ -812,16 +772,12 @@ impl AggregateCatalog {
     /// Returns cancellation or exhausted search limits instead of treating them as no match.
     pub fn implementation_count_bounded(
         &self,
-        definitions: &DefinitionTable,
+
         trait_type: &NominalType,
         receiver: &TypeId,
         context: ImplementationSearchContext<'_>,
     ) -> Result<usize, ImplementationSearchError> {
-        self.count_with(
-            trait_type,
-            receiver,
-            &mut SearchBudget::new(definitions, context)?,
-        )
+        self.count_with(trait_type, receiver, &mut SearchBudget::new(context)?)
     }
 
     fn count_with(
@@ -830,27 +786,19 @@ impl AggregateCatalog {
         receiver: &TypeId,
         budget: &mut SearchBudget<'_>,
     ) -> Result<usize, ImplementationSearchError> {
-        let definitions = budget.definitions;
         let mut count = self
             .explicit_applications(trait_type, receiver, &mut HashSet::default(), budget)?
             .len();
         // Ordinary declarations have already been searched with this budget.
-        if count == 0 && Protocol::from_definition(&trait_type.declaration, definitions).is_some() {
+        if count == 0 && Protocol::from_definition(&trait_type.declaration).is_some() {
             let intrinsic = if trait_type.arguments.is_empty()
                 && trait_type.associated_types.is_empty()
-                && let Some(protocol) =
-                    Protocol::from_definition(&trait_type.declaration, definitions)
+                && let Some(protocol) = Protocol::from_definition(&trait_type.declaration)
                 && protocol.equality_protocol()
             {
                 self.standard_holds(protocol, receiver, &mut HashSet::default(), budget)?
             } else {
-                traits::intrinsic_applies(
-                    definitions,
-                    trait_type,
-                    receiver,
-                    Some(self),
-                    budget.assumptions,
-                )
+                traits::intrinsic_applies(trait_type, receiver, self, budget.assumptions)
             };
             count = usize::from(intrinsic);
         }
@@ -911,8 +859,7 @@ impl AggregateCatalog {
         if budget.assumes(&required, actual) {
             return Ok(true);
         }
-        if let Some(protocol) = Protocol::from_definition(&required.declaration, budget.definitions)
-        {
+        if let Some(protocol) = Protocol::from_definition(&required.declaration) {
             if required.arguments.is_empty() && required.associated_types.is_empty() {
                 // Structural equality needs checked overrides and core enum payloads.
                 if self.standard_holds(protocol, actual, visiting, budget)? {
@@ -922,13 +869,7 @@ impl AggregateCatalog {
                     return Ok(false);
                 }
             }
-            if traits::intrinsic_applies(
-                budget.definitions,
-                &required,
-                actual,
-                None,
-                budget.assumptions,
-            ) {
+            if traits::intrinsic_applies_bounded(&required, actual, self, budget.assumptions) {
                 return Ok(true);
             }
         }
@@ -936,8 +877,7 @@ impl AggregateCatalog {
         if !matches.is_empty() {
             return Ok(matches.len() == 1);
         }
-        if let Some(iterator) = traits::iterator_requirement(budget.definitions, &required, actual)
-        {
+        if let Some(iterator) = traits::iterator_requirement(self, &required, actual) {
             return self.assumed_or_declared(&iterator, actual, visiting, budget);
         }
         Ok(false)
@@ -976,14 +916,13 @@ impl AggregateCatalog {
         }
         // Operation requirements may be raised from executable value types.
         // Compare canonical nested values while retaining exact root constraints.
-        let receiver = self.canonical_value_type(budget.definitions, receiver);
-        let implemented =
-            self.canonical_interface_application(budget.definitions, &implementation.trait_type);
-        let requested = self.canonical_interface_application(budget.definitions, trait_type);
+        let receiver = self.canonical_value_type(receiver);
+        let implemented = self.canonical_interface_application(&implementation.trait_type);
+        let requested = self.canonical_interface_application(trait_type);
         let Some(matched) = match_implementation_header(
             &implemented,
             &requested,
-            &self.canonical_value_type(budget.definitions, &implementation.for_type),
+            &self.canonical_value_type(&implementation.for_type),
             &receiver,
             &implementation.generic_params,
         ) else {
@@ -1054,28 +993,7 @@ fn occurs_in_constructor(parameter: &TypeId, ty: &TypeId) -> bool {
 }
 
 /// Selection only consumes identities reserved during signature preparation.
-fn implementation_member(
-    definitions: &DefinitionTable,
-    implementation: DefinitionId,
-    method: DefinitionId,
-) -> DefinitionId {
-    let segment = definitions
-        .resolve(method)
-        .expect("scoped trait method")
-        .last()
-        .expect("method segment");
-    definitions
-        .lookup_child(
-            implementation,
-            segment.kind,
-            segment.name,
-            segment.occurrence,
-        )
-        .expect("implementation member registered before aggregate publication")
-}
-
 mod forwarding;
-mod mapping;
 mod projections;
 
 impl AggregateCatalog {

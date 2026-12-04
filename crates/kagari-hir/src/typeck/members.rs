@@ -8,10 +8,7 @@ use crate::{
     typeck::{GenericBounds, inference},
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, table::DefinitionTable},
-};
+use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_types::{
     language::{Protocol, role::LangRole},
     scalar::BuiltinType,
@@ -19,7 +16,6 @@ use kagari_types::{
 
 /// Inference alone does not prove that an impl owns this receiver.
 pub(crate) fn inherent_substitution(
-    definitions: &DefinitionTable,
     aggregates: &AggregateCatalog,
     method: &InherentMethodSignature,
     receiver: &TypeId,
@@ -35,32 +31,31 @@ pub(crate) fn inherent_substitution(
         None,
     )
     .ok()?;
-    let owner = aggregates.normalize_type(definitions, &method.owner.instantiate(&substitution));
+    let owner = aggregates.normalize_type(&method.owner.instantiate(&substitution));
 
     (!owner.conflicts_with(receiver)).then_some(substitution)
 }
 
 /// Enumerates declared, assumed and intrinsic interfaces for this receiver.
-/// Definition IDs belong to `definitions`; no call is selected or admitted.
+/// No call is selected or admitted.
 pub fn interfaces(
-    definitions: &DefinitionTable,
     aggregates: &AggregateCatalog,
     ty: &TypeId,
     assumptions: &GenericBounds,
     cancel: &CancellationToken,
 ) -> Vec<NominalType> {
     let mut implemented = aggregates
-        .declared_interfaces(definitions, ty, assumptions, cancel)
+        .declared_interfaces(ty, assumptions, cancel)
         .unwrap_or_default();
     if !matches!(
         ty,
         TypeId::Trait(_) | TypeId::Generic(_) | TypeId::SelfType(_) | TypeId::Projection { .. }
     ) {
         for kind in LangRole::ALL.map(LangRole::protocol) {
-            let Some(interface) = kind.intrinsic_view(definitions, ty) else {
+            let Some(interface) = kind.intrinsic_view(aggregates, ty) else {
                 continue;
             };
-            if traits::intrinsic_holds(definitions, kind, ty, Some(aggregates), assumptions)
+            if traits::intrinsic_holds(kind, ty, Some(aggregates), assumptions)
                 && !implemented.iter().any(|available| {
                     available.declaration == interface.declaration
                         && available.arguments == interface.arguments
@@ -70,14 +65,13 @@ pub fn interfaces(
             }
         }
     }
-    add_iterator_view(definitions, aggregates, ty, &mut implemented);
+    add_iterator_view(aggregates, ty, &mut implemented);
     implemented
 }
 
 /// Matches an instance method's receiver and visibility in the requesting module.
 /// Generic arguments and bounds are checked separately after candidate selection.
 pub fn inherent_method_substitution(
-    definitions: &DefinitionTable,
     aggregates: &AggregateCatalog,
     method: &InherentMethodSignature,
     receiver: &TypeId,
@@ -89,18 +83,16 @@ pub fn inherent_method_substitution(
         .params
         .first()
         .is_some_and(|parameter| parameter.name == "self")
-        || !method.visibility.allows(
-            definitions.resolve(method.declaration).ok()?.module(),
-            importer,
-        )
+        || !method
+            .visibility
+            .allows(method.declaration.module(), importer)
     {
         return None;
     }
-    inherent_substitution(definitions, aggregates, method, receiver, cancel)
+    inherent_substitution(aggregates, method, receiver, cancel)
 }
 
 fn add_iterator_view(
-    definitions: &DefinitionTable,
     aggregates: &AggregateCatalog,
     receiver: &TypeId,
     views: &mut Vec<NominalType>,
@@ -109,21 +101,17 @@ fn add_iterator_view(
         if matches!(
             receiver,
             TypeId::Range(_, _) | TypeId::Array(_) | TypeId::Builtin(BuiltinType::String)
-        ) && let Some(outputs) = traits::iteration_outputs(
-            definitions,
-            kind,
-            receiver,
-            Some(aggregates),
-            &Default::default(),
-        ) {
+        ) && let Some(outputs) =
+            traits::iteration_outputs(kind, receiver, aggregates, &Default::default())
+        {
             if let Some(view) = views
                 .iter_mut()
-                .find(|n| Some(n.declaration) == kind.definition(definitions))
+                .find(|n| Protocol::from_definition(&n.declaration) == Some(kind))
             {
                 view.associated_types.extend(outputs);
                 continue;
             }
-            let Some(mut view) = kind.nominal(definitions) else {
+            let Some(mut view) = kind.nominal(aggregates) else {
                 continue;
             };
             view.associated_types = outputs;
@@ -132,22 +120,20 @@ fn add_iterator_view(
     }
     if views
         .iter()
-        .any(|n| Some(n.declaration) == Protocol::Iterable.definition(definitions))
+        .any(|n| Protocol::from_definition(&n.declaration) == Some(Protocol::Iterable))
     {
         return;
     }
     let Some(iterator) = views
         .iter()
-        .find(|n| Some(n.declaration) == Protocol::Iterator.definition(definitions))
+        .find(|n| Protocol::from_definition(&n.declaration) == Some(Protocol::Iterator))
     else {
         return;
     };
-    let Some(member) = definitions.lookup_child(
-        iterator.declaration,
-        DefinitionKind::AssociatedType,
-        "Item",
-        0,
-    ) else {
+    let Some(member) = aggregates
+        .associated_member(&iterator.declaration, "Item")
+        .cloned()
+    else {
         return;
     };
     let item = iterator
@@ -155,26 +141,25 @@ fn add_iterator_view(
         .get(&member)
         .cloned()
         .unwrap_or_else(|| {
-            aggregates.normalize_type(
-                definitions,
-                &TypeId::Projection {
-                    receiver: Box::new(receiver.clone()),
-                    interface: Box::new(iterator.clone()),
-                    member,
-                    arguments: vec![],
-                },
-            )
+            aggregates.normalize_type(&TypeId::Projection {
+                receiver: Box::new(receiver.clone()),
+                interface: Box::new(iterator.clone()),
+                member,
+                arguments: vec![],
+            })
         });
-    let Some(mut into) = Protocol::Iterable.nominal(definitions) else {
+    let Some(mut into) = Protocol::Iterable.nominal(aggregates) else {
         return;
     };
-    let Some(item_id) =
-        definitions.lookup_child(into.declaration, DefinitionKind::AssociatedType, "Item", 0)
+    let Some(item_id) = aggregates
+        .associated_member(&into.declaration, "Item")
+        .cloned()
     else {
         return;
     };
-    let Some(iter_id) =
-        definitions.lookup_child(into.declaration, DefinitionKind::AssociatedType, "Iter", 0)
+    let Some(iter_id) = aggregates
+        .associated_member(&into.declaration, "Iter")
+        .cloned()
     else {
         return;
     };
@@ -186,7 +171,6 @@ fn add_iterator_view(
 /// Semantic receiver and constraint environment shared by member consumers.
 /// Incomplete candidates never constitute positive checking evidence.
 pub struct MemberQuery<'a> {
-    pub definitions: &'a DefinitionTable,
     pub aggregates: &'a AggregateCatalog,
     pub receiver: &'a TypeId,
     pub assumptions: &'a GenericBounds,
@@ -211,7 +195,7 @@ impl MemberQuery<'_> {
             } else {
                 ty.instantiate(substitution)
             };
-            self.aggregates.normalize_type(self.definitions, &applied)
+            self.aggregates.normalize_type(&applied)
         };
         bounds.iter().all(|(target, constraints)| {
             let actual = instantiate(target);
@@ -227,24 +211,14 @@ impl MemberQuery<'_> {
                 let TypeId::Trait(required) = required else {
                     return false;
                 };
-                self.aggregates.intrinsic_implementation(
-                    self.definitions,
-                    &required,
-                    &actual,
-                    self.assumptions,
-                ) || interfaces(
-                    self.definitions,
-                    self.aggregates,
-                    &actual,
-                    self.assumptions,
-                    self.cancel,
-                )
-                .iter()
-                .any(|available| available.satisfies(&required))
+                self.aggregates
+                    .intrinsic_implementation(&required, &actual, self.assumptions)
+                    || interfaces(self.aggregates, &actual, self.assumptions, self.cancel)
+                        .iter()
+                        .any(|available| available.satisfies(&required))
                     || self
                         .aggregates
                         .concrete_interface_implementation(
-                            self.definitions,
                             &required,
                             &actual,
                             self.assumptions,

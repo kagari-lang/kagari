@@ -9,7 +9,8 @@ use crate::{
         proofs::ProofCatalog,
     },
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
+use kagari_common::identity::definition::DefinitionId;
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_types::{
     callable::CallableImplementation,
     declaration::FnDecl,
@@ -21,33 +22,24 @@ use std::slice;
 
 #[test]
 fn applied_named_projection_requires_the_callers_linked_proof() {
-    let context = DefinitionContext::new().unwrap();
-    let root = context
-        .intern_root(&ModuleIdentity::single_file("projection-signature"))
+    let root = DefinitionId::root(ModuleIdentity::single_file("projection-signature")).unwrap();
+    let function = root.child(DefinitionKind::Function, "read", 0).unwrap();
+    let interface = root.child(DefinitionKind::Trait, "Read", 0).unwrap();
+    let output = interface
+        .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
-    let function = context
-        .intern_child(root, DefinitionKind::Function, "read", 0)
-        .unwrap();
-    let interface = context
-        .intern_child(root, DefinitionKind::Trait, "Read", 0)
-        .unwrap();
-    let output = context
-        .intern_child(interface, DefinitionKind::AssociatedType, "Item", 0)
-        .unwrap();
-    let selected = context
-        .intern_child(root, DefinitionKind::Impl, "", 0)
-        .unwrap();
+    let selected = root.child(DefinitionKind::Impl, "", 0).unwrap();
     let nominal = NominalTy {
         declaration: interface,
         arguments: vec![],
         associated_types: Default::default(),
     };
     let parameter = GenericParam {
-        owner: function,
+        owner: function.clone(),
         position: 0,
     };
     let record = NamedDeclaration {
-        declaration: function,
+        declaration: function.clone(),
         visibility: Visibility::Private,
         ambiguous_local_body: None,
         contract: NamedContract::Function(FnDecl {
@@ -61,7 +53,7 @@ fn applied_named_projection_requires_the_callers_linked_proof() {
             return_type: Ty::Projection {
                 receiver: Box::new(parameter.as_type()),
                 interface: Box::new(nominal.clone()),
-                member: output,
+                member: output.clone(),
                 arguments: vec![],
             },
         }),
@@ -87,18 +79,9 @@ fn applied_named_projection_requires_the_callers_linked_proof() {
         declaration: function,
         arguments: vec![Ty::Builtin(BuiltinType::I32)],
     };
-    let definitions = context.snapshot();
     let cancel = Default::default();
-    let catalog = ProofCatalog::new(
-        vec![(&implementation).into()],
-        [],
-        [],
-        [],
-        &definitions,
-        &cancel,
-    )
-    .unwrap();
-    let unavailable = ProofCatalog::new(vec![], [], [], [], &definitions, &cancel).unwrap();
+    let catalog = ProofCatalog::new(vec![(&implementation).into()], [], [], [], &cancel).unwrap();
+    let unavailable = ProofCatalog::new(vec![], [], [], [], &cancel).unwrap();
     let mut semantic = SemanticSlots {
         result: Some(Ty::Builtin(BuiltinType::I32)),
         ..Default::default()
@@ -109,7 +92,6 @@ fn applied_named_projection_requires_the_callers_linked_proof() {
             slice::from_ref(&record),
             &identity,
             semantic,
-            &definitions,
             &cancel,
         )
     };

@@ -35,10 +35,7 @@ fn imported_families_and_defaults_keep_declaration_owned_binders() {
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     for encoded in [false, true] {
         let artifact = if encoded {
-            BytecodeArtifact::from_bytes(
-                &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-            )
-            .unwrap()
+            BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
             artifact.clone()
         };

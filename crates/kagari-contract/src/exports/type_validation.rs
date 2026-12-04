@@ -7,10 +7,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::{
     declaration::{
@@ -96,7 +93,7 @@ impl<'a> TypeExportValidator<'a> {
         };
         for module in modules {
             validator.spend(1)?;
-            let root = catalog.definitions().lookup_root(module.identity);
+            let root = DefinitionId::root((module.identity).clone()).ok();
             for item in module.public_items {
                 validator.spend(1)?;
                 let (kind, name) = match item {
@@ -105,11 +102,17 @@ impl<'a> TypeExportValidator<'a> {
                     _ => continue,
                 };
                 let id = root
-                    .and_then(|root| catalog.definitions().lookup_child(root, kind, name, 0))
+                    .as_ref()
+                    .and_then(|root| (root).child(kind, name, 0).ok())
                     .ok_or(TypeTransformError::InvalidContract)?;
                 match item {
                     PublicItem::Type(record) => {
-                        require(validator.dependency_nominals.insert(id, record).is_none())?;
+                        require(
+                            validator
+                                .dependency_nominals
+                                .insert(id.clone(), record)
+                                .is_none(),
+                        )?;
                         validator.public_nominals.insert(
                             id,
                             NominalDeclaration {
@@ -130,7 +133,7 @@ impl<'a> TypeExportValidator<'a> {
                 require(
                     validator
                         .dependency_nominals
-                        .insert(declaration.declaration, &declaration.definition)
+                        .insert(declaration.declaration.clone(), &declaration.definition)
                         .is_none(),
                 )?;
             }
@@ -141,10 +144,10 @@ impl<'a> TypeExportValidator<'a> {
                 }
                 validator
                     .exact_layouts
-                    .insert((layout.declaration, &layout.arguments));
+                    .insert((layout.declaration.clone(), &layout.arguments));
                 validator
                     .layouts
-                    .entry(layout.declaration)
+                    .entry(layout.declaration.clone())
                     .or_default()
                     .push(layout);
             }
@@ -167,12 +170,12 @@ impl<'a> TypeExportValidator<'a> {
                 }
                 if let Some(declaration) = self.public_nominals.get(id).copied() {
                     let record = declaration.record;
-                    self.binders(*id, &record.generic_params, &record.bounds)?;
-                    self.layout_candidates(*id, declaration)?;
+                    self.binders(id.clone(), &record.generic_params, &record.bounds)?;
+                    self.layout_candidates(id.clone(), declaration)?;
                     if record.kind == TypeDefKind::Struct && record.generic_params.is_empty() {
                         self.concrete(
                             &Ty::Struct(NominalTy {
-                                declaration: *id,
+                                declaration: id.clone(),
                                 arguments: vec![],
                                 associated_types: Default::default(),
                             }),
@@ -184,14 +187,10 @@ impl<'a> TypeExportValidator<'a> {
                 } else {
                     return Err(TypeTransformError::InvalidContract);
                 }
-                self.declarations_checked.borrow_mut().insert(*id);
+                self.declarations_checked.borrow_mut().insert(id.clone());
                 Ok(())
             }
         }
-    }
-
-    fn definitions(&self) -> &DefinitionTable {
-        self.catalog.definitions()
     }
 
     fn spend(&self, count: usize) -> Result<(), TypeTransformError> {
@@ -228,12 +227,7 @@ impl<'a> TypeExportValidator<'a> {
         self.spend(1 + declared.len() + bounds.len())?;
         let scope = parameters(declared, &id, &Default::default())
             .ok_or(TypeTransformError::InvalidContract)?;
-        require(bounds_valid(
-            bounds,
-            &scope,
-            self.cancel,
-            self.definitions(),
-        ))?;
+        require(bounds_valid(bounds, &scope, self.cancel))?;
         self.binders_checked.borrow_mut().insert(id);
         Ok(())
     }
@@ -252,7 +246,7 @@ impl<'a> TypeExportValidator<'a> {
         if checked.borrow().contains(ty) {
             return Ok(());
         }
-        require(concrete_type_valid(ty, self.cancel, self.definitions()) && ty.is_concrete())?;
+        require(concrete_type_valid(ty, self.cancel) && ty.is_concrete())?;
         let applications = ApplicationValidator::new(
             self.cancel,
             |id| self.catalog.trait_contract(id),
@@ -262,7 +256,7 @@ impl<'a> TypeExportValidator<'a> {
                     .map(|record| (record.kind, record.generic_params.len()))
             },
         );
-        applications::validate_types(&applications, [ty], self.cancel, self.definitions())?;
+        applications::validate_types(&applications, [ty], self.cancel)?;
         let mut pending = vec![ty];
         while let Some(ty) = pending.pop() {
             self.spend(1)?;
@@ -275,17 +269,21 @@ impl<'a> TypeExportValidator<'a> {
                         .dependency_nominals
                         .get(&applied.declaration)
                         .ok_or(TypeTransformError::InvalidContract)?;
-                    self.binders(applied.declaration, &record.generic_params, &record.bounds)?;
+                    self.binders(
+                        applied.declaration.clone(),
+                        &record.generic_params,
+                        &record.bounds,
+                    )?;
                     self.obligations(ty, applied, &record.bounds)?;
                     if public && matches!(ty, Ty::Struct(_)) {
                         self.layout_candidates(
-                            applied.declaration,
+                            applied.declaration.clone(),
                             self.public_nominals[&applied.declaration],
                         )?;
-                        require(
-                            self.exact_layouts
-                                .contains(&(applied.declaration, applied.arguments.as_slice())),
-                        )?;
+                        require(self.exact_layouts.contains(&(
+                            applied.declaration.clone(),
+                            applied.arguments.as_slice(),
+                        )))?;
                     }
                 }
                 Ty::Trait(applied) => {
@@ -320,17 +318,19 @@ impl<'a> TypeExportValidator<'a> {
 
     fn trait_obligations(&self, ty: &Ty, applied: &NominalTy) -> Result<(), TypeTransformError> {
         // Private supertraits are dependency proofs, not additional public names.
-        for view in
-            inheritance::interface_views(applied, ty, self.cancel, self.definitions(), &|id| {
-                self.catalog.trait_contract(id)
-            })?
-        {
+        for view in inheritance::interface_views(applied, ty, self.cancel, &|id| {
+            self.catalog.trait_contract(id)
+        })? {
             self.spend(1)?;
             let contract = self
                 .catalog
                 .trait_contract(&view.declaration)
                 .ok_or(TypeTransformError::InvalidContract)?;
-            self.binders(view.declaration, &contract.generic_params, &contract.bounds)?;
+            self.binders(
+                view.declaration.clone(),
+                &contract.generic_params,
+                &contract.bounds,
+            )?;
             let mut bounds = contract.bounds.clone();
             for member in &contract.associated_types {
                 self.spend(1)?;
@@ -361,7 +361,7 @@ impl<'a> TypeExportValidator<'a> {
         let mut substitution =
             TypeSubstitution::for_owner(&applied.declaration, &applied.arguments);
         substitution.bind_receiver(&applied.declaration, ty);
-        for bound in substitution.apply_bounds(bounds, self.definitions(), self.cancel)? {
+        for bound in substitution.apply_bounds(bounds, self.cancel)? {
             self.charge_type(&bound.ty)?;
             for constraint in &bound.constraints {
                 self.spend(1)?;
@@ -406,7 +406,7 @@ impl<'a> TypeExportValidator<'a> {
                     && (layout.arguments == template
                         || layout.arguments.iter().all(Ty::is_concrete)),
             )?;
-            require(layout.types_valid(self.cancel, self.definitions()))?;
+            require(layout.types_valid(self.cancel))?;
             for field in &layout.fields {
                 self.charge_type(&field.ty)?;
             }
@@ -416,13 +416,12 @@ impl<'a> TypeExportValidator<'a> {
                     declaration.identity,
                     slice::from_ref(declaration.item),
                     self.cancel,
-                    self.definitions(),
                 )
                 .map_err(|_| TypeTransformError::Cancelled)?,
             )?;
             if layout.arguments.iter().all(Ty::is_concrete) {
                 let applied = NominalTy {
-                    declaration: id,
+                    declaration: id.clone(),
                     arguments: layout.arguments.clone(),
                     associated_types: Default::default(),
                 };

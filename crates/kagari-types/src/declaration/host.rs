@@ -7,7 +7,6 @@ use crate::{
     scalar::BuiltinType,
     ty::Ty,
 };
-use kagari_common::identity::table::DefinitionTable;
 use serde::{Deserialize, Serialize};
 use std::iter;
 
@@ -91,7 +90,7 @@ pub struct HostCallPolicy {
 }
 
 impl HostCallPolicy {
-    pub(crate) fn valid_for(&self, function: &FnDecl, table: &DefinitionTable) -> bool {
+    pub(crate) fn valid_for(&self, function: &FnDecl) -> bool {
         self.passing.len() == function.params.len()
             && self.passing.len() <= decode_limits::MAX_NESTED_RECORDS
             && matches!(function.implementation, CallableImplementation::Native(_))
@@ -117,14 +116,14 @@ impl HostCallPolicy {
                         .iter()
                         .map(|param| &param.ty)
                         .chain(iter::once(&function.return_type))
-                        .all(|ty| immutable_value(ty, table))))
+                        .all(immutable_value)))
     }
 }
 
 /// Check an executable declaration, not a Kagari source signature.
-pub(crate) fn function_policy_valid(function: &FnDecl, table: &DefinitionTable) -> bool {
+pub(crate) fn function_policy_valid(function: &FnDecl) -> bool {
     match &function.host_policy {
-        Some(policy) => policy.valid_for(function, table),
+        Some(policy) => policy.valid_for(function),
         None => !requires_host_policy(function),
     }
 }
@@ -175,7 +174,7 @@ pub fn requires_host_policy(function: &FnDecl) -> bool {
     false
 }
 
-fn immutable_value(ty: &Ty, table: &DefinitionTable) -> bool {
+fn immutable_value(ty: &Ty) -> bool {
     let mut pending = vec![ty];
     while let Some(ty) = pending.pop() {
         match ty {
@@ -187,13 +186,11 @@ fn immutable_value(ty: &Ty, table: &DefinitionTable) -> bool {
                         && binding::matches(
                             &nominal.declaration,
                             &binding::option_declaration(),
-                            table,
                         ))
                         || (nominal.arguments.len() == 2
                             && binding::matches(
                                 &nominal.declaration,
                                 &binding::result_declaration(),
-                                table,
                             ))) =>
             {
                 pending.extend(&nominal.arguments);

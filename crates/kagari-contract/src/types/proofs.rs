@@ -27,10 +27,8 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, ModuleIdentity,
-        mapping::DefinitionMappingError,
-        scoped::DefinitionReferences,
-        table::{DefinitionId, DefinitionTable},
+        DefinitionKind, definition::DefinitionId, references::DefinitionReferenceError,
+        references::DefinitionReferences,
     },
 };
 use kagari_types::{
@@ -55,7 +53,6 @@ const MAX_CHECKS: usize = 100_000;
 const MAX_DEPTH: usize = 64;
 
 pub struct ProofCatalog<'a> {
-    definitions: DefinitionTable,
     implementations: ScopedRecords<Implementation<'a>>,
     construction_bridges: ScopedRecords<Implementation<'a>>,
     enumerations: ScopedMap<NominalTy, Vec<&'a Ty>>,
@@ -89,25 +86,14 @@ impl<'a> Budget<'a> {
 }
 
 impl<'a> ProofCatalog<'a> {
-    /// Identity scope retained by this proof operation, separate from its proofs.
-    pub fn definitions(&self) -> &DefinitionTable {
-        &self.definitions
-    }
-
-    fn module(&self, id: DefinitionId) -> Result<&ModuleIdentity, TypeTransformError> {
-        self.definitions
-            .resolve(id)
-            .map(|view| view.module())
-            .map_err(|_| TypeTransformError::InvalidContract)
-    }
-
     fn associated(
         &self,
         owner: DefinitionId,
         name: &str,
     ) -> Result<DefinitionId, TypeTransformError> {
-        self.definitions
-            .lookup_child(owner, DefinitionKind::AssociatedType, name, 0)
+        (owner)
+            .child(DefinitionKind::AssociatedType, name, 0)
+            .ok()
             .ok_or(TypeTransformError::InvalidContract)
     }
 
@@ -120,18 +106,15 @@ impl<'a> ProofCatalog<'a> {
         self.native_declarations.get(&declaration).copied()
     }
 
-    /// Check linked contracts in an immutable, already registered identity scope.
+    /// Check linked proofs over the caller’s admitted declaration records.
     ///
-    /// Registration must collect implicit method, declared implementation and language
-    /// names before taking this snapshot. Missing or foreign references reject;
-    /// names alone never establish an implementation or a valid declaration.
-    /// Cancellation, proof limits and invalid contracts return an error.
+    /// The caller owns ABI and membership admission; exact names alone do not
+    /// establish authority. Cancellation, limits and invalid proofs return errors.
     pub fn new(
         implementations: Vec<Implementation<'a>>,
         enumerations: impl IntoIterator<Item = &'a EnumLayout>,
         contracts: impl IntoIterator<Item = (DefinitionId, &'a TraitDef)>,
         native_declarations: impl IntoIterator<Item = &'a NativeDeclaration>,
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
     ) -> Result<Self, TypeTransformError> {
         let result = Self::prepare(
@@ -141,7 +124,6 @@ impl<'a> ProofCatalog<'a> {
                 contracts: contracts.into_iter().collect(),
                 native_declarations: native_declarations.into_iter().collect(),
             }],
-            definitions,
             cancel,
         )?;
         result.validate_linked(cancel)?;
@@ -150,7 +132,6 @@ impl<'a> ProofCatalog<'a> {
 
     fn prepare(
         modules: Vec<ProofModule<'a>>,
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
     ) -> Result<Self, TypeTransformError> {
         let mut implementation_inputs = Vec::new();
@@ -189,28 +170,22 @@ impl<'a> ProofCatalog<'a> {
             #[cfg(test)]
             preparation_tests::record(cancel);
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-            definitions
-                .resolve(*implementation.declaration())
-                .map_err(|_| TypeTransformError::InvalidContract)?;
+
             match &implementation {
-                Implementation::Interface(record) => {
-                    validate_references(*record, definitions, cancel)?
-                }
+                Implementation::Interface(record) => validate_reference_shape(*record, cancel)?,
                 Implementation::Native { implementation, .. } => {
-                    validate_references(*implementation, definitions, cancel)?
+                    validate_reference_shape(*implementation, cancel)?
                 }
             }
             for method in implementation.methods() {
-                definitions
-                    .lookup_child(
-                        *implementation.declaration(),
-                        DefinitionKind::Method,
-                        &method.name,
-                        0,
-                    )
+                (implementation.declaration())
+                    .child(DefinitionKind::Method, &method.name, 0)
+                    .ok()
                     .ok_or(TypeTransformError::InvalidContract)?;
             }
-            if !ids.insert(*implementation.declaration()) || implementation.interface().is_none() {
+            if !ids.insert(implementation.declaration().clone())
+                || implementation.interface().is_none()
+            {
                 return Err(TypeTransformError::InvalidContract);
             }
             count += 1;
@@ -222,7 +197,7 @@ impl<'a> ProofCatalog<'a> {
                 cancel,
             )?;
             copier.apply(implementation.receiver(), cancel)?;
-            copier.apply_bounds(implementation.bounds(), definitions, cancel)?;
+            copier.apply_bounds(implementation.bounds(), cancel)?;
             if implementation.is_bridge() {
                 construction_bridges.push(Record::new(implementation, module));
             } else {
@@ -233,9 +208,9 @@ impl<'a> ProofCatalog<'a> {
         for (module, layout) in enumerations {
             #[cfg(test)]
             preparation_tests::record(cancel);
-            validate_references(layout, definitions, cancel)?;
+            validate_reference_shape(layout, cancel)?;
             let key = NominalTy {
-                declaration: layout.declaration,
+                declaration: layout.declaration.clone(),
                 arguments: layout.arguments.clone(),
                 associated_types: BTreeMap::new(),
             };
@@ -269,13 +244,11 @@ impl<'a> ProofCatalog<'a> {
             }
             #[cfg(test)]
             preparation_tests::record(cancel);
-            definitions
-                .resolve(id)
-                .map_err(|_| TypeTransformError::InvalidContract)?;
-            validate_references(contract, definitions, cancel)?;
+
+            validate_reference_shape(contract, cancel)?;
             for method in &contract.methods {
-                definitions
-                    .lookup_child(id, DefinitionKind::Method, &method.name, 0)
+                (id).child(DefinitionKind::Method, &method.name, 0)
+                    .ok()
                     .ok_or(TypeTransformError::InvalidContract)?;
             }
             declarations.insert(id, Record::new(contract, module));
@@ -288,29 +261,21 @@ impl<'a> ProofCatalog<'a> {
             if templates.len() >= MAX_NATIVE_DECLARATIONS {
                 return Err(TypeTransformError::LimitExceeded);
             }
-            validate_references(template, definitions, cancel)?;
-            let owner = definitions
-                .resolve(template.declaration)
-                .map_err(|_| TypeTransformError::InvalidContract)?;
-            validate_native_declarations(
-                slice::from_ref(template),
-                owner.module(),
-                definitions,
-                cancel,
-            )
-            .map_err(|error| match error {
-                DeclarationValidationError::Cancelled => TypeTransformError::Cancelled,
-                _ => TypeTransformError::InvalidContract,
-            })?;
+            validate_reference_shape(template, cancel)?;
+            let owner = &template.declaration;
+            validate_native_declarations(slice::from_ref(template), owner.module(), cancel)
+                .map_err(|error| match error {
+                    DeclarationValidationError::Cancelled => TypeTransformError::Cancelled,
+                    _ => TypeTransformError::InvalidContract,
+                })?;
             if templates
-                .insert(template.declaration, Record::new(template, module))
+                .insert(template.declaration.clone(), Record::new(template, module))
                 .is_some()
             {
                 return Err(TypeTransformError::InvalidContract);
             }
         }
         Ok(Self {
-            definitions: definitions.clone(),
             implementations: ScopedRecords::new(implementations),
             construction_bridges: ScopedRecords::new(construction_bridges),
             enumerations: ScopedMap::new(payloads),
@@ -325,14 +290,13 @@ impl<'a> ProofCatalog<'a> {
                 continue;
             };
             for origin in &table.method_origins {
-                let Some(actual) = self.native_declaration(origin.placement) else {
+                let Some(actual) = self.native_declaration(origin.placement.clone()) else {
                     continue;
                 };
                 let source = self
-                    .native_declaration(origin.authored)
+                    .native_declaration(origin.authored.clone())
                     .ok_or(TypeTransformError::InvalidContract)?;
-                let expected =
-                    materialization::native(source, table, origin, &self.definitions, cancel)?;
+                let expected = materialization::native(source, table, origin, cancel)?;
                 if expected != *actual {
                     return Err(TypeTransformError::InvalidContract);
                 }
@@ -361,8 +325,8 @@ impl<'a> ProofCatalog<'a> {
         receiver: &Ty,
         cancel: &CancellationToken,
     ) -> Result<Vec<NominalTy>, TypeTransformError> {
-        validate_references(interface, &self.definitions, cancel)?;
-        validate_references(receiver, &self.definitions, cancel)?;
+        validate_reference_shape(interface, cancel)?;
+        validate_reference_shape(receiver, cancel)?;
         inheritance::trait_closure(interface, receiver, cancel, &|id| {
             self.contracts.get(id).copied()
         })
@@ -385,10 +349,9 @@ impl<'a> ProofCatalog<'a> {
         bounds: &[GenericBound],
         cancel: &CancellationToken,
     ) -> Result<Vec<GenericBound>, TypeTransformError> {
-        let mut expanded =
-            TypeSubstitution::default().apply_bounds(bounds, &self.definitions, cancel)?;
+        let mut expanded = TypeSubstitution::default().apply_bounds(bounds, cancel)?;
         for bound in &expanded {
-            validate_references(bound, &self.definitions, cancel)?;
+            validate_reference_shape(bound, cancel)?;
         }
         let budget = Budget::new(cancel);
         for bound in &mut expanded {
@@ -412,15 +375,14 @@ fn satisfies(available: &NominalTy, required: &NominalTy) -> bool {
     available.satisfies(required)
 }
 
-fn validate_references<T: DefinitionReferences>(
+fn validate_reference_shape<T: DefinitionReferences>(
     record: &T,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<(), TypeTransformError> {
     record
-        .visit_definition_ids(&mut |id| Ok(definitions.resolve(*id).map(|_| ())?), cancel)
+        .visit_definition_ids(&mut |_| Ok(()), cancel)
         .map_err(|error| match error {
-            DefinitionMappingError::Cancelled => TypeTransformError::Cancelled,
+            DefinitionReferenceError::Cancelled => TypeTransformError::Cancelled,
             _ => TypeTransformError::InvalidContract,
         })
 }

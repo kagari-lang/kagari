@@ -15,7 +15,7 @@ use crate::{
         value_handle::ScriptValue,
     },
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId as DeclarationName};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use std::{marker::PhantomData, sync::Arc};
 
 #[derive(Debug, Clone)]
@@ -79,16 +79,14 @@ impl EnumType {
     pub fn variant_declaration(
         &self,
         runtime: &Runtime,
-        declaration: &DeclarationName,
+        declaration: &DefinitionId,
     ) -> NativeResult<EnumMember> {
         let name = declaration
             .name()
             .filter(|_| declaration.kind() == Some(DefinitionKind::Variant))
             .ok_or_else(|| RuntimeError::module_validation("enum variant declaration"))?;
         let member = self.variant(runtime, name)?;
-        if member.layout.module().definitions().lookup(declaration)
-            != Some(member.layout.variant().declaration)
-        {
+        if declaration != &member.layout.variant().declaration {
             return Err(RuntimeError::module_validation(
                 "variant belongs to another enum",
             ));

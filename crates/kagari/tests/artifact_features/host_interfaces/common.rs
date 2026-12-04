@@ -9,14 +9,11 @@ use kagari::{
 use kagari_bytecode::program::ModuleRef;
 use kagari_common::identity::{
     DefinitionKind, ModuleIdentity, PackageId,
-    definition::{DefinitionId as DeclarationName, DefinitionSegment},
-    map::DefinitionContext,
-    metadata::DefinitionMetadata,
-    table::DefinitionId,
+    definition::{DefinitionId, DefinitionSegment},
 };
 use kagari_runtime::{
     Runtime,
-    error::{RuntimeError, RuntimeErrorKind},
+    error::RuntimeErrorKind,
     host::{HostCallContext, HostError, HostObjectId, HostRootHandle, HostSchemaEpoch},
     module::ExecutableModule,
     native::{
@@ -73,7 +70,7 @@ impl Default for Config {
 }
 
 pub struct Fixture {
-    pub artifact: DefinitionMetadata<BytecodeArtifact>,
+    pub artifact: BytecodeArtifact,
     pub trace: Arc<Mutex<Vec<i32>>>,
     engine: KagariEngine,
     provider: Provider,
@@ -111,16 +108,12 @@ impl Fixture {
         }
     }
 
-    pub fn compile(&self, client: &str) -> DefinitionMetadata<BytecodeArtifact> {
+    pub fn compile(&self, client: &str) -> BytecodeArtifact {
         self.provider.compile(&self.engine, client)
     }
 
-    pub fn decoded_artifact(&self) -> DefinitionMetadata<BytecodeArtifact> {
-        let bytes = self
-            .artifact
-            .records()
-            .to_bytes(self.artifact.definitions())
-            .unwrap();
+    pub fn decoded_artifact(&self) -> BytecodeArtifact {
+        let bytes = self.artifact.to_bytes().unwrap();
         BytecodeArtifact::from_bytes(&bytes).unwrap()
     }
 
@@ -150,8 +143,8 @@ impl Fixture {
         loaded.member(ModuleRef::new(slot)).unwrap()
     }
 
-    pub fn method(&self, loaded: &ExecutableModule) -> DefinitionId {
-        let method = DeclarationName::from_segments(
+    pub fn method(&self) -> DefinitionId {
+        DefinitionId::from_segments(
             self.provider.declarations[0].identity().clone(),
             [
                 DefinitionSegment {
@@ -166,8 +159,7 @@ impl Fixture {
                 },
             ],
         )
-        .unwrap();
-        loaded.definitions().lookup(&method).unwrap()
+        .unwrap()
     }
 }
 
@@ -192,7 +184,7 @@ impl Provider {
     pub fn engine(
         &self,
         bindings: NativeBindings<'_>,
-        types: Vec<DefinitionMetadata<TypeDeclaration>>,
+        types: Vec<TypeDeclaration>,
     ) -> KagariEngine {
         let mut builder = KagariEngine::builder().unwrap();
         builder
@@ -210,11 +202,7 @@ impl Provider {
         builder.build().unwrap()
     }
 
-    pub fn compile(
-        &self,
-        engine: &KagariEngine,
-        client: &str,
-    ) -> DefinitionMetadata<BytecodeArtifact> {
+    pub fn compile(&self, engine: &KagariEngine, client: &str) -> BytecodeArtifact {
         let root = module("host-interface", &[]);
         let documents = [(&root, client)]
             .into_iter()
@@ -278,35 +266,27 @@ pub fn host_type(
     name: &str,
     ownership: HostTypeOwnership,
     path_access: PathAccess,
-) -> DefinitionMetadata<TypeDeclaration> {
-    let definitions = DefinitionContext::new().unwrap();
-    let root = definitions.intern_root(owner).unwrap();
-    let declaration = definitions
-        .intern_child(root, DefinitionKind::HostType, name, 0)
-        .unwrap();
-    DefinitionMetadata::checked(
-        definitions.snapshot(),
-        TypeDeclaration {
-            declaration,
-            definition: TypeDef {
-                name: name.into(),
-                kind: TypeDefKind::Host(HostTypePolicy {
-                    ownership,
-                    reflection: HostReflectionPolicy::Hidden,
-                    path_access,
-                }),
-                generic_params: vec![],
-                bounds: vec![],
-                fields: vec![],
-                variants: vec![],
-            },
+) -> TypeDeclaration {
+    let root = DefinitionId::root(owner.clone()).unwrap();
+    let declaration = root.child(DefinitionKind::HostType, name, 0).unwrap();
+    TypeDeclaration {
+        declaration,
+        definition: TypeDef {
+            name: name.into(),
+            kind: TypeDefKind::Host(HostTypePolicy {
+                ownership,
+                reflection: HostReflectionPolicy::Hidden,
+                path_access,
+            }),
+            generic_params: vec![],
+            bounds: vec![],
+            fields: vec![],
+            variants: vec![],
         },
-        &Default::default(),
-    )
-    .unwrap()
+    }
 }
 
-pub fn counter_type(owner: &ModuleIdentity) -> DefinitionMetadata<TypeDeclaration> {
+pub fn counter_type(owner: &ModuleIdentity) -> TypeDeclaration {
     host_type(
         owner,
         "Counter",
@@ -324,16 +304,11 @@ pub fn bind_host(
     bindings
         .bind_contract(
             target,
-            move |signature, _| {
-                DefinitionMetadata::checked(
-                    signature.definitions().clone(),
-                    NativeCallableContract {
-                        host_policy: Some(policy),
-                        ..Default::default()
-                    },
-                    &Default::default(),
-                )
-                .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))
+            move |_, _| {
+                Ok(NativeCallableContract {
+                    host_policy: Some(policy),
+                    ..Default::default()
+                })
             },
             PendingBinding::implementation(callback),
         )

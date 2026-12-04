@@ -45,7 +45,6 @@ use kagari_runtime::{
 
 use kagari_bytecode::program::BytecodeProgram;
 use kagari_common::cancellation::CancellationToken;
-use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use std::{
@@ -74,7 +73,7 @@ pub(super) fn fixture_without_foundation(
 }
 
 fn fixture_program(
-    program: DefinitionMetadata<BytecodeProgram>,
+    program: BytecodeProgram,
     provider: Option<Provider<'_>>,
     standard: bool,
 ) -> (Runtime, InstalledProgram) {
@@ -541,7 +540,7 @@ fn native_declaration_handles_bind_checked_installed_entries_directly() {
     );
     let _owner_program = owner;
     SCALAR_EFFECTS.set((0, 0, 0));
-    let declaration = add.definitions().resolve(add.id()).unwrap().to_name();
+    let declaration = add.id();
     let function = vm
         .bind_function_declaration::<(MappedScalar, MappedScalar), MappedScalar>(
             &_owner_program.root(),

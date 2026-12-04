@@ -84,13 +84,12 @@ fn rejects_unverified_bytecode_before_publication() {
         )],
         vec![ConstantOperand::I32(1)],
     );
-    let context = DefinitionContext::new().unwrap();
     let mut program = ProgramFixture {
         exports: Default::default(),
         root: ModuleRef::new(0),
         modules: vec![bytecode],
     }
-    .build(&context);
+    .build();
     program.modules[0].function_table.clear();
     let mut runtime = test_runtime(RuntimeConfig {
         limits: RuntimeLimits {
@@ -98,12 +97,8 @@ fn rejects_unverified_bytecode_before_publication() {
         },
         ..RuntimeConfig::default()
     });
-    let error = load_bytecode(
-        &mut runtime,
-        "unverified.kbc",
-        DefinitionMetadata::checked(context.snapshot(), program, &Default::default()).unwrap(),
-    )
-    .expect_err("runtime must reject unverified bytecode before publication");
+    let error = load_bytecode(&mut runtime, "unverified.kbc", program)
+        .expect_err("runtime must reject unverified bytecode before publication");
 
     assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
     assert!(error.to_string().contains("function table length mismatch"));
@@ -163,11 +158,7 @@ fn rejects_unsupported_bytecode_before_publication() {
                 root: ModuleRef::new(0),
                 modules: vec![bytecode],
             }
-            .metadata(
-                DefinitionContext::new().unwrap().snapshot(),
-                &Default::default(),
-            )
-            .unwrap(),
+            .build(),
         )
         .expect_err("unsupported calls must fail bytecode verification");
         assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
@@ -376,11 +367,7 @@ fn unreachable_instruction_is_a_script_trap() {
                 vec![],
             )],
         }
-        .metadata(
-            DefinitionContext::new().unwrap().snapshot(),
-            &Default::default(),
-        )
-        .unwrap(),
+        .build(),
     )
     .expect("module should load");
     let _loaded_program = loaded;
@@ -466,10 +453,7 @@ fn executes_struct_literal_return() {
     let mut conversion = ConversionContext::new(&mut runtime, &loaded).unwrap();
     let value = conversion.import(&report.return_value).unwrap();
     let layout = conversion.struct_layout(&value).unwrap();
-    assert_eq!(
-        layout.layout().name(layout.module().definitions()),
-        Some("Point")
-    );
+    assert_eq!(layout.layout().declaration.name(), Some("Point"));
     assert_eq!(
         layout
             .layout()
@@ -505,8 +489,7 @@ fn executes_struct_literal_return() {
 #[test]
 fn lazy_static_driver_enters_hidden_initializer_but_stores_cannot_initialize() {
     let mut runtime = test_runtime(Default::default());
-    let context = DefinitionContext::new().unwrap();
-    let module = module_with_mutable_slot(&context, 7);
+    let module = module_with_mutable_slot(7);
     let loaded = load_bytecode(
         &mut runtime,
         "module-slot-writes",
@@ -515,8 +498,7 @@ fn lazy_static_driver_enters_hidden_initializer_but_stores_cannot_initialize() {
             root: ModuleRef::new(0),
             modules: vec![module],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .unwrap();
     let _loaded_program = loaded;
@@ -557,11 +539,7 @@ fn reload_preserves_active_old_epoch_while_new_calls_use_latest_epoch() {
             root: ModuleRef::new(0),
             modules: vec![reloadable_value_module(1)],
         }
-        .metadata(
-            DefinitionContext::new().unwrap().snapshot(),
-            &Default::default(),
-        )
-        .unwrap(),
+        .build(),
     )
     .expect("first module epoch should load");
     let _first_loaded_program = first_loaded;
@@ -583,11 +561,7 @@ fn reload_preserves_active_old_epoch_while_new_calls_use_latest_epoch() {
                 root: ModuleRef::new(0),
                 modules: vec![reloadable_value_module(2)],
             }
-            .metadata(
-                DefinitionContext::new().unwrap().snapshot(),
-                &Default::default(),
-            )
-            .unwrap(),
+            .build(),
         )
         .expect("compatible reload should publish a new epoch");
     let staged = second_loaded;
@@ -649,14 +623,14 @@ fn executes_source_lowered_place_assignments() {
 fn aggregate_field_instructions_reject_a_different_nominal_receiver() {
     // Semantic receiver contracts reject layout substitution before execution.
     for write in [false, true] {
-        let (definitions, mut bytecode) = compile_test_bytecode(
+        let mut bytecode = compile_test_bytecode(
             "struct P { var x: i32 } struct Q { var x: i32 } fn main() -> i32 { val p = P { x: 1 }; p.x = 42; p.x }",
-        ).into_parts();
+        );
         let wrong = StructId::new(
             bytecode.modules[bytecode.root.index()]
                 .structures
                 .iter()
-                .position(|layout| layout.name(&definitions) == Some("Q"))
+                .position(|layout| layout.declaration.name() == Some("Q"))
                 .unwrap(),
         );
         for instruction in bytecode.modules[bytecode.root.index()]
@@ -674,6 +648,6 @@ fn aggregate_field_instructions_reject_a_different_nominal_receiver() {
                 _ => {}
             }
         }
-        assert!(verify_program(&bytecode, &definitions, &Default::default()).is_err());
+        assert!(verify_program(&bytecode, &Default::default()).is_err());
     }
 }

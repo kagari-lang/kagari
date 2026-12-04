@@ -9,10 +9,7 @@ use crate::{
         types::{AppliedTrait, FunctionRef, ParameterRef, TraitRef, Type},
     },
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, metadata::DefinitionMetadata, table::DefinitionId},
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_types::{
     declaration::{
         AssociatedTypeDef, TraitDef, module::ModuleDecl, requirement::NativeCallableRequirement,
@@ -62,7 +59,7 @@ impl<'module> TraitBuilder<'module> {
 
     /// Set the complete trait-level Markdown documentation.
     pub fn documentation(&mut self, text: impl Into<String>) {
-        self.documentation.insert(self.id, text.into());
+        self.documentation.insert(self.id.clone(), text.into());
     }
 
     /// Document an already declared associated type; names are checked against ownership.
@@ -72,11 +69,9 @@ impl<'module> TraitBuilder<'module> {
         text: impl Into<String>,
     ) -> NativeResult<()> {
         let id = self
-            .module
-            .providers
-            .definitions()
-            .lookup_child(self.id, DefinitionKind::AssociatedType, name, 0)
-            .ok_or_else(|| conflict("unknown associated type documentation target"))?;
+            .id
+            .child(DefinitionKind::AssociatedType, name, 0)
+            .map_err(conflict)?;
         if !self
             .declaration
             .associated_types
@@ -97,62 +92,51 @@ impl<'module> TraitBuilder<'module> {
             return Err(RuntimeError::metadata_conflict("duplicate trait parameter"));
         }
         let parameter = GenericParam {
-            owner: self.id,
+            owner: self.id.clone(),
             position: self.parameter_names.len(),
         };
         self.parameter_names.push(name);
         self.declaration.generic_params.push(parameter.clone());
         Ok(ParameterRef {
-            ty: Type::from_semantic(parameter.as_type(), &self.module.providers.definitions())?,
+            ty: Type::from_semantic(parameter.as_type()),
         })
     }
 
     pub fn receiver(&self) -> NativeResult<Type> {
-        Type::from_semantic(Ty::SelfType(self.id), &self.module.providers.definitions())
+        Ok(Type::from_semantic(Ty::SelfType(self.id.clone())))
     }
 
     /// Refer to an operation on this default body's actual receiver. The final
     /// declaration, including any later method edits, is checked at installation.
     pub fn operation(&self, method: &FunctionRef) -> NativeResult<CallableRequirement> {
         if !self.declaration.methods.iter().any(|signature| {
-            ModuleDecl::method_id(
-                self.id,
-                &signature.name,
-                &self.module.providers.definitions(),
-            )
-            .ok()
-                == Some(method.id)
+            ModuleDecl::method_id(&self.id, &signature.name).ok() == Some(method.id.clone())
         }) {
             return Err(RuntimeError::metadata_conflict(
                 "unknown trait method declaration",
             ));
         }
         Ok(CallableRequirement {
-            requirement: DefinitionMetadata::checked(
-                self.module.providers.definitions(),
-                NativeCallableRequirement {
-                    receiver: Ty::SelfType(self.id),
-                    interface: NominalTy {
-                        declaration: self.id,
-                        arguments: self
-                            .declaration
-                            .generic_params
-                            .iter()
-                            .map(GenericParam::as_type)
-                            .collect(),
-                        associated_types: BTreeMap::new(),
-                    },
-                    member: method.id,
-                    arguments: vec![],
+            requirement: NativeCallableRequirement {
+                receiver: Ty::SelfType(self.id.clone()),
+                interface: NominalTy {
+                    declaration: self.id.clone(),
+                    arguments: self
+                        .declaration
+                        .generic_params
+                        .iter()
+                        .map(GenericParam::as_type)
+                        .collect(),
+                    associated_types: BTreeMap::new(),
                 },
-                &CancellationToken::default(),
-            )
-            .map_err(conflict)?,
+                member: method.id.clone(),
+                arguments: vec![],
+            },
         })
     }
 
     pub fn parent(&mut self, parent: AppliedTrait) -> NativeResult<()> {
-        let Ty::Trait(parent) = parent.ty().adopt(self.module.context())? else {
+        let Ty::Trait(parent) = parent.ty().abi().clone() else {
             unreachable!("trait input")
         };
         self.declaration.supertraits.push(parent);
@@ -165,9 +149,8 @@ impl<'module> TraitBuilder<'module> {
         bounds: impl IntoIterator<Item = AppliedTrait>,
     ) -> NativeResult<Type> {
         let id = self
-            .module
-            .context()
-            .intern_child(self.id, DefinitionKind::AssociatedType, name, 0)
+            .id
+            .child(DefinitionKind::AssociatedType, name, 0)
             .map_err(conflict)?;
         if self
             .declaration
@@ -180,13 +163,13 @@ impl<'module> TraitBuilder<'module> {
             ));
         }
         self.declaration.associated_types.push(AssociatedTypeDef {
-            declaration: id,
+            declaration: id.clone(),
             generic_params: vec![],
             parameter_bounds: vec![],
             bounds: bounds
                 .into_iter()
                 .map(|bound| {
-                    let Ty::Trait(bound) = bound.ty().adopt(self.module.context())? else {
+                    let Ty::Trait(bound) = bound.ty().abi().clone() else {
                         unreachable!("trait input")
                     };
                     Ok(bound)
@@ -199,19 +182,16 @@ impl<'module> TraitBuilder<'module> {
             .iter()
             .map(GenericParam::as_type)
             .collect();
-        Type::from_semantic(
-            Ty::Projection {
-                receiver: Box::new(Ty::SelfType(self.id)),
-                interface: Box::new(NominalTy {
-                    declaration: self.id,
-                    arguments: interface,
-                    associated_types: BTreeMap::new(),
-                }),
-                member: id,
-                arguments: vec![],
-            },
-            &self.module.providers.definitions(),
-        )
+        Ok(Type::from_semantic(Ty::Projection {
+            receiver: Box::new(Ty::SelfType(self.id.clone())),
+            interface: Box::new(NominalTy {
+                declaration: self.id.clone(),
+                arguments: interface,
+                associated_types: BTreeMap::new(),
+            }),
+            member: id,
+            arguments: vec![],
+        }))
     }
 
     pub fn define_method(&mut self, mut declaration: MethodDecl) -> NativeResult<FunctionRef> {
@@ -227,25 +207,14 @@ impl<'module> TraitBuilder<'module> {
         }
         let receiver = self.receiver()?;
         let id = self
-            .module
-            .context()
-            .intern_child(
-                self.id,
-                DefinitionKind::Method,
-                &declaration.signature.name,
-                0,
-            )
+            .id
+            .child(DefinitionKind::Method, &declaration.signature.name, 0)
             .map_err(conflict)?;
         if let Some(text) = declaration.signature.documentation.take() {
-            self.documentation.insert(id, text);
+            self.documentation.insert(id.clone(), text);
         }
-        self.declaration
-            .methods
-            .push(declaration.lower(receiver, self.module.context())?);
-        Ok(FunctionRef {
-            id,
-            definitions: self.module.providers.definitions(),
-        })
+        self.declaration.methods.push(declaration.lower(receiver)?);
+        Ok(FunctionRef { id })
     }
 
     /// Configure method-local binders, bounds and the operations used by a default.
@@ -259,24 +228,18 @@ impl<'module> TraitBuilder<'module> {
             .methods
             .iter_mut()
             .find(|signature| {
-                ModuleDecl::method_id(
-                    self.id,
-                    &signature.name,
-                    &self.module.providers.definitions(),
-                )
-                .ok()
-                    == Some(method.id)
+                ModuleDecl::method_id(&self.id, &signature.name).ok() == Some(method.id.clone())
             })
             .ok_or_else(|| RuntimeError::metadata_conflict("unknown trait method declaration"))?;
         let result = configure(&mut FunctionBuilder {
-            id: method.id,
-            context: self.module.context(),
+            id: method.id.clone(),
+
             concrete_results: &mut self.concrete_results,
             signature,
-            requirements: self.requirements.entry(method.id).or_default(),
-            names: self.method_parameters.entry(method.id).or_default(),
+            requirements: self.requirements.entry(method.id.clone()).or_default(),
+            names: self.method_parameters.entry(method.id.clone()).or_default(),
         })?;
-        normalize_bounds(signature, &self.module.providers.definitions())?;
+        normalize_bounds(signature)?;
         Ok(result)
     }
 
@@ -292,13 +255,7 @@ impl<'module> TraitBuilder<'module> {
             .methods
             .iter()
             .find(|signature| {
-                ModuleDecl::method_id(
-                    self.id,
-                    &signature.name,
-                    &self.module.providers.definitions(),
-                )
-                .ok()
-                    == Some(method.id)
+                ModuleDecl::method_id(&self.id, &signature.name).ok() == Some(method.id.clone())
             })
             .ok_or_else(|| RuntimeError::metadata_conflict("unknown trait method declaration"))?;
         let mut binding = entry.prepare(signature, &self.module.providers)?;
@@ -310,7 +267,7 @@ impl<'module> TraitBuilder<'module> {
         }
         // Lowering gives the body a private function identity. Requirement
         // tokens continue to name the authored trait method.
-        binding.requirement_owner = Some((method.id, self.module.providers.definitions()));
+        binding.requirement_owner = Some(method.id.clone());
         self.defaults.insert(method.id, binding);
         Ok(())
     }
@@ -329,13 +286,13 @@ impl<'module> TraitBuilder<'module> {
         }
         self.lower_defaults()?;
         let result = TraitRef {
-            id: self.id,
-            definitions: self.module.providers.definitions(),
+            id: self.id.clone(),
+
             contract: Arc::new(self.declaration.clone()),
         };
         self.module
             .providers
-            .insert(self.id, self.declaration.clone())?;
+            .insert(self.id.clone(), self.declaration.clone())?;
         Arc::make_mut(&mut self.module.providers.documentation).extend(self.documentation.clone());
         self.module
             .declaration

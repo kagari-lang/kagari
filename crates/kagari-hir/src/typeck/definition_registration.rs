@@ -1,12 +1,14 @@
 //! Register implementation-owned method identities after resolving trait headers.
 
 use crate::{
-    declarations::Declarations, lower::LoweredModule, resolver::resolved::ResolvedName,
+    declarations::{DeclarationBudget, Declarations},
+    lower::LoweredModule,
+    resolver::resolved::ResolvedName,
     typeck::ModuleSignatures,
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{mapping::DefinitionMappingError, table::DefinitionTable},
+    identity::references::{DefinitionReferenceError, check_cancel},
 };
 
 /// Reserve the same member identity for explicit and omitted implementation methods.
@@ -17,16 +19,15 @@ use kagari_common::{
 /// checked default bodies are available. Failure prevents signature publication.
 pub(crate) fn implementation_members(
     lowered: &LoweredModule,
-    declarations: &Declarations,
+    declarations: &mut Declarations,
     signatures: &ModuleSignatures,
+    budget: &mut DeclarationBudget,
     cancel: &CancellationToken,
-) -> Result<DefinitionTable, DefinitionMappingError> {
-    let context = declarations.context();
-    let definitions = context.snapshot();
+) -> Result<(), DefinitionReferenceError> {
     for (owner, interface, ..) in signatures.type_table().implementation_entries() {
         cancel
             .check()
-            .map_err(|_| DefinitionMappingError::Cancelled)?;
+            .map_err(|_| DefinitionReferenceError::Cancelled)?;
         let local = declarations
             .definition_target(&interface.declaration)
             .and_then(|target| match target {
@@ -39,7 +40,7 @@ pub(crate) fn implementation_members(
             .filter_map(|method| {
                 declarations
                     .definition(ResolvedName::Function(method.function))
-                    .copied()
+                    .cloned()
             });
         let imported_methods = declarations
             .imported_types()
@@ -47,20 +48,19 @@ pub(crate) fn implementation_members(
             .into_iter()
             .filter(|_| local.is_none())
             .flat_map(|item| &item.trait_methods)
-            .map(|method| method.declaration);
+            .map(|method| method.declaration.clone());
+        let mut methods = Vec::new();
         for method in local_methods.chain(imported_methods) {
-            cancel
-                .check()
-                .map_err(|_| DefinitionMappingError::Cancelled)?;
-            let member = definitions
-                .resolve(method)?
-                .last()
-                .expect("trait method identity");
-            context.intern_child(*owner, member.kind, member.name, member.occurrence)?;
+            check_cancel(cancel)?;
+            methods.push(method);
+        }
+        for method in methods {
+            check_cancel(cancel)?;
+            declarations.register_implicit_method(owner, &method, budget)?;
         }
     }
     cancel
         .check()
-        .map_err(|_| DefinitionMappingError::Cancelled)?;
-    Ok(context.snapshot())
+        .map_err(|_| DefinitionReferenceError::Cancelled)?;
+    Ok(())
 }

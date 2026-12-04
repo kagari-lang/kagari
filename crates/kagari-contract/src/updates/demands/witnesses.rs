@@ -14,7 +14,7 @@ use crate::{
 };
 use kagari_types::{callable::CallableImplementation, ty::substitution::TypeSubstitution};
 
-impl Walker<'_, '_> {
+impl Walker<'_> {
     pub(super) fn operation(
         &mut self,
         value: &OperationWitness,
@@ -68,7 +68,7 @@ impl Walker<'_, '_> {
                         CallableImplementation::Script => {
                             self.direct(instance, envelope, budget)?
                         }
-                        CallableImplementation::Native(binding) => {
+                        CallableImplementation::Native(ref binding) => {
                             let natives = self.find_natives(&instance, Some(binding), budget)?;
                             if natives.is_empty() {
                                 self.requests.missing(Request::Native(instance), budget)?;

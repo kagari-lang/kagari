@@ -23,7 +23,7 @@ pub mod bindings;
 pub mod facts;
 pub mod flow;
 
-use kagari_common::{identity::table::DefinitionTable, span::Span};
+use kagari_common::span::Span;
 
 use kagari_source::identity::{FileId, Revision};
 
@@ -89,7 +89,6 @@ pub struct CheckedBodyInput<'a> {
     names: &'a ResolvedNames,
     parameters: &'a [Param],
     signature: Option<&'a TypedFunction>,
-    definitions: &'a DefinitionTable,
     environment: CheckedEnvironment<'a>,
 }
 
@@ -115,7 +114,6 @@ impl<'a> CheckedBodyInput<'a> {
                     .unwrap_or_default(),
                 _ => &[],
             },
-            definitions: module.definitions(),
             environment: CheckedEnvironment::new(module),
             signature: match owner {
                 BodyOwner::Function(id) => module.typed.signatures().function(id),

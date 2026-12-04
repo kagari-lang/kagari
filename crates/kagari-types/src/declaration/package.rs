@@ -2,57 +2,55 @@
 use crate::declaration::{TraitDef, TypeDef, module::DeclarationError};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, map::DefinitionMap, metadata::DefinitionMetadata},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+
+use std::collections::BTreeMap;
 
 /// Nominal and trait definitions selected from an owner's catalog. This is not a
 /// complete module namespace and cannot establish what an ordinary `pub use` binds.
 #[derive(Debug, Clone)]
 pub struct ModuleTypeCatalog {
     owner: ModuleIdentity,
-    types: DefinitionMetadata<Vec<TypeDef>>,
-    traits: DefinitionMetadata<Vec<TraitDef>>,
+    types: Vec<TypeDef>,
+    traits: Vec<TraitDef>,
 }
 
 impl ModuleTypeCatalog {
-    /// Project actual records from scoped catalog maps; merely interning a path is not evidence.
+    /// Project actual records from catalog maps. The caller selects an admitted module.
     pub fn select(
         owner: &ModuleIdentity,
-        types: &DefinitionMap<TypeDef>,
-        traits: &DefinitionMap<TraitDef>,
+        types: &BTreeMap<DefinitionId, TypeDef>,
+        traits: &BTreeMap<DefinitionId, TraitDef>,
         cancel: &CancellationToken,
     ) -> Result<Self, DeclarationError> {
-        let definitions = types.context().snapshot();
-        if definitions.id() != traits.context().snapshot().id() {
-            return Err(DeclarationError("catalog scopes differ".into()));
-        }
-        let root = definitions
-            .lookup_root(owner)
-            .ok_or_else(|| DeclarationError(format!("unknown catalog owner {owner}")))?;
+        let matches = |id: &DefinitionId, kind, name: &str| {
+            id.module() == owner
+                && id.depth() == 1
+                && id.kind() == Some(kind)
+                && id.name() == Some(name)
+                && id.occurrence() == Some(0)
+        };
+        let cancelled = |_| DeclarationError("catalog selection cancelled".into());
+        cancel.check().map_err(cancelled)?;
         let mut selected_types = Vec::new();
         let mut selected_traits = Vec::new();
-        for (id, ty) in types.entries() {
-            cancel
-                .check()
-                .map_err(|_| DeclarationError("catalog selection cancelled".into()))?;
-            if definitions.lookup_child(root, ty.kind.definition_kind(), &ty.name, 0) == Some(id) {
+        for (id, ty) in types {
+            cancel.check().map_err(cancelled)?;
+            if matches(id, ty.kind.definition_kind(), &ty.name) {
                 selected_types.push(ty.clone());
             }
         }
-        for (id, item) in traits.entries() {
-            cancel
-                .check()
-                .map_err(|_| DeclarationError("catalog selection cancelled".into()))?;
-            if definitions.lookup_child(root, DefinitionKind::Trait, &item.name, 0) == Some(id) {
+        for (id, item) in traits {
+            cancel.check().map_err(cancelled)?;
+            if matches(id, DefinitionKind::Trait, &item.name) {
                 selected_traits.push(item.clone());
             }
         }
         Ok(Self {
             owner: owner.clone(),
-            types: DefinitionMetadata::checked(definitions.clone(), selected_types, cancel)
-                .map_err(|e| DeclarationError(e.to_string()))?,
-            traits: DefinitionMetadata::checked(definitions, selected_traits, cancel)
-                .map_err(|e| DeclarationError(e.to_string()))?,
+            types: selected_types,
+            traits: selected_traits,
         })
     }
 
@@ -60,11 +58,11 @@ impl ModuleTypeCatalog {
         &self.owner
     }
 
-    pub fn types(&self) -> &DefinitionMetadata<Vec<TypeDef>> {
+    pub fn types(&self) -> &[TypeDef] {
         &self.types
     }
 
-    pub fn traits(&self) -> &DefinitionMetadata<Vec<TraitDef>> {
+    pub fn traits(&self) -> &[TraitDef] {
         &self.traits
     }
 }

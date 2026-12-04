@@ -119,7 +119,7 @@ pub(super) fn validate_const_initializers(
                         const_name: const_item.name.clone(),
                         reason: format!(
                             "const type `{}` is heap-backed; const supports value types only",
-                            display_type_id(self.declarations.definitions(), const_ty)
+                            display_type_id(const_ty)
                         ),
                     })
                     .with_span(
@@ -150,8 +150,8 @@ pub(super) fn validate_const_initializers(
                         const_name: const_item.name.clone(),
                         reason: format!(
                             "expected `{}`, found `{}`",
-                            display_type_id(self.declarations.definitions(), declared),
-                            display_type_id(self.declarations.definitions(), &actual)
+                            display_type_id(declared),
+                            display_type_id(&actual)
                         ),
                     })
                     .with_span(

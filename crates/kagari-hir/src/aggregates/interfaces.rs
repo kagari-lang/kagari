@@ -7,10 +7,7 @@ use crate::{
     },
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, table::DefinitionTable},
-};
+use kagari_common::cancellation::CancellationToken;
 use kagari_types::{
     language::Protocol,
     ty::substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES},
@@ -21,7 +18,7 @@ impl AggregateCatalog {
     /// outputs of that trait. Projection receivers inherit the member's declared bounds.
     pub(super) fn receiver_bound_holds(
         &self,
-        definitions: &DefinitionTable,
+
         actual: &TypeId,
         required: &NominalType,
         search: ImplementationSearchContext<'_>,
@@ -29,7 +26,7 @@ impl AggregateCatalog {
         let available = match actual {
             TypeId::SelfType(owner) if let Some(contract) = self.trait_(owner) => {
                 let own = NominalType {
-                    declaration: *owner,
+                    declaration: owner.clone(),
                     arguments: contract
                         .generic_params
                         .iter()
@@ -41,7 +38,7 @@ impl AggregateCatalog {
                 self.trait_closure(&own, actual, search.cancel)?
             }
             TypeId::Projection { .. } => {
-                self.declared_interfaces(definitions, actual, search.assumptions, search.cancel)?
+                self.declared_interfaces(actual, search.assumptions, search.cancel)?
             }
             _ => return Ok(false),
         };
@@ -52,13 +49,9 @@ impl AggregateCatalog {
 
     /// Canonicalizes value arguments within a requirement or implementation header.
     /// The application's own associated constraints are preserved exactly.
-    pub fn canonical_interface_application(
-        &self,
-        definitions: &DefinitionTable,
-        interface: &NominalType,
-    ) -> NominalType {
-        let TypeId::Trait(interface) = TypeId::Trait(interface.clone())
-            .map_children(|ty| self.canonical_value_type(definitions, ty))
+    pub fn canonical_interface_application(&self, interface: &NominalType) -> NominalType {
+        let TypeId::Trait(interface) =
+            TypeId::Trait(interface.clone()).map_children(|ty| self.canonical_value_type(ty))
         else {
             unreachable!("interface application")
         };
@@ -70,10 +63,10 @@ impl AggregateCatalog {
     /// Explicit outputs remain exact, including inside nested value types.
     /// Associated projections remain unresolved; invalid interface ancestry or
     /// an exceeded type traversal limit produces an error type.
-    pub fn canonical_value_type(&self, definitions: &DefinitionTable, ty: &TypeId) -> TypeId {
+    pub fn canonical_value_type(&self, ty: &TypeId) -> TypeId {
         fn walk(
             catalog: &AggregateCatalog,
-            definitions: &DefinitionTable,
+
             ty: &TypeId,
             depth: usize,
             remaining: &mut usize,
@@ -82,11 +75,10 @@ impl AggregateCatalog {
                 return TypeId::Error;
             }
             *remaining -= 1;
-            let ty =
-                ty.map_children(|child| walk(catalog, definitions, child, depth + 1, remaining));
+            let ty = ty.map_children(|child| walk(catalog, child, depth + 1, remaining));
             if let TypeId::Trait(interface) = &ty {
                 return catalog
-                    .interface_closure(definitions, interface, &ty, &Default::default())
+                    .interface_closure(interface, &ty, &Default::default())
                     .ok()
                     .and_then(|interfaces| interfaces.into_iter().next())
                     .map(TypeId::Trait)
@@ -98,7 +90,7 @@ impl AggregateCatalog {
             return ty.clone();
         }
         let mut remaining = MAX_TYPE_NODES;
-        walk(self, definitions, ty, 0, &mut remaining)
+        walk(self, ty, 0, &mut remaining)
     }
 
     /// An Iterable value hides its concrete iterator behind the declared
@@ -106,7 +98,7 @@ impl AggregateCatalog {
     /// original output; this closure describes only a dynamic value's surface.
     pub fn interface_closure(
         &self,
-        definitions: &DefinitionTable,
+
         interface: &NominalType,
         receiver: &TypeId,
         cancel: &CancellationToken,
@@ -116,15 +108,10 @@ impl AggregateCatalog {
             cancel
                 .check()
                 .map_err(|_| ImplementationSearchError::Cancelled)?;
-            if Some(parent.declaration) != Protocol::Iterable.definition(definitions) {
+            if Some(parent.declaration.clone()) != self.protocol(Protocol::Iterable).cloned() {
                 continue;
             }
-            let Some(iter) = definitions.lookup_child(
-                parent.declaration,
-                DefinitionKind::AssociatedType,
-                "Iter",
-                0,
-            ) else {
+            let Some(iter) = self.associated_member(&parent.declaration, "Iter").cloned() else {
                 continue;
             };
             if parent.associated_types.contains_key(&iter) {
@@ -136,7 +123,7 @@ impl AggregateCatalog {
             let Some([bound]) = contract.associated_types.get(&iter).map(Vec::as_slice) else {
                 continue;
             };
-            if Some(bound.declaration) != Protocol::Iterator.definition(definitions) {
+            if Some(bound.declaration.clone()) != self.protocol(Protocol::Iterator).cloned() {
                 continue;
             }
             let substitution: TypeSubstitution = contract
@@ -146,7 +133,7 @@ impl AggregateCatalog {
                 .zip(parent.arguments.iter().cloned())
                 .collect();
             let erased = TypeId::Trait(bound.instantiate(&substitution))
-                .with_associated_types(parent, &TypeId::SelfType(parent.declaration));
+                .with_associated_types(parent, &TypeId::SelfType(parent.declaration.clone()));
             if erased.contains_self_type() || erased.contains_projection() {
                 continue;
             }

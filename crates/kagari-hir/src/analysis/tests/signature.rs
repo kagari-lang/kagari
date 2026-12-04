@@ -1,6 +1,4 @@
 use crate::analysis::*;
-use crate::tests::common::import_facts;
-use kagari_common::identity::map::DefinitionContext;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -15,9 +13,7 @@ fn assert_fresh(file: &FileAnalysis, sources: &SourceDatabase) {
     let fresh_snapshot = snapshot(&mut AnalysisDatabase::default(), sources);
     let fresh = fresh_snapshot.file(file.source().id()).unwrap();
     file.signatures().as_ref().facts().assert_same_source_facts(
-        file.definitions(),
         fresh.signatures().as_ref().facts(),
-        fresh.definitions(),
         file.result().facts().lowered.module.nodes.arena(),
         fresh.result().facts().lowered.module.nodes.arena(),
     );
@@ -26,17 +22,8 @@ fn assert_fresh(file: &FileAnalysis, sources: &SourceDatabase) {
         fresh.signatures().diagnostics()
     );
     assert_eq!(file.result().diagnostics(), fresh.result().diagnostics());
-    let context = DefinitionContext::new().unwrap();
-    let authoring = import_facts(
-        &file.result().facts().typed.type_table,
-        file.definitions(),
-        &context,
-    );
-    let authoring_fresh = import_facts(
-        &fresh.result().facts().typed.type_table,
-        fresh.definitions(),
-        &context,
-    );
+    let authoring = &file.result().facts().typed.type_table;
+    let authoring_fresh = &fresh.result().facts().typed.type_table;
     // Compare type-reference facts using each analysis's own local IDs.
     let types = |file: &FileAnalysis| {
         file.result()
@@ -52,10 +39,7 @@ fn assert_fresh(file: &FileAnalysis, sources: &SourceDatabase) {
     let fresh_ids = types(fresh);
     assert_eq!(old_ids.len(), fresh_ids.len());
     for (id, fresh_id) in old_ids.into_iter().zip(fresh_ids) {
-        assert_eq!(
-            authoring.records().type_ref(id),
-            authoring_fresh.records().type_ref(fresh_id)
-        );
+        assert_eq!(authoring.type_ref(id), authoring_fresh.type_ref(fresh_id));
     }
 }
 

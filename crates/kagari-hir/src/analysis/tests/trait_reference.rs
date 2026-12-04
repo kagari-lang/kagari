@@ -140,22 +140,24 @@ fn imported_supertraits_resolve_authored_associated_members_from_source_facts() 
         panic!("inherited associated type must retain its declaring interface");
     };
     assert_eq!(
-        Some(interface.declaration),
-        Protocol::Iterator.definition(file.definitions())
+        Some(interface.declaration.clone()),
+        Some(Protocol::Iterator.definition())
     );
     assert_eq!(
-        Some(*member),
-        file.definitions().lookup_child(
-            interface.declaration,
-            DefinitionKind::AssociatedType,
-            "Item",
-            0
-        )
+        Some(member.clone()),
+        file.declarations()
+            .member(
+                &interface.declaration,
+                DefinitionKind::AssociatedType,
+                "Item",
+                0
+            )
+            .cloned()
     );
     assert!(arguments.is_empty());
     assert_eq!(signature.params[1].ty, signature.return_type);
     let declaration = snapshot
-        .declaration(&DeclarationId::Definition(*member))
+        .declaration(&DeclarationId::Definition(member.clone()))
         .unwrap();
     let authored = snapshot
         .physical_sources()
@@ -337,12 +339,8 @@ fn impl_trait_references_belong_to_their_own_lowering() {
         .unwrap();
     let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
-    let authoring_old_facts = old
-        .file(file)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let old_facts = authoring_old_facts.records().facts();
+    let authoring_old_facts = old.file(file).unwrap().to_unverified();
+    let old_facts = authoring_old_facts.facts();
     let old_ref = old_facts.lowered.module.impls[0]
         .trait_ref
         .as_ref()
@@ -354,20 +352,14 @@ fn impl_trait_references_belong_to_their_own_lowering() {
         .unwrap();
     let new = analyze(&mut db, &sources);
     let new_file = new.file(file).unwrap();
-    let authoring_facts = new_file.to_unverified(&Default::default()).unwrap();
-    let facts = authoring_facts.records().facts();
+    let authoring_facts = new_file.to_unverified();
+    let facts = authoring_facts.facts();
     assert!(facts.typed.type_table.type_ref(old_ref).is_none());
     let fresh = analyze(&mut AnalysisDatabase::default(), &sources);
-    let authoring_fresh = fresh
-        .file(file)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let fresh = authoring_fresh.records().facts();
+    let authoring_fresh = fresh.file(file).unwrap().to_unverified();
+    let fresh = authoring_fresh.facts();
     facts.typed.type_table.assert_same_source_facts(
-        authoring_facts.definitions(),
         &fresh.typed.type_table,
-        authoring_fresh.definitions(),
         facts.lowered.module.nodes.arena(),
         fresh.lowered.module.nodes.arena(),
     );
@@ -459,22 +451,12 @@ fn untouched()->i32 {1}
         .unwrap();
     let updated = analyze(&mut db, &sources);
     let fresh = analyze(&mut AnalysisDatabase::default(), &sources);
-    let authoring_facts = updated
-        .file(file)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let facts = authoring_facts.records().facts();
-    let authoring_fresh = fresh
-        .file(file)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let fresh = authoring_fresh.records().facts();
+    let authoring_facts = updated.file(file).unwrap().to_unverified();
+    let facts = authoring_facts.facts();
+    let authoring_fresh = fresh.file(file).unwrap().to_unverified();
+    let fresh = authoring_fresh.facts();
     facts.typed.type_table.assert_same_source_facts(
-        authoring_facts.definitions(),
         &fresh.typed.type_table,
-        authoring_fresh.definitions(),
         facts.lowered.module.nodes.arena(),
         fresh.lowered.module.nodes.arena(),
     );

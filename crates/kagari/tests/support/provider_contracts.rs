@@ -1,5 +1,5 @@
 use kagari_bytecode::{artifact::KbcArtifact, program::updates};
-use kagari_common::identity::{map::DefinitionContext, table::DefinitionId};
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::types::{PublicItem, named::NamedContract};
 use kagari_types::{callable::CallableImplementation, declaration::FnDecl};
 
@@ -9,11 +9,7 @@ fn alter_function(function: &mut FnDecl, alter: &impl Fn(&mut DefinitionId)) {
     }
 }
 
-pub(super) fn alter_bindings(
-    artifact: &mut KbcArtifact,
-    context: &DefinitionContext,
-    alter: impl Fn(&mut DefinitionId),
-) {
+pub(super) fn alter_bindings(artifact: &mut KbcArtifact, alter: impl Fn(&mut DefinitionId)) {
     for module in &mut artifact.program.modules {
         for import in &mut module.native_imports {
             alter(&mut import.binding);
@@ -62,7 +58,6 @@ pub(super) fn alter_bindings(
                 .map(|body| (body.requirement.origin.clone(), body.classification.clone()))
                 .collect(),
         },
-        &context.snapshot(),
         &Default::default(),
     )
     .unwrap();

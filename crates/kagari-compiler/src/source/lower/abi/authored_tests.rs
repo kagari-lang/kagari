@@ -1,10 +1,6 @@
-use crate::{
-    bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir, tests::common,
-};
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata},
-};
+use crate::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
+use kagari_common::identity::definition::DefinitionId;
+use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_hir::{
     analysis::AnalysisDatabase,
     compile_input::{
@@ -56,37 +52,34 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
         .unwrap();
     let file = signatures.file(api.lowered.source.id()).unwrap();
     let identity = file.source().module_identity();
-    let definitions = file.definitions();
-    let root = definitions.lookup_root(identity).unwrap();
-    let child = |parent, kind, name, occurrence| {
-        definitions
-            .lookup_child(parent, kind, name, occurrence)
-            .unwrap()
+    let root = DefinitionId::root(identity.clone()).unwrap();
+    let child = |parent: &DefinitionId, kind, name: &str, occurrence| {
+        parent.child(kind, name, occurrence).unwrap()
     };
-    let read = child(root, DefinitionKind::Trait, "Read", 0);
+    let read = child(&root, DefinitionKind::Trait, "Read", 0);
     let override_type = Ty::Struct(NominalTy {
-        declaration: child(root, DefinitionKind::Struct, "Override", 0),
+        declaration: child(&root, DefinitionKind::Struct, "Override", 0),
         arguments: vec![],
         associated_types: Default::default(),
     });
-    let baseline = child(read, DefinitionKind::Method, "baseline", 0);
-    let default = child(read, DefinitionKind::Method, "sample", 0);
-    let implementation = child(root, DefinitionKind::Impl, "", 0);
-    let overridden = child(implementation, DefinitionKind::Method, "sample", 0);
+    let baseline = child(&read, DefinitionKind::Method, "baseline", 0);
+    let default = child(&read, DefinitionKind::Method, "sample", 0);
+    let implementation = child(&root, DefinitionKind::Impl, "", 0);
+    let overridden = child(&implementation, DefinitionKind::Method, "sample", 0);
     let inherent = child(
-        child(root, DefinitionKind::Impl, "", 1),
+        &child(&root, DefinitionKind::Impl, "", 1),
         DefinitionKind::Method,
         "raw",
         0,
     );
-    let produce = child(root, DefinitionKind::Function, "produce", 0);
-    let read_hp = child(root, DefinitionKind::Function, "read_hp", 0);
-    let player = child(root, DefinitionKind::HostType, "Player", 0);
-    let field = child(player, DefinitionKind::Field, "hp", 0);
+    let produce = child(&root, DefinitionKind::Function, "produce", 0);
+    let read_hp = child(&root, DefinitionKind::Function, "read_hp", 0);
+    let player = child(&root, DefinitionKind::HostType, "Player", 0);
+    let field = child(&player, DefinitionKind::Field, "hp", 0);
     let i32_ty = Ty::Builtin(BuiltinType::I32);
     let bool_ty = Ty::Builtin(BuiltinType::Bool);
     let path = HostPathDeclaration {
-        root: player,
+        root: player.clone(),
         segments: vec![HostPathSegmentDeclaration::Field(field)],
         access: PathAccess::ReadOnly,
         schema_epoch: 27,
@@ -94,7 +87,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
     let requirement = |receiver, member| NativeCallableRequirement {
         receiver,
         interface: NominalTy {
-            declaration: read,
+            declaration: read.clone(),
             arguments: vec![],
             associated_types: Default::default(),
         },
@@ -102,33 +95,31 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
         arguments: vec![],
     };
     assert!(matches!(
-        checked_native_signature(file, baseline, &cancel),
+        checked_native_signature(file, &baseline, &cancel),
         Err(AdmissionError::InvalidModule(_))
     ));
-    let native_declarations = [default, overridden, inherent, produce, read_hp]
+    let native_declarations = [&default, &overridden, &inherent, &produce, &read_hp]
         .into_iter()
         .map(|id| {
-            let function = checked_native_signature(file, id, &cancel)
-                .unwrap()
-                .into_records();
+            let function = checked_native_signature(file, id, &cancel).unwrap();
             let mut native = NativeDeclaration {
-                declaration: id,
+                declaration: id.clone(),
                 function,
                 callable_requirements: vec![],
                 concrete_result: None,
                 path_operation: None,
             };
-            if id == default {
+            if id == &default {
                 native
                     .callable_requirements
-                    .push(requirement(override_type.clone(), baseline));
-            } else if id == produce {
+                    .push(requirement(override_type.clone(), baseline.clone()));
+            } else if id == &produce {
                 let parameter = native.function.generic_params[0].as_type();
                 native.concrete_result = Some(parameter.clone());
-                native.callable_requirements = [default, baseline, default]
-                    .map(|member| requirement(parameter.clone(), member))
+                native.callable_requirements = [&default, &baseline, &default]
+                    .map(|member| requirement(parameter.clone(), member.clone()))
                     .into();
-            } else if id == read_hp {
+            } else if id == &read_hp {
                 native.function.host_policy = Some(HostCallPolicy {
                     passing: vec![HostPassingStyle::Owned],
                     effects: Default::default(),
@@ -172,23 +163,21 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
         }],
         host_paths: vec![path.clone()],
     };
-    let scoped =
-        |records| DefinitionMetadata::checked(definitions.clone(), records, &cancel).unwrap();
     let mut wrong_signature = records.clone();
     wrong_signature.native_declarations[2].function.return_type = bool_ty.clone();
     let mut required_method = records.clone();
     let native = &mut required_method.native_declarations[0];
-    native.declaration = baseline;
+    native.declaration = baseline.clone();
     native.function.name = "baseline".into();
-    native.function.implementation = CallableImplementation::Native(baseline);
+    native.function.implementation = CallableImplementation::Native(baseline.clone());
     let mut wrong_result = records.clone();
     wrong_result.native_declarations[3].concrete_result = Some(bool_ty);
     let mut unrelated_self = records.clone();
-    let unrelated = child(root, DefinitionKind::Trait, "Unrelated", 0);
+    let unrelated = child(&root, DefinitionKind::Trait, "Unrelated", 0);
     let selected = &mut unrelated_self.native_declarations[0].callable_requirements[0];
     selected.receiver = Ty::SelfType(read);
-    selected.interface.declaration = unrelated;
-    selected.member = child(unrelated, DefinitionKind::Method, "baseline", 0);
+    selected.interface.declaration = unrelated.clone();
+    selected.member = child(&unrelated, DefinitionKind::Method, "baseline", 0);
     let mut policy_free = records.clone();
     policy_free.native_declarations[4].function.host_policy = None;
     let mut missing_path = records.clone();
@@ -219,15 +208,14 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
         assert_eq!(
             CheckedCompilation::from_program_with_provider_evidence(
                 &checked,
-                &[(identity, &scoped(records))],
+                &[(identity, &records)],
                 &cancel
             )
             .err(),
             Some(AdmissionError::InvalidModule(reason))
         );
     }
-    let fresh = DefinitionContext::new().unwrap();
-    let provider = scoped(records).import_into(&fresh, &cancel).unwrap();
+    let provider = records;
     let admitted = CheckedCompilation::from_program_with_provider_evidence(
         &checked,
         &[(identity, &provider)],
@@ -239,33 +227,30 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
     let bytes = encode_program(&mir, &cancel).unwrap();
     let restored = decode_program(&bytes, &cancel).unwrap();
     let compiled = lower_program_to_bytecode(&restored, &Default::default()).unwrap();
-    let program = common::adopt_bytecode(
-        &checked.root().definition_context(),
-        compiled.into_unverified(),
-    );
+    let program = compiled.into_unverified();
     let caller = &program.modules[program.root.index()];
     assert_eq!(caller.path_declarations, [path]);
-    let get_import = |binding| {
+    let get_import = |binding: &DefinitionId| {
         caller
             .native_imports
             .iter()
-            .find(|import| import.binding == binding)
+            .find(|import| &import.binding == binding)
             .unwrap()
     };
-    let inherited = get_import(default);
+    let inherited = get_import(&default);
     assert_ne!(inherited.instance.declaration, default);
     assert_eq!(inherited.callables[0].requirement().member, baseline);
     for direct in [overridden, inherent, read_hp] {
-        assert_eq!(get_import(direct).instance.declaration, direct);
+        assert_eq!(get_import(&direct).instance.declaration, direct);
     }
-    let adapted = get_import(produce);
+    let adapted = get_import(&produce);
     assert_eq!(
         adapted
             .callables
             .iter()
-            .map(|call| call.requirement().member)
+            .map(|call| call.requirement().member.clone())
             .collect::<Vec<_>>(),
-        [default, baseline, default]
+        [default.clone(), baseline, default]
     );
     let result = adapted.result_adapter.as_ref().unwrap();
     assert_eq!(result.receiver, adapted.instance.arguments[0]);

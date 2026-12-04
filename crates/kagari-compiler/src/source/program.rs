@@ -5,7 +5,7 @@ use crate::source::{
     program::{candidate::CandidateInputs, scheduler::Scheduler, update_requests::RequestQueue},
     source_package::build_source_manifest,
 };
-use kagari_common::identity::{ModuleIdentity, metadata::DefinitionMetadata};
+use kagari_common::identity::ModuleIdentity;
 use kagari_contract::{
     types::named::NamedDeclaration,
     updates::{
@@ -56,28 +56,25 @@ pub fn lower_program_to_mir(
 }
 
 /// Compile candidate code for all retained installation demands as well as new source.
-/// The retained metadata and implementation headers must share their identity scope.
 /// Semantic implementation correspondence is resolved before any requests are planned;
 /// missing current declarations fail rather than falling back to historical code.
 pub fn lower_program_to_mir_with_demands(
     program: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
-    retained: &DefinitionMetadata<DemandEnvelope>,
+    retained: &DemandEnvelope,
     implementation_headers: &[NamedDeclaration],
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
     lower_program_with_demands(program, options, Some((retained, implementation_headers)))
 }
 
 /// Lower a verified MIR candidate for the checked graph and optional retained update demands.
-/// `None` lowers without historical demands. With `Some`, the demand metadata and
-/// implementation headers must share an identity scope; missing current declarations
-/// or incomplete demand coverage are errors.
+/// `None` lowers without historical demands. Missing current declarations or
+/// incomplete demand coverage are errors.
 pub fn lower_program_with_demands(
     program: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
-    retained: Option<(&DefinitionMetadata<DemandEnvelope>, &[NamedDeclaration])>,
+    retained: Option<(&DemandEnvelope, &[NamedDeclaration])>,
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
-    let context = program.definition_context();
     let root = program.root().clone();
     let source_inputs = update_records::collect(program, &options.cancel).map_err(|error| {
         SourceProgramError::Lowering {
@@ -97,7 +94,6 @@ pub fn lower_program_with_demands(
                 metadata,
                 headers,
                 &source_inputs.declarations,
-                &context,
                 &options.cancel,
             )
         })
@@ -112,12 +108,12 @@ pub fn lower_program_with_demands(
             module: Box::new(root.clone()),
             error: error.into(),
         })?;
-    let definitions = context.snapshot();
-    let layout_requests = exports::layout_requests(&exports, &definitions, &options.cancel)
-        .map_err(|error| SourceProgramError::Lowering {
+    let layout_requests = exports::layout_requests(&exports, &options.cancel).map_err(|error| {
+        SourceProgramError::Lowering {
             module: Box::new(root.clone()),
             error: error.into(),
-        })?;
+        }
+    })?;
     let mut requests = RequestQueue::new(program);
     for ty in layout_requests {
         options
@@ -125,13 +121,12 @@ pub fn lower_program_with_demands(
             .check()
             .map_err(|_| scheduler::lowering_error(&root, MirLoweringError::Cancelled, options))?;
         requests
-            .layout(ty, &definitions)
+            .layout(ty)
             .map_err(|error| scheduler::lowering_error(&root, error, options))?;
     }
-    let mut scheduler = Scheduler::new(program, &context, &root, options, requests);
+    let mut scheduler = Scheduler::new(program, &root, options, requests);
     let inputs = CandidateInputs {
         root: &root,
-        context: &context,
         options,
         sources: &source_inputs,
         source_manifest: Some(&source_manifest),
@@ -154,7 +149,7 @@ pub fn lower_program_with_demands(
         if batch.is_empty() {
             return Ok(candidate);
         }
-        if !scheduler.apply(batch, candidate.definitions())? {
+        if !scheduler.apply(batch)? {
             // Reassembling identical products cannot gain missing retained coverage.
             return Err(SourceProgramError::Update {
                 stage: "materialize retained requests",

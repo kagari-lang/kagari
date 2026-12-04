@@ -408,10 +408,7 @@ fn malformed_deployments_are_rejected_before_loading_native_code() {
             },
         )
         .unwrap();
-    let bytes = bytecode_only
-        .records()
-        .to_bytes(bytecode_only.definitions())
-        .unwrap();
+    let bytes = bytecode_only.to_bytes().unwrap();
     let mut wrong_signature = original_manifest;
     wrong_signature.bytecode_digest = *hash(&bytes).as_bytes();
     fs::write(path.join(BYTECODE_FILE), bytes).unwrap();

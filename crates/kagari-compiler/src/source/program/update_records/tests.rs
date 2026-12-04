@@ -23,7 +23,7 @@ use kagari_hir::analysis::AnalysisDatabase;
 use kagari_mir::{
     codec::{decode_program, encode_program},
     instruction::Instruction,
-    verify::VerifiedMirModule,
+    verify::verify_mir,
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
@@ -56,13 +56,12 @@ static val CALLBACK: fn() -> i32 = || helper();
         published.update_evidence().sources.len(),
         inputs.sources.len()
     );
-    let definitions = checked.root().definitions();
     let owner = checked.root().lowered.source.module_identity();
-    let local = |id| definitions.resolve(id).unwrap().module() == owner;
+    let local = |id: &DefinitionId| id.module() == owner;
     let initializers = inputs
         .initializers
         .iter()
-        .filter(|initializer| local(initializer.declaration))
+        .filter(|initializer| local(&initializer.declaration))
         .collect::<Vec<_>>();
     assert_eq!(initializers.len(), 2);
     for source in &inputs.sources {
@@ -81,32 +80,14 @@ static val CALLBACK: fn() -> i32 = || helper();
     let unused = inputs
         .sources
         .iter()
-        .find(|source| {
-            local(source.declaration)
-                && definitions
-                    .resolve(source.declaration)
-                    .unwrap()
-                    .last()
-                    .unwrap()
-                    .name
-                    == "unused"
-        })
+        .find(|source| local(&source.declaration) && source.declaration.name().unwrap() == "unused")
         .unwrap();
     assert!(unused.generic.is_none());
     assert!(unused.inputs.is_empty());
     let initializer = inputs
         .sources
         .iter()
-        .find(|source| {
-            local(source.declaration)
-                && definitions
-                    .resolve(source.declaration)
-                    .unwrap()
-                    .last()
-                    .unwrap()
-                    .name
-                    == "N"
-        })
+        .find(|source| local(&source.declaration) && source.declaration.name().unwrap() == "N")
         .unwrap();
     assert!(
         initializer
@@ -116,7 +97,7 @@ static val CALLBACK: fn() -> i32 = || helper();
             .eq(["(", "(", "helper", "(", ")", "+", "C", ")", ")",])
     );
     assert!(initializer.inputs.iter().any(|input| matches!(input,
-        CanonicalOperand::Declaration(id) if definitions.resolve(*id).unwrap().last().unwrap().name == "helper"
+        CanonicalOperand::Declaration(id) if id.name().unwrap() == "helper"
     )));
     let published = published.update_evidence();
     for body in &published.bodies {
@@ -135,14 +116,7 @@ static val CALLBACK: fn() -> i32 = || helper();
         .sources
         .iter()
         .find(|source| {
-            local(source.declaration)
-                && definitions
-                    .resolve(source.declaration)
-                    .unwrap()
-                    .last()
-                    .unwrap()
-                    .name
-                    == "CALLBACK"
+            local(&source.declaration) && source.declaration.name().unwrap() == "CALLBACK"
         })
         .unwrap();
     assert!(
@@ -157,7 +131,7 @@ static val CALLBACK: fn() -> i32 = || helper();
     let body = callback.bodies[0].clone();
     let attached = attach_bodies(
         &published.sources,
-        vec![(callback.declaration, body.clone())],
+        vec![(callback.declaration.clone(), body.clone())],
         &Default::default(),
     )
     .unwrap();
@@ -165,10 +139,10 @@ static val CALLBACK: fn() -> i32 = || helper();
     assert_eq!(
         attach_bodies(
             &published.sources,
-            vec![(unused.declaration, body)],
+            vec![(unused.declaration.clone(), body)],
             &Default::default()
         ),
-        Err(DefinitionMappingError::InvalidContract)
+        Err(DefinitionReferenceError::InvalidContract)
     );
 }
 
@@ -200,7 +174,7 @@ fn compare_static_programs(
 ) -> Result<(), UpdateError> {
     let cancel = CancellationToken::default();
     let mut budget = Budget::new(Default::default(), &cancel).unwrap();
-    let mut correspondence = DeclarationCorrespondence::new().unwrap();
+    let mut correspondence = DeclarationCorrespondence::new();
     let mut import = |program: &VerifiedBytecodeProgram| {
         let inventory = program
             .program()
@@ -212,14 +186,13 @@ fn compare_static_programs(
             &mut correspondence,
             &program.program().update_evidence,
             &inventory,
-            program.definitions(),
             &mut budget,
         )
         .unwrap()
     };
     let old = import(previous);
     let new = import(candidate);
-    compare_initializers(old.records(), new.records(), &mut budget)
+    compare_initializers(&old, &new, &mut budget)
 }
 
 #[test]
@@ -304,24 +277,27 @@ fn cold() { val future = async { 1 }; }
 static val VALUE: i32 = 7;
 "#,
     );
-    let context = checked.root().definition_context();
     let input = compilation(&checked);
     let module = input.module(input.root()).unwrap();
     let options = MirLoweringOptions {
         optimization: Some(Default::default()),
         ..Default::default()
     };
-    let inputs = ModuleLoweringInputs::new(&input, &context);
+    let inputs = ModuleLoweringInputs::new(&input);
     let mut bridges = BridgeIdentities::default();
     let mut state = ModuleLowering::initialize(module, &inputs, &options, &mut bridges).unwrap();
     state
         .process(&Default::default(), &inputs, &options, &mut bridges)
         .unwrap();
     let lowered = state.snapshot(&inputs, &options).unwrap();
-    let definitions = context.snapshot();
     for name in ["named", "inner", "asynchronous"] {
-        assert!(lowered.classifications.iter().any(|(_, classification)| matches!(classification,
-            BodyClassification::Named(id) if definitions.resolve(*id).unwrap().last().unwrap().name == name)));
+        assert!(
+            lowered
+                .classifications
+                .iter()
+                .any(|(_, classification)| matches!(classification,
+            BodyClassification::Named(id) if id.name().unwrap() == name))
+        );
     }
     assert!(
         lowered
@@ -343,21 +319,13 @@ static val VALUE: i32 = 7;
     );
     assert!(lowered.classifications.iter().any(
         |(_, kind)| matches!(kind, BodyClassification::StaticInitializer(id)
-        if definitions.resolve(*id).unwrap().last().unwrap().name == "VALUE")
+        if id.name().unwrap() == "VALUE")
     ));
-    let has_unfolded_sum = |module: &VerifiedMirModule| {
+    let has_unfolded_sum = |module: &MirModule| {
         module
             .functions
             .iter()
-            .find(|function| {
-                definitions
-                    .resolve(function.instance.declaration)
-                    .unwrap()
-                    .last()
-                    .unwrap()
-                    .name
-                    == "folded"
-            })
+            .find(|function| function.instance.declaration.name().unwrap() == "folded")
             .unwrap()
             .blocks
             .iter()
@@ -370,6 +338,7 @@ static val VALUE: i32 = 7;
             })
     };
     assert!(has_unfolded_sum(&lowered.module));
-    let optimized = optimize_module(lowered.module, &options).unwrap();
+    let verified = verify_mir(lowered.module, &options.cancel).unwrap();
+    let optimized = optimize_module(verified, &options).unwrap();
     assert!(!has_unfolded_sum(&optimized));
 }

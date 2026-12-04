@@ -2,7 +2,7 @@
 use crate::verify::ValidatedMirModule;
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, table::DefinitionTable},
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_contract::types::{
     PublicItem,
@@ -17,13 +17,12 @@ use std::{collections::HashMap, sync::Arc};
 
 pub(super) struct ProofResources<'a> {
     proofs: ProgramProofs<'a>,
-    scopes: HashMap<Vec<usize>, Arc<ProofCatalog<'a>>>,
+    scopes: HashMap<Arc<[usize]>, Arc<ProofCatalog<'a>>>,
 }
 
 impl<'a> ProofResources<'a> {
     pub fn new(
         modules: &'a [ValidatedMirModule],
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
     ) -> Result<Self, TypeTransformError> {
         let mut records = Vec::with_capacity(modules.len());
@@ -34,17 +33,9 @@ impl<'a> ProofResources<'a> {
             for item in &module.abi.public_items {
                 match item {
                     PublicItem::Trait(record) => {
-                        let owner = definitions
-                            .lookup_root(&module.identity)
-                            .and_then(|root| {
-                                definitions.lookup_child(
-                                    root,
-                                    DefinitionKind::Trait,
-                                    &record.name,
-                                    0,
-                                )
-                            })
-                            .ok_or(TypeTransformError::InvalidContract)?;
+                        let owner = DefinitionId::root(module.identity.clone())
+                            .and_then(|root| root.child(DefinitionKind::Trait, &record.name, 0))
+                            .map_err(|_| TypeTransformError::LimitExceeded)?;
                         contracts.push((owner, record));
                     }
                     PublicItem::InterfaceTable(table) => {
@@ -58,7 +49,7 @@ impl<'a> ProofResources<'a> {
                     .abi
                     .trait_contracts
                     .iter()
-                    .map(|record| (record.declaration, &record.abi)),
+                    .map(|record| (record.declaration.clone(), &record.abi)),
             );
             records.push(ProofModule {
                 implementations,
@@ -79,29 +70,31 @@ impl<'a> ProofResources<'a> {
         }))
         .map_err(|_| TypeTransformError::InvalidContract)?;
         Ok(Self {
-            proofs: ProgramProofs::new(records, definitions, cancel)?,
+            proofs: ProgramProofs::new(records, cancel)?,
             scopes: HashMap::new(),
         })
     }
 
     /// The caller supplies sorted module positions, once per module in this graph.
-    /// Only closure-wide admission is shared; local assumptions and queries are not.
+    /// Return that membership together with its proof catalog; local assumptions
+    /// and queries are not shared.
     pub fn scope(
         &mut self,
         indices: Vec<usize>,
         cancel: &CancellationToken,
-    ) -> Result<Arc<ProofCatalog<'a>>, TypeTransformError> {
+    ) -> Result<(Arc<[usize]>, Arc<ProofCatalog<'a>>), TypeTransformError> {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        if let Some(catalog) = self.scopes.get(&indices) {
-            return Ok(catalog.clone());
+        if let Some((indices, catalog)) = self.scopes.get_key_value(indices.as_slice()) {
+            return Ok((indices.clone(), catalog.clone()));
         }
 
         let catalog = self.proofs.view(indices.iter().copied(), cancel)?;
         if !catalog.overrides_valid(cancel)? {
             return Err(TypeTransformError::InvalidContract);
         }
+        let indices: Arc<[usize]> = indices.into();
         let catalog = Arc::new(catalog);
-        self.scopes.insert(indices, catalog.clone());
-        Ok(catalog)
+        self.scopes.insert(indices.clone(), catalog.clone());
+        Ok((indices, catalog))
     }
 }

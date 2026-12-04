@@ -10,7 +10,7 @@ use std::io::{self, Write};
 
 pub(super) fn scalar_operand(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     module: usize,
     operand: ScalarOperand,
 ) -> io::Result<()> {
@@ -45,7 +45,7 @@ pub(super) fn slots(writer: &mut impl Write, values: &[Slot]) -> io::Result<()> 
 
 pub(super) fn field(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     module: usize,
     field: &FieldRef,
 ) -> io::Result<()> {
@@ -72,7 +72,7 @@ pub(super) fn unary(op: UnaryOp) -> &'static str {
 
 pub(super) fn binary(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     op: BinaryOp,
 ) -> io::Result<()> {
     let name = match op {
@@ -99,7 +99,7 @@ pub(super) fn binary(
 
 pub(super) fn numeric(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     operation: &NumericOperation,
 ) -> io::Result<()> {
     let NumericOperation { op, input, rhs } = operation;

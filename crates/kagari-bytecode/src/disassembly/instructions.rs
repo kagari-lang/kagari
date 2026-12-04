@@ -24,12 +24,12 @@ use std::io::{self, Write};
 
 /// Writes one operation and all its operands, without numbering or a final newline.
 ///
-/// The caller supplies a verified program and its retained definition scope. Table
-/// operands stay local to their owning module; callee bodies are never traversed.
+/// The caller supplies a verified program. Table operands stay local to their
+/// owning module; callee bodies are never traversed.
 /// The caller owns buffering and flushing. Every write failure returns immediately.
 pub(crate) fn write_instruction(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     resolution: &Resolution<'_>,
     module: usize,
     instruction: &BytecodeInstruction,

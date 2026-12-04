@@ -20,7 +20,7 @@ use crate::{
         declarations::{MethodDecl, SelectedCall},
         module::NativeModule,
         typed::NativeContext,
-        types::{Type, same_definition},
+        types::Type,
     },
     value::{
         place::{PublishedResult, ResultPlace},
@@ -74,7 +74,7 @@ fn same_batch_override_executes_its_compiler_selected_requirement_in_both_orders
                 let id = module.definition(DefinitionKind::Trait, name)?;
                 let method =
                     module.trait_method(id, MethodDecl::instance(method).returns(Type::i32()))?;
-                module.define_trait(name, 0, |record, _| {
+                module.define_trait(name, 0, |record| {
                     record.methods.push(method);
                     Ok(())
                 })?;
@@ -113,7 +113,7 @@ fn same_batch_override_executes_its_compiler_selected_requirement_in_both_orders
                     let declaration = preparation.declaration();
                     let token = SelectedCall::from_declaration(
                         declaration,
-                        &declaration.records().callable_requirements[0],
+                        &declaration.callable_requirements[0],
                     )?;
                     Ok(NativeBinding::declared(
                         declaration,
@@ -153,8 +153,8 @@ fn same_batch_override_executes_its_compiler_selected_requirement_in_both_orders
             .values()
             .find(|d| d.function.name == "answer")
             .unwrap();
-        let answer = declaration.declaration;
-        let definitions = snapshot.catalog().definitions();
+        let answer = declaration.declaration.clone();
+
         let modules = assembly.into_modules().unwrap();
         assert_eq!(prepares.get(), 1);
         let providers: Vec<_> = modules
@@ -189,14 +189,7 @@ fn same_batch_override_executes_its_compiler_selected_requirement_in_both_orders
                     .bytecode
                     .native_imports
                     .iter()
-                    .position(|import| {
-                        same_definition(
-                            import.instance.declaration,
-                            owner.definitions(),
-                            answer,
-                            &definitions,
-                        )
-                    })
+                    .position(|import| import.instance.declaration == answer)
                     .map(|slot| (owner, slot))
             })
             .expect("compiler selected override import");

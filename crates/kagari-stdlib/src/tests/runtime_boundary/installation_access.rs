@@ -11,7 +11,7 @@ use crate::tests::support::native::program::free_function_program;
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata},
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 
 use kagari_contract::types::{PublicItem, TraitContract};
@@ -148,7 +148,6 @@ fn host_cancellation_is_sticky_even_when_the_handler_returns_success() {
 #[case::public_contract(false)]
 #[case::private_contract(true)]
 fn ordinary_installed_traits_require_exact_contracts_without_calls(#[case] private: bool) {
-    let context = DefinitionContext::new().unwrap();
     let mut builder = ModuleBuilder::new("example::plain", test_library::catalog()).unwrap();
     let mut interface = builder.define_trait("Read").unwrap();
     interface
@@ -156,14 +155,10 @@ fn ordinary_installed_traits_require_exact_contracts_without_calls(#[case] priva
         .unwrap();
     interface.finish().unwrap();
     let installed = builder.finish().unwrap();
-    let declaration = installed
-        .to_declaration()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+    let declaration = installed.to_declaration();
     let contract = declaration.traits[0].clone();
     let id = declaration
-        .definition(DefinitionKind::Trait, &contract.name, &context.snapshot())
+        .definition(DefinitionKind::Trait, &contract.name)
         .unwrap();
     let program = |contract: TraitDef, private: bool| {
         let mut module = BytecodeModule {
@@ -172,7 +167,7 @@ fn ordinary_installed_traits_require_exact_contracts_without_calls(#[case] priva
         };
         if private {
             module.trait_contracts.push(TraitContract {
-                declaration: id,
+                declaration: id.clone(),
                 abi: contract,
             });
         } else {
@@ -183,8 +178,7 @@ fn ordinary_installed_traits_require_exact_contracts_without_calls(#[case] priva
             root: ModuleRef::new(0),
             modules: vec![module],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap()
+        .build()
     };
     // A plain declaration alone has no native privilege or installation dependency.
     let mut runtime = Runtime::default();
@@ -197,7 +191,7 @@ fn ordinary_installed_traits_require_exact_contracts_without_calls(#[case] priva
     let mut forged = contract;
     forged.methods[0].params[0].name = "forged_receiver".into();
     let candidate = program(forged.clone(), private);
-    VerifiedProgram::new(candidate.clone(), &context).unwrap();
+    VerifiedProgram::new(candidate.clone(), &Default::default()).unwrap();
     assert!(load_bytecode(&mut runtime, "forged", candidate.clone()).is_err());
     assert!(
         runtime
@@ -208,7 +202,6 @@ fn ordinary_installed_traits_require_exact_contracts_without_calls(#[case] priva
 
 #[test]
 fn native_declarations_require_exact_installation_without_calls() {
-    let context = DefinitionContext::new().unwrap();
     let mut builder = ModuleBuilder::new("example::unused", test_library::catalog()).unwrap();
     let function = builder
         .define_function(FunctionDecl::new("answer").returns(Type::i32()))
@@ -219,18 +212,10 @@ fn native_declarations_require_exact_installation_without_calls() {
         })
         .unwrap();
     let installed = builder.finish().unwrap();
-    let declaration = installed
-        .to_declaration()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+    let declaration = installed.to_declaration();
     let function = declaration.functions[0].clone();
     let id = declaration
-        .definition(
-            DefinitionKind::Function,
-            &function.name,
-            &context.snapshot(),
-        )
+        .definition(DefinitionKind::Function, &function.name)
         .unwrap();
     let contract = NativeDeclaration {
         path_operation: None,
@@ -249,18 +234,17 @@ fn native_declarations_require_exact_installation_without_calls() {
                 ..Default::default()
             }],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap()
+        .build()
     };
     let mut runtime = Runtime::default();
-    VerifiedProgram::new(program(contract.clone()), &context).unwrap();
+    VerifiedProgram::new(program(contract.clone()), &Default::default()).unwrap();
     assert!(load_bytecode(&mut runtime, "uninstalled", program(contract.clone())).is_err());
     installed.install(&mut runtime).unwrap();
     let active = load_bytecode(&mut runtime, "registered", program(contract.clone())).unwrap();
     let _active_program = active;
     let mut forged = contract;
     forged.function.return_type = Type::bool().abi().clone();
-    VerifiedProgram::new(program(forged.clone()), &context).unwrap();
+    VerifiedProgram::new(program(forged.clone()), &Default::default()).unwrap();
     assert!(load_bytecode(&mut runtime, "forged", program(forged.clone())).is_err());
     assert!(
         runtime
@@ -271,7 +255,6 @@ fn native_declarations_require_exact_installation_without_calls() {
 
 #[test]
 fn reserved_core_roles_require_exact_installed_declarations_without_calls() {
-    let context = DefinitionContext::new().unwrap();
     // Keep the checked producer's default/template proof closure for loader mutations.
     let compiled = authored_standard::compile(
         "installation.kgr",
@@ -279,10 +262,7 @@ fn reserved_core_roles_require_exact_installed_declarations_without_calls() {
         false,
         &Default::default(),
     )
-    .into_unverified()
-    .import_into(&context, &Default::default())
-    .unwrap()
-    .into_records();
+    .into_unverified();
     let modules = &compiled.modules;
     for (index, module) in modules
         .iter()
@@ -296,7 +276,7 @@ fn reserved_core_roles_require_exact_installed_declarations_without_calls() {
             let mut program = compiled.clone();
 
             program.modules[index] = module;
-            DefinitionMetadata::checked(context.snapshot(), program, &Default::default()).unwrap()
+            program
         };
         let mut runtime = Runtime::default();
         assert!(load_bytecode(&mut runtime, "uninstalled_core", program(base.clone())).is_err());
@@ -336,8 +316,7 @@ fn reserved_core_roles_require_exact_installed_declarations_without_calls() {
             root: ModuleRef::new(0),
             modules: vec![module],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap()
+        .build()
     };
     let base = BytecodeModule {
         identity: format_module.identity.clone(),
@@ -349,7 +328,7 @@ fn reserved_core_roles_require_exact_installed_declarations_without_calls() {
             .collect(),
         ..Default::default()
     };
-    VerifiedProgram::new(program(base.clone()), &context).unwrap();
+    VerifiedProgram::new(program(base.clone()), &Default::default()).unwrap();
     let mut runtime = standard_runtime();
     let active = load_bytecode(&mut runtime, "public_core", program(base.clone())).unwrap();
     let _active_program = active;
@@ -365,7 +344,7 @@ fn reserved_core_roles_require_exact_installed_declarations_without_calls() {
     contract.methods[0].params[0].name = "forged_argument".into();
     let contract = contract.clone();
     let forged = program(forged);
-    VerifiedProgram::new(forged.clone(), &context).unwrap();
+    VerifiedProgram::new(forged.clone(), &Default::default()).unwrap();
     let error = load_bytecode(&mut runtime, "forged_core", forged.clone()).unwrap_err();
     assert!(
         error
@@ -378,9 +357,9 @@ fn reserved_core_roles_require_exact_installed_declarations_without_calls() {
         runtime.stage_reload_program(&_active_program, Some("public_core".into()), forged),
         Err(ReloadValidationError::PublicAbiFingerprintMismatch)
     ));
-    let root = context.intern_root(&format_module.identity).unwrap();
-    let declaration = context
-        .intern_child(root, DefinitionKind::Trait, &contract.name, 0)
+    let root = DefinitionId::root(format_module.identity.clone()).unwrap();
+    let declaration = root
+        .child(DefinitionKind::Trait, &contract.name, 0)
         .unwrap();
     let private = program(BytecodeModule {
         identity: format_module.identity.clone(),
@@ -390,7 +369,7 @@ fn reserved_core_roles_require_exact_installed_declarations_without_calls() {
         }],
         ..Default::default()
     });
-    VerifiedProgram::new(private.clone(), &context).unwrap();
+    VerifiedProgram::new(private.clone(), &Default::default()).unwrap();
     let error = load_bytecode(&mut runtime, "private_core", private).unwrap_err();
     assert!(
         error
@@ -461,13 +440,8 @@ fn unused_generic_key_protocols_allow_body_and_helper_updates(
     assert!(facts.update_evidence().initializers.is_empty());
     for name in ["hash", "eq"] {
         assert!(facts.update_evidence().sources.iter().any(|source| {
-            facts
-                .definitions()
-                .resolve(source.declaration)
-                .is_ok_and(|view| {
-                    view.module() == &loaded.bytecode.identity
-                        && view.last().is_some_and(|part| part.name == name)
-                })
+            source.declaration.module() == &loaded.bytecode.identity
+                && source.declaration.name() == Some(name)
         }));
     }
     let candidate = candidate(source);

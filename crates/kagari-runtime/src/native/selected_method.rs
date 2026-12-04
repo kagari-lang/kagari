@@ -47,7 +47,7 @@ impl NativeContext<'_> {
             RuntimeError::module_validation("context has no native callable requirements")
         })?;
         let owner = self.conversion.owner();
-        function.check_requirement(owner, required)?;
+        function.check_requirement(required)?;
         let target = function
             .selected
             .get(required.slot)

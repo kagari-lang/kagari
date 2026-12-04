@@ -38,9 +38,7 @@ impl Runtime {
         protected: &mut Vec<MetadataSource<'_>>,
     ) -> Result<AdmittedOperationGroup, RuntimeError> {
         let invalid = || RuntimeError::module_validation("shared structural operation application");
-        let module = caller
-            .definition(adapter.call.instance.declaration)?
-            .module();
+        let module = adapter.call.instance.declaration.module();
         let owner = caller
             .members()
             .find(|owner| &owner.bytecode.identity == module)
@@ -69,8 +67,7 @@ impl Runtime {
             environment.as_ref().map(|env| env.types.clone()),
             &adapter.call.arguments,
         )?;
-        let mut applied =
-            EnvironmentRecord::new(owner.definitions(), body.parameters.clone(), arguments)?;
+        let mut applied = EnvironmentRecord::new(&owner, body.parameters.clone(), arguments)?;
         applied.set_constructions(self.bind_constructions_in(
             execution,
             caller,
@@ -174,20 +171,12 @@ impl Runtime {
         self.alloc_operation_group(
             execution,
             vec![BoundOperation {
-                requirement_key: owner.identity_admission().runtime_in(
-                    &requirement,
-                    &self.definition_context().snapshot(),
-                    &Default::default(),
-                )?,
+                requirement_key: requirement.clone(),
                 receiver_identity,
                 application: Some(application.id()),
                 generic: None,
                 associated_interface: requirement.interface.clone(),
-                interface_key: owner.identity_admission().runtime_in(
-                    &requirement.interface,
-                    &self.definition_context().snapshot(),
-                    &Default::default(),
-                )?,
+                interface_key: requirement.interface.clone(),
                 requirement,
                 slot: 0,
                 primitive: None,

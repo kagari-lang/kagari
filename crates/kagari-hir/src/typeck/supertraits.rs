@@ -56,16 +56,12 @@ pub(crate) fn validate(
     cancel: &CancellationToken,
 ) {
     let identity = lowered.source.module_identity();
-    for contract in catalog.traits().filter(|contract| {
-        declarations
-            .definitions()
-            .resolve(contract.id)
-            .expect("scoped trait")
-            .module()
-            == identity
-    }) {
+    for contract in catalog
+        .traits()
+        .filter(|contract| contract.id.module() == identity)
+    {
         let applied = NominalType {
-            declaration: contract.id,
+            declaration: contract.id.clone(),
             arguments: contract
                 .generic_params
                 .iter()
@@ -74,7 +70,7 @@ pub(crate) fn validate(
                 .collect(),
             associated_types: Default::default(),
         };
-        let receiver = TypeId::SelfType(contract.id);
+        let receiver = TypeId::SelfType(contract.id.clone());
         let mut assumptions = contract.bounds.clone();
         assumptions
             .entry(receiver.clone())
@@ -84,7 +80,6 @@ pub(crate) fn validate(
             for parent in &contract.supertraits {
                 applications::validate(
                     applications::ApplicationContext {
-                        definitions: declarations.definitions(),
                         catalog,
                         receiver: None,
                     },
@@ -97,7 +92,7 @@ pub(crate) fn validate(
             }
         }
         if catalog
-            .trait_closure(&applied, &TypeId::SelfType(contract.id), cancel)
+            .trait_closure(&applied, &TypeId::SelfType(contract.id.clone()), cancel)
             .is_err()
             && cancel.check().is_ok()
         {
@@ -110,30 +105,20 @@ pub(crate) fn validate(
             );
         }
     }
-    for implementation in catalog.implementations().filter(|item| {
-        declarations
-            .definitions()
-            .resolve(item.id)
-            .expect("scoped implementation")
-            .module()
-            == identity
-    }) {
-        if let Some(reason) =
-            catalog.standard_override_error(declarations.definitions(), implementation)
-        {
+    for implementation in catalog
+        .implementations()
+        .filter(|item| item.id.module() == identity)
+    {
+        if let Some(reason) = catalog.standard_override_error(implementation) {
             diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidTraitImpl {
-                    trait_name: declarations
-                        .definitions()
-                        .resolve(implementation.trait_type.declaration)
-                        .expect("scoped trait")
-                        .last()
-                        .expect("trait identity")
-                        .name
+                    trait_name: implementation
+                        .trait_type
+                        .declaration
+                        .name()
+                        .expect("named declaration")
                         .to_owned(),
-                    type_name: implementation
-                        .for_type
-                        .display_name(declarations.definitions()),
+                    type_name: implementation.for_type.display_name(),
                     reason: reason.into(),
                 })
                 .with_span(
@@ -162,42 +147,34 @@ pub(crate) fn validate(
             continue;
         };
         for parent in parents.into_iter().skip(1) {
-            let available = catalog.intrinsic_implementation(
-                declarations.definitions(),
-                &parent,
-                &implementation.for_type,
-                &bounds,
-            ) || matches!(
-                catalog.concrete_interface_implementation(
-                    declarations.definitions(),
-                    &parent,
-                    &implementation.for_type,
-                    &bounds,
-                    ImplementationSearchLimits {
-                        max_checks: 100_000,
-                        max_depth: 64
-                    },
-                    cancel
-                ),
-                Ok(Some(_))
-            );
+            let available =
+                catalog.intrinsic_implementation(&parent, &implementation.for_type, &bounds)
+                    || matches!(
+                        catalog.concrete_interface_implementation(
+                            &parent,
+                            &implementation.for_type,
+                            &bounds,
+                            ImplementationSearchLimits {
+                                max_checks: 100_000,
+                                max_depth: 64
+                            },
+                            cancel
+                        ),
+                        Ok(Some(_))
+                    );
             if !available {
                 diagnostics.push(
                     Diagnostic::error(DiagnosticKind::InvalidTraitImpl {
-                        trait_name: declarations
-                            .definitions()
-                            .resolve(implementation.trait_type.declaration)
-                            .expect("scoped trait")
-                            .last()
-                            .expect("trait identity")
-                            .name
+                        trait_name: implementation
+                            .trait_type
+                            .declaration
+                            .name()
+                            .expect("named declaration")
                             .to_owned(),
-                        type_name: implementation
-                            .for_type
-                            .display_name(declarations.definitions()),
+                        type_name: implementation.for_type.display_name(),
                         reason: format!(
                             "required supertrait `{}` is not implemented under these bounds",
-                            TypeId::Trait(parent).display_name(declarations.definitions())
+                            TypeId::Trait(parent).display_name()
                         ),
                     })
                     .with_span(

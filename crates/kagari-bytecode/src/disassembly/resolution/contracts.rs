@@ -27,7 +27,7 @@ use std::io::{self, Write};
 
 pub(in crate::disassembly) fn types(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     values: &[Ty],
 ) -> io::Result<()> {
     write!(writer, "[")?;
@@ -50,34 +50,34 @@ pub(in crate::disassembly) fn access(value: Option<ReferenceAccess>) -> &'static
 
 pub(in crate::disassembly) fn instance(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     instance: &ConcreteFunctionIdentity,
 ) -> io::Result<()> {
     let ConcreteFunctionIdentity {
         declaration,
         arguments,
     } = instance;
-    write!(writer, "{} arguments=", context.definition(*declaration))?;
+    write!(writer, "{} arguments=", context.definition(declaration))?;
     types(writer, context, arguments)
 }
 
 fn implementation(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     implementation: &CallableImplementation,
 ) -> io::Result<()> {
     match implementation {
         CallableImplementation::Required => write!(writer, "required"),
         CallableImplementation::Script => write!(writer, "script"),
         CallableImplementation::Native(binding) => {
-            write!(writer, "native {}", context.definition(*binding))
+            write!(writer, "native {}", context.definition(binding))
         }
     }
 }
 
 fn signature(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     signature: &Signature,
 ) -> io::Result<()> {
     let Signature { params, result } = signature;
@@ -88,7 +88,7 @@ fn signature(
 
 fn requirement(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     requirement: &NativeCallableRequirement,
 ) -> io::Result<()> {
     let NativeCallableRequirement {
@@ -102,7 +102,7 @@ fn requirement(
         "{{receiver={}, interface={}, member={}, arguments=",
         context.ty(receiver),
         context.ty(&Ty::Trait(interface.clone())),
-        context.definition(*member)
+        context.definition(member)
     )?;
     types(writer, context, arguments)?;
     write!(writer, "}}")
@@ -110,7 +110,7 @@ fn requirement(
 
 pub(in crate::disassembly) fn shared(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     resolution: &Resolution<'_>,
     call: &SharedCall,
 ) -> io::Result<()> {
@@ -143,7 +143,7 @@ pub(in crate::disassembly) fn shared(
 
 pub(in crate::disassembly) fn interface(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     resolution: &Resolution<'_>,
     owner: usize,
     contract: &InterfaceCallContract,
@@ -157,13 +157,13 @@ pub(in crate::disassembly) fn interface(
         method_slot,
         arguments,
     } = contract;
-    let declaration = resolution.trait_reference(owner, interface.declaration);
+    let declaration = resolution.trait_reference(owner, interface.declaration.clone());
     let member = resolution.trait_member(declaration, *method_slot as usize);
     write!(
         writer,
         "{{interface={}, declaration={declaration}, method_slot={method_slot}, member={}, arguments=",
         context.ty(&Ty::Trait(interface.clone())),
-        context.definition(member)
+        context.definition(&member)
     )?;
     types(writer, context, arguments)?;
     write!(writer, ", receiver=")?;
@@ -192,7 +192,7 @@ pub(in crate::disassembly) fn interface(
 
 fn operations(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     resolution: &Resolution<'_>,
     operations: &[OperationWitness],
 ) -> io::Result<()> {
@@ -210,7 +210,7 @@ fn operations(
 
 pub(in crate::disassembly) fn witness(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     resolution: &Resolution<'_>,
     witness: &OperationWitness,
 ) -> io::Result<()> {
@@ -296,7 +296,7 @@ pub(in crate::disassembly) fn witness(
 
 fn constructions(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     resolution: &Resolution<'_>,
     witnesses: &[ConstructionWitness],
 ) -> io::Result<()> {

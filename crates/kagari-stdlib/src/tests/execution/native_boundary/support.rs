@@ -9,10 +9,7 @@ use kagari_runtime::{
 use kagari_bytecode::{artifact::KbcArtifact, program::BytecodeProgram};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, definition::DefinitionId as DeclarationName, map::DefinitionContext,
-        metadata::DefinitionMetadata,
-    },
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use std::cell::Cell;
 
@@ -42,41 +39,18 @@ impl ExecutionObserver for CancelAt {
     }
 }
 
-/// Encode, decode and adopt an executable fixture without discarding its identity owner.
-pub fn round_trip_program(
-    program: DefinitionMetadata<BytecodeProgram>,
-) -> DefinitionMetadata<BytecodeProgram> {
-    let context = DefinitionContext::new().unwrap();
-    let program = program
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+/// Encode, decode and verify an executable fixture on its decoded records.
+pub fn round_trip_program(program: BytecodeProgram) -> BytecodeProgram {
     let artifact =
-        KbcArtifact::from_program(program, Default::default(), &context, &Default::default())
-            .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
-    let receiver = DefinitionContext::new().unwrap();
-    let decoded = KbcArtifact::from_bytes(&bytes)
-        .unwrap()
-        .import_into(&receiver, &Default::default())
-        .unwrap()
-        .into_records();
+        KbcArtifact::from_program(program, Default::default(), &Default::default()).unwrap();
+    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     decoded
-        .validate_for_loader(&Default::default(), &receiver, &Default::default())
+        .validate_for_loader(&Default::default(), &Default::default())
         .unwrap();
-    DefinitionMetadata::checked(receiver.snapshot(), decoded.program, &Default::default()).unwrap()
+    decoded.program
 }
 
 /// Materialize one exact external declaration query from an independently registered module.
-pub fn declaration_query(
-    module: &NativeModule,
-    kind: DefinitionKind,
-    name: &str,
-) -> DeclarationName {
-    let declaration = module.to_declaration();
-    let id = declaration
-        .records()
-        .definition(kind, name, declaration.definitions())
-        .unwrap();
-    declaration.definitions().resolve(id).unwrap().to_name()
+pub fn declaration_query(module: &NativeModule, kind: DefinitionKind, name: &str) -> DefinitionId {
+    module.declaration().definition(kind, name).unwrap()
 }

@@ -24,8 +24,6 @@ use crate::interpreter_tests::{
     native_fixtures,
 };
 
-use kagari_common::identity::metadata::DefinitionMetadata;
-
 fn debug_runtime(_module_name: &str) -> Runtime {
     test_runtime(RuntimeConfig {
         ..RuntimeConfig::default()
@@ -73,9 +71,8 @@ fn missing_entry_is_rejected_before_execution() {
 
 #[test]
 fn public_entries_use_verified_identity_despite_duplicate_display_names() {
-    let (definitions, mut bytecode) =
-        compile_test_bytecode("pub fn first() -> i32 { 1 } pub fn second() -> i32 { 2 }")
-            .into_parts();
+    let mut bytecode =
+        compile_test_bytecode("pub fn first() -> i32 { 1 } pub fn second() -> i32 { 2 }");
     let second = bytecode.modules[bytecode.root.index()]
         .functions
         .iter()
@@ -83,7 +80,6 @@ fn public_entries_use_verified_identity_despite_duplicate_display_names() {
         .unwrap();
     bytecode.modules[bytecode.root.index()].functions[second].name = "first".into();
     bytecode.modules[bytecode.root.index()].function_table[second].name = "first".into();
-    let bytecode = DefinitionMetadata::checked(definitions, bytecode, &Default::default()).unwrap();
     for encoded in [false, true] {
         let program = bytecode.clone();
         let program = if encoded {
@@ -258,10 +254,7 @@ fn interpreter_debug_conformance_covers_stack_values_and_watch_expressions() {
     );
     let point = cx.import(&point).unwrap();
     let layout = cx.struct_layout(&point).unwrap();
-    assert_eq!(
-        layout.layout().name(layout.module().definitions()),
-        Some("Point")
-    );
+    assert_eq!(layout.layout().declaration.name(), Some("Point"));
     assert_eq!(
         layout
             .layout()

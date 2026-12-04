@@ -11,10 +11,9 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata},
+    identity::{ModuleIdentity, PackageId},
 };
 use kagari_runtime::{
-    error::RuntimeError,
     host::HostError,
     native::{assembly::authoring::PendingBinding, host},
 };
@@ -25,7 +24,7 @@ use kagari_source::{
 use kagari_types::declaration::host::{HostCallPolicy, HostPassingStyle};
 use std::sync::{Arc, Mutex};
 
-fn compile(engine: &KagariEngine, root: FileId) -> DefinitionMetadata<BytecodeArtifact> {
+fn compile(engine: &KagariEngine, root: FileId) -> BytecodeArtifact {
     compile_snapshot(engine, engine.source_snapshot(), root)
 }
 
@@ -33,7 +32,7 @@ fn compile_snapshot(
     engine: &KagariEngine,
     source: SourceSnapshot,
     root: FileId,
-) -> DefinitionMetadata<BytecodeArtifact> {
+) -> BytecodeArtifact {
     let checked = engine
         .compile_snapshot(source, root, &Default::default())
         .unwrap();
@@ -67,16 +66,11 @@ fn host_fixture() -> (KagariEngine, FileId, ExecutionContext, Arc<Mutex<Vec<i32>
     bindings
         .bind_contract(
             NativeTarget::Function { name: "record" },
-            move |signature, _| {
-                DefinitionMetadata::checked(
-                    signature.definitions().clone(),
-                    NativeCallableContract {
-                        host_policy: Some(configured),
-                        ..Default::default()
-                    },
-                    &CancellationToken::default(),
-                )
-                .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))
+            move |_, _| {
+                Ok(NativeCallableContract {
+                    host_policy: Some(configured),
+                    ..Default::default()
+                })
             },
             PendingBinding::implementation(host::callback(record_policy, move |_, args| {
                 let value = args[0]
@@ -114,7 +108,7 @@ fn host_fixture() -> (KagariEngine, FileId, ExecutionContext, Arc<Mutex<Vec<i32>
     (engine, root, context, calls)
 }
 
-fn compile_with_trace(engine: &KagariEngine, root: FileId) -> DefinitionMetadata<BytecodeArtifact> {
+fn compile_with_trace(engine: &KagariEngine, root: FileId) -> BytecodeArtifact {
     let source = select_provider(
         engine.source_snapshot(),
         &PackageId::new("pkg"),

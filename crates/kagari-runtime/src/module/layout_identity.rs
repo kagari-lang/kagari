@@ -6,7 +6,7 @@ use kagari_bytecode::{
     module::BytecodeModule,
     program::ModuleRef,
 };
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::layout::{EnumLayout, StructLayout};
 use std::{
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
@@ -134,8 +134,8 @@ impl ProgramLayouts {
         }
     }
 
-    pub(super) fn is_shared_native_trait(&self, declaration: DefinitionId) -> bool {
-        self.shared_traits.contains(&declaration)
+    pub(super) fn is_shared_native_trait(&self, declaration: &DefinitionId) -> bool {
+        self.shared_traits.contains(declaration)
     }
 
     pub(super) fn counts(&self) -> (usize, usize) {

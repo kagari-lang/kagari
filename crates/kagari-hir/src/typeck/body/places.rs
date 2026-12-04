@@ -16,13 +16,14 @@ use crate::{
     },
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, table::DefinitionId};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
     declaration::names::NameNamespace,
     language::Protocol,
     scalar::{BuiltinType, IntegerType},
 };
+use std::sync::LazyLock;
 
 impl<'a> BodyChecker<'a> {
     pub(super) fn resolve_assignment_target_type(
@@ -78,10 +79,7 @@ impl<'a> BodyChecker<'a> {
                     .trait_bounds_for(&base_ty, env)
                     .into_iter()
                     .find(|bound| {
-                        Protocol::from_definition(
-                            &bound.declaration,
-                            self.declarations.definitions(),
-                        ) == Some(Protocol::Index)
+                        Protocol::from_definition(&bound.declaration) == Some(Protocol::Index)
                     })
                     .and_then(|bound| bound.arguments.into_iter().next());
                 let index_ty = self.infer_expr_type_expected(*index, env, context.as_ref());
@@ -133,24 +131,27 @@ impl<'a> BodyChecker<'a> {
         item: &TypeId,
         env: &BodyTypeEnv,
     ) -> Option<(NominalType, DefinitionId)> {
-        let definitions = self.declarations.definitions();
-        let module = definitions.lookup_root(
-            &ModuleIdentity::new("kagari-std", ["collections"]).expect("fixed collections module"),
-        )?;
-        let owner = definitions.lookup_child(module, DefinitionKind::Trait, "MutableList", 0)?;
-        let member = definitions.lookup_child(owner, DefinitionKind::Method, "set", 0)?;
+        static MODULE: LazyLock<ModuleIdentity> = LazyLock::new(|| {
+            ModuleIdentity::new("kagari-std", ["collections"]).expect("fixed collections module")
+        });
+        let owner = self
+            .declarations
+            .top_level(&MODULE, DefinitionKind::Trait, "MutableList")?;
+        let member = self
+            .declarations
+            .member(owner, DefinitionKind::Method, "set", 0)?;
         let mut candidates = self
             .trait_bounds_for(receiver, env)
             .into_iter()
             .filter(|bound| {
-                bound.declaration == owner && bound.arguments.as_slice() == [item.clone()]
+                &bound.declaration == owner && bound.arguments.as_slice() == [item.clone()]
             });
         let interface = candidates.next()?;
         if candidates.next().is_some() {
             return None;
         }
-        let contract = self.aggregates.trait_(&owner)?;
-        let method = self.aggregates.trait_method(&member)?;
+        let contract = self.aggregates.trait_(owner)?;
+        let method = self.aggregates.trait_method(member)?;
         if method.generic_params != contract.generic_params
             || method.bounds.values().any(|bounds| !bounds.is_empty())
         {
@@ -162,10 +163,9 @@ impl<'a> BodyChecker<'a> {
             .cloned()
             .zip(interface.arguments.iter().cloned())
             .collect();
-        substitution.insert_receiver(owner, receiver.clone());
+        substitution.insert_receiver(owner.clone(), receiver.clone());
         let apply = |ty: &TypeId| {
             self.aggregates.normalize_type(
-                definitions,
                 &ty.instantiate(&substitution)
                     .with_associated_types(&interface, receiver),
             )
@@ -174,7 +174,7 @@ impl<'a> BodyChecker<'a> {
         (parameters == [receiver.clone(), index.clone(), item.clone()]
             && *index == TypeId::Builtin(BuiltinType::U64)
             && apply(&method.return_type) == TypeId::Builtin(BuiltinType::Unit))
-        .then_some((interface, member))
+        .then_some((interface, member.clone()))
     }
 
     pub(super) fn resolve_readable_place_type(
@@ -200,10 +200,7 @@ impl<'a> BodyChecker<'a> {
                             .top_level_index
                             .imported_statics
                             .get(&source)
-                            .map(|item| {
-                                self.aggregates
-                                    .normalize_type(self.declarations.definitions(), &item.ty)
-                            }),
+                            .map(|item| self.aggregates.normalize_type(&item.ty)),
                         ResolvedName::Function(_)
                         | ResolvedName::Namespace(_)
                         | ResolvedName::Module(_)
@@ -232,10 +229,7 @@ impl<'a> BodyChecker<'a> {
                     .trait_bounds_for(&base_ty, env)
                     .into_iter()
                     .find(|bound| {
-                        Protocol::from_definition(
-                            &bound.declaration,
-                            self.declarations.definitions(),
-                        ) == Some(Protocol::Index)
+                        Protocol::from_definition(&bound.declaration) == Some(Protocol::Index)
                     })
                     .and_then(|bound| bound.arguments.into_iter().next());
                 let index_ty = self.infer_expr_type_expected(*index, env, context.as_ref());
@@ -413,20 +407,14 @@ impl<'a> BodyChecker<'a> {
             .iter()
             .find(|field| {
                 field.name == field_name
-                    && field.visibility.allows(
-                        self.declarations
-                            .definitions()
-                            .resolve(field.owner)
-                            .expect("scoped member owner")
-                            .module(),
-                        self.lowered.source.module_identity(),
-                    )
+                    && field
+                        .visibility
+                        .allows(field.owner.module(), self.lowered.source.module_identity())
             })?
             .clone();
-        field.ty = self.aggregates.normalize_type(
-            self.declarations.definitions(),
-            &field.ty.instantiate(&substitution),
-        );
+        field.ty = self
+            .aggregates
+            .normalize_type(&field.ty.instantiate(&substitution));
         Some(field)
     }
 
@@ -437,14 +425,14 @@ impl<'a> BodyChecker<'a> {
         }
         if let Some((_, alias)) = resolved_alias(self.declarations, &resolved) {
             return match &alias.target {
-                TypeId::Struct(ty) => Some(ty.declaration),
+                TypeId::Struct(ty) => Some(ty.declaration.clone()),
                 _ => None,
             };
         }
         let TypeId::Struct(id) = &self.declarations.imported_types().resolved(resolved)?.ty else {
             return None;
         };
-        Some(id.declaration)
+        Some(id.declaration.clone())
     }
 
     pub(super) fn resolve_enum_id(&self, path: &str) -> Option<DefinitionId> {
@@ -454,14 +442,14 @@ impl<'a> BodyChecker<'a> {
         }
         if let Some((_, alias)) = resolved_alias(self.declarations, &resolved) {
             return match &alias.target {
-                TypeId::Enum(ty) => Some(ty.declaration),
+                TypeId::Enum(ty) => Some(ty.declaration.clone()),
                 _ => None,
             };
         }
         let TypeId::Enum(id) = &self.declarations.imported_types().resolved(resolved)?.ty else {
             return None;
         };
-        Some(id.declaration)
+        Some(id.declaration.clone())
     }
 
     pub(super) fn checked_index_type(
@@ -479,7 +467,7 @@ impl<'a> BodyChecker<'a> {
         {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidIndexTarget {
-                    type_name: display_type_id(self.declarations.definitions(), receiver),
+                    type_name: display_type_id(receiver),
                 })
                 .with_span(self.lowered.module.expr(site).origin.diagnostic_span()),
             );
@@ -490,11 +478,11 @@ impl<'a> BodyChecker<'a> {
         result.or_else(|| match receiver {
             TypeId::Array(element) => Some((**element).clone()),
             _ => {
-                let index = Protocol::Index.definition(self.declarations.definitions())?;
+                let index = self.aggregates.protocol(Protocol::Index)?;
                 let mut outputs = self
                     .trait_bounds_for(receiver, env)
                     .into_iter()
-                    .filter(|interface| interface.declaration == index)
+                    .filter(|interface| &interface.declaration == index)
                     .filter_map(|interface| self.select_operator(receiver, interface, env))
                     .map(|(_, output)| output);
                 let output = outputs.next()?;

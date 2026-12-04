@@ -39,7 +39,7 @@ fn lower(files: &[(&str, &str)]) -> VerifiedMirProgram {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        public_statics(&contract.records().public_items),
+        public_statics(&contract.public_items),
         public_statics(
             &mir.modules()
                 .iter()
@@ -220,18 +220,10 @@ fn static_descriptors_preserve_suppliers_hidden_initializers_and_source_free_pro
                 Some(&slot.contract.ty)
             );
             assert!(!initializer.effects.may_suspend);
-            let identity = mir
-                .definitions()
-                .resolve(initializer.instance.declaration)
-                .unwrap();
-            assert_eq!(identity.segments().count(), 1);
-            assert_eq!(identity.last().unwrap().kind, DefinitionKind::Function);
-            assert!(
-                slot.contract.accepts_initializer_identity(
-                    initializer.instance.declaration,
-                    mir.definitions()
-                )
-            );
+            let identity = &initializer.instance.declaration;
+            assert_eq!(identity.depth(), 1);
+            assert_eq!(identity.kind().unwrap(), DefinitionKind::Function);
+            assert!(slot.contract.accepts_initializer_identity(identity.clone()));
             assert!(!owner.abi.public_items.iter().any(|item| matches!(item, PublicItem::Function(function) if function.name == initializer.name)));
         }
     }

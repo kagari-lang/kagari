@@ -6,11 +6,7 @@ use kagari_bytecode::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        mapping::{DefinitionMapper, DefinitionMappingError, check_cancel},
-        metadata::DefinitionMetadata,
-        scoped::RemapDefinitions,
-    },
+    identity::references::{DefinitionReferenceError, check_cancel},
 };
 use kagari_contract::source::{
     AuthoredDeclaration, AuthoredKind, SourceDocument, SourcePackage, checked_text_fingerprint,
@@ -40,38 +36,13 @@ pub fn build_source_package(
     }
     correspondence::validate(checked, bytecode, cancel)?;
     let (manifest, documents) = capture(checked, true, cancel)?;
-    let definitions = manifest.definitions().clone();
     let package = SourcePackage {
-        executable_fingerprint: ArtifactFingerprint::of_program(
-            bytecode.program(),
-            bytecode.definitions(),
-        )?
-        .0,
+        executable_fingerprint: ArtifactFingerprint::of_program(bytecode.program())?.0,
         documents,
-        declarations: manifest.into_records().declarations,
-        // These identities already belong to the receiving bytecode scope. Map
-        // declarations first via package admission, so build in that same scope.
-        executables: vec![],
+        declarations: manifest.declarations,
+        executables: executable_sources(bytecode, cancel)?,
     };
-    let package = DefinitionMetadata::checked(definitions, package, cancel)?;
-    let mut package = package
-        .records()
-        .remap_definitions(&mut DefinitionMapper::new(
-            &mut |id| {
-                bytecode
-                    .definitions()
-                    .lookup_view(package.definitions().resolve(*id)?)
-                    .ok_or(DefinitionMappingError::InvalidContract)
-            },
-            bytecode.definitions(),
-            cancel,
-        ))?;
-    package.executables = executable_sources(bytecode, cancel)?;
-    VerifiedSourcePackage::validate(
-        DefinitionMetadata::checked(bytecode.definitions().clone(), package, cancel)?,
-        bytecode,
-        cancel,
-    )
+    VerifiedSourcePackage::validate(package, bytecode, cancel)
 }
 
 /// Capture complete anchors without copying source text.
@@ -81,18 +52,18 @@ pub fn build_source_package(
 pub(crate) fn build_source_manifest(
     checked: &CheckedCompilation<'_>,
     cancel: &CancellationToken,
-) -> Result<SourceManifest, DefinitionMappingError> {
-    Ok(capture(checked, false, cancel)?.0.into_records())
+) -> Result<SourceManifest, DefinitionReferenceError> {
+    Ok(capture(checked, false, cancel)?.0)
 }
 
 fn capture(
     checked: &CheckedCompilation<'_>,
     retain_text: bool,
     cancel: &CancellationToken,
-) -> Result<(DefinitionMetadata<SourceManifest>, Vec<SourceDocument>), DefinitionMappingError> {
+) -> Result<(SourceManifest, Vec<SourceDocument>), DefinitionReferenceError> {
     let index = collect_authored_sources(checked, cancel)?;
     let mut anchors = Vec::new();
-    for document in &index.records().documents {
+    for document in &index.documents {
         check_cancel(cancel)?;
         anchors.push(SourceDocumentAnchor {
             modules: Vec::new(),
@@ -102,7 +73,7 @@ fn capture(
         });
     }
     let mut declarations = Vec::new();
-    for record in &index.records().declarations {
+    for record in &index.declarations {
         check_cancel(cancel)?;
         let kind = match record.kind {
             Some(SourceBodyKind::Function) => AuthoredKind::Function,
@@ -113,20 +84,19 @@ fn capture(
             Some(SourceBodyKind::StaticInitializer) => AuthoredKind::StaticInitializer,
             None => AuthoredKind::Declaration,
         };
-        let module = index.definitions().resolve(record.declaration)?.module();
+        let module = record.declaration.module();
         let document = &mut anchors[record.document];
         if !document.modules.contains(module) {
             document.modules.push(module.clone());
         }
         declarations.push(AuthoredDeclaration {
-            declaration: record.declaration,
+            declaration: record.declaration.clone(),
             kind,
             document: u32::try_from(record.document)
-                .map_err(|_| DefinitionMappingError::LimitExceeded)?,
+                .map_err(|_| DefinitionReferenceError::LimitExceeded)?,
             range: record.range,
             fingerprint: checked_text_fingerprint(
-                &index.records().documents[record.document].text()
-                    [record.range.start..record.range.end],
+                &index.documents[record.document].text()[record.range.start..record.range.end],
                 cancel,
             )?,
         });
@@ -135,10 +105,10 @@ fn capture(
         documents: anchors,
         declarations,
     };
-    manifest.validate(index.definitions(), cancel)?;
+    manifest.validate(cancel)?;
     let mut documents = Vec::new();
     if retain_text {
-        for (anchor, source) in manifest.documents.iter().zip(&index.records().documents) {
+        for (anchor, source) in manifest.documents.iter().zip(&index.documents) {
             check_cancel(cancel)?;
             documents.push(SourceDocument {
                 modules: anchor.modules.clone(),
@@ -148,10 +118,7 @@ fn capture(
             });
         }
     }
-    Ok((
-        DefinitionMetadata::checked(index.definitions().clone(), manifest, cancel)?,
-        documents,
-    ))
+    Ok((manifest, documents))
 }
 
 #[cfg(test)]

@@ -11,8 +11,8 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
 use kagari_contract::callable::{
@@ -30,7 +30,7 @@ pub(crate) fn canonical_record(
     value: &BytecodeInstruction,
     encoding: &DefinitionEncoding,
     cancel: &CancellationToken,
-) -> Result<impl Serialize, DefinitionMappingError> {
+) -> Result<impl Serialize, DefinitionReferenceError> {
     BytecodeInstructionRecord::encode(value, encoding, cancel)
 }
 
@@ -53,7 +53,6 @@ pub(in crate::artifact) enum BytecodeInstructionRecord {
         lhs: Slot,
         rhs: Option<Slot>,
     },
-
     LoadConst {
         dst: Slot,
         constant: ConstantId,
@@ -266,7 +265,7 @@ impl BytecodeInstructionRecord {
         value: &BytecodeInstruction,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match value {
             BytecodeInstruction::BinaryOperands { dst, op, lhs, rhs } => Self::BinaryOperands {
@@ -315,7 +314,6 @@ impl BytecodeInstructionRecord {
                 lhs: *lhs,
                 rhs: *rhs,
             },
-
             BytecodeInstruction::LoadConst { dst, constant } => Self::LoadConst {
                 dst: *dst,
                 constant: *constant,
@@ -442,7 +440,9 @@ impl BytecodeInstructionRecord {
                 arguments: arguments
                     .iter()
                     .map(|value| {
-                        Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                        Ok::<_, DefinitionReferenceError>(WireType::encode(
+                            value, encoding, cancel,
+                        )?)
                     })
                     .collect::<Result<_, _>>()?,
                 fields: fields.clone(),
@@ -459,7 +459,9 @@ impl BytecodeInstructionRecord {
                 arguments: arguments
                     .iter()
                     .map(|value| {
-                        Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                        Ok::<_, DefinitionReferenceError>(WireType::encode(
+                            value, encoding, cancel,
+                        )?)
                     })
                     .collect::<Result<_, _>>()?,
                 variant: *variant,
@@ -478,7 +480,9 @@ impl BytecodeInstructionRecord {
                 arguments: arguments
                     .iter()
                     .map(|value| {
-                        Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                        Ok::<_, DefinitionReferenceError>(WireType::encode(
+                            value, encoding, cancel,
+                        )?)
                     })
                     .collect::<Result<_, _>>()?,
                 variant: *variant,
@@ -497,7 +501,9 @@ impl BytecodeInstructionRecord {
                 arguments: arguments
                     .iter()
                     .map(|value| {
-                        Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                        Ok::<_, DefinitionReferenceError>(WireType::encode(
+                            value, encoding, cancel,
+                        )?)
                     })
                     .collect::<Result<_, _>>()?,
                 variant: *variant,
@@ -600,7 +606,7 @@ impl BytecodeInstructionRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<BytecodeInstruction, DefinitionMappingError> {
+    ) -> Result<BytecodeInstruction, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match self {
             Self::BinaryOperands { dst, op, lhs, rhs } => {
@@ -646,7 +652,6 @@ impl BytecodeInstructionRecord {
                 lhs,
                 rhs,
             },
-
             Self::LoadConst { dst, constant } => BytecodeInstruction::LoadConst { dst, constant },
             Self::LoadModule { dst, slot } => BytecodeInstruction::LoadModule { dst, slot },
             Self::StoreModule { slot, src } => BytecodeInstruction::StoreModule { slot, src },
@@ -659,7 +664,7 @@ impl BytecodeInstructionRecord {
                 args,
             },
             Self::MakeTuple { dst, elements } => BytecodeInstruction::MakeTuple { dst, elements },
-            Self::RetiredRangeBound => return Err(DefinitionMappingError::InvalidContract),
+            Self::RetiredRangeBound => return Err(DefinitionReferenceError::InvalidContract),
             Self::MakeRange {
                 dst,
                 start,
@@ -740,7 +745,7 @@ impl BytecodeInstructionRecord {
                 structure,
                 arguments: arguments
                     .into_iter()
-                    .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                    .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                     .collect::<Result<_, _>>()?,
                 fields,
             },
@@ -755,7 +760,7 @@ impl BytecodeInstructionRecord {
                 enumeration,
                 arguments: arguments
                     .into_iter()
-                    .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                    .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                     .collect::<Result<_, _>>()?,
                 variant,
                 fields,
@@ -772,7 +777,7 @@ impl BytecodeInstructionRecord {
                 enumeration,
                 arguments: arguments
                     .into_iter()
-                    .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                    .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                     .collect::<Result<_, _>>()?,
                 variant,
             },
@@ -789,7 +794,7 @@ impl BytecodeInstructionRecord {
                 enumeration,
                 arguments: arguments
                     .into_iter()
-                    .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                    .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                     .collect::<Result<_, _>>()?,
                 variant,
                 index,
@@ -898,7 +903,7 @@ impl ConstructionTargetRecord {
         value: &ConstructionTarget,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match value {
             ConstructionTarget::Declared {
@@ -933,7 +938,7 @@ impl ConstructionTargetRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<ConstructionTarget, DefinitionMappingError> {
+    ) -> Result<ConstructionTarget, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match self {
             Self::Declared {

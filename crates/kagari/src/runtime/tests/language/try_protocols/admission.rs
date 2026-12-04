@@ -1,7 +1,6 @@
 use crate::BytecodeArtifact;
 use crate::runtime::tests::language::library_namespaces::standard_engine;
-use kagari_bytecode::program::{identity, verify_program};
-use kagari_common::identity::map::DefinitionContext;
+use kagari_bytecode::program::verify_program;
 use kagari_source::source::SourceFile;
 use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
 
@@ -18,18 +17,8 @@ fn executable_from_adapters_reject_forged_source_types_and_targets() {
             Default::default(),
         )
         .unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let artifact = artifact
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
-    let table = identity::collect(
-        &artifact.program.modules.iter().collect::<Vec<_>>(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    verify_program(&artifact.program, &table, &Default::default()).unwrap();
+
+    verify_program(&artifact.program, &Default::default()).unwrap();
     for mutation in 0..3 {
         let mut program = artifact.program.clone();
         let function = program
@@ -43,7 +32,7 @@ fn executable_from_adapters_reject_forged_source_types_and_targets() {
                     .protocol_adapter
                     .as_ref()
                     .is_some_and(|required| {
-                        Protocol::from_definition(&required.interface.declaration, &table)
+                        Protocol::from_definition(&required.interface.declaration)
                             == Some(Protocol::From)
                             && required.receiver == Ty::Builtin(BuiltinType::I64)
                             && required.interface.arguments.as_slice()
@@ -61,21 +50,16 @@ fn executable_from_adapters_reject_forged_source_types_and_targets() {
             0 => required.interface.arguments[0] = Ty::Builtin(BuiltinType::String),
             1 => required.receiver = Ty::Builtin(BuiltinType::Bool),
             _ => {
-                let parent = table.parent(required.member).unwrap().unwrap();
-                let segment = table.resolve(required.member).unwrap().last().unwrap();
-                required.member = context
-                    .intern_child(parent, segment.kind, "branch", segment.occurrence)
+                let parent = required.member.parent().unwrap();
+                let segment = required.member.segments().pop().unwrap();
+                required.member = parent
+                    .child(segment.kind, "branch", segment.occurrence)
                     .unwrap();
             }
         }
         assert!(
-            BytecodeArtifact::from_program(
-                program,
-                Default::default(),
-                &context,
-                &Default::default()
-            )
-            .is_err(),
+            BytecodeArtifact::from_program(program, Default::default(), &Default::default())
+                .is_err(),
             "forged adapter {mutation}"
         );
     }

@@ -203,16 +203,18 @@ fn wrapper_count(program: &VerifiedMirProgram, owner: &str) -> usize {
         .public_items
         .iter()
         .filter_map(|item| match item {
-            PublicItem::InterfaceTable(table) if table.bridge.is_some() => Some(table.declaration),
+            PublicItem::InterfaceTable(table) if table.bridge.is_some() => {
+                Some(table.declaration.clone())
+            }
             _ => None,
         })
         .collect::<HashSet<_>>();
     let wrappers = module.functions.iter().filter(|function| {
-        program
-            .definitions()
-            .parent(function.instance.declaration)
-            .unwrap()
-            .is_some_and(|parent| tables.contains(&parent))
+        function
+            .instance
+            .declaration
+            .parent()
+            .is_some_and(|parent| tables.contains(parent))
     });
     let mut count = 0;
     for function in wrappers {
@@ -229,12 +231,11 @@ fn has_late_body(program: &VerifiedMirProgram) -> bool {
     program.modules().iter().any(|module| {
         module.identity.path_eq(&["provider"])
             && module.functions.iter().any(|function| {
-                program
-                    .definitions()
-                    .resolve(function.instance.declaration)
-                    .unwrap()
-                    .last()
-                    .is_some_and(|part| part.name == "late")
+                function
+                    .instance
+                    .declaration
+                    .name()
+                    .is_some_and(|name| name == "late")
                     && function.instance.arguments == [Ty::Builtin(BuiltinType::I32)]
             })
     })
@@ -305,12 +306,11 @@ fn assert_shared_box_layout(program: &VerifiedMirProgram) {
         .iter()
         .filter(|function| {
             function.semantic.generic.is_some()
-                && program
-                    .definitions()
-                    .resolve(function.instance.declaration)
-                    .unwrap()
-                    .last()
-                    .is_some_and(|part| part.name == "wrap")
+                && function
+                    .instance
+                    .declaration
+                    .name()
+                    .is_some_and(|name| name == "wrap")
         })
         .collect::<Vec<_>>();
     assert_eq!(shared.len(), 1, "one shared method, not one body per use");
@@ -322,7 +322,7 @@ fn assert_shared_box_layout(program: &VerifiedMirProgram) {
     assert_eq!(
         template.arguments,
         [Ty::Parameter {
-            owner: template.declaration,
+            owner: template.declaration.clone(),
             position: 0,
         }],
     );

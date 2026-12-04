@@ -21,7 +21,7 @@ use crate::{
 };
 use kagari_abi::representation::ValueType;
 use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget, program::ModuleRef};
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::{ids::FunctionRef, representation::semantic_representation};
 use kagari_gc::error::GcError;
 use kagari_types::ty::Ty;
@@ -29,14 +29,14 @@ use std::{slice, sync::Arc};
 
 /// Copied exact target identity for source/debug association. This contains no
 /// executable lease, captured values, GC roots or permission to execute.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallableObservation {
     pub publication: PublicationToken,
     pub module: ModuleRef,
     pub target: ObservedCallableTarget,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ObservedCallableTarget {
     Entry(CallableTarget),
     /// Known native declaration in this Runtime's definition scope. A producer
@@ -165,9 +165,9 @@ impl ClosureRecord {
             .generic
             .as_ref()
             .is_some_and(|body| {
-                environment
-                    .as_ref()
-                    .is_none_or(|environment| !environment.types.matches(body))
+                environment.as_ref().is_none_or(|environment| {
+                    !environment.types.belongs_to(owner) || !environment.types.matches(body)
+                })
             })
         {
             return Err(RuntimeError::module_validation(
@@ -264,9 +264,9 @@ impl ClosureRecord {
             .ok_or_else(|| RuntimeError::module_validation("native closure import"))?;
         if signature.params.len() != imported.signature.params.len()
             || imported.generic.as_ref().is_some_and(|body| {
-                environment
-                    .as_ref()
-                    .is_none_or(|environment| !environment.types.matches(body))
+                environment.as_ref().is_none_or(|environment| {
+                    !environment.types.belongs_to(&owner) || !environment.types.matches(body)
+                })
             })
         {
             return Err(RuntimeError::module_validation(

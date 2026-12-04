@@ -3,7 +3,10 @@ use crate::source::lower::{
 };
 use bincode::{DefaultOptions, Options};
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::{mapping::DefinitionMappingError, scoped::DefinitionReferences};
+use kagari_common::identity::{
+    references::{DefinitionReferenceError, DefinitionReferences},
+    wire::{PortableDefinitionError, PortableDefinitionTable},
+};
 use kagari_contract::{operations::BinaryOp, standard::RuntimePrimitive};
 use kagari_hir::types::TypeId;
 use kagari_mir::instruction::{
@@ -286,23 +289,30 @@ impl FunctionLowerer<'_, '_> {
                 // Hash tags encode reachable symbolic identities canonically; process-local
                 // table/index values and declaration insertion order never affect the tag.
                 let nominal = self.planner.encode_nominal(nominal);
-                let definitions = self.planner.definitions();
                 let cancel = &self.planner.options.cancel;
-                let mut references = HashSet::from([*declaration]);
+                let mut references = HashSet::from([declaration.clone()]);
                 nominal.visit_definition_ids(
                     &mut |id| {
-                        references.insert(*id);
+                        references.insert(id.clone());
                         Ok(())
                     },
                     cancel,
                 )?;
-                let encoding = definitions
-                    .encode(references)
-                    .map_err(DefinitionMappingError::from)?;
+                let encoding =
+                    PortableDefinitionTable::encode(&references).map_err(|error| match error {
+                        PortableDefinitionError::RecordLimit
+                        | PortableDefinitionError::InvalidIdentity(_) => {
+                            DefinitionReferenceError::LimitExceeded
+                        }
+                        PortableDefinitionError::InvalidRecord
+                        | PortableDefinitionError::InvalidReference => {
+                            DefinitionReferenceError::InvalidContract
+                        }
+                    })?;
                 let nominal = NominalTyRecord::encode(&nominal, &encoding, cancel)?;
                 let variant = encoding
-                    .reference(*declaration)
-                    .map_err(DefinitionMappingError::from)?;
+                    .reference(declaration)
+                    .map_err(|_| DefinitionReferenceError::InvalidContract)?;
                 let bytes = DefaultOptions::new()
                     .with_fixint_encoding()
                     .with_little_endian()

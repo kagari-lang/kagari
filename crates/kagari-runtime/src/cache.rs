@@ -6,7 +6,7 @@ use kagari_bytecode::{
     module::BytecodeModule,
     program::BytecodeProgram,
 };
-use kagari_common::identity::{mapping::DefinitionMappingError, table::DefinitionTable};
+use kagari_common::identity::references::DefinitionReferenceError;
 use std::{
     cell::{RefCell, RefMut},
     collections::HashMap,
@@ -39,35 +39,25 @@ pub struct ReloadDependencySnapshot {
 }
 
 impl ReloadDependencySnapshot {
-    pub fn from_program(
-        program: &BytecodeProgram,
-        definitions: &DefinitionTable,
-    ) -> Result<Self, DefinitionMappingError> {
-        let mut snapshot =
-            Self::from_bytecode(&program.modules[program.root.index()], definitions)?;
-        snapshot.module_fingerprint = ArtifactFingerprint::of_program(program, definitions)?;
-        snapshot.dependency_fingerprints = program.dependency_fingerprints(definitions)?;
+    pub fn from_program(program: &BytecodeProgram) -> Result<Self, DefinitionReferenceError> {
+        let mut snapshot = Self::from_bytecode(&program.modules[program.root.index()])?;
+        snapshot.module_fingerprint = ArtifactFingerprint::of_program(program)?;
+        snapshot.dependency_fingerprints = program.dependency_fingerprints()?;
         Ok(snapshot)
     }
 
-    pub fn from_bytecode(
-        module: &BytecodeModule,
-        definitions: &DefinitionTable,
-    ) -> Result<Self, DefinitionMappingError> {
+    pub fn from_bytecode(module: &BytecodeModule) -> Result<Self, DefinitionReferenceError> {
         Ok(Self {
-            module_fingerprint: ArtifactFingerprint::of_module(module, definitions)?,
-            public_abi_fingerprints: public_abi_fingerprints_for_module(module, definitions)?,
+            module_fingerprint: ArtifactFingerprint::of_module(module)?,
+            public_abi_fingerprints: public_abi_fingerprints_for_module(module)?,
             typed_path_fingerprints: path_fingerprints_for_module(module),
             dependency_fingerprints: Vec::new(),
             runtime_helper_abi_version: KAGARI_RUNTIME_HELPER_ABI_VERSION.to_owned(),
         })
     }
 
-    pub fn from_artifact(
-        artifact: &KbcArtifact,
-        definitions: &DefinitionTable,
-    ) -> Result<Self, DefinitionMappingError> {
-        Self::from_program(&artifact.program, definitions)
+    pub fn from_artifact(artifact: &KbcArtifact) -> Result<Self, DefinitionReferenceError> {
+        Self::from_program(&artifact.program)
     }
 }
 

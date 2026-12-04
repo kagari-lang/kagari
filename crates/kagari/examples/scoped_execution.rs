@@ -7,7 +7,6 @@ use kagari::{
     program::Program,
     runtime::LoadOptions,
 };
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_source::source::SourceFile;
 
@@ -74,11 +73,7 @@ fn main() {
             ArtifactOptions::default(),
         )
         .unwrap();
-    let definitions = DefinitionContext::new().unwrap();
-    let relabeled = relabeled
-        .import_into(&definitions, &Default::default())
-        .unwrap();
-    let mut program = relabeled.into_records().program;
+    let mut program = relabeled.program;
     let root = program.root.index();
     let alternative = program.modules[root]
         .functions
@@ -87,16 +82,8 @@ fn main() {
         .unwrap();
     program.modules[root].functions[alternative].name = "main".into();
     program.modules[root].function_table[alternative].name = "main".into();
-    let relabeled = BytecodeArtifact::from_program(
-        program,
-        Default::default(),
-        &definitions,
-        &Default::default(),
-    )
-    .unwrap();
     let relabeled =
-        DefinitionMetadata::checked(definitions.snapshot(), relabeled, &Default::default())
-            .unwrap();
+        BytecodeArtifact::from_program(program, Default::default(), &Default::default()).unwrap();
     let program =
         Program::from_artifact(relabeled, &Default::default(), &Default::default()).unwrap();
     let loaded = runtime

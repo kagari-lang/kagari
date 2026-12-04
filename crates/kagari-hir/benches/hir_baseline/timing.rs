@@ -200,12 +200,12 @@ fn selected(name: &str, workload: &Workload, setup: &Setup) -> Value {
             .iter()
             .find(|declaration| declaration.name == "f0")
             .unwrap();
-        let DeclarationId::Definition(owner) = declaration.id else {
+        let DeclarationId::Definition(owner) = &declaration.id else {
             panic!("selected function identity")
         };
-        owner
+        owner.clone()
     });
-    // Retain only the scoped identity, not an accidental declaration snapshot alias.
+    // Retain only the canonical declaration name, not an accidental declaration snapshot alias.
     drop(declarations);
     let (first, first_ns) = measure(|| {
         state

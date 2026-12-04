@@ -96,12 +96,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         let mut function = MirFunction {
             semantic: Default::default(),
             id: instance.id,
-            instance: instance.lower(
-                planner.catalog,
-                planner.options,
-                &planner.definitions(),
-                span,
-            )?,
+            instance: instance.lower(planner.catalog, planner.options, span)?,
             name: if instance.key.arguments.is_empty() {
                 signature.name.clone()
             } else {
@@ -187,8 +182,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         } else {
             &signature.bounds
         };
-        function.semantic.generic =
-            instance.shared_body(scope_bounds, planner.catalog, &planner.definitions());
+        function.semantic.generic = instance.shared_body(scope_bounds, planner.catalog);
         for (index, param) in signature.params.iter().enumerate() {
             function.semantic.params.insert(index, concrete(&param.ty)?);
             function.semantic.locals.insert(index, concrete(&param.ty)?);

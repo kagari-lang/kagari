@@ -7,7 +7,7 @@ use crate::{
     resource::ResourceState,
 };
 use kagari_bytecode::module::CallableTarget;
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_types::ty::{GenericParam, NominalTy, Ty};
 use std::sync::OnceLock;
 

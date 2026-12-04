@@ -10,9 +10,11 @@ use crate::{
         storage::{NativePayload, NativeStorage},
         typed::NativeContext,
     },
-    test_support::{bytecode::load_bytecode, update_programs::load_empty},
+    test_support::{bytecode::load_bytecode, native::program::free_function_program},
     value::{carriers::RootedValue, native::NativeObject},
 };
+use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
+use kagari_contract::types::PublicItem;
 use kagari_gc::{
     access::EdgeField,
     error::GcError,
@@ -112,7 +114,12 @@ impl Graphs {
         let link = link.finish().unwrap();
         let provider = builder.finish().unwrap();
         provider.install(runtime).unwrap();
-        let program = load_empty(runtime, "parking-graph");
+        let program = load_bytecode(
+            runtime,
+            "parking-graph",
+            free_function_program(provider.declaration()),
+        )
+        .unwrap();
         let owner = runtime.select_program(&program).unwrap();
         let ty = runtime
             .bind_native_type::<Link>(&program.root(), &link, &[])
@@ -167,8 +174,13 @@ impl Graphs {
         context.conversion.retain(&value).unwrap()
     }
 
-    pub(crate) fn interface(&self, runtime: &mut Runtime, receiver: &RootedValue) -> RootedValue {
-        let code = authored::compile(
+    pub(crate) fn interface(
+        &self,
+        runtime: &mut Runtime,
+        receiver: &RootedValue,
+        future_provider: &NativeModule,
+    ) -> RootedValue {
+        let mut code = authored::compile(
             "host-interface-receiver.kgr",
             include_str!("../../tests/fixtures/metadata/host-interface-receiver.kgr"),
             &[(
@@ -177,6 +189,18 @@ impl Graphs {
             )],
         )
         .into_unverified();
+        // The host-side Future recipe uses the receiver implementation's owner.
+        // Its storage declaration must be reachable even without a script await.
+        let future_slot = ModuleRef::new(code.modules.len());
+        let future = future_provider.declaration();
+        code.modules[code.root.index()]
+            .dependencies
+            .push(future_slot);
+        code.modules.push(BytecodeModule {
+            identity: future.identity.clone(),
+            public_items: future.types.iter().cloned().map(PublicItem::Type).collect(),
+            ..Default::default()
+        });
         let program = load_bytecode(runtime, "parking-receiver", code).unwrap();
         let owner = runtime.select_program(&program).unwrap();
         runtime.make_interface(&owner, 0, receiver).unwrap()

@@ -11,7 +11,6 @@ use crate::{
         types::TypeRef,
     },
 };
-use kagari_common::identity::table::{DefinitionId, DefinitionTable};
 use kagari_types::{
     declaration::{TypeDefKind, native::NativeStorageLayout},
     ty::{NominalTy, Ty},
@@ -25,35 +24,19 @@ impl Runtime {
         declaration: &TypeRef,
         arguments: &[TypeArgument],
     ) -> NativeResult<NativeType<T>> {
-        self.bind_native_type_declaration(
-            owner,
-            declaration.id(),
-            declaration.definitions(),
-            arguments,
-        )
-    }
-
-    pub fn bind_native_type_declaration<T: NativePayload>(
-        &mut self,
-        owner: &Module,
-        declaration: DefinitionId,
-        definitions: &DefinitionTable,
-        arguments: &[TypeArgument],
-    ) -> NativeResult<NativeType<T>> {
         let snapshot = self.capture_module(owner)?;
         self.resources().ensure_execution_allowed()?;
         let owner = &snapshot.root;
-        let id = self
-            .definition_context()
-            .import(definitions, [declaration])
-            .and_then(|remap| remap.map(declaration))
-            .map_err(|error| RuntimeError::module_validation(error.to_string()))?;
+        let id = declaration.id();
         let declared = self
             .native_entries
             .catalog
             .types
-            .get_id(id)
+            .get(&id)
             .ok_or_else(invalid)?;
+        if declared != declaration.declaration.as_ref() {
+            return Err(invalid());
+        }
         if declared.kind != TypeDefKind::NativeStorage(NativeStorageLayout::Opaque)
             || !declared.bounds.is_empty()
             || declared.generic_params.len() != arguments.len()
@@ -64,7 +47,7 @@ impl Runtime {
             argument.validate(self)?;
         }
         let environment = Arc::new(TypeBindings::new(
-            &self.definition_context().snapshot(),
+            owner,
             declared.generic_params.clone(),
             arguments.to_vec(),
         )?);
@@ -99,7 +82,7 @@ impl Runtime {
         let storage = self
             .native_entries
             .storage
-            .get_id(nominal.declaration)
+            .get(&nominal.declaration)
             .cloned()
             .ok_or_else(invalid)?;
         if storage.layout() != NativeStorageLayout::Opaque || !storage.accepts_payload::<T>() {

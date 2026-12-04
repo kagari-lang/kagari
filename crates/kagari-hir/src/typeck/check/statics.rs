@@ -100,8 +100,8 @@ pub(super) fn initializers(
         {
             diagnostics.push(
                 Diagnostic::error(DiagnosticKind::AssignmentTypeMismatch {
-                    expected: display_type_id(indexes.declarations.definitions(), &expected),
-                    found: display_type_id(indexes.declarations.definitions(), &actual),
+                    expected: display_type_id(&expected),
+                    found: display_type_id(&actual),
                 })
                 .with_span(
                     lowered

@@ -24,12 +24,13 @@ fn broken_body_preserves_neighbor_and_member_receiver() {
             .member_receiver_type(text.find("p. }").unwrap() + 2),
         Some(TypeId::Struct(kagari_hir::types::NominalType {
             associated_types: Default::default(),
-            declaration: *facts
+            declaration: facts
                 .result()
                 .facts()
                 .declarations
                 .definition(ResolvedName::Struct(StructId::new(0)))
-                .unwrap(),
+                .unwrap()
+                .clone(),
             arguments: Vec::new(),
         }))
     );

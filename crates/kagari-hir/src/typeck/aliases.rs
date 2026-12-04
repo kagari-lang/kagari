@@ -270,17 +270,9 @@ impl AliasValidation<'_> {
             .origin
             .diagnostic_span();
         for argument in &args {
-            interfaces::validate_type(
-                self.declarations.definitions(),
-                argument,
-                self.catalog,
-                span,
-                diagnostics,
-                self.cancel,
-            );
+            interfaces::validate_type(argument, self.catalog, span, diagnostics, self.cancel);
             applications::validate(
                 applications::ApplicationContext {
-                    definitions: self.declarations.definitions(),
                     catalog: self.catalog,
                     receiver: None,
                 },
@@ -295,7 +287,6 @@ impl AliasValidation<'_> {
         if matches!(
             applications::validate_requirements(
                 applications::ApplicationContext {
-                    definitions: self.declarations.definitions(),
                     catalog: self.catalog,
                     receiver: None
                 },
@@ -337,7 +328,6 @@ impl AliasValidation<'_> {
                 .origin
                 .diagnostic_span();
             interfaces::validate_type(
-                self.declarations.definitions(),
                 &template.target,
                 self.catalog,
                 span,
@@ -346,7 +336,6 @@ impl AliasValidation<'_> {
             );
             applications::validate(
                 applications::ApplicationContext {
-                    definitions: self.declarations.definitions(),
                     catalog: self.catalog,
                     receiver: None,
                 },

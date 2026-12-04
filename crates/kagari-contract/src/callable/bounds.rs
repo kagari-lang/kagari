@@ -1,5 +1,5 @@
 //! Declaration-derived bounds shared by method and construction capabilities.
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionId};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::{
     declaration::TraitDef,
     ty::{
@@ -67,9 +67,9 @@ pub(crate) fn expanded_bounds<'a>(
                         )
                     };
                     let receiver = apply(&Ty::Projection {
-                        receiver: Box::new(Ty::SelfType(interface.declaration)),
+                        receiver: Box::new(Ty::SelfType(interface.declaration.clone())),
                         interface: Box::new(interface.clone()),
-                        member: member.declaration,
+                        member: member.declaration.clone(),
                         arguments: vec![],
                     })?;
                     let constraints = member

@@ -49,12 +49,7 @@ fn missing_member_names_do_not_claim_their_recovery_spans() {
         .unwrap();
     let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let header = snapshot.declaration_snapshot().file(id).unwrap();
-    let authoring_facts = snapshot
-        .file(id)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let facts = authoring_facts.records().facts();
+    let facts = snapshot.file(id).unwrap().result().facts();
     assert_eq!(facts.lowered.module.structs[0].fields.len(), 2);
     assert_eq!(facts.lowered.module.enums[0].variants.len(), 2);
     assert!(facts.lowered.module.structs[0].fields[0].name.is_empty());
@@ -109,8 +104,7 @@ fn struct_initializer_labels_follow_checked_field_targets_after_errors() {
         .unwrap();
     let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let file = snapshot.file(id).unwrap();
-    let authoring_fields = file.to_unverified(&Default::default()).unwrap();
-    let fields = &authoring_fields.records().facts().lowered.module.structs[0].fields;
+    let fields = &file.result().facts().lowered.module.structs[0].fields;
 
     for (start, _) in text.match_indices("count:") {
         if start < text.find("fn good").unwrap() {
@@ -208,19 +202,13 @@ fn members_keep_module_ownership_and_exact_declaration_locations() {
         .unwrap();
     let snapshot = analyze(&mut db, &sources);
     let a = snapshot.file(left).unwrap();
-    let authoring_b = snapshot
-        .file(right)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let b = authoring_b.records().facts();
+    let b = snapshot.file(right).unwrap().result().facts();
     assert!(
         a.result().diagnostics().is_empty(),
         "{:?}",
         a.result().diagnostics()
     );
-    let authoring_facts = a.to_unverified(&Default::default()).unwrap();
-    let facts = authoring_facts.records().facts();
+    let facts = a.result().facts();
     let variant = facts.lowered.module.enums[0].variants[0].id;
     let other_variant = b.lowered.module.enums[0].variants[0].id;
     assert_eq!(variant.slot(), other_variant.slot());
@@ -264,12 +252,7 @@ fn members_keep_module_ownership_and_exact_declaration_locations() {
     let DeclarationId::Definition(id) = &declaration.id else {
         panic!("nominal variant")
     };
-    let segments = a
-        .definitions()
-        .resolve(*id)
-        .unwrap()
-        .segments()
-        .collect::<Vec<_>>();
+    let segments = id.segments();
     assert_eq!(segments.len(), 2);
     assert_eq!(segments[0].kind, DefinitionKind::Enum);
     assert_eq!(segments[0].name, "State");
@@ -299,8 +282,7 @@ fn variant_reordering_preserves_nominal_identity_and_retires_raw_ids() {
     let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
     let old_file = old.file(file).unwrap();
-    let authoring_old_facts = old_file.to_unverified(&Default::default()).unwrap();
-    let old_facts = authoring_old_facts.records().facts();
+    let old_facts = old_file.result().facts();
     let old_id = old_facts.lowered.module.enums[0].variants[0].id;
     let old_declaration = old_facts.declarations.variant(old_id).unwrap();
     let edited = "enum State { Running, Ready }";
@@ -309,8 +291,7 @@ fn variant_reordering_preserves_nominal_identity_and_retires_raw_ids() {
         .unwrap();
     let new = analyze(&mut db, &sources);
     let new_file = new.file(file).unwrap();
-    let authoring_new_facts = new_file.to_unverified(&Default::default()).unwrap();
-    let new_facts = authoring_new_facts.records().facts();
+    let new_facts = new_file.result().facts();
     let new_id = new_facts.lowered.module.enums[0].variants[1].id;
     let new_declaration = new_facts.declarations.variant(new_id).unwrap();
     assert_ne!(old_id.slot(), new_id.slot());
@@ -365,18 +346,7 @@ fn duplicate_variants_remain_queryable_but_cannot_reach_codegen() {
         let DeclarationId::Definition(id) = &declaration.id else {
             panic!("nominal variant")
         };
-        assert_eq!(
-            header
-                .declarations()
-                .definitions()
-                .resolve(*id)
-                .unwrap()
-                .segments()
-                .nth(1)
-                .unwrap()
-                .occurrence,
-            occurrence
-        );
+        assert_eq!(id.occurrence(), Some(occurrence));
     }
     let snapshot = analyze(&mut db, &sources);
     let analysis = snapshot.file(file).unwrap();
@@ -660,7 +630,7 @@ fn erroneous_array_indexes_retain_element_members_without_accepting_codegen() {
             text.find("value").unwrap()
         );
         assert!(
-            matches!(file.queries().member_receiver_type(member), Some(TypeId::Struct(ty)) if file.definitions().resolve(ty.declaration).unwrap().last().unwrap().name == "Item")
+            matches!(file.queries().member_receiver_type(member), Some(TypeId::Struct(ty)) if ty.declaration.name() == Some("Item"))
         );
         assert_eq!(
             file.queries().type_at(text.rfind("42").unwrap()),

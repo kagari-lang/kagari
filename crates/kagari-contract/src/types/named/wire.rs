@@ -1,5 +1,6 @@
 //! Portable named contracts; decoding grants no declaration or executable authority.
 
+use crate::types::identity::wire_error;
 use crate::types::{
     InterfaceBridge,
     named::{
@@ -9,9 +10,8 @@ use crate::types::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
-        wire::PortableDefinitionRef,
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
 use kagari_types::{
@@ -35,11 +35,11 @@ impl FunctionOriginRecord {
         value: &FunctionOrigin,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
-            placement: encoding.reference(value.placement)?,
-            authored: encoding.reference(value.authored)?,
+            placement: encoding.reference(&value.placement).map_err(wire_error)?,
+            authored: encoding.reference(&value.authored).map_err(wire_error)?,
         })
     }
 
@@ -47,11 +47,11 @@ impl FunctionOriginRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<FunctionOrigin, DefinitionMappingError> {
+    ) -> Result<FunctionOrigin, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(FunctionOrigin {
-            placement: decoding.resolve(self.placement)?,
-            authored: decoding.resolve(self.authored)?,
+            placement: decoding.resolve(self.placement).map_err(wire_error)?,
+            authored: decoding.resolve(self.authored).map_err(wire_error)?,
         })
     }
 }
@@ -95,7 +95,7 @@ impl NamedDeclarationRecord {
         value: &NamedDeclaration,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         let contract = match &value.contract {
             NamedContract::Function(value) => {
@@ -143,7 +143,7 @@ impl NamedDeclarationRecord {
             },
         };
         Ok(Self {
-            declaration: encoding.reference(value.declaration)?,
+            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             visibility: value.visibility,
             ambiguous_local_body: value.ambiguous_local_body.clone(),
             contract,
@@ -155,7 +155,7 @@ impl NamedDeclarationRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<NamedDeclaration, DefinitionMappingError> {
+    ) -> Result<NamedDeclaration, DefinitionReferenceError> {
         check_cancel(cancel)?;
         let contract = match self.contract {
             ContractRecord::Function(value) => {
@@ -206,7 +206,7 @@ impl NamedDeclarationRecord {
             }),
         };
         Ok(NamedDeclaration {
-            declaration: decoding.resolve(self.declaration)?,
+            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             visibility: self.visibility,
             ambiguous_local_body: self.ambiguous_local_body,
             contract,

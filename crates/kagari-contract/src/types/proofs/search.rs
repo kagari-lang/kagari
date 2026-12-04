@@ -1,7 +1,7 @@
 use crate::{
     language::primitive as intrinsic,
     types::proofs::{
-        Budget, ProofCatalog, implementation::Implementation, satisfies, validate_references,
+        Budget, ProofCatalog, implementation::Implementation, satisfies, validate_reference_shape,
     },
 };
 use kagari_common::cancellation::CancellationToken;
@@ -56,15 +56,15 @@ impl ProofCatalog<'_> {
         assumptions: &[GenericBound],
         cancel: &CancellationToken,
     ) -> Result<bool, TypeTransformError> {
-        validate_references(receiver, &self.definitions, cancel)?;
+        validate_reference_shape(receiver, cancel)?;
         for bound in assumptions {
-            validate_references(bound, &self.definitions, cancel)?;
+            validate_reference_shape(bound, cancel)?;
         }
         for constraint in constraints {
-            validate_references(constraint, &self.definitions, cancel)?;
+            validate_reference_shape(constraint, cancel)?;
         }
         let copier = TypeSubstitution::default();
-        copier.apply_bounds(assumptions, &self.definitions, cancel)?;
+        copier.apply_bounds(assumptions, cancel)?;
         if constraints.len() > MAX_TYPE_NODES {
             return Err(TypeTransformError::LimitExceeded);
         }
@@ -132,15 +132,15 @@ impl ProofCatalog<'_> {
         assumptions: &[GenericBound],
         cancel: &CancellationToken,
     ) -> Result<(), TypeTransformError> {
-        validate_references(interface, &self.definitions, cancel)?;
-        validate_references(receiver, &self.definitions, cancel)?;
+        validate_reference_shape(interface, cancel)?;
+        validate_reference_shape(receiver, cancel)?;
         for bound in assumptions {
-            validate_references(bound, &self.definitions, cancel)?;
+            validate_reference_shape(bound, cancel)?;
         }
         let copier = TypeSubstitution::default();
         copier.apply_nominal(interface, cancel)?;
         copier.apply(receiver, cancel)?;
-        copier.apply_bounds(assumptions, &self.definitions, cancel)?;
+        copier.apply_bounds(assumptions, cancel)?;
         Ok(())
     }
 
@@ -272,13 +272,9 @@ impl ProofCatalog<'_> {
             }
         }
         if let Ty::Trait(view) = receiver
-            && inheritance::interface_views(
-                view,
-                receiver,
-                budget.cancel,
-                &self.definitions,
-                &|id| self.contracts.get(id).copied(),
-            )?
+            && inheritance::interface_views(view, receiver, budget.cancel, &|id| {
+                self.contracts.get(id).copied()
+            })?
             .iter()
             .any(|parent| satisfies(parent, interface))
         {
@@ -351,11 +347,8 @@ impl ProofCatalog<'_> {
                 }) {
                     continue;
                 }
-                let obligations = substitution.apply_bounds(
-                    implementation.bounds(),
-                    &self.definitions,
-                    budget.cancel,
-                )?;
+                let obligations =
+                    substitution.apply_bounds(implementation.bounds(), budget.cancel)?;
                 if !self.obligations(&obligations, assumptions, search, budget, depth + 1)? {
                     continue;
                 }
@@ -394,13 +387,10 @@ impl ProofCatalog<'_> {
         budget: &Budget<'_>,
         depth: usize,
     ) -> Result<bool, TypeTransformError> {
-        if let Some(requirements) =
-            intrinsic::requirements(interface, receiver, budget.cancel, &self.definitions)?
-        {
+        if let Some(requirements) = intrinsic::requirements(interface, receiver, budget.cancel)? {
             return self.obligations(&requirements, assumptions, search, budget, depth + 1);
         }
-        let Some(kind) = Protocol::from_definition(&interface.declaration, &self.definitions)
-        else {
+        let Some(kind) = Protocol::from_definition(&interface.declaration) else {
             return Ok(false);
         };
         if !interface.arguments.is_empty() || !interface.associated_types.is_empty() {

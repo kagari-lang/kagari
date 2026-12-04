@@ -25,7 +25,8 @@ impl Runtime {
         member: &str,
     ) -> NativeResult<&'a PreparedEnumMember> {
         self.validate_executable_module(fallback)?;
-        applied.validate(self)?;
+        // Cached members preserve the argument's layout, not cross-installation authority.
+        applied.validate_for(self, fallback)?;
         applied
             .prepared_variants(|| self.prepare_enum_variants(fallback, applied))?
             .iter()
@@ -50,11 +51,7 @@ impl Runtime {
     ) -> NativeResult<TypeArgument> {
         #[cfg(feature = "execution-diagnostics")]
         diagnostics::record(Event::NativeTypeMapping);
-        let ty = ty.adopt(self.definition_context())?;
-        let ty = owner
-            .identity_admission()
-            .product(&ty, &Default::default())?;
-        self.resolve_type_arguments(owner, slice::from_ref(&ty))?
+        self.resolve_type_arguments(owner, slice::from_ref(ty.abi()))?
             .pop()
             .ok_or_else(|| RuntimeError::module_validation("nominal type scope"))
     }
@@ -83,15 +80,12 @@ impl Runtime {
         applied: &TypeArgument,
         variant: &VariantRef,
     ) -> NativeResult<EnumVariantRef> {
-        let identity = variant
-            .definitions()
-            .resolve(variant.id())
-            .map_err(|error| RuntimeError::module_validation(error.to_string()))?;
+        let identity = variant.id();
         let member = identity
-            .last()
+            .name()
             .ok_or_else(|| RuntimeError::module_validation("native enum member identity"))?;
-        let prepared = self.declared_enum_member(owner, applied, member.name)?;
-        if !prepared.matches_identity(variant.id(), variant.definitions()) {
+        let prepared = self.declared_enum_member(owner, applied, member)?;
+        if !prepared.matches_identity(&identity) {
             return Err(RuntimeError::module_validation(
                 "variant belongs to another enum",
             ));

@@ -6,109 +6,9 @@ use crate::{
     diagnostics::allocations::{self, Counts},
     frame::types::arguments::TypeArgument,
     module::{StructLayoutRef, retention::RetentionOrigin},
-    native::installation::NativeInstallation,
 };
 use kagari_bytecode::instruction::StructId;
 use std::slice;
-
-#[derive(Debug)]
-struct DomainResult {
-    records: usize,
-    symbols: usize,
-    after_cycles: Counts,
-    after_snapshots: Counts,
-    after_installation: Counts,
-}
-
-fn domain_lifecycle(
-    inputs: &[VerifiedProgram],
-    retained_installation: bool,
-    retain_snapshots: bool,
-) -> (DomainResult, Counts) {
-    allocations::measure(|| {
-        let installation = retained_installation.then(|| NativeInstallation::prepare(&[]).unwrap());
-        let mut snapshots = Vec::with_capacity(inputs.len());
-        let mut previous_table = None;
-        let mut records = 0;
-        let mut symbols = 0;
-        for input in inputs {
-            let independent =
-                (!retained_installation).then(|| NativeInstallation::prepare(&[]).unwrap());
-            let owner = installation.as_ref().or(independent.as_ref()).unwrap();
-            let mut runtime = owner.runtime(Default::default());
-            let loaded_program = runtime
-                .load_verified_program("domain", input.clone())
-                .unwrap();
-            let loaded = runtime.select_program(&loaded_program).unwrap();
-            let graph = loaded
-                .verified_program()
-                .modules()
-                .iter()
-                .map(Arc::downgrade)
-                .collect::<Vec<_>>();
-            let table = runtime.definition_context().snapshot();
-            if let Some(previous) = previous_table {
-                assert_eq!(table.id() == previous, retained_installation);
-            }
-            previous_table = Some(table.id());
-            records = table.len();
-            symbols = table.symbol_count();
-            if retain_snapshots {
-                snapshots.push(table);
-            } else {
-                drop(table);
-            }
-            drop((loaded, runtime, independent));
-            assert!(graph.iter().all(|weak| weak.upgrade().is_none()));
-        }
-        let after_cycles = allocations::current().unwrap();
-        drop(snapshots);
-        let after_snapshots = allocations::current().unwrap();
-        drop(installation);
-        let after_installation = allocations::current().unwrap();
-        DomainResult {
-            records,
-            symbols,
-            after_cycles,
-            after_snapshots,
-            after_installation,
-        }
-    })
-}
-
-#[test]
-#[ignore = "manual RL03 allocation/ownership matrix; release, --nocapture"]
-fn identity_domain_retention_probe() {
-    for count in [1, 16, 128] {
-        for distinct in [false, true] {
-            let inputs = (0..count)
-                .map(|index| {
-                    let name = format!("Record{:03}", if distinct { index } else { 0 });
-                    VerifiedProgram::new(scoped_program(&name), &DefinitionContext::new().unwrap())
-                        .unwrap()
-                })
-                .collect::<Vec<_>>();
-            for retained in [false, true] {
-                for snapshots in [false, true] {
-                    let (result, total) = domain_lifecycle(&inputs, retained, snapshots);
-                    assert_eq!(
-                        total.net_bytes, 0,
-                        "all installation/snapshot owners dropped"
-                    );
-                    assert_eq!(result.after_installation.net_bytes, 0);
-                    println!(
-                        "RL03_DOMAIN count={count} distinct={distinct} retained_installation={retained} snapshots={snapshots} records={} symbols={} after_cycles={:?} after_snapshots={:?} after_installation={:?}",
-                        result.records,
-                        result.symbols,
-                        result.after_cycles,
-                        result.after_snapshots,
-                        result.after_installation
-                    );
-                }
-            }
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug)]
 enum Retain {
@@ -134,7 +34,7 @@ struct ProvenanceResult {
 }
 
 fn provenance_lifecycle(
-    input: &DefinitionMetadata<BytecodeProgram>,
+    input: &BytecodeProgram,
     count: usize,
     retain: Retain,
 ) -> (ProvenanceResult, Counts) {
@@ -161,7 +61,7 @@ fn provenance_lifecycle(
                 Retain::Layout => Holder::Layout(current.struct_layout(StructId::new(0)).unwrap()),
                 Retain::Type => {
                     let nominal = Ty::Struct(NominalTy {
-                        declaration: current.bytecode.structures[0].declaration,
+                        declaration: current.bytecode.structures[0].declaration.clone(),
                         arguments: vec![],
                         associated_types: Default::default(),
                     });
@@ -229,16 +129,7 @@ fn provenance_lifecycle(
                     let Ty::Struct(nominal) = argument.ty() else {
                         panic!("nominal argument")
                     };
-                    assert_eq!(
-                        argument
-                            .definitions()
-                            .resolve(nominal.declaration)
-                            .unwrap()
-                            .last()
-                            .unwrap()
-                            .name,
-                        "Record"
-                    );
+                    assert_eq!(nominal.declaration.name(), Some("Record"));
                 }
                 Holder::Native(installed) => {
                     // Retaining executable backing does not pin ordinary call selection.
@@ -276,7 +167,7 @@ fn provenance_lifecycle(
 #[test]
 #[ignore = "manual RL03 type/code ownership matrix; release, --nocapture"]
 fn type_only_provenance_retention_probe() {
-    let input = scoped_program("Record");
+    let input = program_with_record("Record");
     for count in [1, 16, 128] {
         for retain in [Retain::None, Retain::Layout, Retain::Type, Retain::Native] {
             let (result, total) = provenance_lifecycle(&input, count, retain);

@@ -335,7 +335,6 @@ pub enum BytecodeInstruction {
         lhs: Slot,
         rhs: Option<Slot>,
     },
-
     LoadConst {
         dst: Slot,
         constant: ConstantId,
@@ -555,5 +554,5 @@ impl BytecodeInstruction {
     }
 }
 
-mod mapping;
 mod operands;
+mod references;

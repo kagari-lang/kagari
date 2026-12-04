@@ -23,7 +23,7 @@ use crate::{
 use kagari_types::declaration::names::NameNamespace;
 use std::borrow::Cow;
 use {
-    kagari_common::identity::table::DefinitionId,
+    kagari_common::identity::definition::DefinitionId,
     kagari_source::diagnostic::{Diagnostic, DiagnosticKind},
 };
 
@@ -38,12 +38,12 @@ impl<'a> BodyChecker<'a> {
                 return None;
             };
             let variant = self.aggregates.variant(id)?;
-            return Some((variant.owner, variant.name.clone()));
+            return Some((variant.owner.clone(), variant.name.clone()));
         }
         let member = self.names.qualified_member(expr)?;
         if let Some((_, alias)) = resolved_alias(self.declarations, &member.owner) {
             return match &alias.target {
-                TypeId::Enum(ty) => Some((ty.declaration, member.name.clone())),
+                TypeId::Enum(ty) => Some((ty.declaration.clone(), member.name.clone())),
                 _ => None,
             };
         }
@@ -51,7 +51,7 @@ impl<'a> BodyChecker<'a> {
             return self
                 .declarations
                 .definition(ResolvedName::Enum(id))
-                .map(|owner| (*owner, member.name.clone()));
+                .map(|owner| (owner.clone(), member.name.clone()));
         }
         let imported = self.declarations.imported_types().resolved(member.owner)?;
         if !matches!(imported.id.item, SourceItem::Enum(_)) {
@@ -60,7 +60,7 @@ impl<'a> BodyChecker<'a> {
         let DeclarationId::Definition(id) = &imported.declaration.id else {
             return None;
         };
-        Some((*id, member.name.clone()))
+        Some((id.clone(), member.name.clone()))
     }
 
     pub(super) fn resolve_constructor_type(&mut self, ty: TypeRefId, env: &BodyTypeEnv) -> TypeId {
@@ -82,7 +82,6 @@ impl<'a> BodyChecker<'a> {
             // parts of its explicit application before those facts are lost.
             applications::validate(
                 applications::ApplicationContext {
-                    definitions: self.declarations.definitions(),
                     catalog: self.aggregates,
                     receiver: None,
                 },
@@ -200,8 +199,8 @@ impl<'a> BodyChecker<'a> {
         };
         let target = ResolvedEnumConstructor {
             field_slots,
-            enumeration,
-            variant: variant.as_ref().map(|variant| variant.id),
+            enumeration: enumeration.clone(),
+            variant: variant.as_ref().map(|variant| variant.id.clone()),
         };
         self.type_table
             .insert_enum_constructor(callee, target.clone());
@@ -418,14 +417,9 @@ impl<'a> BodyChecker<'a> {
             }
             let parameter = struct_def.fields.iter().find(|member| {
                 member.name == field.name
-                    && member.visibility.allows(
-                        self.declarations
-                            .definitions()
-                            .resolve(member.owner)
-                            .expect("scoped member owner")
-                            .module(),
-                        self.lowered.source.module_identity(),
-                    )
+                    && member
+                        .visibility
+                        .allows(member.owner.module(), self.lowered.source.module_identity())
             });
             let expected = parameter.map(|member| {
                 self.solver.resolve(
@@ -460,7 +454,6 @@ impl<'a> BodyChecker<'a> {
                     &mut substitution,
                     self.cancel,
                     Some(inference::Context {
-                        definitions: self.declarations.definitions(),
                         aggregates: self.aggregates,
                         assumptions: &env.generic_bounds,
                     }),
@@ -473,7 +466,7 @@ impl<'a> BodyChecker<'a> {
         }
         let template = TypeId::Struct(NominalType {
             associated_types: Default::default(),
-            declaration: struct_def.id,
+            declaration: struct_def.id.clone(),
             arguments: struct_def
                 .generic_params
                 .iter()
@@ -482,16 +475,12 @@ impl<'a> BodyChecker<'a> {
                 .collect(),
         });
         let base_ty = if let Some(base) = base {
-            let expected = self.aggregates.normalize_type(
-                self.declarations.definitions(),
-                &self
-                    .solver
-                    .resolve(&template.argument_context(&substitution, &struct_def.generic_params)),
-            );
+            let expected =
+                self.aggregates.normalize_type(&self.solver.resolve(
+                    &template.argument_context(&substitution, &struct_def.generic_params),
+                ));
             let actual = self.infer_expr_type_expected(base, env, Some(&expected));
-            let actual = self
-                .aggregates
-                .normalize_type(self.declarations.definitions(), &actual);
+            let actual = self.aggregates.normalize_type(&actual);
             let Ok(base_completes) = completion::expr_can_complete(
                 &self.lowered.module,
                 self.names,
@@ -536,14 +525,12 @@ impl<'a> BodyChecker<'a> {
         );
         let result = TypeId::Struct(NominalType {
             associated_types: Default::default(),
-            declaration: struct_def.id,
+            declaration: struct_def.id.clone(),
             arguments,
         });
         let result = if base.is_some() {
-            self.aggregates.normalize_type(
-                self.declarations.definitions(),
-                &self.solver.resolve(&result),
-            )
+            self.aggregates
+                .normalize_type(&self.solver.resolve(&result))
         } else {
             result
         };
@@ -563,15 +550,11 @@ impl<'a> BodyChecker<'a> {
                         .find(|field| {
                             field.name == init.name
                                 && field.visibility.allows(
-                                    self.declarations
-                                        .definitions()
-                                        .resolve(field.owner)
-                                        .expect("scoped member owner")
-                                        .module(),
+                                    field.owner.module(),
                                     self.lowered.source.module_identity(),
                                 )
                         })
-                        .map(|field| field.id)
+                        .map(|field| field.id.clone())
                 })
                 .collect(),
         };
@@ -613,10 +596,8 @@ impl<'a> BodyChecker<'a> {
             };
 
             let Some(expected) = self.aggregates.field(field).map(|field| {
-                self.aggregates.normalize_type(
-                    self.declarations.definitions(),
-                    &field.ty.instantiate(&substitution),
-                )
+                self.aggregates
+                    .normalize_type(&field.ty.instantiate(&substitution))
             }) else {
                 continue;
             };
@@ -626,8 +607,8 @@ impl<'a> BodyChecker<'a> {
             if *field_completes && expected.conflicts_with(value_ty) {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::AssignmentTypeMismatch {
-                        expected: display_type_id(self.declarations.definitions(), &expected),
-                        found: display_type_id(self.declarations.definitions(), value_ty),
+                        expected: display_type_id(&expected),
+                        found: display_type_id(value_ty),
                     })
                     .with_span(
                         self.lowered
@@ -640,17 +621,13 @@ impl<'a> BodyChecker<'a> {
             }
         }
 
-        let explicit: HashSet<_> = resolved.fields.iter().flatten().copied().collect();
+        let explicit: HashSet<_> = resolved.fields.iter().flatten().cloned().collect();
         for field in &struct_def.fields {
             if base.is_some() {
-                if !field.visibility.allows(
-                    self.declarations
-                        .definitions()
-                        .resolve(field.owner)
-                        .expect("scoped member owner")
-                        .module(),
-                    self.lowered.source.module_identity(),
-                ) {
+                if !field
+                    .visibility
+                    .allows(field.owner.module(), self.lowered.source.module_identity())
+                {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::InvalidStructInitializer {
                             struct_name: path.to_owned(),
@@ -662,7 +639,7 @@ impl<'a> BodyChecker<'a> {
                         .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
                     );
                 } else if !explicit.contains(&field.id) {
-                    resolved.base_fields.push(field.id);
+                    resolved.base_fields.push(field.id.clone());
                 }
             } else if !seen.contains(&field.name) {
                 self.diagnostics.push(
@@ -686,14 +663,10 @@ impl<'a> BodyChecker<'a> {
         expected: &TypeId,
         actual: &TypeId,
     ) {
-        let expected = self.aggregates.normalize_type(
-            self.declarations.definitions(),
-            &self.solver.resolve(expected),
-        );
-        let actual = self.aggregates.normalize_type(
-            self.declarations.definitions(),
-            &self.solver.resolve(actual),
-        );
+        let expected = self
+            .aggregates
+            .normalize_type(&self.solver.resolve(expected));
+        let actual = self.aggregates.normalize_type(&self.solver.resolve(actual));
         if matches!(
             actual,
             TypeId::Unknown | TypeId::Error | TypeId::Inference(_)
@@ -715,8 +688,8 @@ impl<'a> BodyChecker<'a> {
                     struct_name: path.to_owned(),
                     reason: format!(
                         "update base must have type `{}`, found `{}`",
-                        display_type_id(self.declarations.definitions(), &expected),
-                        display_type_id(self.declarations.definitions(), &actual)
+                        display_type_id(&expected),
+                        display_type_id(&actual)
                     ),
                 })
                 .with_span(self.lowered.module.expr(base).origin.diagnostic_span()),

@@ -9,9 +9,8 @@ use kagari_common::{
     identifier::is_identifier,
     identity::{
         DefinitionKind,
-        mapping::{DefinitionMapper, DefinitionMappingError, check_cancel},
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::{DefinitionId, DefinitionTable},
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
 
@@ -35,60 +34,12 @@ pub enum ScriptExpr {
     },
 }
 
-impl RemapDefinitions for ScriptExpr {
-    fn remap_definitions(
-        &self,
-        mapper: &mut DefinitionMapper<'_>,
-    ) -> Result<Self, DefinitionMappingError> {
-        mapper.check()?;
-        self.validate_shape(&CancellationToken::default())?;
-        self.remap_checked(mapper)
-    }
-}
-
-impl ScriptExpr {
-    fn remap_checked(
-        &self,
-        mapper: &mut DefinitionMapper<'_>,
-    ) -> Result<Self, DefinitionMappingError> {
-        mapper.check()?;
-        Ok(match self {
-            Self::Name(name) => Self::Name(name.clone()),
-            Self::Definition(id) => Self::Definition(mapper.reference(id)?),
-            Self::TraitMethod {
-                receiver,
-                interface,
-                member,
-            } => Self::TraitMethod {
-                receiver: receiver.remap_definitions(mapper)?,
-                interface: interface.remap_definitions(mapper)?,
-                member: mapper.reference(member)?,
-            },
-            Self::Call {
-                callee,
-                type_arguments,
-                arguments,
-            } => Self::Call {
-                callee: Box::new(callee.remap_checked(mapper)?),
-                type_arguments: type_arguments
-                    .iter()
-                    .map(|ty| ty.remap_definitions(mapper))
-                    .collect::<Result<_, _>>()?,
-                arguments: arguments
-                    .iter()
-                    .map(|expr| expr.remap_checked(mapper))
-                    .collect::<Result<_, _>>()?,
-            },
-        })
-    }
-}
-
 impl DefinitionReferences for ScriptExpr {
     fn visit_definition_ids(
         &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionMappingError>,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
         cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         self.validate_shape(cancel)?;
         let mut pending = vec![self];
         while let Some(expression) = pending.pop() {
@@ -124,7 +75,10 @@ impl DefinitionReferences for ScriptExpr {
 
 impl ScriptExpr {
     /// Validate expression depth and total shape before recursive consumers run.
-    pub fn validate_shape(&self, cancel: &CancellationToken) -> Result<(), DefinitionMappingError> {
+    pub fn validate_shape(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
         self.walk(cancel, |_| Ok(()))
     }
 
@@ -132,12 +86,9 @@ impl ScriptExpr {
         &self,
         params: &Parameters,
         self_owner: Option<&DefinitionId>,
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
-        let valid = |ty: &Ty| {
-            ty.within_wire_limits() && type_valid(ty, params, self_owner, cancel, definitions)
-        };
+    ) -> Result<(), DefinitionReferenceError> {
+        let valid = |ty: &Ty| ty.within_wire_limits() && type_valid(ty, params, self_owner, cancel);
         self.walk(cancel, |expr| {
             let ok = match expr {
                 Self::TraitMethod {
@@ -145,10 +96,9 @@ impl ScriptExpr {
                     interface,
                     member,
                 } => {
-                    let method = definitions.resolve(*member)?;
-                    method.last().is_some_and(|part| {
-                        part.kind == DefinitionKind::Method && part.occurrence == 0
-                    }) && definitions.parent(*member)? == Some(interface.declaration)
+                    member.kind() == Some(DefinitionKind::Method)
+                        && member.occurrence() == Some(0)
+                        && member.parent() == Some(&interface.declaration)
                         && valid(receiver)
                         && valid(&Ty::Trait(interface.clone()))
                 }
@@ -156,22 +106,22 @@ impl ScriptExpr {
                 _ => true,
             };
             ok.then_some(())
-                .ok_or(DefinitionMappingError::InvalidContract)
+                .ok_or(DefinitionReferenceError::InvalidContract)
         })
     }
 
     fn walk(
         &self,
         cancel: &CancellationToken,
-        mut check: impl FnMut(&Self) -> Result<(), DefinitionMappingError>,
-    ) -> Result<(), DefinitionMappingError> {
+        mut check: impl FnMut(&Self) -> Result<(), DefinitionReferenceError>,
+    ) -> Result<(), DefinitionReferenceError> {
         let mut pending = vec![(self, 0, false)];
         let mut nodes = 0usize;
         while let Some((expression, depth, is_callee)) = pending.pop() {
             check_cancel(cancel)?;
             nodes += 1;
             if depth > MAX_TYPE_DEPTH || nodes > MAX_TYPE_NODES {
-                return Err(DefinitionMappingError::InvalidContract);
+                return Err(DefinitionReferenceError::InvalidContract);
             }
             match expression {
                 Self::TraitMethod {
@@ -182,10 +132,10 @@ impl ScriptExpr {
                     || !receiver.within_wire_limits()
                     || !interface.within_wire_limits(cancel) =>
                 {
-                    return Err(DefinitionMappingError::InvalidContract);
+                    return Err(DefinitionReferenceError::InvalidContract);
                 }
                 Self::Name(name) if name != "self" && !is_identifier(name) => {
-                    return Err(DefinitionMappingError::InvalidContract);
+                    return Err(DefinitionReferenceError::InvalidContract);
                 }
                 Self::Call {
                     callee,
@@ -193,7 +143,7 @@ impl ScriptExpr {
                     arguments,
                 } => {
                     if type_arguments.len() > MAX_TYPE_NODES || arguments.len() > MAX_TYPE_NODES {
-                        return Err(DefinitionMappingError::InvalidContract);
+                        return Err(DefinitionReferenceError::InvalidContract);
                     }
                     pending.push((callee, depth + 1, true));
                     pending.extend(

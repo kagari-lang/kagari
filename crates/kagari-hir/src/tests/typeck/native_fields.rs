@@ -4,7 +4,6 @@ use crate::{
     hir::ids::FieldOwner,
     resolver::resolved::ResolvedName,
 };
-use kagari_common::identity::{map::DefinitionContext, scoped::DefinitionReferences};
 use kagari_source::{identity::FileId, source_database::SourceSnapshot};
 use std::sync::Arc;
 
@@ -117,20 +116,10 @@ fn native_fields_share_ownership_types_and_assignment_rules_without_storage_auth
         checked_field.declaration.source_location().unwrap().range,
         span
     );
-    let mapped = common::import_facts(
-        catalog,
-        declarations.definitions(),
-        &DefinitionContext::new().unwrap(),
-    );
-    mapped
-        .records()
-        .visit_definition_ids(&mut |_| Ok(()), &Default::default())
-        .unwrap();
     assert_eq!(
-        mapped
-            .records()
+        catalog
             .native_types()
-            .map(|t| t.fields.len())
+            .map(|ty| ty.fields.len())
             .sum::<usize>(),
         4
     );

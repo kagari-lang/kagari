@@ -15,7 +15,7 @@ use crate::native::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, map::DefinitionContext, table::DefinitionId},
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_types::{
     callable::CallableImplementation,
@@ -68,7 +68,7 @@ impl DefaultDefinition {
     /// An explicit bound with additional associated equalities replaces the
     /// weaker implicit bound for that receiver and applied trait. All equalities
     /// and callable obligations still pass the ordinary sealing proofs.
-    /// Raw semantic IDs must belong to this draft's definition table.
+    /// Exact semantic names are checked against the complete declaration set during sealing.
     pub fn assumptions(mut self, assumptions: impl IntoIterator<Item = GenericBound>) -> Self {
         self.assumptions.extend(assumptions);
         self
@@ -112,17 +112,15 @@ impl ModuleDraft<'_> {
         owner: &DraftReference,
         definition: impl Into<DefaultDefinition>,
     ) -> NativeResult<FunctionRef> {
-        self.check_local(owner.id)?;
+        self.check_local(&owner.id)?;
         if owner.kind != ReferenceKind::Trait {
             return Err(conflict("default owner is not a trait"));
         }
-        let definitions = self.definitions();
-        let name = definitions
-            .resolve(owner.id)
-            .map_err(conflict)?
-            .last()
-            .ok_or_else(|| conflict("default owner is not a declaration"))?
-            .name;
+
+        let name = owner
+            .id
+            .name()
+            .ok_or_else(|| conflict("default owner has no name"))?;
         let index = self
             .state
             .declaration
@@ -151,19 +149,19 @@ impl ModuleDraft<'_> {
             return Err(conflict("duplicate trait method declaration"));
         }
         let id = self.member(
-            owner.id,
+            owner.id.clone(),
             DefinitionKind::Method,
             &declaration.signature.name,
         )?;
         let documentation = declaration.signature.documentation.take();
-        let receiver = Type::from_semantic(Ty::SelfType(owner.id), &definitions)?;
-        let mut signature = declaration.lower(receiver, self.context)?;
+        let receiver = Type::from_semantic(Ty::SelfType(owner.id.clone()));
+        let mut signature = declaration.lower(receiver)?;
         let mut requirements = vec![];
         let mut concrete_results = BTreeMap::new();
         let mut names = vec![];
         let mut function = FunctionBuilder {
-            id,
-            context: self.context,
+            id: id.clone(),
+
             signature: &mut signature,
             concrete_results: &mut concrete_results,
             requirements: &mut requirements,
@@ -176,62 +174,41 @@ impl ModuleDraft<'_> {
             configure(&mut function)?;
         }
         signature.bounds.extend(bounds);
-        normalize_bounds(&mut signature, &self.definitions())?;
-        let arguments = arguments
-            .map(|arguments| {
-                arguments
-                    .iter()
-                    .map(|ty| ty.adopt(self.context))
-                    .collect::<NativeResult<Vec<_>>>()
-            })
-            .transpose()?;
-        for bound in &assumptions {
-            self.check_scope(bound)?;
-        }
-        for requirement in &extra_requirements {
-            self.check_scope(requirement)?;
-        }
-        self.check_scope(&signature)?;
+        normalize_bounds(&mut signature)?;
+        let arguments =
+            arguments.map(|arguments| arguments.iter().map(|ty| ty.abi().clone()).collect());
         requirements.extend(extra_requirements);
         self.state.declaration.traits[index].methods.push(signature);
         if let Some(text) = documentation {
-            self.state.declaration.documentation.insert(id, text);
+            self.state
+                .declaration
+                .documentation
+                .insert(id.clone(), text);
         }
         self.state.default_intents.push(DefaultIntent {
-            owner: owner.id,
-            method: id,
+            owner: owner.id.clone(),
+            method: id.clone(),
             arguments,
             assumptions,
             requirements,
             concrete_result: concrete_results.remove(&id),
             binding,
         });
-        Ok(FunctionRef {
-            id,
-            definitions: self.definitions(),
-        })
+        Ok(FunctionRef { id })
     }
 }
 
 /// Lower only after all recipes have completed, then let seal rebuild its catalog.
-pub(crate) fn lower_defaults(
-    context: &DefinitionContext,
-    draft: &mut DraftState,
-) -> NativeResult<()> {
+pub(crate) fn lower_defaults(draft: &mut DraftState) -> NativeResult<()> {
     for intent in mem::take(&mut draft.default_intents) {
-        let definitions = context.snapshot();
-        let owner = definitions
-            .resolve(intent.owner)
-            .map_err(conflict)?
-            .last()
-            .ok_or_else(|| conflict("default owner has no name"))?
-            .name;
-        let method_name = definitions
-            .resolve(intent.method)
-            .map_err(conflict)?
-            .last()
-            .ok_or_else(|| conflict("default method has no name"))?
-            .name;
+        let owner = intent
+            .owner
+            .name()
+            .ok_or_else(|| conflict("default owner has no name"))?;
+        let method_name = intent
+            .method
+            .name()
+            .ok_or_else(|| conflict("default method has no name"))?;
         let contract = draft
             .declaration
             .traits
@@ -245,7 +222,7 @@ pub(crate) fn lower_defaults(
             .ok_or_else(|| conflict("missing authored default method"))?;
         let authored = contract.methods[index].clone();
         let arguments = intent.arguments.unwrap_or_else(|| {
-            [Ty::SelfType(intent.owner)]
+            [Ty::SelfType(intent.owner.clone())]
                 .into_iter()
                 .chain(
                     contract
@@ -256,7 +233,7 @@ pub(crate) fn lower_defaults(
                 )
                 .collect()
         });
-        let mut assumptions = trait_default_assumptions(intent.owner, contract);
+        let mut assumptions = trait_default_assumptions(intent.owner.clone(), contract);
         // A supplied associated-output equality strengthens the implicit trait
         // assumption. Keep only the stronger obligation: retaining both creates
         // duplicate operation witnesses when a shared call specializes Self.
@@ -285,29 +262,26 @@ pub(crate) fn lower_defaults(
         {
             return Err(conflict("duplicate native default template"));
         }
-        let root = context
-            .intern_root(&draft.declaration.identity)
-            .map_err(conflict)?;
-        let template = context
-            .intern_child(root, DefinitionKind::Function, &name, 0)
+        let root = DefinitionId::root(draft.declaration.identity.clone()).map_err(conflict)?;
+        let template = root
+            .child(DefinitionKind::Function, &name, 0)
             .map_err(conflict)?;
         let lowered = lower_default(
             DefaultTemplateSpec {
                 method: &authored,
-                template,
+                template: template.clone(),
                 arguments: &arguments,
                 assumptions: &assumptions,
                 requirements: &intent.requirements,
                 concrete_result: intent.concrete_result.as_ref(),
             },
-            &context.snapshot(),
             &CancellationToken::default(),
         )
         .map_err(conflict)?;
         let pending = intent.binding.for_default(
-            intent.method,
+            intent.method.clone(),
             authored,
-            template,
+            template.clone(),
             lowered.binding_signature(),
         );
         contract.methods[index].implementation = CallableImplementation::Script;
@@ -316,13 +290,16 @@ pub(crate) fn lower_defaults(
             .script_bodies
             .insert(intent.method, lowered.body);
         draft.declaration.functions.push(lowered.template);
-        draft.declaration.private_functions.insert(template);
+        draft.declaration.private_functions.insert(template.clone());
         draft
             .declaration
             .callable_requirements
-            .insert(template, lowered.requirements);
+            .insert(template.clone(), lowered.requirements);
         if let Some(result) = lowered.concrete_result {
-            draft.declaration.concrete_results.insert(template, result);
+            draft
+                .declaration
+                .concrete_results
+                .insert(template.clone(), result);
         }
         if draft.bindings.insert(template, pending).is_some() {
             return Err(conflict("duplicate default binding target"));

@@ -7,13 +7,7 @@ use kagari_bytecode::{
         updates::{self, EvidenceInputs},
     },
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, map::DefinitionContext, mapping::DefinitionMappingError,
-        metadata::DefinitionMetadata, table::DefinitionTable,
-    },
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_contract::{
     exports::ProgramExports,
     native_import::NativeImport,
@@ -57,8 +51,8 @@ impl From<BytecodeProgram> for ProgramFixture {
 
 #[allow(dead_code)]
 impl ProgramFixture {
-    pub fn build(mut self, context: &DefinitionContext) -> BytecodeProgram {
-        let update_evidence = evidence(&mut self.modules, context);
+    pub fn build(mut self) -> BytecodeProgram {
+        let update_evidence = evidence(&mut self.modules);
         BytecodeProgram {
             root: self.root,
             modules: self.modules,
@@ -66,52 +60,19 @@ impl ProgramFixture {
             update_evidence,
         }
     }
-
-    pub fn metadata(
-        self,
-        definitions: DefinitionTable,
-        cancel: &CancellationToken,
-    ) -> Result<DefinitionMetadata<BytecodeProgram>, DefinitionMappingError> {
-        let context = DefinitionContext::new()?;
-        // Import the authoring input before assigning missing fixture identities.
-        // The temporary empty certificate never reaches verification or a loader.
-        let input = BytecodeProgram {
-            root: self.root,
-            modules: self.modules,
-            exports: self.exports,
-            update_evidence: UpdateEvidence {
-                source_manifest: None,
-                sources: vec![],
-                bodies: vec![],
-                initializers: vec![],
-                targets: vec![],
-                selections: vec![],
-            },
-        };
-        let input = DefinitionMetadata::checked(definitions, input, cancel)?
-            .import_into(&context, cancel)?
-            .into_records();
-        let program = Self {
-            root: input.root,
-            modules: input.modules,
-            exports: input.exports,
-        }
-        .build(&context);
-        DefinitionMetadata::checked(context.snapshot(), program, cancel)
-    }
 }
 
 /// Rebuild after explicit fixture edits, not as part of admission/verification.
 #[allow(dead_code)]
-pub fn certify(mut program: BytecodeProgram, context: &DefinitionContext) -> BytecodeProgram {
-    program.update_evidence = evidence(&mut program.modules, context);
+pub fn certify(mut program: BytecodeProgram) -> BytecodeProgram {
+    program.update_evidence = evidence(&mut program.modules);
     program
 }
 
-fn evidence(modules: &mut [BytecodeModule], context: &DefinitionContext) -> UpdateEvidence {
+fn evidence(modules: &mut [BytecodeModule]) -> UpdateEvidence {
     let mut classifications = HashMap::new();
     for module in modules.iter_mut() {
-        prepare(module, context, &mut classifications);
+        prepare(module, &mut classifications);
     }
     let mut sources = Vec::new();
     let mut initializers = Vec::new();
@@ -124,7 +85,7 @@ fn evidence(modules: &mut [BytecodeModule], context: &DefinitionContext) -> Upda
             );
             if !matches!(declaration.contract, NamedContract::Alias(_)) {
                 sources.push(SourceRecord {
-                    declaration: declaration.declaration,
+                    declaration: declaration.declaration.clone(),
                     generic: None,
                     tokens: vec![],
                     inputs: vec![],
@@ -139,7 +100,7 @@ fn evidence(modules: &mut [BytecodeModule], context: &DefinitionContext) -> Upda
             .filter(|slot| slot.contract.supplier == module.identity)
         {
             sources.push(SourceRecord {
-                declaration: slot.contract.declaration,
+                declaration: slot.contract.declaration.clone(),
                 generic: None,
                 // These fixtures author bytecode, not Kagari source. Retain the
                 // authored recipe; build() independently extracts its canonical body.
@@ -155,17 +116,11 @@ fn evidence(modules: &mut [BytecodeModule], context: &DefinitionContext) -> Upda
                 bodies: vec![],
             });
             initializers.push(StaticInitializer {
-                declaration: slot.contract.declaration,
+                declaration: slot.contract.declaration.clone(),
             });
         }
     }
-    let definitions = context.snapshot();
-    initializers.sort_by_key(|initializer| {
-        definitions
-            .resolve(initializer.declaration)
-            .unwrap()
-            .to_name()
-    });
+    initializers.sort_unstable_by(|a, b| a.declaration.cmp(&b.declaration));
     updates::build(
         modules,
         EvidenceInputs {
@@ -174,7 +129,6 @@ fn evidence(modules: &mut [BytecodeModule], context: &DefinitionContext) -> Upda
             selections: vec![],
             classifications,
         },
-        &definitions,
         &Default::default(),
     )
     .expect("fixture supplies canonical executable evidence")
@@ -182,10 +136,9 @@ fn evidence(modules: &mut [BytecodeModule], context: &DefinitionContext) -> Upda
 
 fn prepare(
     module: &mut BytecodeModule,
-    context: &DefinitionContext,
     classifications: &mut HashMap<ConcreteFunctionIdentity, BodyClassification>,
 ) {
-    let root = context.intern_root(&module.identity).unwrap();
+    let root = DefinitionId::root(module.identity.clone()).unwrap();
     for item in &module.public_items {
         let PublicItem::InterfaceTable(table) = item else {
             continue;
@@ -197,7 +150,7 @@ fn prepare(
                 .any(|record| record.declaration == table.declaration)
         {
             module.named_declarations.push(NamedDeclaration {
-                declaration: table.declaration,
+                declaration: table.declaration.clone(),
                 visibility: Visibility::Private,
                 ambiguous_local_body: None,
                 contract: NamedContract::Implementation(ImplementationContract {
@@ -224,7 +177,7 @@ fn prepare(
             ),
             _ => continue,
         };
-        let declaration = context.intern_child(root, kind, name, 0).unwrap();
+        let declaration = root.child(kind, name, 0).unwrap();
         if !module
             .named_declarations
             .iter()
@@ -242,8 +195,8 @@ fn prepare(
         let identity = function
             .identity
             .get_or_insert_with(|| ConcreteFunctionIdentity {
-                declaration: context
-                    .intern_child(root, DefinitionKind::Function, &function.name, 0)
+                declaration: root
+                    .child(DefinitionKind::Function, &function.name, 0)
                     .unwrap(),
                 arguments: vec![],
             })
@@ -266,7 +219,7 @@ fn prepare(
         }) {
             classifications.insert(
                 identity,
-                BodyClassification::StaticInitializer(slot.contract.declaration),
+                BodyClassification::StaticInitializer(slot.contract.declaration.clone()),
             );
             continue;
         }
@@ -280,18 +233,11 @@ fn prepare(
                 "generic fixtures must supply their authored declaration, not infer it from an instance"
             );
             module.named_declarations.push(NamedDeclaration {
-                declaration: identity.declaration,
+                declaration: identity.declaration.clone(),
                 visibility: Visibility::Private,
                 ambiguous_local_body: None,
                 contract: NamedContract::Function(FnDecl {
-                    name: context
-                        .snapshot()
-                        .resolve(identity.declaration)
-                        .unwrap()
-                        .last()
-                        .unwrap()
-                        .name
-                        .to_owned(),
+                    name: identity.declaration.name().unwrap().to_owned(),
                     implementation: CallableImplementation::Script,
                     host_policy: None,
                     method_policy: Default::default(),
@@ -334,10 +280,7 @@ fn scalar(value: ValueType) -> Option<Ty> {
 /// Carry every free-function contract, including unused entries, without source analysis.
 /// Host schemas and ordinary opaque payloads retain their nominal owners. Generic proofs, GC layouts and trait impls
 /// remain at their dedicated fixtures.
-pub fn free_function_program(
-    declarations: &DefinitionMetadata<ModuleDecl>,
-) -> DefinitionMetadata<BytecodeProgram> {
-    let module = declarations.records();
+pub fn free_function_program(module: &ModuleDecl) -> BytecodeProgram {
     assert!(module.types.iter().all(|ty| matches!(
         ty.kind,
         TypeDefKind::Host(_) | TypeDefKind::NativeStorage(NativeStorageLayout::Opaque)
@@ -345,16 +288,14 @@ pub fn free_function_program(
     assert!(module.traits.is_empty());
     assert!(module.implementations.is_empty());
     assert!(module.paths.is_empty());
-    let native_declarations = module
-        .native_declarations(declarations.definitions())
-        .unwrap();
+    let native_declarations = module.native_declarations().unwrap();
     let native_imports = native_declarations
         .iter()
         .map(|declaration| {
             let function = &declaration.function;
             assert!(function.generic_params.is_empty() && function.bounds.is_empty());
             assert!(declaration.callable_requirements.is_empty());
-            let CallableImplementation::Native(binding) = function.implementation else {
+            let CallableImplementation::Native(binding) = &function.implementation else {
                 panic!("fixture requires an ordinary native entry")
             };
             NativeImport {
@@ -362,10 +303,10 @@ pub fn free_function_program(
                 result_adapter: None,
                 generic: None,
                 instance: ConcreteFunctionIdentity {
-                    declaration: declaration.declaration,
+                    declaration: declaration.declaration.clone(),
                     arguments: vec![],
                 },
-                binding,
+                binding: binding.clone(),
                 signature: Signature {
                     params: function
                         .params
@@ -385,11 +326,7 @@ pub fn free_function_program(
         .filter(|ty| matches!(ty.kind, TypeDefKind::Host(_)))
         .map(|ty| TypeDeclaration {
             declaration: module
-                .definition(
-                    ty.kind.definition_kind(),
-                    &ty.name,
-                    declarations.definitions(),
-                )
+                .definition(ty.kind.definition_kind(), &ty.name)
                 .unwrap(),
             definition: ty.clone(),
         })
@@ -410,7 +347,7 @@ pub fn free_function_program(
             named_declarations: native_declarations
                 .iter()
                 .map(|declaration| NamedDeclaration {
-                    declaration: declaration.declaration,
+                    declaration: declaration.declaration.clone(),
                     visibility: if module.private_functions.contains(&declaration.declaration) {
                         Visibility::Private
                     } else {
@@ -425,7 +362,5 @@ pub fn free_function_program(
             ..Default::default()
         }],
     };
-    program
-        .metadata(declarations.definitions().clone(), &Default::default())
-        .unwrap()
+    program.build()
 }

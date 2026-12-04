@@ -7,19 +7,15 @@ use crate::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
-use kagari_common::identity::{DefinitionKind, table::DefinitionTable};
+use kagari_common::identity::DefinitionKind;
 
-pub fn adapter_contract(
-    required: &NativeCallableRequirement,
-    definitions: &DefinitionTable,
-) -> Option<(Protocol, Signature)> {
+pub fn adapter_contract(required: &NativeCallableRequirement) -> Option<(Protocol, Signature)> {
     let member_id = |name| {
-        definitions.lookup_child(
-            required.interface.declaration,
-            DefinitionKind::AssociatedType,
-            name,
-            0,
-        )
+        required
+            .interface
+            .declaration
+            .child(DefinitionKind::AssociatedType, name, 0)
+            .ok()
     };
     let enum_type = |id, arguments| {
         Ty::Enum(NominalTy {
@@ -28,7 +24,7 @@ pub fn adapter_contract(
             associated_types: Default::default(),
         })
     };
-    let kind = Protocol::from_definition(&required.interface.declaration, definitions)?;
+    let kind = Protocol::from_definition(&required.interface.declaration)?;
     if kind == Protocol::From {
         let [input] = required.interface.arguments.as_slice() else {
             return None;
@@ -37,13 +33,13 @@ pub fn adapter_contract(
             || matches!((input, &required.receiver), (Ty::Builtin(source), Ty::Builtin(target))
                 if lossless_from(*source, *target));
         return (eligible
-            && Some(required.member)
-                == definitions.lookup_child(
-                    required.interface.declaration,
-                    DefinitionKind::Method,
-                    "from",
-                    0,
-                )
+            && Some(&required.member)
+                == required
+                    .interface
+                    .declaration
+                    .child(DefinitionKind::Method, "from", 0)
+                    .ok()
+                    .as_ref()
             && required.arguments.is_empty()
             && required.interface.associated_types.is_empty())
         .then(|| {
@@ -65,13 +61,13 @@ pub fn adapter_contract(
         } else {
             Ty::Tuple(params.clone())
         };
-        return (Some(required.member)
-            == definitions.lookup_child(
-                required.interface.declaration,
-                DefinitionKind::Method,
-                "call",
-                0,
-            )
+        return (Some(&required.member)
+            == required
+                .interface
+                .declaration
+                .child(DefinitionKind::Method, "call", 0)
+                .ok()
+                .as_ref()
             && required.arguments.is_empty()
             && required.interface.arguments == [packed.clone()]
             && required.interface.associated_types.len() == 1
@@ -104,13 +100,13 @@ pub fn adapter_contract(
         let operands = if kind == Protocol::Neg { 0 } else { 1 };
         let output = member_id("Output")?;
         return (matches!(required.receiver, Ty::Builtin(_))
-            && Some(required.member)
-                == definitions.lookup_child(
-                    required.interface.declaration,
-                    DefinitionKind::Method,
-                    member,
-                    0,
-                )
+            && Some(&required.member)
+                == required
+                    .interface
+                    .declaration
+                    .child(DefinitionKind::Method, member, 0)
+                    .ok()
+                    .as_ref()
             && required.arguments.is_empty()
             && required.interface.arguments.len() == operands
             && required
@@ -147,7 +143,7 @@ pub fn adapter_contract(
         Protocol::Iterator if matches!(required.receiver, Ty::Trait(_)) => (
             "next",
             enum_type(
-                definitions.lookup(&binding::option_declaration())?,
+                binding::option_declaration(),
                 vec![
                     required
                         .interface
@@ -159,7 +155,7 @@ pub fn adapter_contract(
             1,
         ),
         Protocol::PartialEq | Protocol::PartialOrd | Protocol::Ord => {
-            let (name, result) = comparison::operation(kind, definitions)?;
+            let (name, result) = comparison::operation(kind)?;
             (name, result, 2)
         }
         Protocol::Hash => ("hash", Ty::Builtin(BuiltinType::I64), 1),
@@ -168,11 +164,10 @@ pub fn adapter_contract(
 
         _ => return None,
     };
-    let method = definitions.resolve(required.member).ok()?.last()?;
-    if definitions.parent(required.member).ok()? != Some(required.interface.declaration)
-        || method.kind != DefinitionKind::Method
-        || method.name != member
-        || method.occurrence != 0
+    if required.member.parent() != Some(&required.interface.declaration)
+        || required.member.kind() != Some(DefinitionKind::Method)
+        || required.member.name() != Some(member)
+        || required.member.occurrence() != Some(0)
         || !required.arguments.is_empty()
         || !required.interface.arguments.is_empty()
         || if kind.iteration() {
@@ -181,8 +176,8 @@ pub fn adapter_contract(
                 .associated_types
                 .iter()
                 .any(|(member, ty)| {
-                    Some(*member) != member_id("Item")
-                        && (Some(*member) != member_id("Iter")
+                    Some(member) != member_id("Item").as_ref()
+                        && (Some(member) != member_id("Iter").as_ref()
                             || (!matches!(required.receiver, Ty::Trait(_))
                                 && *ty != required.receiver))
                 })

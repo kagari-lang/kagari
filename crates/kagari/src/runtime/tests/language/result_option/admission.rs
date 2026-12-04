@@ -1,7 +1,6 @@
 use crate::BytecodeArtifact;
 use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_bytecode::instruction::BytecodeInstruction;
-use kagari_common::identity::map::DefinitionContext;
 use kagari_source::source::SourceFile;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
@@ -13,11 +12,6 @@ fn malformed_nominal_enum_operations_are_rejected_before_execution() {
             Default::default(),
         )
         .unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let artifact = artifact
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
     for case in 0..5 {
         let mut program = artifact.program.clone();
         let instruction = program
@@ -44,13 +38,8 @@ fn malformed_nominal_enum_operations_are_rejected_before_execution() {
             _ => *variant = 1,
         }
         assert!(
-            BytecodeArtifact::from_program(
-                program,
-                Default::default(),
-                &context,
-                &Default::default()
-            )
-            .is_err(),
+            BytecodeArtifact::from_program(program, Default::default(), &Default::default())
+                .is_err(),
             "case {case}"
         );
     }

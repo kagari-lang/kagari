@@ -15,7 +15,7 @@ mod tests;
 /// A visible method candidate presented without executing or invoking it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletionCandidate {
-    /// Identity of the candidate in this file result's retained definition scope.
+    /// Declaration selected from this file's checked aggregate catalog.
     pub declaration: DeclarationId,
     /// Source-facing method name to offer at the member access.
     pub name: String,
@@ -50,7 +50,6 @@ impl FileQueries<'_> {
             .unwrap_or(&empty);
         let cancel = CancellationToken::default();
         let query = members::MemberQuery {
-            definitions: self.analysis.definitions(),
             aggregates: &facts.aggregates,
             receiver: &receiver,
             assumptions,
@@ -61,7 +60,6 @@ impl FileQueries<'_> {
         for method in facts.aggregates.inherent_methods() {
             let function = &method.function;
             let Some(mut substitution) = members::inherent_method_substitution(
-                self.analysis.definitions(),
                 &facts.aggregates,
                 method,
                 &receiver,
@@ -77,10 +75,9 @@ impl FileQueries<'_> {
                     .entry(parameter.clone())
                     .or_insert(TypeId::Unknown);
             }
-            let expected = facts.aggregates.normalize_type(
-                self.analysis.definitions(),
-                &parameter.ty.instantiate(&substitution),
-            );
+            let expected = facts
+                .aggregates
+                .normalize_type(&parameter.ty.instantiate(&substitution));
             if expected.conflicts_with(&receiver)
                 || !query.bounds_allow(&function.bounds, &substitution, None, true)
             {
@@ -91,20 +88,13 @@ impl FileQueries<'_> {
                 name: function.name.clone(),
             });
         }
-        for interface in members::interfaces(
-            self.analysis.definitions(),
-            &facts.aggregates,
-            &receiver,
-            assumptions,
-            &cancel,
-        ) {
+        for interface in members::interfaces(&facts.aggregates, &receiver, assumptions, &cancel) {
             let Some(contract) = facts.aggregates.trait_(&interface.declaration) else {
                 continue;
             };
             let implementation = facts
                 .aggregates
                 .concrete_interface_implementation(
-                    self.analysis.definitions(),
                     &interface,
                     &receiver,
                     assumptions,
@@ -129,7 +119,7 @@ impl FileQueries<'_> {
                     .cloned()
                     .zip(interface.arguments.iter().cloned())
                     .collect();
-                substitution.insert_receiver(contract.id, receiver.clone());
+                substitution.insert_receiver(contract.id.clone(), receiver.clone());
                 for parameter in &method.generic_params {
                     substitution
                         .entry(parameter.clone())
@@ -138,9 +128,10 @@ impl FileQueries<'_> {
                 if !query.bounds_allow(&method.bounds, &substitution, Some(&interface), true) {
                     continue;
                 }
-                let declaration = *implementation
+                let declaration = implementation
                     .and_then(|implementation| implementation.methods.get(&method.id))
-                    .unwrap_or(&method.id);
+                    .unwrap_or(&method.id)
+                    .clone();
                 candidates.push(CompletionCandidate {
                     declaration: DeclarationId::Definition(declaration),
                     name: method.name.clone(),

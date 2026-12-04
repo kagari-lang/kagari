@@ -2,11 +2,9 @@ use crate::runtime::tests::language::library_namespaces::standard_session;
 use crate::{BytecodeArtifact, context::ExecutionContext, program::Program};
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
-    program::{ModuleRef, identity, verify_program},
+    program::{ModuleRef, verify_program},
 };
-use kagari_common::identity::{
-    ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata, table::DefinitionId,
-};
+use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_contract::{
     callable::{construction::evidence::ConstructionSelection, witness::OperationWitness},
     types::PublicItem,
@@ -54,7 +52,7 @@ mod shared_arithmetic;
 // }
 
 #[test]
-fn imported_defaults_preserve_private_helpers_and_definition_context() {
+fn imported_defaults_preserve_private_helpers_and_declaration_names() {
     let engine = standard_session(Default::default());
     let mut root = None;
     for (name, source) in [
@@ -88,26 +86,20 @@ fn imported_defaults_preserve_private_helpers_and_definition_context() {
         )
         .unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-    let module = &artifact.records().program.modules[artifact.records().program.root.index()];
+    let module = &artifact.program.modules[artifact.program.root.index()];
     let default = module
         .functions
         .iter()
         .find(|function| {
-            function.identity.as_ref().is_some_and(|identity| {
-                artifact
-                    .definitions()
-                    .resolve(identity.declaration)
-                    .unwrap()
-                    .last()
-                    .unwrap()
-                    .name
-                    == "again"
-            })
+            function
+                .identity
+                .as_ref()
+                .is_some_and(|identity| identity.declaration.name().unwrap() == "again")
         })
         .unwrap();
     let origin = default.metadata.debug.source_module.unwrap();
     assert!(
-        artifact.records().program.modules[origin.index()]
+        artifact.program.modules[origin.index()]
             .identity
             .path_eq(&["model"])
     );
@@ -116,10 +108,7 @@ fn imported_defaults_preserve_private_helpers_and_definition_context() {
     let loaded = runtime
         .load_program(
             &Program::from_artifact(
-                BytecodeArtifact::from_bytes(
-                    &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-                )
-                .unwrap(),
+                BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap(),
                 &Default::default(),
                 &Default::default(),
             )
@@ -162,7 +151,7 @@ fn invalid_default_bodies_are_checked_even_without_an_implementation() {
 #[test]
 fn malformed_default_contracts_and_source_origins_are_rejected() {
     let artifact = standard_session(Default::default()).compile_to_artifact(SourceFile::new("defaults.kgr", "pub trait Read { fn read(self) -> i32 { 42 } } struct Number {} impl Read for Number {} fn main() -> i32 { Number {}.read() }"),  Default::default()).unwrap();
-    let (context, artifact) = editable_artifact(artifact);
+    let artifact = editable_artifact(artifact);
     for mutation in 0..5 {
         let mut program = artifact.program.clone();
         let module = &mut program.modules[program.root.index()];
@@ -182,9 +171,8 @@ fn malformed_default_contracts_and_source_origins_are_rejected() {
             } else if mutation == 1 {
                 contract.methods[0].name = "missing_implementation".into();
             } else {
-                contract.methods[0].implementation = CallableImplementation::Native(
-                    context.intern(&library::trait_id("List")).unwrap(),
-                );
+                contract.methods[0].implementation =
+                    CallableImplementation::Native(library::trait_id("List"));
             }
         } else if mutation == 3 {
             let implementation = module
@@ -203,13 +191,8 @@ fn malformed_default_contracts_and_source_origins_are_rejected() {
             module.functions[0].metadata.debug.source_module = Some(ModuleRef::new(999));
         }
         assert!(
-            BytecodeArtifact::from_program(
-                program,
-                Default::default(),
-                &context,
-                &Default::default()
-            )
-            .is_err()
+            BytecodeArtifact::from_program(program, Default::default(), &Default::default())
+                .is_err()
         );
     }
 }
@@ -230,7 +213,7 @@ fn main() -> i32 { val source: Capture = Number {}; val get = source.capture(42)
             Default::default(),
         )
         .unwrap();
-    let (context, artifact) = editable_artifact(artifact);
+    let artifact = editable_artifact(artifact);
     for mutation in 0..5 {
         let mut program = artifact.program.clone();
         let module = &mut program.modules[program.root.index()];
@@ -274,13 +257,8 @@ fn main() -> i32 { val source: Capture = Number {}; val get = source.capture(42)
             }
         }
         assert!(
-            BytecodeArtifact::from_program(
-                program,
-                Default::default(),
-                &context,
-                &Default::default()
-            )
-            .is_err(),
+            BytecodeArtifact::from_program(program, Default::default(), &Default::default())
+                .is_err(),
             "mutation {mutation}"
         );
     }
@@ -304,7 +282,7 @@ fn main() -> i32 { val source: Wrap = Source {}; source.wrap(42)[0] }
             Default::default(),
         )
         .unwrap();
-    let (context, artifact) = editable_artifact(artifact);
+    let artifact = editable_artifact(artifact);
     for mutation in 0..6 {
         let mut program = artifact.program.clone();
         if mutation == 0 {
@@ -359,7 +337,6 @@ fn main() -> i32 { val source: Wrap = Source {}; source.wrap(42)[0] }
             BytecodeArtifact::from_program(
                 program,
                 Default::default(),
-                &context,
                 &Default::default()
             )
             .is_err(),
@@ -390,7 +367,7 @@ fn main() -> i32 { val source: Run = Source {}; source.run(|| 42) }
             Default::default(),
         )
         .unwrap();
-    let (context, artifact) = editable_artifact(artifact);
+    let artifact = editable_artifact(artifact);
     for mutation in 0..10 {
         let mut program = artifact.program.clone();
         let call = program
@@ -411,7 +388,7 @@ fn main() -> i32 { val source: Run = Source {}; source.run(|| 42) }
             1 => call.signature.params[0] = Ty::Builtin(BuiltinType::I32),
             2 => call.operations.clear(),
             3 => call.operations.push(call.operations[0].clone()),
-            4 => call.instance.declaration = renamed(&context, call.instance.declaration, "forged"),
+            4 => call.instance.declaration = renamed(&call.instance.declaration, "forged"),
             5 => {
                 let Ty::Parameter { position, .. } = &mut call.arguments[0] else {
                     panic!("caller binder")
@@ -425,13 +402,8 @@ fn main() -> i32 { val source: Run = Source {}; source.run(|| 42) }
             _ => unreachable!(),
         }
         assert!(
-            BytecodeArtifact::from_program(
-                program,
-                Default::default(),
-                &context,
-                &Default::default()
-            )
-            .is_err(),
+            BytecodeArtifact::from_program(program, Default::default(), &Default::default())
+                .is_err(),
             "mutation {mutation}"
         );
     }
@@ -497,9 +469,7 @@ fn main() -> i32 {
         )
         .unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-    let decoded =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
+    let decoded = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     let program =
         Program::from_artifact(decoded, &Default::default(), &Default::default()).unwrap();
     let context = ExecutionContext::default();
@@ -539,7 +509,7 @@ fn main() -> i32 { val source: Wrap = Source {}; source.wrap(42)[0] }
             Default::default(),
         )
         .unwrap();
-    let (context, artifact) = editable_artifact(artifact);
+    let artifact = editable_artifact(artifact);
     for mutation in 0..4 {
         let mut program = artifact.program.clone();
         let (source, target) = program
@@ -570,7 +540,6 @@ fn main() -> i32 { val source: Wrap = Source {}; source.wrap(42)[0] }
             BytecodeArtifact::from_program(
                 program,
                 Default::default(),
-                &context,
                 &Default::default()
             )
             .is_err(),
@@ -605,7 +574,7 @@ fn main() -> i32 { val chooser: Choose = Source {}; chooser.choose(42, 43) }
             Default::default(),
         )
         .unwrap();
-    let (context, artifact) = editable_artifact(artifact);
+    let artifact = editable_artifact(artifact);
     let mut program = artifact.program;
     let call = program
         .modules
@@ -622,8 +591,7 @@ fn main() -> i32 { val chooser: Choose = Source {}; chooser.choose(42, 43) }
         .unwrap();
     call.operations.clear();
     assert!(
-        BytecodeArtifact::from_program(program, Default::default(), &context, &Default::default())
-            .is_err()
+        BytecodeArtifact::from_program(program, Default::default(), &Default::default()).is_err()
     );
 }
 
@@ -647,7 +615,7 @@ fn main() -> i32 { val source: Wrap = Source {}; source.read(source.wrap(42)) }
             Default::default(),
         )
         .unwrap();
-    let (context, artifact) = editable_artifact(artifact);
+    let artifact = editable_artifact(artifact);
     for mutation in 0..6 {
         let mut program = artifact.program.clone();
         if mutation < 2 {
@@ -708,42 +676,23 @@ fn main() -> i32 { val source: Wrap = Source {}; source.read(source.wrap(42)) }
             }
         }
         assert!(
-            BytecodeArtifact::from_program(
-                program,
-                Default::default(),
-                &context,
-                &Default::default()
-            )
-            .is_err(),
+            BytecodeArtifact::from_program(program, Default::default(), &Default::default())
+                .is_err(),
             "mutation {mutation}"
         );
     }
 }
 
-/// Retain one scope and prove the unmodified input before testing each forgery.
-fn editable_artifact(
-    artifact: DefinitionMetadata<BytecodeArtifact>,
-) -> (DefinitionContext, BytecodeArtifact) {
-    let context = DefinitionContext::new().unwrap();
-    let artifact = artifact
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
-    let table = identity::collect(
-        &artifact.program.modules.iter().collect::<Vec<_>>(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    verify_program(&artifact.program, &table, &Default::default()).unwrap();
-    (context, artifact)
+/// Verify the unmodified input before testing each forgery.
+fn editable_artifact(artifact: BytecodeArtifact) -> BytecodeArtifact {
+    verify_program(&artifact.program, &Default::default()).unwrap();
+    artifact
 }
 
-fn renamed(context: &DefinitionContext, id: DefinitionId, name: &str) -> DefinitionId {
-    let table = context.snapshot();
-    let parent = table.parent(id).unwrap().unwrap();
-    let segment = table.resolve(id).unwrap().last().unwrap();
-    context
-        .intern_child(parent, segment.kind, name, segment.occurrence)
+fn renamed(id: &DefinitionId, name: &str) -> DefinitionId {
+    let parent = id.parent().unwrap();
+    let segment = id.segments().pop().unwrap();
+    parent
+        .child(segment.kind, name, segment.occurrence)
         .unwrap()
 }

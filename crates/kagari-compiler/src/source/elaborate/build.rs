@@ -178,7 +178,7 @@ impl<'a, 'c> Builder<'a, 'c> {
             Some(span),
             "name is not a checked runtime value location",
         )?;
-        Ok(ValueBinding::Static(declaration))
+        Ok(ValueBinding::Static(declaration.clone()))
     }
 
     fn completes(&mut self, id: ExprId) -> Result<bool, ElaborationError> {

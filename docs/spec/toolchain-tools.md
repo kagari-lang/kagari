@@ -321,7 +321,7 @@ offline.
 | Status | Meaning |
 | --- | --- |
 | `0` | Successful output, including final flush |
-| `1` | File/read/write/flush failure (including a closed pipe), decoding/identity import/validation failure, or function-selection failure |
+| `1` | File/read/write/flush failure (including a closed pipe), decoding or validation failure, or function-selection failure |
 | `2` | Invalid command arguments |
 
 Validation and selector resolution precede normal output. A later write failure

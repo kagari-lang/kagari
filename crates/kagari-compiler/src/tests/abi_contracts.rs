@@ -1,33 +1,22 @@
 use crate::tests::common;
 
 use kagari_bytecode::{program::verify_program, verifier::BytecodeVerificationError};
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, table::DefinitionId,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::types::PublicItem;
 use kagari_types::{
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
 };
 
-fn owner(
-    context: &DefinitionContext,
-    module: &ModuleIdentity,
-    kind: DefinitionKind,
-    name: &str,
-) -> DefinitionId {
-    let root = context.intern_root(module).unwrap();
-    context.intern_child(root, kind, name, 0).unwrap()
+fn owner(module: &ModuleIdentity, kind: DefinitionKind, name: &str) -> DefinitionId {
+    let root = DefinitionId::root(module.clone()).unwrap();
+    root.child(kind, name, 0).unwrap()
 }
 
 #[test]
 fn interface_tables_require_distinct_local_impl_identities() {
-    let context = DefinitionContext::new().unwrap();
-    let original = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            "struct Player { val value: i32 } pub trait Display { fn show(self) -> i32; } impl Display for Player { fn show(self) -> i32 { self.value } } fn main() -> i32 { 1 }",
-        ),
+    let original = common::bytecode_ok(
+        "struct Player { val value: i32 } pub trait Display { fn show(self) -> i32; } impl Display for Player { fn show(self) -> i32 { self.value } } fn main() -> i32 { 1 }",
     );
     let table_index = original.modules[original.root.index()]
         .public_items
@@ -40,42 +29,12 @@ fn interface_tables_require_distinct_local_impl_identities() {
         unreachable!()
     };
     assert_eq!(
-        *context
-            .snapshot()
-            .resolve(table.declaration)
-            .unwrap()
-            .module(),
+        *table.declaration.module(),
         original.modules[original.root.index()].identity
     );
-    assert_eq!(
-        context
-            .snapshot()
-            .resolve(table.declaration)
-            .unwrap()
-            .segments()
-            .count(),
-        1
-    );
-    assert_eq!(
-        context
-            .snapshot()
-            .resolve(table.declaration)
-            .unwrap()
-            .last()
-            .unwrap()
-            .kind,
-        DefinitionKind::Impl
-    );
-    assert!(
-        context
-            .snapshot()
-            .resolve(table.declaration)
-            .unwrap()
-            .last()
-            .unwrap()
-            .name
-            .is_empty()
-    );
+    assert_eq!(table.declaration.depth(), 1);
+    assert_eq!(table.declaration.kind().unwrap(), DefinitionKind::Impl);
+    assert!(table.declaration.name().unwrap().is_empty());
     for corruption in 0..3 {
         let mut module = original.clone();
         let PublicItem::InterfaceTable(table) =
@@ -83,15 +42,16 @@ fn interface_tables_require_distinct_local_impl_identities() {
         else {
             unreachable!()
         };
-        common::edit_definition(&context, &mut table.declaration, |module, segments| {
-            match corruption {
+        common::edit_definition(
+            &mut table.declaration,
+            |module, segments| match corruption {
                 0 => *module = ModuleIdentity::new("foreign", module.segments()).unwrap(),
                 1 => segments[0].kind = DefinitionKind::Trait,
                 _ => segments[0].name = "fabricated",
-            }
-        });
+            },
+        );
         assert!(matches!(
-            verify_program(&module, &context.snapshot(), &Default::default()),
+            verify_program(&module, &Default::default()),
             Err(BytecodeVerificationError::InvalidPublicAbi)
         ));
     }
@@ -108,7 +68,7 @@ fn interface_tables_require_distinct_local_impl_identities() {
             _ => table.methods[0].params[0].ty = Ty::Builtin(BuiltinType::I32),
         }
         assert!(matches!(
-            verify_program(&module, &context.snapshot(), &Default::default()),
+            verify_program(&module, &Default::default()),
             Err(BytecodeVerificationError::InvalidPublicAbi)
         ));
     }
@@ -121,11 +81,11 @@ fn interface_tables_require_distinct_local_impl_identities() {
     let Ty::Trait(reference) = &mut table.trait_type else {
         unreachable!()
     };
-    common::edit_definition(&context, &mut reference.declaration, |_, segments| {
+    common::edit_definition(&mut reference.declaration, |_, segments| {
         segments[0].occurrence = 1
     });
     assert!(matches!(
-        verify_program(&wrong_trait, &context.snapshot(), &Default::default()),
+        verify_program(&wrong_trait, &Default::default()),
         Err(BytecodeVerificationError::InvalidPublicAbi)
     ));
     let mut duplicate = original.clone();
@@ -135,7 +95,7 @@ fn interface_tables_require_distinct_local_impl_identities() {
         .public_items
         .push(duplicate_table);
     assert!(matches!(
-        verify_program(&duplicate, &context.snapshot(), &Default::default()),
+        verify_program(&duplicate, &Default::default()),
         Err(BytecodeVerificationError::InvalidPublicAbi)
     ));
     for corruption in 0..3 {
@@ -151,7 +111,7 @@ fn interface_tables_require_distinct_local_impl_identities() {
             _ => table.methods.push(table.methods[0].clone()),
         }
         assert!(matches!(
-            verify_program(&module, &context.snapshot(), &Default::default()),
+            verify_program(&module, &Default::default()),
             Err(BytecodeVerificationError::InvalidPublicAbi)
         ));
     }
@@ -159,12 +119,8 @@ fn interface_tables_require_distinct_local_impl_identities() {
 
 #[test]
 fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() {
-    let context = DefinitionContext::new().unwrap();
-    let original = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            "use std::hash::{Hash};\npub fn plain() -> i32 { 1 } pub trait Identity { fn same<T: Eq + Hash + PartialEq>(self, value: T) -> T; }",
-        ),
+    let original = common::bytecode_ok(
+        "use std::hash::{Hash};\npub fn plain() -> i32 { 1 } pub trait Identity { fn same<T: Eq + Hash + PartialEq>(self, value: T) -> T; }",
     );
     for corruption in 0..8 {
         let mut module = original.clone();
@@ -180,7 +136,6 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
         };
         match corruption {
             0 => common::edit_definition(
-                &context,
                 &mut interface.methods[0].generic_params[0].owner,
                 |module, _| *module = ModuleIdentity::new("foreign", module.segments()).unwrap(),
             ),
@@ -190,18 +145,12 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
                 }
             }
             2 => {
-                function.return_type = Ty::SelfType(owner(
-                    &context,
-                    &identity,
-                    DefinitionKind::Trait,
-                    "Identity",
-                ))
+                function.return_type =
+                    Ty::SelfType(owner(&identity, DefinitionKind::Trait, "Identity"))
             }
             3 => {
                 function.return_type = Ty::Enum(kagari_types::ty::NominalTy {
-                    declaration: context
-                        .intern(&kagari_types::language::binding::result_declaration())
-                        .unwrap(),
+                    declaration: kagari_types::language::binding::result_declaration(),
                     arguments: vec![Ty::Builtin(BuiltinType::I32)],
                     associated_types: Default::default(),
                 })
@@ -209,12 +158,12 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
             4 => {
                 function.return_type = Ty::Struct(NominalTy {
                     associated_types: Default::default(),
-                    declaration: owner(&context, &identity, DefinitionKind::Trait, "Identity"),
+                    declaration: owner(&identity, DefinitionKind::Trait, "Identity"),
                     arguments: vec![],
                 })
             }
             5 => function.generic_params.push(GenericParam {
-                owner: owner(&context, &identity, DefinitionKind::Function, "plain"),
+                owner: owner(&identity, DefinitionKind::Function, "plain"),
                 position: 0,
             }),
             6 => interface.methods[0].bounds[0].constraints.reverse(),
@@ -225,7 +174,7 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
                     .insert(0, constraint);
             }
         }
-        let error = verify_program(&module, &context.snapshot(), &Default::default()).unwrap_err();
+        let error = verify_program(&module, &Default::default()).unwrap_err();
         // Public signatures must agree with their retained named declarations.
         assert_eq!(
             error,
@@ -240,9 +189,9 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
         panic!("public trait")
     };
     interface.methods[0].return_type =
-        Ty::SelfType(owner(&context, &identity, DefinitionKind::Trait, "Other"));
+        Ty::SelfType(owner(&identity, DefinitionKind::Trait, "Other"));
     assert!(matches!(
-        verify_program(&module, &context.snapshot(), &Default::default()),
+        verify_program(&module, &Default::default()),
         Err(BytecodeVerificationError::InvalidPublicAbi)
     ));
 }

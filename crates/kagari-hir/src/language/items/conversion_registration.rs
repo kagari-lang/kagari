@@ -38,18 +38,19 @@ fn source_conversion_keeps_the_sibling_impl_and_selected_result() {
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     snapshot.check_program(root, &cancel).unwrap();
     let facts = file.result().facts();
-    let defs = file.definitions();
+    let defs = file.declarations();
     let convert = defs
-        .lookup_child(
-            defs.lookup_root(&api).unwrap(),
+        .member(
+            defs.source_root(&api).unwrap(),
             DefinitionKind::Trait,
             "Convert",
             0,
         )
         .unwrap();
     let member = defs
-        .lookup_child(convert, DefinitionKind::Method, "convert", 0)
-        .unwrap();
+        .member(convert, DefinitionKind::Method, "convert", 0)
+        .unwrap()
+        .clone();
     let hir = &facts.lowered.module;
     let caller = hir
         .functions
@@ -66,6 +67,6 @@ fn source_conversion_keeps_the_sibling_impl_and_selected_result() {
         matches!(target, CallTarget::TraitMethod { method, interface } if *method == member && interface.arguments == [TypeId::Builtin(BuiltinType::Bool)])
     );
     assert!(
-        matches!(types.expr_type(call), Some(TypeId::Enum(output)) if Some(output.declaration) == defs.lookup(&binding::result_declaration()) && output.arguments == [TypeId::Builtin(BuiltinType::I32), TypeId::Builtin(BuiltinType::I64)])
+        matches!(types.expr_type(call), Some(TypeId::Enum(output)) if output.declaration == binding::result_declaration() && output.arguments == [TypeId::Builtin(BuiltinType::I32), TypeId::Builtin(BuiltinType::I64)])
     );
 }

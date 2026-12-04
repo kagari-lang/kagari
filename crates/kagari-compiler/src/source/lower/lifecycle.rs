@@ -9,10 +9,9 @@ use crate::source::lower::{
     },
     statics,
 };
-use kagari_contract::{types::identity, updates::DemandRequests};
+use kagari_contract::updates::DemandRequests;
 use kagari_hir::{
     compile_input::program::CheckedModule,
-    declarations::DeclarationId,
     hir::item::{Item, function::FunctionKind},
     resolver::resolved::ResolvedName,
     semantic::signatures::FunctionImplementation,
@@ -32,7 +31,6 @@ impl<'a> ModuleLowering<'a> {
         bridge_identities: &mut BridgeIdentities,
     ) -> Result<Self, MirLoweringError> {
         Self::check_owner(module, inputs)?;
-        identity::collect_language(inputs.context, &available.cancel)?;
         #[cfg(test)]
         crate::source::work_metrics::initialize();
         let mut planner = InstancePlanner::new(
@@ -146,7 +144,6 @@ impl<'a> ModuleLowering<'a> {
             let identity = instance.lower(
                 planner.catalog,
                 planner.options,
-                &planner.definitions(),
                 instance.body.diagnostic_span(origin),
             )?;
             let classification = instance.classification.lower(&identity);
@@ -161,20 +158,15 @@ impl<'a> ModuleLowering<'a> {
                     InstanceBody::Function(id) => ResolvedName::Function(id),
                     InstanceBody::Static(id) => ResolvedName::Static(id),
                 };
-                let DeclarationId::Definition(source) = origin
-                    .environment()
-                    .declarations()
-                    .target(authored)
-                    .ok_or(MirLoweringError::MissingBinding(
-                        "emitted body source owner",
-                    ))?
-                    .id
-                else {
-                    return Err(MirLoweringError::MissingBinding(
-                        "emitted body source identity",
-                    ));
-                };
-                Some(source)
+                Some(
+                    origin
+                        .environment()
+                        .definition(authored)
+                        .ok_or(MirLoweringError::MissingBinding(
+                            "emitted body source owner",
+                        ))?
+                        .clone(),
+                )
             };
             let function = if instance.callable.is_some() {
                 function::lower_callable(origin, instance, planner)?
@@ -341,25 +333,15 @@ fn seed(
             )?;
         }
     }
-    let definitions = planner.definitions();
     let mut implementations: Vec<_> = module
         .environment()
         .aggregates()
         .implementations()
         .filter(|item| {
-            definitions
-                .resolve(item.id)
-                .expect("checked implementation")
-                .module()
-                == module.source().module_identity()
-                && item.generic_params.is_empty()
+            item.id.module() == module.source().module_identity() && item.generic_params.is_empty()
         })
         .collect();
-    implementations.sort_by(|left, right| {
-        definitions
-            .compare(left.id, right.id)
-            .expect("checked implementation identities")
-    });
+    implementations.sort_by(|left, right| left.id.cmp(&right.id));
     for implementation in implementations {
         planner.record_interface(&implementation.id, &[], Default::default())?;
     }

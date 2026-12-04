@@ -266,9 +266,9 @@ flowchart TD
 [`resolver::collect_declarations`](../../crates/kagari-hir/src/resolver/collect.rs) and
 [`Declarations`](../../crates/kagari-hir/src/declarations.rs). Think of it as **indexing and
 checking names already stored by lowering**, not constructing another copy of `Point`. A
-local arena ID such as `StructId` finds the record in its lowering. A `DefinitionId` names the
-semantic definition in a scoped table. A `Declaration` attaches its exact source region to that
-identity. Generic binders have an owner and position. Parameter and local binding records
+local arena ID such as `StructId` finds the record in its lowering. A `DefinitionId` is
+its canonical name. The declaration inventory establishes membership; a `Declaration`
+attaches its exact source region to the name. Generic binders have an owner and position. Parameter and local binding records
 for selected bodies are attached later by `with_bindings`; the declaration stage can already
 check block-local *function declarations* because lowering has indexed those in the module.
 
@@ -276,14 +276,14 @@ For example, for `rules::height` the rule of thumb is:
 
 ```text
 rules lowering: FunctionId h → a function record with params and a Script body root
-scoped identity: DefinitionId H → the function's canonical owning module and name
+canonical name: DefinitionId H → the function's owning module and declaration path
 navigation:     Declarations[Definition(H)] → its declaration and source site
 caller imports: NameTable["height", value namespace] → the resolved target in rules
 ```
 
-The graph's table answers “what can I look up here?”; declaration records answer “which identity
-and definition site does this declared item have?” The published metadata retains the definition
-prefix that owns its references. An old `FunctionId` cannot index a fresh module lowering. See
+The graph's table answers “what can I look up here?”; declaration records answer “which name
+and definition site does this declared item have?” Equal names across requests do not transfer
+source facts. An old `FunctionId` cannot index a fresh module lowering. See
 [ID families and ownership](hir.md#storage-and-ids).
 
 ## 7. How signatures and aggregate contracts are built
@@ -402,7 +402,7 @@ flowchart TD
 
 | Boundary | What it means |
 | --- | --- |
-| [Request result](../../crates/kagari-hir/src/analysis.rs) | A source typing error can leave recoverable facts plus diagnostics. Cancellation is different: it returns an error, not a completed partial snapshot. The retained result owns the corresponding sources, signature results and identity scope. A new query does not reuse an old source parse or arena just because the old result is still held. |
+| [Request result](../../crates/kagari-hir/src/analysis.rs) | A source typing error can leave recoverable facts plus diagnostics. Cancellation is different: it returns an error, not a completed partial snapshot. The retained result owns the corresponding sources, signature results and declaration records. A new query does not reuse an old source parse or arena just because the old result is still held. |
 | [Analyzer and lint](hir.md#editor-query-views-and-indexes) | They use semantic results for navigation/types and derive their own tool-specific views. HIR does not prebuild UI hit-testing, protocol buffers or workspace overlays. |
 | [`check_program`](../../crates/kagari-hir/src/program.rs) | Picks the root's **reachable** module set, checks its import/parse/semantic errors and prepares exports and checked declaration facts. Physical parser diagnostics are checked once per origin/revision. This selects from a full analysis; it is not another parse or type-check and need not admit an unrelated supplied module. |
 | [`CheckedCompilation`](../../crates/kagari-hir/src/compile_input/program.rs) | Checks body roots, signatures, identities, executable evidence and source provenance. For authored providers the SDK supplies callback-free evidence to `from_program_with_provider_evidence`. The compiler receives an admitted view keyed to the original lowering, not another lookup of `height` from text. Rust entries still belong to the execution/linking boundary. |

@@ -86,5 +86,5 @@ pub fn artifact_bytes(
     let artifact = engine
         .emit_artifact(checked, Default::default())
         .map_err(|error| format!("{error:?}"))?;
-    Ok(artifact.records().to_bytes(artifact.definitions())?)
+    Ok(artifact.to_bytes()?)
 }

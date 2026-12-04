@@ -1,5 +1,6 @@
 //! Validate serialized semantic types independently of display strings.
 
+use crate::types::identity::last_segment;
 pub mod private_types;
 use crate::{
     layout::LayoutValidationError,
@@ -7,10 +8,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::declaration::verify::{
     Parameters, bounds_valid, function_valid, parameters, scalar_const_valid,
@@ -44,10 +42,11 @@ pub fn validate(
     items: &[PublicItem],
     module: &ModuleIdentity,
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<(), LayoutValidationError> {
     let invalid = || LayoutValidationError::Invalid;
-    let root = definitions.lookup_root(module).ok_or_else(invalid)?;
+    let root = DefinitionId::root((module).clone())
+        .ok()
+        .ok_or_else(invalid)?;
     let mut aggregate_names = HashSet::new();
     let mut trait_names = HashSet::new();
     let mut interface_identities = HashSet::new();
@@ -61,18 +60,17 @@ pub fn validate(
             .check()
             .map_err(|_| LayoutValidationError::Cancelled)?;
         let valid = match item {
-            PublicItem::Function(function) => definitions
-                .lookup_child(root, DefinitionKind::Function, &function.name, 0)
-                .is_some_and(|id| {
-                    function_valid(function, id, &Parameters::new(), None, cancel, definitions)
-                }),
+            PublicItem::Function(function) => (root)
+                .child(DefinitionKind::Function, &function.name, 0)
+                .ok()
+                .is_some_and(|id| function_valid(function, &id, &Parameters::new(), None, cancel)),
             PublicItem::Static(value) => {
                 value.supplier == *module
                     && value.visibility == Visibility::Public
-                    && value.valid(definitions, cancel)
+                    && value.valid(cancel)
             }
             PublicItem::Const(value) => {
-                type_valid(&value.ty, &Parameters::new(), None, cancel, definitions)
+                type_valid(&value.ty, &Parameters::new(), None, cancel)
                     && if value.ty == Ty::Builtin(BuiltinType::Char)
                         || value.value.starts_with("const-v1:char:")
                     {
@@ -83,30 +81,31 @@ pub fn validate(
             }
             PublicItem::Type(ty) => {
                 let kind = ty.kind.definition_kind();
-                let Some(owner) = definitions.lookup_child(root, kind, &ty.name, 0) else {
+                let Some(owner) = (root).child(kind, &ty.name, 0).ok() else {
                     return Err(invalid());
                 };
                 aggregate_names.insert(&ty.name)
                     // Interface fields are frontend facts until native field adapters exist.
                     && (!matches!(ty.kind, TypeDefKind::NativeStorage(_)) || ty.fields.is_empty())
-                    && type_definition_valid(ty, owner, cancel, definitions)
+                    && type_definition_valid(ty, &owner, cancel)
             }
             PublicItem::Trait(ty) => {
                 trait_names.insert(&ty.name)
-                    && definitions
-                        .lookup_child(root, DefinitionKind::Trait, &ty.name, 0)
-                        .is_some_and(|id| trait_valid(ty, id, cancel, definitions))
+                    && (root)
+                        .child(DefinitionKind::Trait, &ty.name, 0)
+                        .ok()
+                        .is_some_and(|id| trait_valid(ty, &id, cancel))
             }
             PublicItem::InherentTable(table) => {
                 let owner = &table.declaration;
-                let params = (interface_identities.insert(owner)
-                    && definitions.resolve(*owner).is_ok_and(|view| {
-                        view.module() == module
-                            && view.segments().count() == 1
-                            && view.last().is_some_and(|part| {
-                                part.kind == DefinitionKind::Impl && part.name.is_empty()
-                            })
-                    }))
+                let params = (interface_identities.insert(owner) && {
+                    let view = &owner;
+                    view.module() == module
+                        && view.depth() == 1
+                        && last_segment(view).is_some_and(|part| {
+                            part.kind == DefinitionKind::Impl && part.name.is_empty()
+                        })
+                })
                 .then(|| parameters(&table.generic_params, owner, &Parameters::new()))
                 .flatten();
                 params.is_some_and(|params| {
@@ -115,40 +114,34 @@ pub fn validate(
                         && owns_inherent_methods(
                             module,
                             &table.for_type,
-                            receivers.owner(&table.for_type, definitions),
+                            receivers.owner(&table.for_type),
                         )
-                        && bounds_valid(&table.bounds, &params, cancel, definitions)
-                        && type_valid(&table.for_type, &params, None, cancel, definitions)
+                        && bounds_valid(&table.bounds, &params, cancel)
+                        && type_valid(&table.for_type, &params, None, cancel)
                         && table.methods.iter().all(|method| {
                             names.insert(&method.name)
                                 && method.params.first().is_none_or(|receiver| {
                                     receiver.name != "self" || receiver.ty == table.for_type
                                 })
-                                && definitions
-                                    .lookup_child(*owner, DefinitionKind::Method, &method.name, 0)
+                                && (owner)
+                                    .child(DefinitionKind::Method, &method.name, 0)
+                                    .ok()
                                     .is_some_and(|id| {
-                                        function_valid(
-                                            method,
-                                            id,
-                                            &params,
-                                            None,
-                                            cancel,
-                                            definitions,
-                                        )
+                                        function_valid(method, &id, &params, None, cancel)
                                     })
                         })
                 })
             }
             PublicItem::InterfaceTable(table) => {
                 let owner = &table.declaration;
-                let params = (interface_identities.insert(owner)
-                    && definitions.resolve(*owner).is_ok_and(|view| {
-                        view.module() == module
-                            && view.segments().count() == 1
-                            && view.last().is_some_and(|part| {
-                                part.kind == DefinitionKind::Impl && part.name.is_empty()
-                            })
-                    }))
+                let params = (interface_identities.insert(owner) && {
+                    let view = &owner;
+                    view.module() == module
+                        && view.depth() == 1
+                        && last_segment(view).is_some_and(|part| {
+                            part.kind == DefinitionKind::Impl && part.name.is_empty()
+                        })
+                })
                 .then(|| parameters(&table.generic_params, owner, &Parameters::new()))
                 .flatten();
                 params.is_some_and(|params| {
@@ -161,25 +154,19 @@ pub fn validate(
                                 && scalar_const_valid(&member.ty, &member.value)
                         })
                     }) && table.method_origins.len() <= table.methods.len()
-                        && bounds_valid(&table.bounds, &params, cancel, definitions)
-                        && families_valid(table, &params, cancel, definitions)
-                        && (table.bridge.is_none() || bridge_shape_valid(table, definitions))
+                        && bounds_valid(&table.bounds, &params, cancel)
+                        && families_valid(table, &params, cancel)
+                        && (table.bridge.is_none() || bridge_shape_valid(table))
                         && matches!(table.trait_type, Ty::Trait(_))
-                        && type_valid(&table.trait_type, &params, None, cancel, definitions)
-                        && type_valid(&table.for_type, &params, None, cancel, definitions)
+                        && type_valid(&table.trait_type, &params, None, cancel)
+                        && type_valid(&table.for_type, &params, None, cancel)
                         && table.methods.iter().all(|method| {
                             methods.insert(&method.name)
-                                && definitions
-                                    .lookup_child(*owner, DefinitionKind::Method, &method.name, 0)
+                                && (owner)
+                                    .child(DefinitionKind::Method, &method.name, 0)
+                                    .ok()
                                     .is_some_and(|id| {
-                                        function_valid(
-                                            method,
-                                            id,
-                                            &params,
-                                            None,
-                                            cancel,
-                                            definitions,
-                                        )
+                                        function_valid(method, &id, &params, None, cancel)
                                     })
                         })
                 })
@@ -202,20 +189,17 @@ pub fn validate(
         let Ty::Trait(instance) = &table.trait_type else {
             return Err(invalid());
         };
-        let declaration = definitions
-            .resolve(instance.declaration)
-            .map_err(|_| invalid())?;
+        let declaration = &instance.declaration;
         if declaration.module() != module {
             continue;
         }
-        if declaration.segments().count() != 1
-            || !declaration
-                .last()
+        if declaration.depth() != 1
+            || !last_segment(declaration)
                 .is_some_and(|part| part.kind == DefinitionKind::Trait && part.occurrence == 0)
         {
             return Err(invalid());
         }
-        let Some(trait_name) = declaration.last().map(|part| part.name) else {
+        let Some(trait_name) = last_segment(declaration).map(|part| part.name) else {
             return Err(invalid());
         };
         let Some(PublicItem::Trait(interface)) = items
@@ -225,7 +209,7 @@ pub fn validate(
             // Private traits are absent from the public ABI table.
             continue;
         };
-        if !interface_contract_matches(table, interface, cancel, definitions) {
+        if !interface_contract_matches(table, interface, cancel) {
             cancel
                 .check()
                 .map_err(|_| LayoutValidationError::Cancelled)?;
@@ -238,7 +222,7 @@ pub fn validate(
 // Intrinsic bridges are either closed receivers or canonical tuple templates.
 // A tuple template requires an exact element capability for each binder; it
 // cannot introduce arbitrary implementations or infer conformance at runtime.
-fn bridge_shape_valid(table: &InterfaceTable, definitions: &DefinitionTable) -> bool {
+fn bridge_shape_valid(table: &InterfaceTable) -> bool {
     if table.generic_params.is_empty() {
         return table.bounds.is_empty()
             && table.for_type.is_concrete()
@@ -248,7 +232,7 @@ fn bridge_shape_valid(table: &InterfaceTable, definitions: &DefinitionTable) -> 
         return false;
     };
     matches!(
-        Protocol::from_definition(&interface.declaration, definitions),
+        Protocol::from_definition(&interface.declaration),
         Some(Protocol::PartialEq | Protocol::Eq | Protocol::Hash)
     ) && table.trait_type.is_concrete()
         && table.for_type
@@ -275,7 +259,6 @@ pub fn validate_trait_references(
     references: &[TraitContract],
     module: &ModuleIdentity,
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<(), LayoutValidationError> {
     if references.len() > decode_limits::MAX_NESTED_RECORDS {
         return Err(LayoutValidationError::Invalid);
@@ -285,14 +268,8 @@ pub fn validate_trait_references(
         cancel
             .check()
             .map_err(|_| LayoutValidationError::Cancelled)?;
-        if !identities.insert(reference.declaration)
-            || !trait_reference_valid(
-                &reference.abi,
-                reference.declaration,
-                module,
-                cancel,
-                definitions,
-            )
+        if !identities.insert(reference.declaration.clone())
+            || !trait_reference_valid(&reference.abi, &reference.declaration, module, cancel)
         {
             return Err(LayoutValidationError::Invalid);
         }
@@ -310,7 +287,7 @@ pub fn trait_references_match<'a>(
         cancel
             .check()
             .map_err(|_| LayoutValidationError::Cancelled)?;
-        if lookup(reference.declaration) != Some(&reference.abi) {
+        if lookup(reference.declaration.clone()) != Some(&reference.abi) {
             return Ok(false);
         }
     }
@@ -322,7 +299,6 @@ pub fn validate_trait_contracts(
     items: &[PublicItem],
     module: &ModuleIdentity,
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<(), LayoutValidationError> {
     let mut names = HashSet::new();
     for contract in contracts {
@@ -330,9 +306,9 @@ pub fn validate_trait_contracts(
             .check()
             .map_err(|_| LayoutValidationError::Cancelled)?;
         let id = &contract.declaration;
-        if definitions.resolve(*id).map(|view| view.module()) != Ok(module)
+        if (id).module() != module
             || !names.insert(&contract.abi.name)
-            || !trait_valid(&contract.abi, *id, cancel, definitions)
+            || !trait_valid(&contract.abi, id, cancel)
         {
             return Err(LayoutValidationError::Invalid);
         }
@@ -353,12 +329,10 @@ pub fn validate_trait_contracts(
         let Ty::Trait(instance) = &table.trait_type else {
             return Err(LayoutValidationError::Invalid);
         };
-        let declaration = definitions
-            .resolve(instance.declaration)
-            .map_err(|_| LayoutValidationError::Invalid)?;
+        let declaration = &instance.declaration;
         if declaration.module() != module
             || items.iter().any(|item| {
-                matches!(item, PublicItem::Trait(public) if declaration.last().is_some_and(|part| part.name == public.name))
+                matches!(item, PublicItem::Trait(public) if last_segment(declaration).is_some_and(|part| part.name == public.name))
             })
         {
             continue;
@@ -369,7 +343,7 @@ pub fn validate_trait_contracts(
         else {
             return Err(LayoutValidationError::Invalid);
         };
-        if !interface_contract_matches(table, &contract.abi, cancel, definitions) {
+        if !interface_contract_matches(table, &contract.abi, cancel) {
             cancel
                 .check()
                 .map_err(|_| LayoutValidationError::Cancelled)?;
@@ -394,15 +368,14 @@ pub fn interface_contract_matches(
     table: &InterfaceTable,
     interface: &TraitDef,
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> bool {
     let Ty::Trait(instance) = &table.trait_type else {
         return false;
     };
     let mut matched = HashSet::new();
-    interface_constants_match(table, interface, definitions)
+    interface_constants_match(table, interface)
         && instance.arguments.len() == interface.generic_params.len()
-        && interface_families_match(table, interface, cancel, definitions)
+        && interface_families_match(table, interface, cancel)
         && instance.associated_types.len()
             == interface
                 .associated_types
@@ -415,7 +388,7 @@ pub fn interface_contract_matches(
             .filter(|member| member.generic_params.is_empty())
             .all(|member| instance.associated_types.contains_key(&member.declaration))
         && required_methods_present(table, interface)
-        && method_origins_valid(table, interface, definitions)
+        && method_origins_valid(table, interface)
         && table.methods.iter().all(|method| {
             cancel.check().is_ok()
                 && interface.methods.iter().any(|declared| {
@@ -426,71 +399,48 @@ pub fn interface_contract_matches(
         })
 }
 
-pub fn interface_constants_match(
-    table: &InterfaceTable,
-    interface: &TraitDef,
-    definitions: &DefinitionTable,
-) -> bool {
+pub fn interface_constants_match(table: &InterfaceTable, interface: &TraitDef) -> bool {
     {
         let mut names = HashSet::new();
         table.associated_consts.iter().all(|member| {
             names.insert(&member.name)
                 && interface.associated_consts.iter().any(|declared| {
-                    definitions
-                        .resolve(declared.declaration)
-                        .ok()
-                        .and_then(|view| view.last())
-                        .is_some_and(|part| part.name == member.name)
+                    last_segment(&declared.declaration).is_some_and(|part| part.name == member.name)
                         && declared.ty == member.ty
                         && scalar_const_valid(&member.ty, &member.value)
                 })
         }) && interface.associated_consts.iter().all(|member| {
             member.default_value.is_some()
                 || table.associated_consts.iter().any(|actual| {
-                    definitions
-                        .resolve(member.declaration)
-                        .ok()
-                        .and_then(|view| view.last())
-                        .is_some_and(|part| part.name == actual.name)
+                    last_segment(&member.declaration).is_some_and(|part| part.name == actual.name)
                 })
         })
     }
 }
 
-fn families_valid(
-    table: &InterfaceTable,
-    outer: &Parameters,
-    cancel: &CancellationToken,
-    definitions: &DefinitionTable,
-) -> bool {
+fn families_valid(table: &InterfaceTable, outer: &Parameters, cancel: &CancellationToken) -> bool {
     let Ty::Trait(interface) = &table.trait_type else {
         return false;
     };
     let mut seen = HashSet::new();
     table.associated_type_families.iter().all(|family| {
-        let name = definitions
-            .resolve(family.declaration)
+        let name = last_segment(&family.declaration).map_or("", |part| part.name);
+        let Some(owner) = (table.declaration)
+            .child(DefinitionKind::AssociatedType, name, 0)
             .ok()
-            .and_then(|view| view.last())
-            .map_or("", |part| part.name);
-        let Some(owner) =
-            definitions.lookup_child(table.declaration, DefinitionKind::AssociatedType, name, 0)
         else {
             return false;
         };
         !name.is_empty()
             && seen.insert(&family.declaration)
-            && Some(family.declaration)
-                == definitions.lookup_child(
-                    interface.declaration,
-                    DefinitionKind::AssociatedType,
-                    name,
-                    0,
-                )
+            && Some(family.declaration.clone())
+                == (interface.declaration)
+                    .child(DefinitionKind::AssociatedType, name, 0)
+                    .ok()
             && !family.generic_params.is_empty()
             && parameters(&family.generic_params, &owner, outer).is_some_and(|params| {
-                bounds_valid(&family.bounds, &params, cancel, definitions)
-                    && type_valid(&family.value, &params, None, cancel, definitions)
+                bounds_valid(&family.bounds, &params, cancel)
+                    && type_valid(&family.value, &params, None, cancel)
             })
     })
 }
@@ -499,7 +449,6 @@ pub fn interface_families_match(
     table: &InterfaceTable,
     interface: &TraitDef,
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> bool {
     let Ty::Trait(instance) = &table.trait_type else {
         return false;
@@ -534,8 +483,7 @@ pub fn interface_families_match(
             substitution.bind(&expected.owner, expected.position, actual);
         }
         substitution.bind_receiver(&instance.declaration, &table.for_type);
-        let Ok(expected) = substitution.apply_bounds(&member.parameter_bounds, definitions, cancel)
-        else {
+        let Ok(expected) = substitution.apply_bounds(&member.parameter_bounds, cancel) else {
             return false;
         };
         cancel.check().is_ok()
@@ -551,28 +499,24 @@ pub fn interface_families_match(
     })
 }
 
-fn method_origins_valid(
-    table: &InterfaceTable,
-    interface: &TraitDef,
-    definitions: &DefinitionTable,
-) -> bool {
+fn method_origins_valid(table: &InterfaceTable, interface: &TraitDef) -> bool {
     let Ty::Trait(instance) = &table.trait_type else {
         return false;
     };
     let mut seen = HashSet::new();
     table.method_origins.iter().all(|origin| {
-        let Ok(view) = definitions.resolve(origin.placement) else {
+        let view = &origin.placement;
+        let Some(name) = last_segment(view) else {
             return false;
         };
-        let Some(name) = view.last() else {
-            return false;
-        };
-        seen.insert(origin.placement)
+        seen.insert(origin.placement.clone())
             && name.kind == DefinitionKind::Method
             && name.occurrence == 0
-            && definitions.parent(origin.placement) == Ok(Some(table.declaration))
-            && definitions.lookup_child(instance.declaration, DefinitionKind::Method, name.name, 0)
-                == Some(origin.authored)
+            && (origin.placement).parent() == Some(&table.declaration)
+            && (instance.declaration)
+                .child(DefinitionKind::Method, name.name, 0)
+                .ok()
+                == Some(origin.authored.clone())
             && interface.methods.iter().any(|declared| {
                 declared.name == name.name
                     && declared.implementation != CallableImplementation::Required
@@ -636,7 +580,6 @@ pub fn interface_methods_match(
     interface: &TraitDef,
     normalize: &impl Fn(&Ty) -> Result<Ty, TypeTransformError>,
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> bool {
     let Ty::Trait(instance) = &table.trait_type else {
         return false;
@@ -656,7 +599,7 @@ pub fn interface_methods_match(
         }
     };
     required_methods_present(table, interface)
-        && method_origins_valid(table, interface, definitions)
+        && method_origins_valid(table, interface)
         && table.methods.iter().all(|implemented| {
             interface
                 .methods

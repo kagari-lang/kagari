@@ -12,10 +12,7 @@ use crate::{
     program::{BytecodeProgram, ModuleRef},
 };
 use kagari_abi::representation::ValueType;
-use kagari_common::{
-    identity::{ModuleIdentity, map::DefinitionContext},
-    span::Span,
-};
+use kagari_common::{identity::ModuleIdentity, span::Span};
 use kagari_contract::ids::{DebugPointId, FunctionRef};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::io::{self, Write};
@@ -76,7 +73,6 @@ fn function() -> BytecodeFunction {
 // Private source-free fixtures cross the real envelope/import/verifier boundary.
 // Rendering never receives an unchecked test function or a source compiler product.
 fn prepare(function: BytecodeFunction) -> PreparedDisassembly {
-    let context = DefinitionContext::new().unwrap();
     let module = BytecodeModule {
         identity: ModuleIdentity::new("fixture", ["body"]).unwrap(),
         source_name: "missing/disassembly/source.kgr".into(),
@@ -98,23 +94,18 @@ fn prepare(function: BytecodeFunction) -> PreparedDisassembly {
         ..Default::default()
     };
     let artifact = KbcArtifact::from_program(
-        crate::program::updates::fixtures::certify(
-            BytecodeProgram {
-                update_evidence: crate::program::updates::empty(),
-                root: ModuleRef::new(0),
-                modules: vec![module],
-                exports: Default::default(),
-            },
-            &context,
-        ),
+        crate::program::updates::fixtures::certify(BytecodeProgram {
+            update_evidence: crate::program::updates::empty(),
+            root: ModuleRef::new(0),
+            modules: vec![module],
+            exports: Default::default(),
+        }),
         ArtifactBuildOptions::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     drop(artifact);
-    drop(context);
     PreparedDisassembly::from_bytes(&bytes).unwrap()
 }
 
@@ -122,13 +113,8 @@ fn render(prepared: &PreparedDisassembly) -> String {
     let mut output = Vec::new();
     write_body(
         &mut output,
-        &DisplayContext {
-            definitions: prepared.program().definitions(),
-        },
-        &Resolution::new(
-            prepared.program().program(),
-            prepared.program().definitions(),
-        ),
+        &DisplayContext,
+        &Resolution::new(prepared.program().program()),
         0,
         0,
     )
@@ -480,9 +466,7 @@ fn every_body_write_propagates_the_first_io_error_without_flushing() {
         column: Some(3),
     });
     let prepared = prepare(body);
-    let context = DisplayContext {
-        definitions: prepared.program().definitions(),
-    };
+    let context = DisplayContext;
     // Every byte boundary includes header, debug table, annotations, labels,
     // instruction operands and the final newline, not only an initial write.
     for remaining in 0..render(&prepared).len() {
@@ -493,7 +477,7 @@ fn every_body_write_propagates_the_first_io_error_without_flushing() {
         let error = write_body(
             &mut writer,
             &context,
-            &Resolution::new(prepared.program().program(), context.definitions),
+            &Resolution::new(prepared.program().program()),
             0,
             0,
         )

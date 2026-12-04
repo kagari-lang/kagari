@@ -50,35 +50,30 @@ fn source_field_chains_use_offline_contracts_and_evaluate_the_root_once() {
     let mut unbound = schema.bindings();
     bind_make(&mut unbound, trace.clone(), "root");
     let unbound_engine = schema.engine(unbound, None).unwrap();
-    let definitions = DefinitionContext::new().unwrap();
-    let path = schema
-        .count_path()
-        .import_into(&definitions, &Default::default())
-        .unwrap();
+    let path = schema.count_path();
     let calls = trace.clone();
     let adapter = HostPathAdapter::new().with_read(move |context, _| {
         calls.lock().unwrap().push("read");
         context.runtime_mut().collect_garbage().unwrap();
         Ok(ValueView::from(42))
     });
-    let expected = schema.required_types(&definitions);
+    let expected = schema.required_types();
     let engine = schema.engine(bindings, Some(adapter)).unwrap();
     let artifact = schema.artifact(
         &engine,
         "field.kgr",
         "use left as api; fn main() -> i32 { api::make().related.count }",
     );
-    let artifact = adopt_artifact(&definitions, artifact);
-    let required = &artifact.records().program.modules[artifact.records().program.root.index()];
-    assert_eq!(required.path_declarations, vec![path.records().clone()]);
+    let artifact = adopt_artifact(artifact);
+    let required = &artifact.program.modules[artifact.program.root.index()];
+    assert_eq!(required.path_declarations, vec![path.clone()]);
     assert_eq!(required.external_types.len(), expected.len());
     for schema in &expected {
         assert!(required.external_types.contains(schema));
     }
     for (encoded, jit) in [(false, false), (true, false), (true, true)] {
         let artifact = if encoded {
-            KbcArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-                .unwrap()
+            KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
             artifact.clone()
         };
@@ -160,19 +155,12 @@ fn stats_field(name: &str, ty: Ty, access: PathAccess) -> FieldDef {
 fn stats_schema(
     decl: &ModuleDecl,
     hp_access: PathAccess,
-) -> (HostRegistrations, DefinitionMetadata<HostPathDeclaration>) {
-    let context = DefinitionContext::new().unwrap();
-    let owner = context.intern_root(decl.identity()).unwrap();
-    let [stats, player] = ["Stats", "Player"].map(|name| {
-        context
-            .intern_child(owner, DefinitionKind::HostType, name, 0)
-            .unwrap()
-    });
-    let [baseline, hp] = [(player, "baseline"), (stats, "hp")].map(|(id, name)| {
-        context
-            .intern_child(id, DefinitionKind::Field, name, 0)
-            .unwrap()
-    });
+) -> (HostRegistrations, HostPathDeclaration) {
+    let owner = DefinitionId::root(decl.identity().clone()).unwrap();
+    let [stats, player] =
+        ["Stats", "Player"].map(|name| owner.child(DefinitionKind::HostType, name, 0).unwrap());
+    let [baseline, hp] = [(&player, "baseline"), (&stats, "hp")]
+        .map(|(id, name)| id.child(DefinitionKind::Field, name, 0).unwrap());
     let policy = HostTypePolicy {
         ownership: HostTypeOwnership::HostRoot,
         reflection: HostReflectionPolicy::Metadata,
@@ -180,53 +168,41 @@ fn stats_schema(
     };
     let types = [
         (
-            stats,
+            stats.clone(),
             "Stats",
             vec![stats_field("hp", Ty::Builtin(BuiltinType::I32), hp_access)],
         ),
         (
-            player,
+            player.clone(),
             "Player",
             vec![
-                stats_field("baseline", Ty::Host(stats), PathAccess::ReadOnly),
-                stats_field("current", Ty::Host(stats), PathAccess::ReadWrite),
+                stats_field("baseline", Ty::Host(stats.clone()), PathAccess::ReadOnly),
+                stats_field("current", Ty::Host(stats.clone()), PathAccess::ReadWrite),
             ],
         ),
     ]
     .into_iter()
-    .map(|(declaration, name, fields)| {
-        DefinitionMetadata::checked(
-            context.snapshot(),
-            TypeDeclaration {
-                declaration,
-                definition: TypeDef {
-                    name: name.into(),
-                    fields,
-                    kind: TypeDefKind::Host(policy),
-                    generic_params: vec![],
-                    bounds: vec![],
-                    variants: vec![],
-                },
-            },
-            &Default::default(),
-        )
-        .unwrap()
+    .map(|(declaration, name, fields)| TypeDeclaration {
+        declaration,
+        definition: TypeDef {
+            name: name.into(),
+            fields,
+            kind: TypeDefKind::Host(policy),
+            generic_params: vec![],
+            bounds: vec![],
+            variants: vec![],
+        },
     })
     .collect();
-    let path = DefinitionMetadata::checked(
-        context.snapshot(),
-        HostPathDeclaration {
-            root: player,
-            segments: vec![
-                HostPathSegmentDeclaration::Field(baseline),
-                HostPathSegmentDeclaration::Field(hp),
-            ],
-            access: hp_access,
-            schema_epoch: 0,
-        },
-        &Default::default(),
-    )
-    .unwrap();
+    let path = HostPathDeclaration {
+        root: player.clone(),
+        segments: vec![
+            HostPathSegmentDeclaration::Field(baseline),
+            HostPathSegmentDeclaration::Field(hp),
+        ],
+        access: hp_access,
+        schema_epoch: 0,
+    };
     (
         HostRegistrations {
             types,
@@ -394,27 +370,19 @@ fn source_multi_index_virtual_and_trailing_field_use_one_host_path() {
         &["objects"],
         include_str!("../../../../../tests/fixtures/embedding/host/index-multi-provider.kgr"),
     );
-    let definitions = DefinitionContext::new().unwrap();
-    let owner = definitions.intern_root(decl.identity()).unwrap();
-    let [player, child] = ["Player", "Child"].map(|name| {
-        definitions
-            .intern_child(owner, DefinitionKind::HostType, name, 0)
-            .unwrap()
-    });
-    let score = definitions
-        .intern_child(child, DefinitionKind::Field, "score", 0)
-        .unwrap();
+    let owner = DefinitionId::root(decl.identity().clone()).unwrap();
+    let [player, child] =
+        ["Player", "Child"].map(|name| owner.child(DefinitionKind::HostType, name, 0).unwrap());
+    let score = child.child(DefinitionKind::Field, "score", 0).unwrap();
     let types = vec![
         score_schema(
-            &definitions,
-            player,
+            player.clone(),
             "Player",
             HostReflectionPolicy::Metadata,
             vec![],
         ),
         score_schema(
-            &definitions,
-            child,
+            child.clone(),
             "Child",
             HostReflectionPolicy::Metadata,
             vec![stats_field(
@@ -424,38 +392,33 @@ fn source_multi_index_virtual_and_trailing_field_use_one_host_path() {
             )],
         ),
     ];
-    let path = DefinitionMetadata::checked(
-        definitions.snapshot(),
-        HostPathDeclaration {
-            root: player,
-            segments: vec![
-                HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
-                    slot: 1,
-                    collection: Ty::Host(player),
-                    index: Ty::Builtin(BuiltinType::I32),
-                    result: Ty::Host(child),
-                    access: PathAccess::ReadWrite,
-                }),
-                HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
-                    slot: 0,
-                    collection: Ty::Host(child),
-                    index: Ty::Builtin(BuiltinType::I32),
-                    result: Ty::Host(child),
-                    access: PathAccess::ReadWrite,
-                }),
-                HostPathSegmentDeclaration::Virtual(HostVirtualSegmentDeclaration {
-                    name: "selected".into(),
-                    result: Ty::Host(child),
-                    access: PathAccess::ReadWrite,
-                }),
-                HostPathSegmentDeclaration::Field(score),
-            ],
-            access: PathAccess::ReadWrite,
-            schema_epoch: 0,
-        },
-        &Default::default(),
-    )
-    .unwrap();
+    let path = HostPathDeclaration {
+        root: player.clone(),
+        segments: vec![
+            HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
+                slot: 1,
+                collection: Ty::Host(player.clone()),
+                index: Ty::Builtin(BuiltinType::I32),
+                result: Ty::Host(child.clone()),
+                access: PathAccess::ReadWrite,
+            }),
+            HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
+                slot: 0,
+                collection: Ty::Host(child.clone()),
+                index: Ty::Builtin(BuiltinType::I32),
+                result: Ty::Host(child.clone()),
+                access: PathAccess::ReadWrite,
+            }),
+            HostPathSegmentDeclaration::Virtual(HostVirtualSegmentDeclaration {
+                name: "selected".into(),
+                result: Ty::Host(child.clone()),
+                access: PathAccess::ReadWrite,
+            }),
+            HostPathSegmentDeclaration::Field(score),
+        ],
+        access: PathAccess::ReadWrite,
+        schema_epoch: 0,
+    };
     let trace = Arc::new(Mutex::new(Vec::new()));
     let state = Arc::new(AtomicI32::new(10));
     let (reads, value) = (trace.clone(), state.clone());
@@ -488,52 +451,46 @@ fn source_multi_index_virtual_and_trailing_field_use_one_host_path() {
                 target.store(next, Ordering::SeqCst);
             }))
         });
-    let mut other = path.records().clone();
+    let mut other = path.clone();
     for segment in &mut other.segments {
         if let HostPathSegmentDeclaration::Index(index) = segment {
             index.slot = 1 - index.slot;
         }
     }
-    let other = DefinitionMetadata::checked(path.definitions().clone(), other, &Default::default())
-        .unwrap();
-    let make_engine =
-        |selected: &DefinitionMetadata<HostPathDeclaration>,
-         alternate: Option<&DefinitionMetadata<HostPathDeclaration>>| {
-            let mut bindings =
-                bind_score_functions(&decl, &trace, &[("first", 1), ("second", 2), ("rhs", 3)]);
-            bind_score_methods(
-                &mut bindings,
-                selected,
-                2,
-                &[
-                    NativePathOperationKind::Read,
-                    NativePathOperationKind::Add,
-                    NativePathOperationKind::Set,
-                ],
-            );
-            let paths = std::iter::once(selected)
-                .chain(alternate)
-                .map(|path| (path.clone(), adapter.clone()))
-                .collect();
-            provider_engine(
-                Default::default(),
-                vec![bindings],
-                HostRegistrations {
-                    types: types.clone(),
-                    paths,
-                },
-                false,
-            )
-        };
+    let make_engine = |selected: &HostPathDeclaration, alternate: Option<&HostPathDeclaration>| {
+        let mut bindings =
+            bind_score_functions(&decl, &trace, &[("first", 1), ("second", 2), ("rhs", 3)]);
+        bind_score_methods(
+            &mut bindings,
+            selected,
+            2,
+            &[
+                NativePathOperationKind::Read,
+                NativePathOperationKind::Add,
+                NativePathOperationKind::Set,
+            ],
+        );
+        let paths = std::iter::once(selected)
+            .chain(alternate)
+            .map(|path| (path.clone(), adapter.clone()))
+            .collect();
+        provider_engine(
+            Default::default(),
+            vec![bindings],
+            HostRegistrations {
+                types: types.clone(),
+                paths,
+            },
+            false,
+        )
+    };
     let engine = make_engine(&path, None);
     let source =
         include_str!("../../../../../tests/fixtures/embedding/host/mixed-score-operations.kgr");
     let checked = check(&engine, "game", "multi-index.kgr", source).unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     {
-        let decoded =
-            KbcArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-                .unwrap();
+        let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
         let compilation =
             Compilation::from_artifact(decoded, &Default::default(), &Default::default()).unwrap();
         let mut missing = engine.runtime(Default::default());
@@ -558,15 +515,14 @@ fn source_multi_index_virtual_and_trailing_field_use_one_host_path() {
         );
         assert!(trace.lock().unwrap().is_empty());
     }
-    let root_module = &artifact.records().program.modules[artifact.records().program.root.index()];
+    let root_module = &artifact.program.modules[artifact.program.root.index()];
     assert_eq!(root_module.path_declarations.len(), 1);
     assert_eq!(root_module.external_types.len(), 2);
     for (encoded, jit) in [(false, false), (true, false), (true, true)] {
         state.store(10, Ordering::SeqCst);
         trace.lock().unwrap().clear();
         let artifact = if encoded {
-            KbcArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-                .unwrap()
+            KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
             artifact.clone()
         };
@@ -761,10 +717,7 @@ fn source_host_writes_commit_after_rhs_and_preserve_completed_rhs_effects_on_fai
             let artifact = schema.artifact(&engine, "write.kgr", &text);
             for (encoded, jit) in [(false, false), (true, false), (true, true)] {
                 let artifact = if encoded {
-                    KbcArtifact::from_bytes(
-                        &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-                    )
-                    .unwrap()
+                    KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
                 } else {
                     artifact.clone()
                 };

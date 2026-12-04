@@ -12,7 +12,7 @@ use kagari_hir::{
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_syntax::ast::borrow::AstNode;
-use kagari_types::language::{Protocol, identity as protocol_identity};
+use kagari_types::language::Protocol;
 use std::collections::{HashMap, HashSet};
 
 #[test]
@@ -58,7 +58,7 @@ fn authored_standard_inventory_preserves_every_named_source_site() {
                 Some(((range.start, range.end), declaration))
             })
             .collect();
-        let other = independent.file(document.id()).unwrap();
+
         for node in syntax.descendants() {
             let Some(name) = node.declaration_name() else {
                 continue;
@@ -78,46 +78,23 @@ fn authored_standard_inventory_preserves_every_named_source_site() {
             assert_eq!(metadata.declaration, **declaration);
             assert_eq!(metadata.documentation, node.documentation());
             assert_eq!(metadata.written_signature, node.text());
-            assert!(
-                independent
-                    .queries()
-                    .documentation(&declaration.id)
-                    .is_none()
-            );
-
-            let DeclarationId::Definition(id) = declaration.id else {
-                panic!("expected definition for {}", declaration.name);
-            };
-            let path = file
-                .declarations()
-                .definitions()
-                .resolve(id)
-                .unwrap()
-                .to_name();
-            let other_id = other.declarations().definitions().lookup(&path).unwrap();
             let other = independent
                 .queries()
-                .documentation(&DeclarationId::Definition(other_id))
+                .documentation(&declaration.id)
                 .unwrap();
-            assert_ne!(other.declaration.id, declaration.id);
-            assert_eq!(other.declaration.name, declaration.name);
-            assert_eq!(
-                other.declaration.source_location(),
-                declaration.source_location()
-            );
+            assert_eq!(other.declaration, **declaration);
             assert_eq!(other.documentation, metadata.documentation);
             assert_eq!(other.written_signature, metadata.written_signature);
         }
     }
     assert!(!identities.is_empty());
     for kind in Protocol::ALL {
-        let name = protocol_identity(kind);
+        let name = kind.definition();
         let owner = snapshot
             .files()
             .find(|file| file.source().module_identity() == name.module())
             .unwrap();
-        let id =
-            DeclarationId::Definition(owner.declarations().definitions().lookup(&name).unwrap());
+        let id = DeclarationId::Definition(name);
         let doc = snapshot.queries().documentation(&id).unwrap();
         assert_eq!(
             doc.declaration.source_location().unwrap().file,
@@ -176,19 +153,13 @@ impl Items for Values {
         let DeclarationId::Definition(identity) = &declaration.id else {
             panic!("associated declaration identity")
         };
-        let path = file
-            .declarations()
-            .definitions()
-            .resolve(*identity)
-            .unwrap()
-            .to_name();
-        let segments = path.segments();
+        let segments = identity.segments();
         assert_eq!(segments[0].kind, owner);
         assert_eq!(
             segments[1].kind,
             kagari_common::identity::DefinitionKind::AssociatedType
         );
-        assert!(identities.insert(*identity));
+        assert!(identities.insert(identity.clone()));
         assert_eq!(file.declarations().get(&declaration.id), Some(declaration));
         let metadata = snapshot.queries().documentation(&declaration.id).unwrap();
         assert_eq!(metadata.documentation, documentation);
@@ -419,18 +390,9 @@ fn authored_native_docs_and_navigation_keep_snapshot_owned_locations() {
             target.signature.implementation,
             FunctionImplementation::Native(Default::default())
         );
-        assert_eq!(
-            file.definitions()
-                .resolve(target.declaration)
-                .unwrap()
-                .to_name(),
-            echo
-        );
+        assert_eq!(target.declaration, echo);
         let docs = queries.documentation_at(root, offset).unwrap();
-        assert_eq!(
-            docs.declaration.id,
-            DeclarationId::Definition(target.declaration)
-        );
+        assert_eq!(docs.declaration.id, DeclarationId::Definition(echo.clone()));
         assert_eq!(docs.documentation, "Echo Native documentation.");
         assert_eq!(queries.definition_at(root, offset), Some(&docs.declaration));
         assert_eq!(

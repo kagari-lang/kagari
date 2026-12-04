@@ -11,7 +11,6 @@ use crate::{
     runtime::Runtime,
 };
 use kagari_bytecode::program::BytecodeProgram;
-use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_runtime::{
     Runtime as CoreRuntime, RuntimeConfig,
@@ -36,7 +35,7 @@ pub(super) fn prepare_static_program(
         return engine.prepare(&checked, Default::default()).unwrap();
     }
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     Compilation::from_artifact(
         BytecodeArtifact::from_bytes(&bytes).unwrap(),
         &Default::default(),
@@ -356,7 +355,7 @@ fn persistent_static_hash_comparators_use_current_bodies_and_helpers(#[case] dec
 }
 */
 
-fn prepare(engine: &KagariEngine, source: &str) -> DefinitionMetadata<BytecodeProgram> {
+fn prepare(engine: &KagariEngine, source: &str) -> BytecodeProgram {
     let artifact = engine
         .compile_to_artifact(
             SourceFile::new("generic-reload.kgr", source),
@@ -370,7 +369,7 @@ fn prepare_with_demands(
     engine: &KagariEngine,
     source: &str,
     baseline: &ExecutableModule,
-) -> DefinitionMetadata<BytecodeProgram> {
+) -> BytecodeProgram {
     let checked = engine
         .compile_source(SourceFile::new("generic-reload.kgr", source))
         .unwrap();
@@ -386,14 +385,9 @@ fn prepare_with_demands(
     decode_program(compilation.export(options).unwrap())
 }
 
-fn decode_program(
-    artifact: DefinitionMetadata<BytecodeArtifact>,
-) -> DefinitionMetadata<BytecodeProgram> {
-    let (definitions, artifact) =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap()
-            .into_parts();
-    DefinitionMetadata::checked(definitions, artifact.program, &Default::default()).unwrap()
+fn decode_program(artifact: BytecodeArtifact) -> BytecodeProgram {
+    let artifact = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
+    artifact.program
 }
 
 /// Compare released executions/values against a cold graph of the current product.
@@ -401,7 +395,7 @@ fn decode_program(
 fn assert_cold_reclamation(
     runtime: &mut CoreRuntime,
     installed: &InstalledProgram,
-    current: DefinitionMetadata<BytecodeProgram>,
+    current: BytecodeProgram,
 ) {
     let mut cold = portable::installation(None, &Default::default())
         .unwrap()
@@ -441,8 +435,7 @@ fn retained_local_function_values_call_current_bodies_and_clean_up_all_exits() {
         .iter()
         .find(|contract| contract.abi.name == "Run")
         .unwrap();
-    let run = ModuleDecl::method_id(contract.declaration, "run", old.definitions()).unwrap();
-    let run_path = old.definitions().resolve(run).unwrap().to_name();
+    let run = ModuleDecl::method_id(&contract.declaration, "run").unwrap();
     let old_key = old.key();
     let mut vm = runtime;
     vm.collect_garbage().unwrap();
@@ -460,7 +453,6 @@ fn retained_local_function_values_call_current_bodies_and_clean_up_all_exits() {
     .unwrap();
     let _current_program = _old_program.clone();
     let current = vm.select_program(&_current_program).unwrap();
-    let current_run = current.definitions().lookup(&run_path).unwrap();
     drop(old);
     vm.collect_garbage().unwrap();
     assert!(vm.modules().loaded(old_key).is_some());
@@ -468,7 +460,7 @@ fn retained_local_function_values_call_current_bodies_and_clean_up_all_exits() {
         .execute_module(&current, "make", vm.execution_options())
         .unwrap()
         .return_value;
-    for (value, method, expected) in [(&saved, &run, 43), (&fresh, &current_run, 43)] {
+    for (value, method, expected) in [(&saved, &run, 43), (&fresh, &run, 43)] {
         assert_eq!(
             vm.invoke_interface_method(value, method, &[RootedValue::from(0_i32)])
                 .unwrap()
@@ -491,7 +483,7 @@ fn retained_local_function_values_call_current_bodies_and_clean_up_all_exits() {
     let mut session = support::cancel_after(&mut vm, &current, 48);
     let error = session
         .runtime_mut()
-        .invoke_interface_method(&fresh, &current_run, &[RootedValue::from(3_i32)])
+        .invoke_interface_method(&fresh, &run, &[RootedValue::from(3_i32)])
         .unwrap_err();
     drop(session);
     assert!(format!("{error:?}").contains("cancel"), "{error:?}");
@@ -535,15 +527,12 @@ fn retained_generic_default_and_override_closures_use_current_operations_after_r
         .iter()
         .find(|contract| contract.abi.name == "Run")
         .unwrap();
-    let run = ModuleDecl::method_id(contract.declaration, "run", old.definitions()).unwrap();
+    let run = ModuleDecl::method_id(&contract.declaration, "run").unwrap();
     let selected_default =
-        ModuleDecl::method_id(contract.declaration, "selected_default", old.definitions()).unwrap();
-    let constructed =
-        ModuleDecl::method_id(contract.declaration, "constructed", old.definitions()).unwrap();
+        ModuleDecl::method_id(&contract.declaration, "selected_default").unwrap();
+    let constructed = ModuleDecl::method_id(&contract.declaration, "constructed").unwrap();
     let late_constructed =
-        ModuleDecl::method_id(contract.declaration, "late_constructed", old.definitions()).unwrap();
-    let method_paths = [run, selected_default, constructed, late_constructed]
-        .map(|id| old.definitions().resolve(id).unwrap().to_name());
+        ModuleDecl::method_id(&contract.declaration, "late_constructed").unwrap();
     let old_key = old.key();
     let mut vm = runtime;
     let saved = vm
@@ -559,12 +548,6 @@ fn retained_generic_default_and_override_closures_use_current_operations_after_r
     .unwrap();
     let _current_program = _old_program.clone();
     let current = vm.select_program(&_current_program).unwrap();
-    let [
-        current_run,
-        current_selected_default,
-        current_constructed,
-        current_late_constructed,
-    ] = method_paths.map(|path| current.definitions().lookup(&path).unwrap());
     drop(old);
     vm.collect_garbage().unwrap();
     assert!(vm.modules().loaded(old_key).is_some());
@@ -579,7 +562,7 @@ fn retained_generic_default_and_override_closures_use_current_operations_after_r
             .unwrap()
     );
     assert!(
-        !vm.invoke_interface_method(&fresh, &current_run, &[])
+        !vm.invoke_interface_method(&fresh, &run, &[])
             .unwrap()
             .as_bool()
             .unwrap()
@@ -591,7 +574,7 @@ fn retained_generic_default_and_override_closures_use_current_operations_after_r
             .unwrap()
     );
     assert!(
-        !vm.invoke_interface_method(&fresh, &current_selected_default, &[])
+        !vm.invoke_interface_method(&fresh, &selected_default, &[])
             .unwrap()
             .as_bool()
             .unwrap()
@@ -603,7 +586,7 @@ fn retained_generic_default_and_override_closures_use_current_operations_after_r
             .unwrap()
     );
     assert!(
-        !vm.invoke_interface_method(&fresh, &current_constructed, &[])
+        !vm.invoke_interface_method(&fresh, &constructed, &[])
             .unwrap()
             .as_bool()
             .unwrap()
@@ -615,7 +598,7 @@ fn retained_generic_default_and_override_closures_use_current_operations_after_r
             .unwrap()
     );
     assert!(
-        !vm.invoke_interface_method(&fresh, &current_late_constructed, &[])
+        !vm.invoke_interface_method(&fresh, &late_constructed, &[])
             .unwrap()
             .as_bool()
             .unwrap()
@@ -648,8 +631,7 @@ fn retained_generic_try_calls_use_current_carrier_operations() {
         .iter()
         .find(|contract| contract.abi.name == "Run")
         .unwrap();
-    let run = ModuleDecl::method_id(contract.declaration, "run", old.definitions()).unwrap();
-    let run_path = old.definitions().resolve(run).unwrap().to_name();
+    let run = ModuleDecl::method_id(&contract.declaration, "run").unwrap();
     let old_key = old.key();
     let mut vm = runtime;
     let saved = vm
@@ -669,7 +651,6 @@ fn retained_generic_try_calls_use_current_carrier_operations() {
     .unwrap();
     let _current_program = _old_program.clone();
     let current = vm.select_program(&_current_program).unwrap();
-    let current_run = current.definitions().lookup(&run_path).unwrap();
     drop(old);
     vm.collect_garbage().unwrap();
     assert!(vm.modules().loaded(old_key).is_some());
@@ -689,13 +670,13 @@ fn retained_generic_try_calls_use_current_carrier_operations() {
         43
     );
     assert_eq!(
-        vm.invoke_interface_method(&fresh, &current_run, &[])
+        vm.invoke_interface_method(&fresh, &run, &[])
             .unwrap()
             .as_i32()
             .unwrap(),
         43
     );
-    for (value, method) in [(&stopped, &run), (&fresh_stopped, &current_run)] {
+    for (value, method) in [(&stopped, &run), (&fresh_stopped, &run)] {
         assert_eq!(
             vm.invoke_interface_method(value, method, &[])
                 .unwrap()
@@ -761,7 +742,7 @@ fn content_helper_uses_current_interface_iteration_for_retained_values() {
         .find(|contract| contract.abi.name == "Probe")
         .unwrap();
     let method =
-        ModuleDecl::method_id(contract.declaration, "same", current.definitions()).unwrap();
+        ModuleDecl::method_id(&contract.declaration, "same").unwrap();
     for (root, expected) in [(&saved, false), (&fresh, false)] {
         assert_eq!(
             vm.invoke_interface_method(&probe, &method, &[root.clone(), root.clone()])
@@ -826,7 +807,7 @@ fn shared_collection_comparison_selects_current_operations(
     let old = load_bytecode(&mut runtime, "shared-comparison-reload", original).unwrap();
     let _old_program = old;
     let old = runtime.select_program(&_old_program).unwrap();
-    let old_definitions = old.definitions().clone();
+
     let old_key = old.key();
     let replacement = match preparation {
         ReloadPreparation::BodyOnlyArtifact => prepare(&engine, replacement_source),
@@ -864,15 +845,9 @@ fn shared_collection_comparison_selects_current_operations(
         .iter()
         .find(|contract| contract.abi.name == "Probe")
         .unwrap();
-    let method =
-        ModuleDecl::method_id(contract.declaration, "check", current.definitions()).unwrap();
-    let old_method = old_definitions
-        .lookup(&current.definitions().resolve(method).unwrap().to_name())
-        .unwrap();
-    for (probe, method, expected) in [
-        (&old_probe, &old_method, false),
-        (&fresh_probe, &method, false),
-    ] {
+    let method = ModuleDecl::method_id(&contract.declaration, "check").unwrap();
+    for (probe, method, expected) in [(&old_probe, &method, false), (&fresh_probe, &method, false)]
+    {
         assert_eq!(
             vm.invoke_interface_method(probe, method, slice::from_ref(&factory),)
                 .unwrap()

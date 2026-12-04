@@ -7,10 +7,7 @@ use crate::{
         arguments::{ScopedSignature, TypeArgument},
         compatibility::TypeView,
     },
-    module::{
-        ExecutableModule, ModuleKey,
-        dispatch::{CallRoute, identity::PublicationDefinitions},
-    },
+    module::{ExecutableModule, ModuleKey, dispatch::CallRoute},
     native::{
         binding::NativeResult,
         context::{CallableOwner, LinkedCallable},
@@ -22,7 +19,7 @@ use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget, NativeImportId},
     module::CallableTarget,
 };
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_contract::{callable::shared::SharedCall, ids::FunctionRef};
 use kagari_types::{callable::Signature, ty::Ty};
 use std::{
@@ -42,7 +39,13 @@ pub(super) struct EvidenceKey {
 pub(super) struct EntryBinding {
     route: CallRoute,
     signature: Signature,
-    shared: Option<(Arc<PublicationDefinitions>, SharedCall)>,
+    shared: Option<SharedEntryWitness>,
+}
+
+#[derive(Debug)]
+struct SharedEntryWitness {
+    carrier: ModuleIdentity,
+    contract: SharedCall,
 }
 
 impl EntryBinding {
@@ -56,30 +59,40 @@ impl EntryBinding {
         let shared = self
             .shared
             .as_ref()
-            .map(|(scope, contract)| {
-                selected
-                    .mapping_from(scope.clone())?
-                    .remap(contract, &Default::default())
-                    .map(|metadata| metadata.into_records())
+            .map(|witness| -> NativeResult<_> {
+                // The route's original publication also owns the witness, but
+                // only the carrier member admits its caller-side types and proofs.
+                let carrier = owner
+                    .members()
+                    .find(|member| member.bytecode.identity == witness.carrier)
+                    .ok_or_else(|| {
+                        RuntimeError::module_validation("missing shared call witness carrier")
+                    })?;
+                let contract = selected
+                    .mapping()
+                    .remap(&witness.contract, &Default::default())?;
+                Ok((carrier, contract))
             })
             .transpose()?;
-        let signature = match &shared {
-            Some(contract) => contract.signature.clone(),
-            None => selected
-                .mapping()
-                .remap(&self.signature, &Default::default())?
-                .into_records(),
+        let (scope, signature) = match &shared {
+            Some((carrier, contract)) => (carrier, contract.signature.clone()),
+            None => (
+                owner,
+                selected
+                    .mapping()
+                    .remap(&self.signature, &Default::default())?,
+            ),
         };
         let scoped_signature = Arc::new(ScopedSignature {
-            params: runtime.resolve_type_arguments(owner, &signature.params)?,
+            params: runtime.resolve_type_arguments(scope, &signature.params)?,
             result: runtime
-                .resolve_type_arguments(owner, slice::from_ref(&signature.result))?
+                .resolve_type_arguments(scope, slice::from_ref(&signature.result))?
                 .pop()
                 .ok_or_else(missing)?,
         });
         let origin = runtime.selection_origin(owner)?;
         let (environment, environment_root) = match &shared {
-            Some(contract) => {
+            Some((carrier, contract)) => {
                 let mut conversion = ConversionContext::new(runtime, owner)?;
                 let execution = conversion.execution_id()?;
                 let mut protected = vec![MetadataSource::Revision {
@@ -90,7 +103,7 @@ impl EntryBinding {
                     .runtime_mut()
                     .prepare_selected_shared_environment(
                         execution,
-                        owner,
+                        carrier,
                         None,
                         &selected,
                         contract,
@@ -163,9 +176,6 @@ impl EntryEvidence {
         declaration: DefinitionId,
         arguments: &[TypeArgument],
     ) -> NativeResult<Self> {
-        root.definitions()
-            .resolve(declaration)
-            .map_err(|_| missing())?;
         let same_arguments = |owner: &ExecutableModule, types: &[Ty]| {
             types.len() == arguments.len()
                 && types.iter().zip(arguments).all(|(ty, argument)| {
@@ -285,22 +295,22 @@ impl EntryEvidence {
     pub(super) fn bind(&self) -> NativeResult<EntryBinding> {
         Ok(EntryBinding {
             route: self.owner.bind_call_route(self.key.target)?,
-            signature: self.owner.identity_admission().product(
-                &Signature {
-                    params: self
-                        .signature
-                        .params
-                        .iter()
-                        .map(|argument| argument.ty().clone())
-                        .collect(),
-                    result: self.signature.result.ty().clone(),
-                },
-                &Default::default(),
-            )?,
+            signature: Signature {
+                params: self
+                    .signature
+                    .params
+                    .iter()
+                    .map(|argument| argument.ty().clone())
+                    .collect(),
+                result: self.signature.result.ty().clone(),
+            },
             shared: self
                 .shared
                 .as_ref()
-                .map(|(carrier, contract)| (carrier.publication_definitions(), contract.clone())),
+                .map(|(carrier, contract)| SharedEntryWitness {
+                    carrier: carrier.bytecode.identity.clone(),
+                    contract: contract.clone(),
+                }),
         })
     }
 }

@@ -5,29 +5,24 @@ use crate::{
     native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
     updates::admission::validate_semantics,
 };
+use kagari_common::identity::definition::DefinitionId;
 use kagari_types::{
     declaration::{Param, TraitDef, requirement::NativeCallableRequirement},
-    language::{self, Protocol},
+    language::Protocol,
 };
 use std::slice;
 
 #[test]
 fn native_application_retains_each_exact_module_owned_adapter_environment() {
     let f = Fixture::new();
-    let hash = f
-        .context
-        .intern(&language::identity(Protocol::Hash))
-        .unwrap();
-    let member = f
-        .context
-        .intern_child(hash, DefinitionKind::Method, "hash", 0)
-        .unwrap();
+    let hash = Protocol::Hash.definition();
+    let member = hash.child(DefinitionKind::Method, "hash", 0).unwrap();
     let receiver = Ty::Builtin(BuiltinType::U64);
     let result = Ty::Builtin(BuiltinType::I64);
     let required = NativeCallableRequirement {
         receiver: receiver.clone(),
         interface: NominalTy {
-            declaration: hash,
+            declaration: hash.clone(),
             arguments: vec![],
             associated_types: Default::default(),
         },
@@ -51,7 +46,7 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
             bounds: vec![],
             params: vec![Param {
                 name: "self".into(),
-                ty: Ty::SelfType(hash),
+                ty: Ty::SelfType(hash.clone()),
                 mutable: false,
             }],
             return_type: result.clone(),
@@ -62,12 +57,12 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
     let declaration = NativeDeclaration {
         path_operation: None,
         concrete_result: None,
-        declaration: instance.declaration,
+        declaration: instance.declaration.clone(),
         function: FnDecl {
             name: "native".into(),
             host_policy: None,
             method_policy: MethodPolicy::default(),
-            implementation: CallableImplementation::Native(binding),
+            implementation: CallableImplementation::Native(binding.clone()),
             generic_params: vec![],
             bounds: vec![],
             params: vec![],
@@ -75,18 +70,14 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
         },
         callable_requirements: vec![required.clone()],
     };
-    let other = f
-        .context
-        .intern_root(&ModuleIdentity::single_file("dependency.kgr"))
-        .unwrap();
+    let other = DefinitionId::root(ModuleIdentity::single_file("dependency.kgr")).unwrap();
     let mut candidate = f.evidence();
     let mut imports = Vec::new();
     let mut adapters = Vec::new();
-    for owner in [f.root, other] {
+    for owner in [f.root.clone(), other] {
         let adapter = ConcreteFunctionIdentity {
-            declaration: f
-                .context
-                .intern_child(owner, DefinitionKind::Function, "$derived_Hash", 0)
+            declaration: owner
+                .child(DefinitionKind::Function, "$derived_Hash", 0)
                 .unwrap(),
             arguments: vec![receiver.clone()],
         };
@@ -104,7 +95,7 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
             result_adapter: None,
             generic: None,
             instance: instance.clone(),
-            binding,
+            binding: binding.clone(),
             signature: Signature {
                 params: vec![],
                 result: declaration.function.return_type.clone(),
@@ -128,16 +119,8 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
         .cloned()
         .map(|import| CallRequirement::Native(Box::new(import)))
         .collect();
-    let definitions = f.context.snapshot();
-    let catalog = ProofCatalog::new(
-        vec![],
-        [],
-        [(hash, &contract)],
-        [&declaration],
-        &definitions,
-        &f.cancel,
-    )
-    .unwrap();
+    let catalog =
+        ProofCatalog::new(vec![], [], [(hash, &contract)], [&declaration], &f.cancel).unwrap();
     for import in &imports {
         assert!(
             import
@@ -145,7 +128,15 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
                 .unwrap()
         );
     }
-    validate_semantics(&candidate, &imports, &catalog, &mut f.budget()).unwrap();
+    let direct_declarations = f.direct_declarations();
+    validate_semantics(
+        &candidate,
+        &direct_declarations,
+        &imports,
+        &catalog,
+        &mut f.budget(),
+    )
+    .unwrap();
     let natives: Vec<_> = imports
         .iter()
         .map(|import| NativeClosure {
@@ -192,7 +183,13 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
         Err(UpdateError::InvalidEvidence)
     );
     assert_eq!(
-        validate_semantics(&candidate, &imports[..1], &catalog, &mut f.budget()),
+        validate_semantics(
+            &candidate,
+            &direct_declarations,
+            &imports[..1],
+            &catalog,
+            &mut f.budget()
+        ),
         Err(UpdateError::InvalidEvidence)
     );
     let mut forged = imports[1].clone();
@@ -218,6 +215,7 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
     assert_eq!(
         validate_semantics(
             &candidate,
+            &direct_declarations,
             [&imports[0], &forged],
             &catalog,
             &mut f.budget()
@@ -227,7 +225,13 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
     let mut forged_evidence = candidate.clone();
     forged_evidence.selections[1] = CallRequirement::Native(Box::new(forged));
     assert_eq!(
-        validate_semantics(&forged_evidence, &imports, &catalog, &mut f.budget()),
+        validate_semantics(
+            &forged_evidence,
+            &direct_declarations,
+            &imports,
+            &catalog,
+            &mut f.budget()
+        ),
         Err(UpdateError::InvalidEvidence)
     );
 }

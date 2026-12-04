@@ -2,7 +2,9 @@
 
 use crate::{
     Runtime,
+    host::path_fingerprint::AdmittedPaths,
     interpreter_tests::common::{compile_test_bytecode, round_trip_bytecode},
+    module::VerifiedProgram,
     native::{
         assembly::{ModuleDefinition, ModuleSetBuilder, draft::TraitImplementation},
         binding::{Codec, NativeBinding},
@@ -10,19 +12,21 @@ use crate::{
         catalog::DeclarationCatalog,
         declarations::{FunctionDecl, MethodDecl},
         module::NativeModule,
+        registry::DependencyValidation,
         storage::NativeStorage,
         types::Type,
     },
-    test_support::{bytecode::load_bytecode, native::program::ProgramFixture},
+    test_support::{
+        bytecode::load_bytecode,
+        native::program::{ProgramFixture, free_function_program},
+    },
     value::view::ValueView,
 };
 use kagari_bytecode::{
     module::BytecodeModule,
     program::{ModuleRef, verified::VerifiedBytecodeProgram},
 };
-use kagari_common::identity::{
-    DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::{
     native_import::NativeImport,
     types::{ConcreteFunctionIdentity, PublicItem},
@@ -35,6 +39,62 @@ use kagari_types::{
 };
 
 #[test]
+fn a_verified_sibling_does_not_supply_a_native_binding() {
+    let mut builder = ModuleBuilder::new("dependency::provider", &Default::default()).unwrap();
+    let function = builder
+        .define_function(FunctionDecl::new("value").returns(Type::i32()))
+        .unwrap();
+    builder
+        .bind(
+            function,
+            NativeBinding::new([], Codec::Exact(Type::i32()), |_| {
+                panic!("linking must not invoke the native binding")
+            }),
+        )
+        .unwrap();
+    let module = builder.finish().unwrap();
+    let mut runtime = Runtime::default();
+    module.install(&mut runtime).unwrap();
+    let mut fixture = ProgramFixture::from(free_function_program(module.declaration()));
+    fixture.exports = Default::default();
+    fixture.modules.push(BytecodeModule {
+        identity: ModuleIdentity::root("sibling"),
+        ..Default::default()
+    });
+    fixture.modules.push(BytecodeModule {
+        identity: ModuleIdentity::root("consumer"),
+        dependencies: vec![ModuleRef::new(0), ModuleRef::new(1)],
+        ..Default::default()
+    });
+    fixture.root = ModuleRef::new(2);
+    let program = VerifiedProgram::new(fixture.build(), &Default::default()).unwrap();
+    let [provider, sibling, consumer] = program.modules() else {
+        panic!("expected three modules")
+    };
+    let import = &provider.native_imports[0];
+    let mut validated = DependencyValidation::default();
+    let paths = AdmittedPaths::default();
+    runtime
+        .native_entries
+        .link(import, consumer, &program, &mut validated, &paths)
+        .unwrap();
+    let error = runtime
+        .native_entries
+        .link(import, sibling, &program, &mut validated, &paths)
+        .unwrap_err();
+    assert_eq!(
+        error.kind(),
+        crate::error::RuntimeErrorKind::ModuleValidation
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("native provider is not a dependency"),
+        "{error}"
+    );
+}
+
+#[test]
 fn authored_future_rejects_a_competing_owner_and_wrong_storage_contract() {
     let name = future_declaration();
     let mut runtime = Runtime::default();
@@ -43,7 +103,7 @@ fn authored_future_rejects_a_competing_owner_and_wrong_storage_contract() {
     ty.type_parameter("Output").unwrap();
     ty.native_storage(NativeStorage::future()).unwrap();
     let ty = ty.finish().unwrap();
-    assert_eq!(ty.definitions().lookup(&name), Some(ty.id()));
+    assert_eq!(ty.id(), name);
     let error = duplicate
         .finish()
         .unwrap()
@@ -56,8 +116,7 @@ fn authored_future_rejects_a_competing_owner_and_wrong_storage_contract() {
         "{error}"
     );
 
-    let context = DefinitionContext::new().unwrap();
-    let owner = context.intern(&name).unwrap();
+    let owner = name.clone();
     let artifact = ProgramFixture {
         root: ModuleRef::new(0),
         modules: vec![BytecodeModule {
@@ -74,8 +133,7 @@ fn authored_future_rejects_a_competing_owner_and_wrong_storage_contract() {
         }],
         exports: Default::default(),
     }
-    .metadata(context.snapshot(), &Default::default())
-    .unwrap();
+    .build();
     let error = load_bytecode(&mut runtime, "wrong-future-storage", artifact).unwrap_err();
     assert!(
         error
@@ -90,25 +148,20 @@ fn authored_future_rejects_a_competing_owner_and_wrong_storage_contract() {
 fn unused_public_pin_rejects_a_private_trait_even_without_the_importer() {
     let compile = |source| round_trip_bytecode(compile_test_bytecode(source));
     let public = compile("pub trait Marker {} trait Local {}");
-    let baseline =
-        VerifiedBytecodeProgram::from_metadata(public.clone(), &Default::default()).unwrap();
+    let baseline = VerifiedBytecodeProgram::new(public.clone(), &Default::default()).unwrap();
     let owner = &baseline.program().modules[baseline.program().root.index()].identity;
-    let definitions = baseline.definitions();
-    let id = definitions
-        .lookup_child(
-            definitions.lookup_root(owner).unwrap(),
-            DefinitionKind::Trait,
-            "Marker",
-            0,
-        )
+
+    let id = DefinitionId::root(owner.clone())
+        .ok()
+        .unwrap()
+        .child(DefinitionKind::Trait, "Marker", 0)
+        .ok()
         .unwrap();
     let catalog = DeclarationCatalog::default()
         .with_verified_modules(&baseline, [owner])
         .unwrap();
     let mut importer = ModuleBuilder::new("example::importer", &catalog).unwrap();
-    importer
-        .reference_trait(&definitions.resolve(id).unwrap().to_name())
-        .unwrap();
+    importer.reference_trait(&id.clone()).unwrap();
     let mut runtime = Runtime::default();
     importer.finish().unwrap().install(&mut runtime).unwrap();
 
@@ -132,7 +185,7 @@ fn installed_blanket_rejects_missing_implementation_evidence() {
         let mut traits = Vec::new();
         for (name, member, instance) in [("From", "from", false), ("Into", "into", true)] {
             let id = module.definition(DefinitionKind::Trait, name)?;
-            let declaration = module.definitions().resolve(id).unwrap().to_name();
+            let declaration = id.clone();
             let owner = module.reference_trait(&declaration, 1)?;
             let signature = if instance {
                 MethodDecl::instance(member).returns(owner.parameter(0)?)
@@ -142,7 +195,7 @@ fn installed_blanket_rejects_missing_implementation_evidence() {
                     .returns(owner.receiver()?)
             };
             let method = module.trait_method(id, signature)?;
-            module.define_trait(name, 1, |contract, _| {
+            module.define_trait(name, 1, |contract| {
                 contract.methods.push(method);
                 Ok(())
             })?;
@@ -192,8 +245,7 @@ fn installed_blanket_rejects_missing_implementation_evidence() {
         }],
         exports: Default::default(),
     }
-    .metadata(provider.definitions().clone(), &Default::default())
-    .unwrap();
+    .build();
     let error = load_bytecode(&mut runtime, "incomplete", input).unwrap_err();
     assert!(
         error
@@ -235,11 +287,9 @@ fn provider(wide: bool) -> NativeModule {
     }
     let original = builder.finish().unwrap().to_declaration();
     let catalog = DeclarationCatalog::default();
-    let imported = original
-        .import_into(catalog.types.context(), &Default::default())
-        .unwrap();
-    let mut module = imported.into_records();
-    let CallableImplementation::Native(entry) = module.functions[0].implementation else {
+    let imported = original;
+    let mut module = imported;
+    let CallableImplementation::Native(entry) = module.functions[0].implementation.clone() else {
         unreachable!()
     };
     let mut alias = module.functions[0].clone();
@@ -268,26 +318,21 @@ fn provider(wide: bool) -> NativeModule {
 #[test]
 fn demanded_binding_matches_the_checked_declaration_after_detached_loading() {
     let expected = provider(false).to_declaration();
-    let context = DefinitionContext::new().unwrap();
-    let expected = expected.import_into(&context, &Default::default()).unwrap();
-    expected.records().collect_definitions(&context).unwrap();
-    let mut declarations = expected
-        .records()
-        .native_declarations(&context.snapshot())
-        .unwrap();
+
+    let mut declarations = expected.native_declarations().unwrap();
     for declaration in &mut declarations {
         declaration.function.implementation =
-            CallableImplementation::Native(declaration.declaration);
+            CallableImplementation::Native(declaration.declaration.clone());
     }
     assert_eq!(declarations.len(), 2);
     let imports = declarations
         .iter()
         .map(|declaration| NativeImport {
             instance: ConcreteFunctionIdentity {
-                declaration: declaration.declaration,
+                declaration: declaration.declaration.clone(),
                 arguments: vec![],
             },
-            binding: declaration.declaration,
+            binding: declaration.declaration.clone(),
             signature: Signature {
                 params: vec![],
                 result: declaration.function.return_type.clone(),
@@ -302,16 +347,15 @@ fn demanded_binding_matches_the_checked_declaration_after_detached_loading() {
     let program = ProgramFixture {
         root: ModuleRef::new(0),
         modules: vec![BytecodeModule {
-            identity: expected.records().identity.clone(),
+            identity: expected.identity.clone(),
             native_declarations: declarations,
             native_imports: imports,
             ..Default::default()
         }],
         exports: Default::default(),
     }
-    .build(&context);
-    let program =
-        DefinitionMetadata::checked(context.snapshot(), program, &Default::default()).unwrap();
+    .build();
+    let program = program;
     let mut runtime = Runtime::default();
     let error = load_bytecode(&mut runtime, "missing", program.clone()).unwrap_err();
     assert!(

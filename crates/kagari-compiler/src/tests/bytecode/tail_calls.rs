@@ -6,15 +6,13 @@ use kagari_bytecode::{
     program::verify_program,
     verifier::BytecodeVerificationError,
 };
-use kagari_common::identity::map::DefinitionContext;
 use std::mem;
 
 const SOURCE: &str = include_str!("../../../tests/fixtures/scalar-self-tail.kgr");
 
 #[test]
 fn scalar_self_tail_candidates_keep_the_verified_terminal_pair() {
-    let context = DefinitionContext::new().unwrap();
-    let code = common::adopt_bytecode(&context, common::bytecode_ok(SOURCE));
+    let code = common::bytecode_ok(SOURCE);
     let root = &code.modules[code.root.index()];
     let sum = root.functions.iter().find(|f| f.name == "sum").unwrap();
     assert_eq!(sum.metadata.self_tail_calls.len(), 1);
@@ -42,17 +40,12 @@ fn scalar_self_tail_candidates_keep_the_verified_terminal_pair() {
                 .is_empty()
         );
     }
-    let artifact = KbcArtifact::from_program(
-        code.clone(),
-        Default::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
-    let decoded = common::adopt(&context, KbcArtifact::from_bytes(&bytes).unwrap());
+    let artifact =
+        KbcArtifact::from_program(code.clone(), Default::default(), &Default::default()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
+    let decoded = KbcArtifact::from_bytes(&bytes).unwrap();
     decoded
-        .validate_for_loader(&Default::default(), &context, &Default::default())
+        .validate_for_loader(&Default::default(), &Default::default())
         .unwrap();
     let decoded_sum = decoded.program.modules[code.root.index()]
         .functions
@@ -78,8 +71,7 @@ enum Forgery {
 
 #[test]
 fn forged_tail_candidates_reach_source_free_validation() {
-    let context = DefinitionContext::new().unwrap();
-    let valid = common::adopt_bytecode(&context, common::bytecode_ok(SOURCE));
+    let valid = common::bytecode_ok(SOURCE);
     for forgery in [
         Forgery::OutOfBounds,
         Forgery::Duplicate,
@@ -155,8 +147,8 @@ fn forged_tail_candidates_reach_source_free_validation() {
         // The same instruction stream must independently pass ordinary admission;
         // a malformed call/flow must not make this negative test pass accidentally.
         let candidates = mem::take(&mut function.metadata.self_tail_calls);
-        common::project_bytecode(&context, &mut forged);
-        verify_program(&forged, &context.snapshot(), &Default::default()).unwrap();
+        common::project_bytecode(&mut forged);
+        verify_program(&forged, &Default::default()).unwrap();
         forged.modules[forged.root.index()]
             .functions
             .iter_mut()
@@ -165,24 +157,17 @@ fn forged_tail_candidates_reach_source_free_validation() {
             .metadata
             .self_tail_calls = candidates;
         assert_eq!(
-            verify_program(&forged, &context.snapshot(), &Default::default()),
+            verify_program(&forged, &Default::default()),
             Err(expected.clone()),
             "{forgery:?}"
         );
-        let mut artifact = KbcArtifact::from_program(
-            valid.clone(),
-            Default::default(),
-            &context,
-            &Default::default(),
-        )
-        .unwrap();
+        let mut artifact =
+            KbcArtifact::from_program(valid.clone(), Default::default(), &Default::default())
+                .unwrap();
         artifact.program = forged;
-        let decoded = common::adopt(
-            &context,
-            KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap()).unwrap(),
-        );
+        let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
         assert!(
-            matches!(decoded.validate_for_loader(&Default::default(), &context, &Default::default()),
+            matches!(decoded.validate_for_loader(&Default::default(), &Default::default()),
             Err(ArtifactValidationError::Bytecode(error)) if error == expected),
             "{forgery:?}"
         );

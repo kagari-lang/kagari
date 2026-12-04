@@ -9,7 +9,6 @@ use crate::{
     module::BytecodeModule,
     program::BytecodeProgram,
 };
-use kagari_common::identity::table::DefinitionTable;
 use kagari_contract::{
     callable::{
         construction::evidence::{
@@ -415,10 +414,7 @@ fn type_definition_limit(ty: &TypeDef) -> bool {
             .all(|variant| variant.payload.iter().all(Ty::within_wire_limits))
 }
 
-pub(super) fn module_abi_type_limit(
-    module: &BytecodeModule,
-    definitions: &DefinitionTable,
-) -> bool {
+pub(super) fn module_abi_type_limit(module: &BytecodeModule) -> bool {
     let valid = |ty: &Ty| ty.within_wire_limits();
     if !module
         .named_declarations
@@ -465,7 +461,7 @@ pub(super) fn module_abi_type_limit(
     module
         .native_imports
         .iter()
-        .all(|import| import.structurally_valid(definitions))
+        .all(|import| import.structurally_valid())
         && module.native_declarations.iter().all(|declaration| {
             let function = &declaration.function;
             function_abi_type_limit(function)
@@ -593,10 +589,7 @@ pub(super) fn module_abi_type_limit(
         })
 }
 
-pub(super) fn program_count_limit(
-    program: &BytecodeProgram,
-    definitions: &DefinitionTable,
-) -> Option<&'static str> {
+pub(super) fn program_count_limit(program: &BytecodeProgram) -> Option<&'static str> {
     if program.modules.len() > MAX_ARTIFACT_MODULES {
         return Some("too many modules");
     }
@@ -612,7 +605,7 @@ pub(super) fn program_count_limit(
         if !module_nested_count_limit(module, &mut nested_records) {
             return Some("nested module record limit exceeded");
         }
-        if !module_abi_type_limit(module, definitions) {
+        if !module_abi_type_limit(module) {
             return Some("ABI type resource limit exceeded");
         }
         functions = functions.saturating_add(module.functions.len());
@@ -727,10 +720,7 @@ pub(super) fn metadata_count_limit(
     None
 }
 
-pub(super) fn artifact_count_limit(
-    artifact: &KbcArtifact,
-    definitions: &DefinitionTable,
-) -> Option<&'static str> {
+pub(super) fn artifact_count_limit(artifact: &KbcArtifact) -> Option<&'static str> {
     if artifact
         .portable_mir
         .as_ref()
@@ -753,7 +743,7 @@ pub(super) fn artifact_count_limit(
     {
         return Some("identity path segment limit exceeded");
     }
-    if let Some(reason) = program_count_limit(&artifact.program, definitions) {
+    if let Some(reason) = program_count_limit(&artifact.program) {
         return Some(reason);
     }
     if let Some(reason) =

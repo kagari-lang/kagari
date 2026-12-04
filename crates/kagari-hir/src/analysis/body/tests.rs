@@ -3,9 +3,7 @@ use crate::{
     declarations::DeclarationId, tests::with_foundation_sources, typeck::table::CallTarget,
     types::TypeId,
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     identity::FileId,
@@ -18,7 +16,7 @@ fn owner(
     sources: &SourceDatabase,
     file: FileId,
     name: &str,
-) -> DeclarationName {
+) -> DefinitionId {
     let declarations = db
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();
@@ -32,26 +30,16 @@ fn owner(
     let DeclarationId::Definition(id) = &declaration.id else {
         panic!("function definition");
     };
-    declarations
-        .file(file)
-        .unwrap()
-        .declarations()
-        .definitions()
-        .resolve(*id)
-        .unwrap()
-        .to_name()
+    id.clone()
 }
 
 fn query(
     db: &mut AnalysisDatabase,
     sources: &SourceDatabase,
-    owner: &DeclarationName,
+    owner: &DefinitionId,
 ) -> Arc<FunctionAnalysis> {
     let sources = with_foundation_sources(sources.snapshot());
-    db.declarations(sources.clone(), &Default::default())
-        .unwrap();
-    let owner = db.definitions.snapshot().lookup(owner).unwrap();
-    db.body(sources, &owner, &Default::default())
+    db.body(sources, owner, &Default::default())
         .unwrap()
         .unwrap()
 }
@@ -135,9 +123,7 @@ fn selected_body_eligibility_uses_the_current_shared_signatures() {
         );
         assert!(updated.diagnostics().is_empty());
         updated.type_table().assert_same_source_facts(
-            updated.definitions(),
             fresh.type_table(),
-            fresh.definitions(),
             updated.lowered().module.nodes.arena(),
             fresh.lowered().module.nodes.arena(),
         );
@@ -271,9 +257,7 @@ fn selected_body_facts_and_bindings_follow_edited_source() {
     assert_eq!(first.declarations().get(&old_local.id), Some(&old_local));
     let fresh = query(&mut AnalysisDatabase::default(), &sources, &good);
     second.type_table().assert_same_source_facts(
-        second.definitions(),
         fresh.type_table(),
-        fresh.definitions(),
         second.lowered().module.nodes.arena(),
         fresh.lowered().module.nodes.arena(),
     );
@@ -368,10 +352,7 @@ fn selected_call_uses_current_imported_signature() {
         let CallTarget::SourceFunction(target) = resolution.target else {
             panic!("expected a cross-module source call");
         };
-        assert_eq!(
-            body.definitions().resolve(target).unwrap().to_name(),
-            dep_owner
-        );
+        assert_eq!(target.clone(), dep_owner);
         assert_eq!(
             resolution.signature.unwrap().return_type,
             TypeId::Builtin(return_type)
@@ -392,9 +373,7 @@ fn selected_call_uses_current_imported_signature() {
     ));
     let fresh = query(&mut AnalysisDatabase::default(), &sources, &root_owner);
     second.type_table().assert_same_source_facts(
-        second.definitions(),
         fresh.type_table(),
-        fresh.definitions(),
         second.lowered().module.nodes.arena(),
         fresh.lowered().module.nodes.arena(),
     );
@@ -427,13 +406,13 @@ fn selected_same_named_impl_bodies_keep_their_own_field_types() {
                     && declaration.source_location().unwrap().range.start == start
             })
             .unwrap();
-        let DeclarationId::Definition(id) = declaration.id else {
+        let DeclarationId::Definition(ref id) = declaration.id else {
             panic!("method definition");
         };
-        let path = declarations.definitions().resolve(id).unwrap().to_name();
+        let path = id.clone();
         assert_eq!(path.segments().first().unwrap().kind, DefinitionKind::Impl);
         let result = query(&mut db, &sources, &path);
-        assert_eq!(*result.owner(), id);
+        assert_eq!(result.owner(), id);
         assert!(
             result.diagnostics().is_empty(),
             "{:?}",
@@ -466,7 +445,7 @@ fn deleted_function_is_only_selectable_in_old_source() {
     let value = owner(&mut db, &sources, id, "value");
     let old_source = sources.snapshot();
     let old = query(&mut db, &sources, &value);
-    let value = *old.owner();
+    let value = old.owner().clone();
     sources
         .set(
             "delete.kgr",

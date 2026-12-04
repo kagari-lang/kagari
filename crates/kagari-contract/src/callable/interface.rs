@@ -1,4 +1,5 @@
 //! Applied interface method signatures retain separate receiver and method binders.
+use crate::types::identity::last_segment;
 use crate::{
     callable::{
         construction::{evidence::ConstructionWitness, requirements::constructions_valid},
@@ -11,10 +12,7 @@ use crate::{
 use kagari_abi::representation::ValueType;
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::{
     declaration::{TraitDef, requirement::NativeCallableRequirement, verify::types_in_scope},
@@ -65,29 +63,21 @@ impl InterfaceMethodSignature {
         &self,
         parameters: &[GenericParam],
         cancel: &CancellationToken,
-        definitions: &DefinitionTable,
     ) -> bool {
-        types_in_scope(
-            self.params.iter().chain([&self.result]),
-            parameters,
-            cancel,
-            definitions,
-        )
+        types_in_scope(self.params.iter().chain([&self.result]), parameters, cancel)
     }
 
     pub fn physical_types(
         &self,
         parameters: &[GenericParam],
         cancel: &CancellationToken,
-        definitions: &DefinitionTable,
     ) -> Option<(Vec<ValueType>, ValueType)> {
-        self.value_types_valid(parameters, cancel, definitions)
-            .then(|| {
-                (
-                    self.params.iter().map(semantic_representation).collect(),
-                    semantic_representation(&self.result),
-                )
-            })
+        self.value_types_valid(parameters, cancel).then(|| {
+            (
+                self.params.iter().map(semantic_representation).collect(),
+                semantic_representation(&self.result),
+            )
+        })
     }
 }
 
@@ -98,24 +88,13 @@ impl InterfaceCallContract {
         items: &[PublicItem],
         contracts: &[TraitContract],
         cancel: &CancellationToken,
-        definitions: &DefinitionTable,
     ) -> Result<InterfaceMethodSignature, TypeTransformError> {
-        if definitions
-            .resolve(self.interface.declaration)
-            .map(|view| view.module())
-            != Ok(owner)
-        {
+        if (self.interface.declaration).module() != owner {
             return Err(TypeTransformError::InvalidContract);
         }
-        let contract = trait_contract(
-            owner,
-            items,
-            contracts,
-            &self.interface.declaration,
-            definitions,
-        )
-        .ok_or(TypeTransformError::InvalidContract)?;
-        self.signature(contract, cancel, definitions)
+        let contract = trait_contract(owner, items, contracts, &self.interface.declaration)
+            .ok_or(TypeTransformError::InvalidContract)?;
+        self.signature(contract, cancel)
     }
 
     /// Apply a validated declaration without resolving any implementation. A
@@ -125,9 +104,8 @@ impl InterfaceCallContract {
         &self,
         contract: &TraitDef,
         cancel: &CancellationToken,
-        definitions: &DefinitionTable,
     ) -> Result<InterfaceMethodSignature, TypeTransformError> {
-        let mut signature = self.declared_signature(contract, cancel, definitions)?;
+        let mut signature = self.declared_signature(contract, cancel)?;
         if self.normalizations.len() > 4096 {
             return Err(TypeTransformError::LimitExceeded);
         }
@@ -160,16 +138,13 @@ impl InterfaceCallContract {
         &self,
         contract: &TraitDef,
         cancel: &CancellationToken,
-        definitions: &DefinitionTable,
     ) -> Result<InterfaceMethodSignature, TypeTransformError> {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
         let invalid = TypeTransformError::InvalidContract;
         let interface = &self.interface;
-        let view = definitions
-            .resolve(interface.declaration)
-            .map_err(|_| invalid)?;
-        if view.segments().count() != 1
-            || !view.last().is_some_and(|part| {
+        let view = &interface.declaration;
+        if view.depth() != 1
+            || !last_segment(view).is_some_and(|part| {
                 part.kind == DefinitionKind::Trait
                     && part.occurrence == 0
                     && part.name == contract.name
@@ -200,7 +175,7 @@ impl InterfaceCallContract {
             .get(self.method_slot as usize)
             .ok_or(invalid)?;
         let has_receiver = method.params.first().is_some_and(|parameter| {
-            parameter.name == "self" && parameter.ty == Ty::SelfType(interface.declaration)
+            parameter.name == "self" && parameter.ty == Ty::SelfType(interface.declaration.clone())
         });
         if method.generic_params.len() != self.arguments.len()
             || (self.receiver.is_none() && !has_receiver)
@@ -222,7 +197,7 @@ impl InterfaceCallContract {
         let projection_receiver = self
             .receiver
             .clone()
-            .unwrap_or(Ty::SelfType(interface.declaration));
+            .unwrap_or(Ty::SelfType(interface.declaration.clone()));
         let apply = |ty: &Ty| {
             resolve_associated_outputs(
                 &substitution.apply(ty, cancel)?,
@@ -243,8 +218,8 @@ impl InterfaceCallContract {
         for parameter in method.params.iter().skip(usize::from(has_receiver)) {
             params.push(apply(&parameter.ty)?);
         }
-        let mut bounds = substitution.apply_bounds(&contract.bounds, definitions, cancel)?;
-        bounds.extend(substitution.apply_bounds(&method.bounds, definitions, cancel)?);
+        let mut bounds = substitution.apply_bounds(&contract.bounds, cancel)?;
+        bounds.extend(substitution.apply_bounds(&method.bounds, cancel)?);
         let bounds = resolve_interface_bounds(
             bounds,
             interface,
@@ -270,7 +245,6 @@ impl InterfaceCallContract {
         assumptions: &[GenericBound],
         cancel: &CancellationToken,
     ) -> Result<bool, TypeTransformError> {
-        let definitions = catalog.definitions();
         if self.receiver.is_none()
             && !dynamic_interface_valid(
                 parameters,
@@ -282,13 +256,12 @@ impl InterfaceCallContract {
                         catalog.trait_contract(id)
                     }
                 },
-                definitions,
                 cancel,
             )?
         {
             return Ok(false);
         }
-        let mut signature = self.signature(contract, cancel, definitions)?;
+        let mut signature = self.signature(contract, cancel)?;
         for fact in &self.normalizations {
             if catalog.normalize(&fact.source, cancel)? != fact.result {
                 return Ok(false);
@@ -302,7 +275,6 @@ impl InterfaceCallContract {
                 .chain([&signature.result]),
             parameters,
             cancel,
-            definitions,
         ) {
             return Ok(false);
         }
@@ -316,7 +288,7 @@ impl InterfaceCallContract {
                 };
                 *interface = resolved;
             }
-            if !bounds_in_scope(slice::from_ref(bound), parameters, cancel, definitions)
+            if !bounds_in_scope(slice::from_ref(bound), parameters, cancel)
                 || !catalog.constraints_hold(&bound.ty, &bound.constraints, assumptions, cancel)?
             {
                 return Ok(false);
@@ -337,15 +309,11 @@ impl InterfaceCallContract {
         )? {
             return Ok(false);
         }
-        let expected = required_operations(
-            &signature.bounds,
-            &|id| catalog.trait_contract(id),
-            cancel,
-            definitions,
-        )?
-        .iter()
-        .map(|required| normalize_requirement(required, catalog, cancel))
-        .collect::<Result<Vec<_>, _>>()?;
+        let expected =
+            required_operations(&signature.bounds, &|id| catalog.trait_contract(id), cancel)?
+                .iter()
+                .map(|required| normalize_requirement(required, catalog, cancel))
+                .collect::<Result<Vec<_>, _>>()?;
         if expected.len() != self.operations.len()
             || expected.iter().any(|required| {
                 self.operations
@@ -361,22 +329,18 @@ impl InterfaceCallContract {
             let required = NativeCallableRequirement {
                 receiver: receiver.clone(),
                 interface: self.interface.clone(),
-                member: definitions
-                    .lookup_child(
-                        self.interface.declaration,
+                member: (self.interface.declaration)
+                    .child(
                         DefinitionKind::Method,
                         &contract.methods[self.method_slot as usize].name,
                         0,
                     )
+                    .ok()
                     .ok_or(TypeTransformError::InvalidContract)?,
                 arguments: vec![],
             };
-            let available = required_operations(
-                assumptions,
-                &|id| catalog.trait_contract(id),
-                cancel,
-                definitions,
-            )?;
+            let available =
+                required_operations(assumptions, &|id| catalog.trait_contract(id), cancel)?;
             if !available.contains(&required) {
                 return Ok(false);
             }
@@ -393,7 +357,7 @@ impl InterfaceCallContract {
 #[cfg(test)]
 mod tests;
 
-mod mapping;
+mod references;
 
 /// Validate every applied member and parent before admitting a dynamic value or call.
 /// Caller parameters remain valid output bindings; an erased receiver never does.
@@ -406,20 +370,14 @@ pub fn dynamic_interface_valid<'a>(
     parameters: &[GenericParam],
     interface: &NominalTy,
     lookup: &impl Fn(&DefinitionId) -> Option<&'a TraitDef>,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<bool, TypeTransformError> {
-    if !types_in_scope(
-        [&Ty::Trait(interface.clone())],
-        parameters,
-        cancel,
-        definitions,
-    ) {
+    if !types_in_scope([&Ty::Trait(interface.clone())], parameters, cancel) {
         return Ok(false);
     }
     let preserved = trait_closure(
         interface,
-        &Ty::SelfType(interface.declaration),
+        &Ty::SelfType(interface.declaration.clone()),
         cancel,
         lookup,
     )?;
@@ -427,13 +385,7 @@ pub fn dynamic_interface_valid<'a>(
     if preserved != erased {
         return Ok(false);
     }
-    for view in interface_views(
-        interface,
-        &Ty::Trait(interface.clone()),
-        cancel,
-        definitions,
-        lookup,
-    )? {
+    for view in interface_views(interface, &Ty::Trait(interface.clone()), cancel, lookup)? {
         let Some(contract) = lookup(&view.declaration) else {
             return Ok(false);
         };
@@ -457,20 +409,20 @@ pub fn dynamic_interface_valid<'a>(
             constraints: member.bounds.clone(),
         }));
         let bounds = resolve_interface_bounds(
-            substitution.apply_bounds(&declared_bounds, definitions, cancel)?,
+            substitution.apply_bounds(&declared_bounds, cancel)?,
             &view,
-            &Ty::SelfType(view.declaration),
+            &Ty::SelfType(view.declaration.clone()),
             true,
             cancel,
         )?;
-        if !bounds_in_scope(&bounds, parameters, cancel, definitions) {
+        if !bounds_in_scope(&bounds, parameters, cancel) {
             return Ok(false);
         }
         for (slot, method) in contract.methods.iter().enumerate() {
             // Static methods remain valid bounds, but have no interface receiver.
             // Capability enumeration must skip them rather than reject the caller.
             if !method.params.first().is_some_and(|parameter| {
-                parameter.name == "self" && parameter.ty == Ty::SelfType(view.declaration)
+                parameter.name == "self" && parameter.ty == Ty::SelfType(view.declaration.clone())
             }) {
                 return Ok(false);
             }
@@ -487,14 +439,14 @@ pub fn dynamic_interface_valid<'a>(
                     .map(GenericParam::as_type)
                     .collect(),
             };
-            let signature = call.declared_signature(contract, cancel, definitions)?;
+            let signature = call.declared_signature(contract, cancel)?;
             let scope = parameters
                 .iter()
                 .chain(&method.generic_params)
                 .cloned()
                 .collect::<Vec<_>>();
-            if !signature.value_types_valid(&scope, cancel, definitions)
-                || !bounds_in_scope(&signature.bounds, &scope, cancel, definitions)
+            if !signature.value_types_valid(&scope, cancel)
+                || !bounds_in_scope(&signature.bounds, &scope, cancel)
             {
                 return Ok(false);
             }
@@ -543,17 +495,12 @@ fn bounds_in_scope(
     bounds: &[GenericBound],
     parameters: &[GenericParam],
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> bool {
     bounds.iter().all(|bound| {
-        types_in_scope([&bound.ty], parameters, cancel, definitions)
-            && bound.constraints.iter().all(|required| {
-                types_in_scope(
-                    [&Ty::Trait(required.clone())],
-                    parameters,
-                    cancel,
-                    definitions,
-                )
-            })
+        types_in_scope([&bound.ty], parameters, cancel)
+            && bound
+                .constraints
+                .iter()
+                .all(|required| types_in_scope([&Ty::Trait(required.clone())], parameters, cancel))
     })
 }

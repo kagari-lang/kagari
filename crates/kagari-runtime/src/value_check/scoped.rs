@@ -8,7 +8,7 @@ use crate::{
     },
     host::HostRegistry,
     metadata::TypeId,
-    module::ExecutableModule,
+    module::{ExecutableModule, inventory::LexicalDefinitions},
     range::RangeValue,
     resource::ResourceState,
     value::{
@@ -233,7 +233,7 @@ fn single<'gc, 'ty>(
             let object = object::<ClosureObject>(cx, value)?;
             cx.read(object, |object| object.record().matches_view(expected))
         }
-        Ty::Host(id) => match expected.owner.host_type(*id) {
+        Ty::Host(id) => match LexicalDefinitions::new(expected.owner).host_type(id) {
             Some(ty) => host_matches(cx, value, ty, host, resources)?,
             None => false,
         },

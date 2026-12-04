@@ -12,8 +12,8 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
 use kagari_types::{
@@ -38,12 +38,12 @@ pub struct GenericBodyRecord {
 
 impl GenericBodyRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn encode(
         value: &GenericBody,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             parameters: value
@@ -60,12 +60,12 @@ impl GenericBodyRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<GenericBody, DefinitionMappingError> {
+    ) -> Result<GenericBody, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(GenericBody {
             parameters: self
@@ -91,12 +91,12 @@ pub(crate) struct SharedMethodWitnessRecord {
 
 impl SharedMethodWitnessRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub(crate) fn encode(
         value: &SharedMethodWitness,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             requirement: NativeCallableRequirementRecord::encode(
@@ -113,14 +113,14 @@ impl SharedMethodWitnessRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub(crate) fn decode(
         self,
         operations: Vec<OperationWitness>,
         constructions: Vec<ConstructionWitness>,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<SharedMethodWitness, DefinitionMappingError> {
+    ) -> Result<SharedMethodWitness, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(SharedMethodWitness {
             constructions,
@@ -156,12 +156,12 @@ struct SharedCallEntryRecord {
 
 impl SharedCallRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn encode(
         value: &SharedCall,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             entry: SharedCallEntryRecord::encode(value, encoding, cancel)?,
@@ -179,12 +179,12 @@ impl SharedCallRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<SharedCall, DefinitionMappingError> {
+    ) -> Result<SharedCall, DefinitionReferenceError> {
         check_cancel(cancel)?;
         let operations = self
             .operations
@@ -206,7 +206,7 @@ impl SharedCallEntryRecord {
         value: &SharedCall,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             instance: ConcreteFunctionIdentityRecord::encode(&value.instance, encoding, cancel)?,
@@ -220,7 +220,7 @@ impl SharedCallEntryRecord {
                 .arguments
                 .iter()
                 .map(|value| {
-                    Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                    Ok::<_, DefinitionReferenceError>(WireType::encode(value, encoding, cancel)?)
                 })
                 .collect::<Result<_, _>>()?,
             signature: SignatureRecord::encode(&value.signature, encoding, cancel)?,
@@ -233,7 +233,7 @@ impl SharedCallEntryRecord {
         constructions: Vec<ConstructionWitness>,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<SharedCall, DefinitionMappingError> {
+    ) -> Result<SharedCall, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(SharedCall {
             constructions,
@@ -243,7 +243,7 @@ impl SharedCallEntryRecord {
             arguments: self
                 .arguments
                 .into_iter()
-                .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                 .collect::<Result<_, _>>()?,
             signature: self.signature.decode(decoding, cancel)?,
             operations,
@@ -269,12 +269,12 @@ pub struct InterfaceCallContractRecord {
 
 impl InterfaceCallContractRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn encode(
         value: &InterfaceCallContract,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             normalizations: value
@@ -286,7 +286,7 @@ impl InterfaceCallContractRecord {
                 .receiver
                 .as_ref()
                 .map(|value| {
-                    Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                    Ok::<_, DefinitionReferenceError>(WireType::encode(value, encoding, cancel)?)
                 })
                 .transpose()?,
             constructions: value
@@ -305,19 +305,19 @@ impl InterfaceCallContractRecord {
                 .arguments
                 .iter()
                 .map(|value| {
-                    Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                    Ok::<_, DefinitionReferenceError>(WireType::encode(value, encoding, cancel)?)
                 })
                 .collect::<Result<_, _>>()?,
         })
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<InterfaceCallContract, DefinitionMappingError> {
+    ) -> Result<InterfaceCallContract, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(InterfaceCallContract {
             constructions: self
@@ -332,7 +332,7 @@ impl InterfaceCallContractRecord {
                 .collect::<Result<_, _>>()?,
             receiver: self
                 .receiver
-                .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                 .transpose()?,
             operations: self
                 .operations
@@ -344,7 +344,7 @@ impl InterfaceCallContractRecord {
             arguments: self
                 .arguments
                 .into_iter()
-                .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                 .collect::<Result<_, _>>()?,
         })
     }
@@ -359,12 +359,12 @@ struct TypeNormalizationRecord {
 
 impl TypeNormalizationRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     fn encode(
         value: &TypeNormalization,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             source: WireType::encode(&value.source, encoding, cancel)?,
@@ -373,12 +373,12 @@ impl TypeNormalizationRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<TypeNormalization, DefinitionMappingError> {
+    ) -> Result<TypeNormalization, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(TypeNormalization {
             source: self.source.decode(decoding, cancel)?,

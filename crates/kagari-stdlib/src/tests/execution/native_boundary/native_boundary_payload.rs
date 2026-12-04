@@ -580,12 +580,7 @@ fn payload_constructors_trace_children_and_reject_foreign_inputs_before_publicat
             .is_err()
     );
     let native = vm
-        .bind_native_type_declaration::<Edge>(
-            &installed.root(),
-            edge.id(),
-            edge.definitions(),
-            &[element],
-        )
+        .bind_native_type::<Edge>(&installed.root(), &edge, &[element])
         .unwrap();
     assert!(
         matches!(native.type_argument().ty(), Ty::NativeObject(nominal)

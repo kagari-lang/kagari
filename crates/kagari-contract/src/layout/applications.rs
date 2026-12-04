@@ -1,8 +1,5 @@
 //! Aggregate templates bind only their declaration's own type parameters.
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 
 use crate::layout::{EnumLayout, StructLayout};
 use kagari_types::{
@@ -20,7 +17,7 @@ fn parameters(owner: &DefinitionId, arguments: &[Ty]) -> Option<Vec<GenericParam
         .enumerate()
         .map(|(position, ty)| {
             let parameter = GenericParam {
-                owner: *owner,
+                owner: owner.clone(),
                 position,
             };
             (parameter.as_type() == *ty).then_some(parameter)
@@ -89,7 +86,7 @@ impl EnumLayout {
 }
 
 impl StructLayout {
-    pub fn types_valid(&self, cancel: &CancellationToken, definitions: &DefinitionTable) -> bool {
+    pub fn types_valid(&self, cancel: &CancellationToken) -> bool {
         parameters(&self.declaration, &self.arguments).is_some_and(|parameters| {
             types_in_scope(
                 self.arguments
@@ -97,14 +94,13 @@ impl StructLayout {
                     .chain(self.fields.iter().map(|field| &field.ty)),
                 &parameters,
                 cancel,
-                definitions,
             )
         })
     }
 }
 
 impl EnumLayout {
-    pub fn types_valid(&self, cancel: &CancellationToken, definitions: &DefinitionTable) -> bool {
+    pub fn types_valid(&self, cancel: &CancellationToken) -> bool {
         parameters(&self.declaration, &self.arguments).is_some_and(|parameters| {
             types_in_scope(
                 self.arguments
@@ -112,7 +108,6 @@ impl EnumLayout {
                     .chain(self.variants.iter().flat_map(|variant| &variant.payload)),
                 &parameters,
                 cancel,
-                definitions,
             )
         })
     }

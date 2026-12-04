@@ -7,38 +7,33 @@ use crate::{
     },
     ty::GenericParam,
 };
-use kagari_common::identity::{
-    definition::DefinitionId as DeclarationName,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::definition::DefinitionId;
 
 /// Authored String and range constructors name value families, not external storage.
-pub fn constructor_shape_valid(
-    owner: DefinitionId,
-    actual: &TypeDef,
-    table: &DefinitionTable,
-) -> bool {
-    let Some(constructor) = NativeTypeConstructor::from_definition(owner, table) else {
+pub fn constructor_shape_valid(owner: &DefinitionId, actual: &TypeDef) -> bool {
+    let Some(constructor) = NativeTypeConstructor::from_definition(owner) else {
         return false;
     };
-    table
-        .resolve(owner)
-        .is_ok_and(|view| view.last().is_some_and(|part| part.name == actual.name))
+    owner.name() == Some(actual.name.as_str())
         && actual.kind == TypeDefKind::Native(constructor)
         && constructor.shape_valid(actual)
         && actual
             .generic_params
             .iter()
             .enumerate()
-            .all(|(i, p)| p.owner == owner && p.position == i)
+            .all(|(i, p)| &p.owner == owner && p.position == i)
 }
 
 /// Validate the public declaration that may use the Runtime's core Future storage.
-pub fn future_shape_valid(owner: DefinitionId, actual: &TypeDef, table: &DefinitionTable) -> bool {
-    binding::matches(&owner, &binding::future_declaration(), table)
+pub fn future_shape_valid(owner: &DefinitionId, actual: &TypeDef) -> bool {
+    binding::matches(owner, &binding::future_declaration())
         && actual.name == "Future"
         && actual.kind == TypeDefKind::NativeStorage(NativeStorageLayout::Future)
-        && actual.generic_params == [GenericParam { owner, position: 0 }]
+        && actual.generic_params
+            == [GenericParam {
+                owner: owner.clone(),
+                position: 0,
+            }]
         && actual.bounds.is_empty()
         && actual.fields.is_empty()
         && actual.variants.is_empty()
@@ -57,7 +52,7 @@ impl CoreEnum {
     pub const COMPARISON: [Self; 2] = [Self::Option, Self::Ordering];
     pub const OPERATIONS: [Self; 3] = [Self::Result, Self::Bound, Self::ControlFlow];
 
-    pub fn declaration(self) -> DeclarationName {
+    pub fn declaration(self) -> DefinitionId {
         match self {
             Self::Option => binding::option_declaration(),
             Self::Ordering => binding::ordering_declaration(),
@@ -69,25 +64,15 @@ impl CoreEnum {
 
     /// Variant names declare ordered children. The linked verifier independently
     /// authenticates the IDs of materialized payload layouts.
-    pub fn shape_valid(
-        self,
-        owner: DefinitionId,
-        actual: &TypeDef,
-        table: &DefinitionTable,
-    ) -> bool {
-        self.declaration_shape_valid(owner, actual, table)
+    pub fn shape_valid(self, owner: &DefinitionId, actual: &TypeDef) -> bool {
+        self.declaration_shape_valid(owner, actual)
             && actual.variants.iter().all(|variant| {
                 variant.reports_failure == (self == Self::Result && variant.name == "Err")
             })
     }
 
     /// Check owner, ordered binders and member payloads without trusting origin metadata.
-    pub fn declaration_shape_valid(
-        self,
-        owner: DefinitionId,
-        actual: &TypeDef,
-        table: &DefinitionTable,
-    ) -> bool {
+    pub fn declaration_shape_valid(self, owner: &DefinitionId, actual: &TypeDef) -> bool {
         let declaration = self.declaration();
         let (arity, variants): (_, &[(&str, Option<usize>)]) = match self {
             Self::Option => (1, &[("Some", Some(0)), ("None", None)]),
@@ -103,8 +88,11 @@ impl CoreEnum {
             ),
             Self::ControlFlow => (2, &[("Break", Some(0)), ("Continue", Some(1))]),
         };
-        let parameter = |position| GenericParam { owner, position };
-        binding::matches(&owner, &declaration, table)
+        let parameter = |position| GenericParam {
+            owner: owner.clone(),
+            position,
+        };
+        binding::matches(owner, &declaration)
             && Some(actual.name.as_str()) == declaration.name()
             && actual.kind == TypeDefKind::Enum
             && actual.bounds.is_empty()

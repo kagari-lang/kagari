@@ -19,10 +19,7 @@ use kagari_bytecode::{
     program::{BytecodeProgram, verify_program as verify_bytecode_program},
     verifier::{BytecodeVerificationError, verify_module},
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{ModuleIdentity, map::DefinitionContext},
-};
+use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_contract::types::{ConcreteFunctionIdentity, PublicItem};
 use kagari_hir::{
     analysis::AnalysisDatabase,
@@ -77,7 +74,6 @@ fn source_products_ignore_prior_declaration_query_order() {
         "pub use pkg::facade as api; use pkg::generic::pass; pub type TokenCell = pkg::generic::Cell<api::Token>; pub type IntCell = pkg::generic::Cell<i32>; pub fn run() -> i32 { pass(api::value()) }",
     );
     let input = capture(sources.snapshot());
-    let mut root_indices = Vec::new();
     let products = [None, Some(root), Some(generic)].map(|seed| {
         let mut analysis = AnalysisDatabase::default();
         if let Some(seed) = seed {
@@ -93,8 +89,6 @@ fn source_products_ignore_prior_declaration_query_order() {
             .unwrap();
         let checked = snapshot.check_program(root, &Default::default()).unwrap();
         let identity = checked.root().lowered.source.module_identity();
-        let root = checked.root().definitions().lookup_root(identity).unwrap();
-        root_indices.push(root.index());
         let exported = checked.exports().function(identity, "api::value").unwrap();
         assert_eq!(checked.source_function(exported).unwrap().1.name, "value");
         let mir = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
@@ -103,18 +97,9 @@ fn source_products_ignore_prior_declaration_query_order() {
             .into_unverified();
         (
             encode_program(&mir, &Default::default()).unwrap(),
-            encode_program_facts(
-                bytecode.records(),
-                bytecode.definitions(),
-                &Default::default(),
-            )
-            .unwrap(),
+            encode_program_facts(&bytecode, &Default::default()).unwrap(),
         )
     });
-    assert_ne!(
-        root_indices[0], root_indices[1],
-        "exercise different declaration allocation orders"
-    );
     assert_eq!(products[0], products[1]);
     assert_eq!(products[0], products[2]);
 }
@@ -216,14 +201,12 @@ fn public_generic_dependency_functions_specialize_through_source_aliases() {
         nominal_instances[0].arguments,
         [Ty::Builtin(BuiltinType::I32)]
     );
-    let context = DefinitionContext::new().unwrap();
-    let program = bytecode(&context, &mir);
-    verify_bytecode_program(&program, &context.snapshot(), &Default::default()).unwrap();
+    let program = bytecode(&mir);
+    verify_bytecode_program(&program, &Default::default()).unwrap();
 }
 
 #[test]
 fn imported_generic_methods_have_distinct_program_instances_and_share_the_limit() {
-    let context = DefinitionContext::new().unwrap();
     let mut db = SourceDatabase::default();
     insert(
         &mut db,
@@ -246,18 +229,8 @@ fn imported_generic_methods_have_distinct_program_instances_and_share_the_limit(
     let decoded = decode_program(&wire, &Default::default()).unwrap();
     assert_eq!(wire, encode_program(&decoded, &Default::default()).unwrap());
     assert_eq!(
-        encode_program_facts(
-            &bytecode(&context, &ir),
-            &context.snapshot(),
-            &Default::default()
-        )
-        .unwrap(),
-        encode_program_facts(
-            &bytecode(&context, &decoded),
-            &context.snapshot(),
-            &Default::default()
-        )
-        .unwrap(),
+        encode_program_facts(&bytecode(&ir), &Default::default()).unwrap(),
+        encode_program_facts(&bytecode(&decoded), &Default::default()).unwrap(),
     );
     let model = ir
         .modules()
@@ -268,12 +241,11 @@ fn imported_generic_methods_have_distinct_program_instances_and_share_the_limit(
         .functions
         .iter()
         .filter(|function| {
-            ir.definitions()
-                .resolve(function.instance.declaration)
-                .unwrap()
-                .segments()
-                .last()
-                .is_some_and(|segment| segment.name == "get")
+            function
+                .instance
+                .declaration
+                .name()
+                .is_some_and(|name| name == "get")
         })
         .collect::<Vec<_>>();
     assert_eq!(methods.len(), 2);
@@ -285,7 +257,7 @@ fn imported_generic_methods_have_distinct_program_instances_and_share_the_limit(
         function.instance.arguments == [Ty::Builtin(BuiltinType::I32)]
             && ir.function(&function.instance).is_some()
     }));
-    let mut forged = common::adopt(&context, ir.clone().into_unverified());
+    let mut forged = ir.clone().into_unverified();
     let contract = forged
         .modules
         .iter_mut()
@@ -302,7 +274,7 @@ fn imported_generic_methods_have_distinct_program_instances_and_share_the_limit(
         .unwrap();
     contract.arguments[0] = Ty::Builtin(BuiltinType::F32);
     assert!(matches!(
-        verify_program(forged, &context, &Default::default())
+        verify_program(forged, &Default::default())
             .unwrap_err()
             .kind,
         ProgramErrorKind::UnresolvedFunction(_)
@@ -349,7 +321,6 @@ fn imported_generic_methods_have_distinct_program_instances_and_share_the_limit(
 
 #[test]
 fn public_abi_distinguishes_same_named_imported_types_and_constraints() {
-    let context = DefinitionContext::new().unwrap();
     let mut db = SourceDatabase::default();
     for name in ["left", "right"] {
         insert(&mut db, name, "pub struct Item { val value: i32 }");
@@ -362,18 +333,12 @@ fn public_abi_distinguishes_same_named_imported_types_and_constraints() {
         let root = insert(&mut db, "root", &source);
         let ir =
             lower_program_to_mir(&compilation(&checked(&db, root)), &Default::default()).unwrap();
-        let artifact = KbcArtifact::from_program(
-            bytecode(&context, &ir),
-            Default::default(),
-            &context,
-            &Default::default(),
-        )
-        .unwrap();
-        let decoded = KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap())
-            .map(|metadata| common::adopt(&context, metadata))
-            .unwrap();
+        let artifact =
+            KbcArtifact::from_program(bytecode(&ir), Default::default(), &Default::default())
+                .unwrap();
+        let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
         decoded
-            .validate_for_loader(&Default::default(), &context, &Default::default())
+            .validate_for_loader(&Default::default(), &Default::default())
             .unwrap();
         artifacts.push(decoded);
     }
@@ -395,8 +360,8 @@ fn public_abi_distinguishes_same_named_imported_types_and_constraints() {
             .find(|item| item.name() == name)
             .unwrap();
         assert_ne!(
-            ArtifactFingerprint::of_public_item(a, &context.snapshot()).unwrap(),
-            ArtifactFingerprint::of_public_item(b, &context.snapshot()).unwrap(),
+            ArtifactFingerprint::of_public_item(a).unwrap(),
+            ArtifactFingerprint::of_public_item(b).unwrap(),
             "{name}"
         );
     }
@@ -409,15 +374,13 @@ fn public_abi_distinguishes_same_named_imported_types_and_constraints() {
         panic!("trait")
     };
     let bound = &interface.methods[0].bounds[0].constraints[0];
-    let definitions = context.snapshot();
-    let declaration = definitions.resolve(bound.declaration).unwrap();
+    let declaration = &bound.declaration.clone();
     assert!(declaration.module().path_eq(&["root"]));
-    assert_eq!(declaration.last().unwrap().name, "LeftMarker");
+    assert_eq!(declaration.name().unwrap(), "LeftMarker");
 }
 
 #[test]
 fn public_generic_abi_ignores_binder_spelling_and_constraint_source_order() {
-    let context = DefinitionContext::new().unwrap();
     let mut db = SourceDatabase::default();
     let mut items = Vec::new();
     for source in [
@@ -427,7 +390,7 @@ fn public_generic_abi_ignores_binder_spelling_and_constraint_source_order() {
         let root = insert(&mut db, "generic", source);
         let ir =
             lower_program_to_mir(&compilation(&checked(&db, root)), &Default::default()).unwrap();
-        let program = bytecode(&context, &ir);
+        let program = bytecode(&ir);
         items.push(program.modules[program.root.index()].public_items.clone());
     }
     assert_eq!(items[0], items[1]);
@@ -466,7 +429,6 @@ fn fixture() -> CheckedProgram {
 
 #[test]
 fn generic_layouts_keep_arguments_across_facades_and_share_program_limits() {
-    let context = DefinitionContext::new().unwrap();
     let mut db = SourceDatabase::default();
     insert(
         &mut db,
@@ -505,8 +467,8 @@ fn generic_layouts_keep_arguments_across_facades_and_share_program_limits() {
     assert_eq!(layouts[0].declaration, layouts[1].declaration);
     assert_ne!(layouts[0].arguments, layouts[1].arguments);
     assert_ne!(layouts[0].fields[0].ty, layouts[1].fields[0].ty);
-    let mut program = bytecode(&context, &ir);
-    verify_bytecode_program(&program, &context.snapshot(), &Default::default()).unwrap();
+    let mut program = bytecode(&ir);
+    verify_bytecode_program(&program, &Default::default()).unwrap();
     let owner = program
         .modules
         .iter_mut()
@@ -540,9 +502,9 @@ fn generic_layouts_keep_arguments_across_facades_and_share_program_limits() {
     layout.variants[0].payload[0] = payload;
     let mut standalone = owner.clone();
     standalone.dependencies.clear();
-    verify_module(&standalone, &context.snapshot(), &Default::default()).unwrap();
+    verify_module(&standalone, &Default::default()).unwrap();
     assert_eq!(
-        verify_bytecode_program(&program, &context.snapshot(), &Default::default()),
+        verify_bytecode_program(&program, &Default::default()),
         Err(BytecodeVerificationError::InvalidEnumLayout)
     );
     let limit = options.max_generic_instances - 1;
@@ -596,17 +558,10 @@ fn source_program_keeps_module_identity_and_resolves_transitive_call_contracts()
         .collect::<Vec<_>>();
     assert_eq!(calls.len(), 2);
     for call in calls {
-        assert!(
-            program
-                .definitions()
-                .resolve(call.declaration)
-                .unwrap()
-                .module()
-                .path_eq(&["shared"])
-        );
+        assert!(call.declaration.module().path_eq(&["shared"]));
         let binding = program
             .function(&ConcreteFunctionIdentity {
-                declaration: call.declaration,
+                declaration: call.declaration.clone(),
                 arguments: call.arguments.clone(),
             })
             .unwrap();
@@ -642,10 +597,9 @@ fn source_program_keeps_module_identity_and_resolves_transitive_call_contracts()
 
 #[test]
 fn missing_dependencies_and_mismatched_link_signatures_are_rejected() {
-    let context = DefinitionContext::new().unwrap();
     let program = lower_program_to_mir(&compilation(&fixture()), &Default::default()).unwrap();
     let root = program.root().clone();
-    let raw = common::adopt(&context, program.into_unverified());
+    let raw = program.into_unverified();
     let mut schema = raw.clone();
     schema
         .modules
@@ -656,7 +610,7 @@ fn missing_dependencies_and_mismatched_link_signatures_are_rejected() {
         .fields[0]
         .mutable = false;
     assert!(matches!(
-        verify_program(schema, &context, &Default::default())
+        verify_program(schema, &Default::default())
             .unwrap_err()
             .kind,
         ProgramErrorKind::Verification(MirVerificationError {
@@ -680,21 +634,27 @@ fn missing_dependencies_and_mismatched_link_signatures_are_rejected() {
             ..
         } = instruction
         {
-            common::edit_definition(&context, &mut contract.declaration, |_, segments| {
+            common::edit_definition(&mut contract.declaration, |_, segments| {
                 segments.last_mut().unwrap().name = "absent";
             });
         }
     }
-    assert!(matches!(
-        verify_program(unresolved, &context, &Default::default())
-            .unwrap_err()
-            .kind,
-        ProgramErrorKind::UnresolvedFunction(_)
-    ));
+    let error = verify_program(unresolved, &Default::default()).unwrap_err();
+    assert_eq!(*error.module, root);
+    assert!(
+        matches!(
+            error.kind,
+            ProgramErrorKind::Verification(MirVerificationError {
+                kind: MirVerificationErrorKind::InvalidInstance,
+                ..
+            })
+        ),
+        "{error:?}"
+    );
     let mut missing = raw.clone();
     missing.modules.remove(0);
     assert!(matches!(
-        verify_program(missing, &context, &Default::default())
+        verify_program(missing, &Default::default())
             .unwrap_err()
             .kind,
         ProgramErrorKind::InvalidGraph
@@ -707,9 +667,9 @@ fn missing_dependencies_and_mismatched_link_signatures_are_rejected() {
         .unwrap()
         .dependencies
         .push(root.clone());
-    assert!(verify_program(cycle, &context, &Default::default()).is_ok());
+    assert!(verify_program(cycle, &Default::default()).is_ok());
     let mut wrong = raw.clone();
-    let other = wrong
+    let other = &wrong
         .modules
         .iter()
         .find(|module| module.identity.path_eq(&["shared"]))
@@ -719,7 +679,8 @@ fn missing_dependencies_and_mismatched_link_signatures_are_rejected() {
         .find(|f| f.name == "flag")
         .unwrap()
         .instance
-        .declaration;
+        .declaration
+        .clone();
     for instruction in wrong
         .modules
         .iter_mut()
@@ -735,16 +696,16 @@ fn missing_dependencies_and_mismatched_link_signatures_are_rejected() {
             ..
         } = instruction
         {
-            contract.declaration = other;
+            contract.declaration = other.clone();
         }
     }
     assert!(
-        matches!(verify_program(wrong, &context, &Default::default()).unwrap_err().kind, ProgramErrorKind::FunctionContract(path) if path == context.snapshot().resolve(other).unwrap().to_name())
+        matches!(verify_program(wrong, &Default::default()).unwrap_err().kind, ProgramErrorKind::FunctionContract(path) if path == other.clone())
     );
     let cancel = CancellationToken::default();
     cancel.cancel();
     assert!(matches!(
-        verify_program(raw, &context, &cancel).unwrap_err().kind,
+        verify_program(raw, &cancel).unwrap_err().kind,
         ProgramErrorKind::Cancelled
     ));
 }
@@ -855,7 +816,6 @@ fn dependency_diagnostics_and_function_targets_belong_to_the_checked_snapshot() 
 
 #[test]
 fn portable_default_method_origins_remain_with_the_definition_module() {
-    let context = DefinitionContext::new().unwrap();
     let mut db = SourceDatabase::default();
     let model = "pub trait Read { fn read(self) -> i32;\n fn again(self) -> i32 { self.read() }\n}";
     insert(&mut db, "model", model);
@@ -875,24 +835,9 @@ fn portable_default_method_origins_remain_with_the_definition_module() {
     let inherited = root_module
         .functions
         .iter()
-        .find(|function| {
-            ir.definitions()
-                .resolve(function.instance.declaration)
-                .unwrap()
-                .segments()
-                .last()
-                .unwrap()
-                .name
-                == "again"
-        })
+        .find(|function| function.instance.declaration.name().unwrap() == "again")
         .unwrap();
-    assert!(
-        ir.definitions()
-            .resolve(inherited.instance.declaration)
-            .unwrap()
-            .module()
-            .path_eq(&["root"])
-    );
+    assert!(inherited.instance.declaration.module().path_eq(&["root"]));
     assert!(
         inherited
             .debug
@@ -904,7 +849,7 @@ fn portable_default_method_origins_remain_with_the_definition_module() {
     assert_eq!(inherited.debug.source.as_ref().unwrap().uri, "mem://model");
     drop(checked);
     drop(db);
-    let bytecode = bytecode(&context, &ir);
+    let bytecode = bytecode(&ir);
     let root_module = bytecode
         .modules
         .iter()
@@ -934,7 +879,6 @@ fn portable_default_method_origins_remain_with_the_definition_module() {
 
 #[test]
 fn portable_inline_module_origins_keep_physical_offsets() {
-    let context = DefinitionContext::new().unwrap();
     let text = "// 中文😀\r\nmod child {\r\n pub fn value() -> i32 { 42 }\r\n}\r\nuse self::child::value; fn main() -> i32 { value() }";
     let mut db = SourceDatabase::default();
     let root = insert(&mut db, "root", text);
@@ -978,7 +922,7 @@ fn portable_inline_module_origins_keep_physical_offsets() {
     );
     drop(checked);
     drop(db);
-    let bytecode = bytecode(&context, &ir);
+    let bytecode = bytecode(&ir);
     let child = bytecode
         .modules
         .iter()
@@ -998,13 +942,10 @@ fn portable_inline_module_origins_keep_physical_offsets() {
     );
 }
 
-fn bytecode(context: &DefinitionContext, program: &VerifiedMirProgram) -> BytecodeProgram {
-    common::adopt_bytecode(
-        context,
-        lower_program_to_bytecode(program, &Default::default())
-            .map(|program| program.into_unverified())
-            .unwrap(),
-    )
+fn bytecode(program: &VerifiedMirProgram) -> BytecodeProgram {
+    lower_program_to_bytecode(program, &Default::default())
+        .map(|program| program.into_unverified())
+        .unwrap()
 }
 
 #[test]
@@ -1026,10 +967,9 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
     let wire = encode_program(&ir, &Default::default()).unwrap();
     let decoded = decode_program(&wire, &Default::default()).unwrap();
     assert_eq!(wire, encode_program(&decoded, &Default::default()).unwrap());
-    let context = DefinitionContext::new().unwrap();
-    let original = bytecode(&context, &ir);
-    let restored = bytecode(&context, &decoded);
-    verify_bytecode_program(&restored, &context.snapshot(), &Default::default()).unwrap();
+    let original = bytecode(&ir);
+    let restored = bytecode(&decoded);
+    verify_bytecode_program(&restored, &Default::default()).unwrap();
     let origins = restored
         .modules
         .iter()
@@ -1038,22 +978,8 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
     assert_eq!(origins.len(), 1);
     let origin = origins[0];
     assert_ne!(origin.placement, origin.authored);
-    assert!(
-        context
-            .snapshot()
-            .resolve(origin.placement)
-            .unwrap()
-            .module()
-            .path_eq(&["root"])
-    );
-    assert!(
-        context
-            .snapshot()
-            .resolve(origin.authored)
-            .unwrap()
-            .module()
-            .path_eq(&["api"])
-    );
+    assert!(origin.placement.module().path_eq(&["root"]));
+    assert!(origin.authored.module().path_eq(&["api"]));
     assert!(
         restored
             .modules
@@ -1062,7 +988,7 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
             .any(|record| record.declaration == origin.authored)
     );
     let mut forged = restored.clone();
-    let entry = forged.exports.entry.unwrap();
+    let entry = forged.exports.entry.clone().unwrap();
     let record = forged
         .modules
         .iter_mut()
@@ -1070,9 +996,9 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
         .next()
         .unwrap();
     record.authored = entry;
-    assert!(verify_bytecode_program(&forged, &context.snapshot(), &Default::default()).is_err());
+    assert!(verify_bytecode_program(&forged, &Default::default()).is_err());
     assert_eq!(
-        encode_program_facts(&original, &context.snapshot(), &Default::default()).unwrap(),
-        encode_program_facts(&restored, &context.snapshot(), &Default::default()).unwrap()
+        encode_program_facts(&original, &Default::default()).unwrap(),
+        encode_program_facts(&restored, &Default::default()).unwrap()
     );
 }

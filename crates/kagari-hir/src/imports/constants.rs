@@ -7,19 +7,11 @@ use crate::{
     aggregates::AggregateCatalog,
     collections::HashMap,
     declarations::Declaration,
-    identity_mapping::map_hash_entries,
     imports::{SourceDeclRef, SourceItem},
     resolver::resolved::{DeclarationNames, ResolvedName},
     typeck::{constant_facts::CheckedConstants, scalar::ScalarValue},
 };
-use kagari_common::{
-    cancellation::{CancellationToken, Cancelled},
-    identity::{
-        mapping::{DefinitionMapper, DefinitionMappingError, check_cancel},
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::DefinitionId,
-    },
-};
+use kagari_common::cancellation::{CancellationToken, Cancelled};
 use kagari_source::{diagnostic::Severity, identity::FileId};
 
 /// A checked scalar and its original declaration, shared by every import alias.
@@ -108,43 +100,5 @@ impl ImportedConstants {
             );
         }
         Ok(result)
-    }
-}
-
-impl RemapDefinitions for ImportedConstants {
-    fn remap_definitions(
-        &self,
-        mapper: &mut DefinitionMapper<'_>,
-    ) -> Result<Self, DefinitionMappingError> {
-        mapper.check()?;
-        Ok(Self {
-            constants: map_hash_entries(
-                self.constants.len(),
-                self.constants.iter().map(|(key, value)| {
-                    Ok((
-                        key.remap_definitions(mapper)?,
-                        ImportedConstant {
-                            site: value.site.remap_definitions(mapper)?,
-                            value: value.value.clone(),
-                        },
-                    ))
-                }),
-            )?,
-        })
-    }
-}
-
-impl DefinitionReferences for ImportedConstants {
-    fn visit_definition_ids(
-        &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionMappingError>,
-        cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
-        for (key, value) in &self.constants {
-            check_cancel(cancel)?;
-            key.visit_definition_ids(visit, cancel)?;
-            value.site.visit_definition_ids(visit, cancel)?;
-        }
-        Ok(())
     }
 }

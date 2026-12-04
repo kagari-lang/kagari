@@ -3,7 +3,7 @@ use crate::{
     analysis::{AnalysisDatabase, FileAnalysis},
     resolver::resolved::ResolvedName,
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, table::DefinitionId};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -24,6 +24,7 @@ struct Requirements {
 struct Fixture {
     file: Arc<FileAnalysis>,
     root: DefinitionId,
+    absent: DefinitionId,
     box_id: DefinitionId,
     native: DefinitionId,
     read: DefinitionId,
@@ -48,7 +49,15 @@ impl Fixture {
             .unwrap();
         let mut db = AnalysisDatabase::default();
         let cancel = Default::default();
-        db.declarations(sources.snapshot(), &cancel).unwrap();
+        let old = db.declarations(sources.snapshot(), &cancel).unwrap();
+        let absent = old
+            .files()
+            .next()
+            .unwrap()
+            .declarations()
+            .top_level(&identity, DefinitionKind::Struct, "Absent")
+            .unwrap()
+            .clone();
         let source = sources
             .set(
                 "contracts.kgr",
@@ -63,36 +72,38 @@ impl Fixture {
             "{:?}",
             file.result().diagnostics()
         );
-        let definitions = file.definitions();
-        let root = definitions.lookup_root(&identity).unwrap();
-        let lookup = |kind, name| definitions.lookup_child(root, kind, name, 0).unwrap();
+        let definitions = file.declarations();
+        let root = definitions.source_root(&identity).unwrap();
+        let lookup = |kind, name| definitions.member(root, kind, name, 0).unwrap();
         let box_id = lookup(DefinitionKind::Struct, "Box");
         let native = lookup(DefinitionKind::NativeType, "Native");
         let read = lookup(DefinitionKind::Trait, "Read");
         let good = lookup(DefinitionKind::Struct, "Good");
         let member = definitions
-            .lookup_child(read, DefinitionKind::Method, "read", 0)
+            .member(read, DefinitionKind::Method, "read", 0)
             .unwrap();
         Self {
             file: file.clone(),
-            root,
-            box_id,
-            native,
-            read,
-            member,
-            good,
+            root: root.clone(),
+            absent,
+            box_id: box_id.clone(),
+            native: native.clone(),
+            read: read.clone(),
+            member: member.clone(),
+            good: good.clone(),
         }
     }
 
     fn id(&self, kind: DefinitionKind, name: &str) -> DefinitionId {
-        self.member(self.root, kind, name)
+        self.member(self.root.clone(), kind, name)
     }
 
     fn member(&self, owner: DefinitionId, kind: DefinitionKind, name: &str) -> DefinitionId {
         self.file
-            .definitions()
-            .lookup_child(owner, kind, name, 0)
+            .declarations()
+            .member(&owner, kind, name, 0)
             .unwrap()
+            .clone()
     }
 
     fn nominal(&self, declaration: DefinitionId, arguments: Vec<Ty>) -> NominalTy {
@@ -105,8 +116,8 @@ impl Fixture {
 
     fn receiver(&self) -> Ty {
         Ty::Struct(self.nominal(
-            self.box_id,
-            vec![Ty::Struct(self.nominal(self.good, vec![]))],
+            self.box_id.clone(),
+            vec![Ty::Struct(self.nominal(self.good.clone(), vec![]))],
         ))
     }
 
@@ -114,8 +125,8 @@ impl Fixture {
         Requirements {
             callable_requirements: vec![NativeCallableRequirement {
                 receiver,
-                interface: self.nominal(self.read, vec![]),
-                member: self.member,
+                interface: self.nominal(self.read.clone(), vec![]),
+                member: self.member.clone(),
                 arguments: vec![],
             }],
             concrete_result: None,
@@ -173,20 +184,22 @@ fn nominal_contracts_require_exact_arity_category_and_recursive_applications() {
             .is_empty()
     );
     let native_receiver = Ty::NativeObject(fixture.nominal(
-        fixture.native,
-        vec![Ty::Struct(fixture.nominal(fixture.good, vec![]))],
+        fixture.native.clone(),
+        vec![Ty::Struct(fixture.nominal(fixture.good.clone(), vec![]))],
     ));
     let diagnostics = fixture.diagnostics(fixture.contract(native_receiver));
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let missing = Ty::Struct(fixture.nominal(fixture.box_id, vec![]));
-    let nested =
-        Ty::Struct(fixture.nominal(fixture.box_id, vec![Ty::Array(Box::new(missing.clone()))]));
+    let missing = Ty::Struct(fixture.nominal(fixture.box_id.clone(), vec![]));
+    let nested = Ty::Struct(fixture.nominal(
+        fixture.box_id.clone(),
+        vec![Ty::Array(Box::new(missing.clone()))],
+    ));
     for (name, receiver) in [
         ("missing argument", missing),
         (
             "extra argument",
             Ty::Struct(fixture.nominal(
-                fixture.box_id,
+                fixture.box_id.clone(),
                 vec![
                     Ty::Builtin(BuiltinType::I32),
                     Ty::Builtin(BuiltinType::Bool),
@@ -195,11 +208,13 @@ fn nominal_contracts_require_exact_arity_category_and_recursive_applications() {
         ),
         (
             "wrong semantic category",
-            Ty::Struct(fixture.nominal(fixture.native, vec![Ty::Builtin(BuiltinType::I32)])),
+            Ty::Struct(
+                fixture.nominal(fixture.native.clone(), vec![Ty::Builtin(BuiltinType::I32)]),
+            ),
         ),
         (
             "missing native argument",
-            Ty::NativeObject(fixture.nominal(fixture.native, vec![])),
+            Ty::NativeObject(fixture.nominal(fixture.native.clone(), vec![])),
         ),
         ("malformed nested application", nested),
     ] {
@@ -218,19 +233,20 @@ fn supplied_contract_types_retain_binder_scope_and_declared_bounds() {
     let fixture = Fixture::new();
     let check = fixture.id(DefinitionKind::Function, "check");
     let parameter = Ty::Parameter {
-        owner: check,
+        owner: check.clone(),
         position: 0,
     };
-    let generic_receiver = Ty::Struct(fixture.nominal(fixture.box_id, vec![parameter.clone()]));
+    let generic_receiver =
+        Ty::Struct(fixture.nominal(fixture.box_id.clone(), vec![parameter.clone()]));
     assert!(
         fixture
             .diagnostics(fixture.contract(generic_receiver))
             .is_empty()
     );
-    let bounded_method = fixture.member(fixture.read, DefinitionKind::Method, "bounded");
-    let good = Ty::Struct(fixture.nominal(fixture.good, vec![]));
+    let bounded_method = fixture.member(fixture.read.clone(), DefinitionKind::Method, "bounded");
+    let good = Ty::Struct(fixture.nominal(fixture.good.clone(), vec![]));
     let mut method_contract = fixture.contract(fixture.receiver());
-    method_contract.callable_requirements[0].member = bounded_method;
+    method_contract.callable_requirements[0].member = bounded_method.clone();
     for arguments in [vec![good.clone()], vec![parameter], vec![]] {
         method_contract.callable_requirements[0].arguments = arguments;
         let diagnostics = fixture.diagnostics(method_contract.clone());
@@ -269,7 +285,7 @@ fn supplied_contract_types_retain_binder_scope_and_declared_bounds() {
         ),
         (
             "missing semantic declaration",
-            Ty::Struct(fixture.nominal(fixture.id(DefinitionKind::Struct, "Absent"), vec![])),
+            Ty::Struct(fixture.nominal(fixture.absent.clone(), vec![])),
         ),
         (
             "unsatisfied nominal bound",
@@ -293,18 +309,18 @@ fn supplied_contract_types_retain_binder_scope_and_declared_bounds() {
 fn projections_check_interface_and_member_applications_without_reinterpreting_output_keys() {
     let fixture = Fixture::new();
     let family = fixture.id(DefinitionKind::Trait, "Family");
-    let output = fixture.member(family, DefinitionKind::AssociatedType, "Output");
-    let good = Ty::Struct(fixture.nominal(fixture.good, vec![]));
+    let output = fixture.member(family.clone(), DefinitionKind::AssociatedType, "Output");
+    let good = Ty::Struct(fixture.nominal(fixture.good.clone(), vec![]));
     let projection = Ty::Projection {
         receiver: Box::new(Ty::Parameter {
             owner: fixture.id(DefinitionKind::Function, "check"),
             position: 0,
         }),
-        interface: Box::new(fixture.nominal(family, vec![good.clone()])),
+        interface: Box::new(fixture.nominal(family.clone(), vec![good.clone()])),
         member: output,
         arguments: vec![good.clone()],
     };
-    let receiver = |ty| Ty::Struct(fixture.nominal(fixture.box_id, vec![ty]));
+    let receiver = |ty| Ty::Struct(fixture.nominal(fixture.box_id.clone(), vec![ty]));
     let diagnostics = fixture.diagnostics(fixture.contract(receiver(projection.clone())));
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let mut output_binding = fixture.contract(fixture.receiver());
@@ -312,7 +328,7 @@ fn projections_check_interface_and_member_applications_without_reinterpreting_ou
         .interface
         .associated_types
         .insert(
-            fixture.member(fixture.read, DefinitionKind::AssociatedType, "Item"),
+            fixture.member(fixture.read.clone(), DefinitionKind::AssociatedType, "Item"),
             good,
         );
     let diagnostics = fixture.diagnostics(output_binding.clone());
@@ -339,7 +355,7 @@ fn projections_check_interface_and_member_applications_without_reinterpreting_ou
             .resize(interface_count, Ty::Builtin(BuiltinType::I32));
         arguments.resize(member_count, Ty::Builtin(BuiltinType::I32));
         if wrong_member {
-            *member = fixture.member(family, DefinitionKind::Method, "read");
+            *member = fixture.member(family.clone(), DefinitionKind::Method, "read");
         }
         let diagnostics = fixture.diagnostics(fixture.contract(receiver(malformed)));
         assert!(
@@ -373,7 +389,7 @@ fn projections_check_interface_and_member_applications_without_reinterpreting_ou
             .any(|kind| matches!(kind, DiagnosticKind::InvalidAssociatedType { .. })),
         "{diagnostics:?}"
     );
-    let malformed_output = Ty::Struct(fixture.nominal(fixture.box_id, vec![]));
+    let malformed_output = Ty::Struct(fixture.nominal(fixture.box_id.clone(), vec![]));
     *output_binding.callable_requirements[0]
         .interface
         .associated_types
@@ -393,14 +409,14 @@ fn projections_check_interface_and_member_applications_without_reinterpreting_ou
 fn projected_receivers_use_declared_output_bounds_with_exact_substitutions() {
     let fixture = Fixture::new();
     let producer = fixture.id(DefinitionKind::Trait, "Producer");
-    let good = Ty::Struct(fixture.nominal(fixture.good, vec![]));
-    let value = fixture.member(producer, DefinitionKind::AssociatedType, "Value");
+    let good = Ty::Struct(fixture.nominal(fixture.good.clone(), vec![]));
+    let value = fixture.member(producer.clone(), DefinitionKind::AssociatedType, "Value");
     let mut contract = fixture.contract(Ty::Projection {
         receiver: Box::new(Ty::Parameter {
             owner: fixture.id(DefinitionKind::Function, "projected"),
             position: 0,
         }),
-        interface: Box::new(fixture.nominal(producer, vec![good.clone()])),
+        interface: Box::new(fixture.nominal(producer.clone(), vec![good.clone()])),
         member: value,
         arguments: vec![good.clone()],
     });
@@ -408,7 +424,7 @@ fn projected_receivers_use_declared_output_bounds_with_exact_substitutions() {
         .interface
         .associated_types
         .insert(
-            fixture.member(fixture.read, DefinitionKind::AssociatedType, "Item"),
+            fixture.member(fixture.read.clone(), DefinitionKind::AssociatedType, "Item"),
             Ty::Tuple(vec![good.clone(), good]),
         );
     let diagnostics = fixture.diagnostics_for("projected", contract.clone());
@@ -418,7 +434,7 @@ fn projected_receivers_use_declared_output_bounds_with_exact_substitutions() {
         let Ty::Projection { member, .. } = &mut invalid.callable_requirements[0].receiver else {
             unreachable!()
         };
-        *member = fixture.member(producer, DefinitionKind::AssociatedType, name);
+        *member = fixture.member(producer.clone(), DefinitionKind::AssociatedType, name);
         let diagnostics = fixture.diagnostics_for("projected", invalid);
         assert!(
             diagnostics
@@ -449,18 +465,24 @@ fn native_trait_contracts_require_written_self_bounds() {
     let owner = fixture.id(DefinitionKind::Trait, "NativeRead");
     let contract = Requirements {
         callable_requirements: vec![NativeCallableRequirement {
-            receiver: Ty::SelfType(owner),
-            interface: fixture.nominal(owner, vec![Ty::Parameter { owner, position: 0 }]),
-            member: fixture.member(owner, DefinitionKind::Method, "read"),
+            receiver: Ty::SelfType(owner.clone()),
+            interface: fixture.nominal(
+                owner.clone(),
+                vec![Ty::Parameter {
+                    owner: owner.clone(),
+                    position: 0,
+                }],
+            ),
+            member: fixture.member(owner.clone(), DefinitionKind::Method, "read"),
             arguments: vec![],
         }],
         concrete_result: None,
     };
-    let target = fixture.member(owner, DefinitionKind::Method, "defaulted");
-    let diagnostics = fixture.diagnostics_at(target, contract.clone());
+    let target = fixture.member(owner.clone(), DefinitionKind::Method, "defaulted");
+    let diagnostics = fixture.diagnostics_at(target.clone(), contract.clone());
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 
-    let unbounded = fixture.member(owner, DefinitionKind::Method, "unbounded");
+    let unbounded = fixture.member(owner.clone(), DefinitionKind::Method, "unbounded");
     let diagnostics = fixture.diagnostics_at(unbounded, contract.clone());
     assert!(
         matches!(diagnostics.as_slice(), [DiagnosticKind::GenericBoundNotSatisfied { trait_name, .. }] if trait_name.starts_with("NativeRead")),
@@ -469,9 +491,9 @@ fn native_trait_contracts_require_written_self_bounds() {
 
     let other = fixture.id(DefinitionKind::Trait, "Other");
     let mut unrelated = contract;
-    unrelated.callable_requirements[0].interface = fixture.nominal(other, vec![]);
+    unrelated.callable_requirements[0].interface = fixture.nominal(other.clone(), vec![]);
     unrelated.callable_requirements[0].member = fixture.member(other, DefinitionKind::Method, "op");
-    let diagnostics = fixture.diagnostics_at(target, unrelated.clone());
+    let diagnostics = fixture.diagnostics_at(target.clone(), unrelated.clone());
     assert!(
         matches!(diagnostics.as_slice(), [DiagnosticKind::GenericBoundNotSatisfied { trait_name, .. }] if trait_name == "Other"),
         "{diagnostics:?}"
@@ -479,10 +501,10 @@ fn native_trait_contracts_require_written_self_bounds() {
 
     let result = Requirements {
         callable_requirements: vec![],
-        concrete_result: Some(Ty::SelfType(owner)),
+        concrete_result: Some(Ty::SelfType(owner.clone())),
     };
     let diagnostics = fixture.diagnostics_at(
-        fixture.member(owner, DefinitionKind::Method, "produce"),
+        fixture.member(owner.clone(), DefinitionKind::Method, "produce"),
         result,
     );
     assert!(
@@ -492,7 +514,7 @@ fn native_trait_contracts_require_written_self_bounds() {
 
     let mut method_bound = fixture.contract(fixture.receiver());
     method_bound.callable_requirements[0].member =
-        fixture.member(fixture.read, DefinitionKind::Method, "bounded");
+        fixture.member(fixture.read.clone(), DefinitionKind::Method, "bounded");
     method_bound.callable_requirements[0].arguments = vec![Ty::SelfType(owner)];
     let diagnostics = fixture.diagnostics_at(target, method_bound);
     assert!(
@@ -501,14 +523,14 @@ fn native_trait_contracts_require_written_self_bounds() {
     );
 
     let derived = fixture.id(DefinitionKind::Trait, "DerivedRead");
-    unrelated.callable_requirements[0].receiver = Ty::SelfType(derived);
+    unrelated.callable_requirements[0].receiver = Ty::SelfType(derived.clone());
     let diagnostics = fixture.diagnostics_at(
-        fixture.member(derived, DefinitionKind::Method, "defaulted"),
+        fixture.member(derived.clone(), DefinitionKind::Method, "defaulted"),
         unrelated,
     );
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let diagnostics = fixture.diagnostics_at(
-        fixture.member(derived, DefinitionKind::Method, "produce"),
+        fixture.member(derived.clone(), DefinitionKind::Method, "produce"),
         Requirements {
             callable_requirements: vec![],
             concrete_result: Some(Ty::SelfType(derived)),
@@ -528,7 +550,7 @@ fn concrete_results_use_the_same_recursive_nominal_validation() {
         },
     );
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let malformed = Ty::Struct(fixture.nominal(fixture.box_id, vec![]));
+    let malformed = Ty::Struct(fixture.nominal(fixture.box_id.clone(), vec![]));
     let diagnostics = fixture.diagnostics_for(
         "produce",
         Requirements {

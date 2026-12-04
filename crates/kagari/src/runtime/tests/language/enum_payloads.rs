@@ -1,9 +1,7 @@
 use crate::runtime::tests::language::library_namespaces::standard_engine;
 use crate::{BytecodeArtifact, engine::KagariEngine, program::Program};
 use kagari_bytecode::instruction::EnumId;
-use kagari_common::identity::{
-    ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::ModuleIdentity;
 use kagari_contract::types::PublicItem;
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_runtime::{
@@ -16,7 +14,7 @@ use kagari_runtime::{
 use kagari_source::{source::SourceFile, source_database::SourceLayer};
 use kagari_types::{language::binding, scalar::BuiltinType, ty::Ty};
 
-fn compile(engine: &KagariEngine, source: &str) -> DefinitionMetadata<BytecodeArtifact> {
+fn compile(engine: &KagariEngine, source: &str) -> BytecodeArtifact {
     engine
         .bind_module(
             "memory://events.kgr",
@@ -34,17 +32,7 @@ fn variant(module: &ExecutableModule, name: &str) -> EnumVariantRef {
         .bytecode
         .enumerations
         .iter()
-        .position(|layout| {
-            module
-                .definitions()
-                .resolve(layout.declaration)
-                .unwrap()
-                .segments()
-                .last()
-                .unwrap()
-                .name
-                == name
-        })
+        .position(|layout| layout.declaration.name().unwrap() == name)
         .unwrap();
     module.enum_variant(EnumId::new(slot), 0).unwrap()
 }
@@ -89,11 +77,7 @@ fn enum_values_retain_versions_and_reject_foreign_or_changed_payload_layouts() {
     let applied = runtime
         .resolve_type_arguments(
             &_selected_loaded,
-            &[binding::option(
-                _selected_loaded.definitions(),
-                Ty::Builtin(BuiltinType::I32),
-            )
-            .unwrap()],
+            &[binding::option(Ty::Builtin(BuiltinType::I32))],
         )
         .unwrap()
         .pop()
@@ -253,9 +237,7 @@ fn imported_enum_constructors_use_the_pinned_dependency_layouts() {
         &engine,
         "use pkg::left; use pkg::right; fn main() -> bool { (match left::make() { left::Event::Data { n } => n == 7 }) && (match right::make() { right::Event::Data(n) => n == 9 }) }",
     );
-    let decoded =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
+    let decoded = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     let mut runtime = engine.runtime(Default::default());
     let loaded = runtime
         .load_program(
@@ -279,11 +261,7 @@ fn payload_abi_roundtrips_and_rejects_changed_reload_before_publication() {
     let mut runtime = engine.runtime(Default::default());
     let source = "struct Point { val x: i32 } pub enum Event { Empty, Data { origin: Point, detail: (i32, [String]) } } fn main() -> i32 { 42 }";
     let original = compile(&engine, source);
-    let definitions = DefinitionContext::new().unwrap();
-    let original = original
-        .import_into(&definitions, &Default::default())
-        .unwrap();
-    let module = &original.records().program.modules[original.records().program.root.index()];
+    let module = &original.program.modules[original.program.root.index()];
     let variant = module
         .public_items
         .iter()
@@ -296,9 +274,9 @@ fn payload_abi_roundtrips_and_rejects_changed_reload_before_publication() {
     let Ty::Struct(point) = &variant.payload[0] else {
         panic!("nominal payload")
     };
-    let point = original.definitions().resolve(point.declaration).unwrap();
+    let point = &point.declaration;
     assert_eq!(point.module(), &module.identity);
-    assert_eq!(point.segments().next().unwrap().name, "Point");
+    assert_eq!(point.name().unwrap(), "Point");
     let Ty::Tuple(payload) = &variant.payload[1] else {
         panic!("tuple payload")
     };
@@ -307,18 +285,12 @@ fn payload_abi_roundtrips_and_rejects_changed_reload_before_publication() {
         payload[1],
         Ty::Array(Box::new(Ty::Builtin(BuiltinType::String)))
     );
-    let decoded =
-        BytecodeArtifact::from_bytes(&original.records().to_bytes(original.definitions()).unwrap())
-            .unwrap();
-    let decoded = decoded
-        .import_into(&definitions, &Default::default())
-        .unwrap();
+    let decoded = BytecodeArtifact::from_bytes(&original.to_bytes().unwrap()).unwrap();
     decoded
-        .records()
-        .validate_for_loader(&Default::default(), &definitions, &Default::default())
+        .validate_for_loader(&Default::default(), &Default::default())
         .unwrap();
     assert_eq!(
-        decoded.records().program.modules[decoded.records().program.root.index()].public_items,
+        decoded.program.modules[decoded.program.root.index()].public_items,
         module.public_items
     );
     let loaded = runtime
@@ -333,8 +305,8 @@ fn payload_abi_roundtrips_and_rejects_changed_reload_before_publication() {
     ] {
         let changed = compile(&engine, &changed_source);
         assert_ne!(
-            original.records().verification.public_abi_fingerprints,
-            changed.records().verification.public_abi_fingerprints
+            original.verification.public_abi_fingerprints,
+            changed.verification.public_abi_fingerprints
         );
         let before = runtime.modules().loaded_count();
         let before_epoch = runtime.select_program(&loaded).unwrap().epoch;
@@ -362,8 +334,8 @@ fn payload_abi_roundtrips_and_rejects_changed_reload_before_publication() {
     );
     let body_edit = compile(&engine, &source.replace("{ 42 }", "{ 43 }"));
     assert_eq!(
-        original.records().verification.public_abi_fingerprints,
-        body_edit.records().verification.public_abi_fingerprints
+        original.verification.public_abi_fingerprints,
+        body_edit.verification.public_abi_fingerprints
     );
     assert!(
         runtime
@@ -377,9 +349,9 @@ fn payload_abi_roundtrips_and_rejects_changed_reload_before_publication() {
             .and_then(|candidate| runtime.replace_program(&loaded, &candidate, Default::default()))
             .is_ok()
     );
-    let (definitions, mut old_format) = original.into_parts();
+    let mut old_format = original;
     old_format.header.format_version = 11;
-    assert!(BytecodeArtifact::from_bytes(&old_format.to_bytes(&definitions).unwrap()).is_err());
+    assert!(BytecodeArtifact::from_bytes(&old_format.to_bytes().unwrap()).is_err());
 }
 
 #[test]
@@ -407,7 +379,7 @@ fn same_spelled_payload_types_from_different_modules_have_different_abi() {
         "use pkg::right::Point; pub enum Event { Data(Point) } fn main() -> i32 { 1 }",
     );
     assert_ne!(
-        a.records().verification.public_abi_fingerprints,
-        b.records().verification.public_abi_fingerprints
+        a.verification.public_abi_fingerprints,
+        b.verification.public_abi_fingerprints
     );
 }

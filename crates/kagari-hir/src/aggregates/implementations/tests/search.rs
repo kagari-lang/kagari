@@ -1,13 +1,11 @@
 use crate::aggregates::implementations::*;
 use crate::{tests::common, types::TypeId};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_types::scalar::BuiltinType;
 
-fn definition(context: &DefinitionContext, kind: DefinitionKind, name: &str) -> DefinitionId {
-    let root = context
-        .intern_root(&ModuleIdentity::new("pkg", ["module"]).unwrap())
-        .unwrap();
-    context.intern_child(root, kind, name, 0).unwrap()
+fn definition(kind: DefinitionKind, name: &str) -> DefinitionId {
+    let root = DefinitionId::root(ModuleIdentity::new("pkg", ["module"]).unwrap()).unwrap();
+    root.child(kind, name, 0).unwrap()
 }
 
 #[test]
@@ -17,39 +15,38 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
         .unwrap()
         .into_checked()
         .unwrap();
-    let context = checked.declarations.context().clone();
+
     let base = &checked.aggregates;
     let contract = base
         .traits()
         .find(|t| t.declaration.name == "Marker")
         .unwrap();
-    let marker = contract.id;
-    let method = contract.methods[0].id;
-    let owner = definition(&context, DefinitionKind::Impl, "");
-    let target = context
-        .intern_child(owner, DefinitionKind::Function, "get", 0)
-        .unwrap();
+    let marker = contract.id.clone();
+    let method = contract.methods[0].id.clone();
+    let owner = definition(DefinitionKind::Impl, "");
+    let target = owner.child(DefinitionKind::Function, "get", 0).unwrap();
     let parameter = GenericParameterType {
-        owner,
+        owner: owner.clone(),
         position: 0,
         name: "T".into(),
     };
     let applied = |argument| NominalType {
         associated_types: Default::default(),
-        declaration: marker,
+        declaration: marker.clone(),
         arguments: vec![argument],
     };
     let signature = ImplementationSignature {
         associated_type_families: Default::default(),
-        id: owner,
+        id: owner.clone(),
         trait_type: applied(TypeId::Generic(parameter.clone())),
         for_type: TypeId::Generic(parameter.clone()),
         generic_params: vec![parameter.clone()],
         bounds: Default::default(),
-        methods: [(method, target)].into(),
+        methods: [(method.clone(), target.clone())].into(),
+        default_placements: Default::default(),
     };
     let catalog = AggregateCatalog {
-        implementations: [(signature.id, Arc::new(signature.clone()))].into(),
+        implementations: [(signature.id.clone(), Arc::new(signature.clone()))].into(),
         ..base.clone()
     };
     let actual = TypeId::Builtin(BuiltinType::I32);
@@ -67,7 +64,7 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
     };
     for impossible in [
         NominalType {
-            declaration: definition(&context, DefinitionKind::Trait, "Other"),
+            declaration: definition(DefinitionKind::Trait, "Other"),
             ..required.clone()
         },
         NominalType {
@@ -82,7 +79,6 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
         ] {
             assert_eq!(
                 catalog.implementation_count_bounded(
-                    &context.snapshot(),
                     &impossible,
                     &actual,
                     search(checks, 4, &cancel),
@@ -92,86 +88,41 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
         }
     }
     assert_eq!(
-        catalog.implementation_count_bounded(
-            &context.snapshot(),
-            &required,
-            &actual,
-            search(1, 4, &cancel),
-        ),
+        catalog.implementation_count_bounded(&required, &actual, search(1, 4, &cancel),),
         Ok(1)
     );
     assert_eq!(
-        catalog.implementation_count_bounded(
-            &context.snapshot(),
-            &required,
-            &actual,
-            search(0, 4, &cancel),
-        ),
+        catalog.implementation_count_bounded(&required, &actual, search(0, 4, &cancel),),
         Err(ImplementationSearchError::LimitExceeded)
     );
     assert_eq!(
-        catalog.implementation_method(
-            &context.snapshot(),
-            &method,
-            &required,
-            &actual,
-            search(1, 4, &cancel),
-        ),
-        Ok(Some((target, vec![actual.clone()])))
+        catalog.implementation_method(&method, &required, &actual, search(1, 4, &cancel),),
+        Ok(Some((target.clone(), vec![actual.clone()])))
     );
     assert_eq!(
-        catalog.implementation_method(
-            &context.snapshot(),
-            &method,
-            &required,
-            &actual,
-            search(0, 4, &cancel),
-        ),
+        catalog.implementation_method(&method, &required, &actual, search(0, 4, &cancel),),
         Err(ImplementationSearchError::LimitExceeded)
     );
     cancel.cancel();
     assert_eq!(
-        catalog.implementation_count_bounded(
-            &context.snapshot(),
-            &required,
-            &actual,
-            search(1, 4, &cancel),
-        ),
+        catalog.implementation_count_bounded(&required, &actual, search(1, 4, &cancel),),
         Err(ImplementationSearchError::Cancelled)
     );
     assert_eq!(
-        catalog.implementation_method(
-            &context.snapshot(),
-            &method,
-            &required,
-            &actual,
-            search(1, 4, &cancel),
-        ),
+        catalog.implementation_method(&method, &required, &actual, search(1, 4, &cancel),),
         Err(ImplementationSearchError::Cancelled)
     );
     let empty = AggregateCatalog::default();
     assert_eq!(
-        empty.implementation_count_bounded(
-            &context.snapshot(),
-            &required,
-            &actual,
-            search(0, 0, &cancel),
-        ),
+        empty.implementation_count_bounded(&required, &actual, search(0, 0, &cancel),),
         Err(ImplementationSearchError::Cancelled)
     );
     assert_eq!(
-        empty.implementation_method(
-            &context.snapshot(),
-            &method,
-            &required,
-            &actual,
-            search(0, 0, &cancel),
-        ),
+        empty.implementation_method(&method, &required, &actual, search(0, 0, &cancel),),
         Err(ImplementationSearchError::Cancelled)
     );
     assert_eq!(
         empty.concrete_interface_implementation(
-            &context.snapshot(),
             &required,
             &actual,
             &assumptions,
@@ -184,10 +135,8 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
         Err(ImplementationSearchError::Cancelled)
     );
 
-    let duplicate = definition(&context, DefinitionKind::Impl, "duplicate");
-    let duplicate_target = context
-        .intern_child(duplicate, DefinitionKind::Function, "get", 0)
-        .unwrap();
+    let duplicate = definition(DefinitionKind::Impl, "duplicate");
+    let duplicate_target = duplicate.child(DefinitionKind::Function, "get", 0).unwrap();
     let ambiguous = AggregateCatalog {
         implementations: [
             signature.clone(),
@@ -196,12 +145,12 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
                 trait_type: required.clone(),
                 for_type: actual.clone(),
                 generic_params: Vec::new(),
-                methods: [(method, duplicate_target)].into(),
+                methods: [(method.clone(), duplicate_target)].into(),
                 ..signature.clone()
             },
         ]
         .into_iter()
-        .map(|signature| (signature.id, Arc::new(signature)))
+        .map(|signature| (signature.id.clone(), Arc::new(signature)))
         .collect(),
         ..base.clone()
     };
@@ -211,7 +160,6 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
     ] {
         assert_eq!(
             ambiguous.implementation_count_bounded(
-                &context.snapshot(),
                 &required,
                 &actual,
                 search(checks, 4, &fresh_cancel),
@@ -220,7 +168,6 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
         );
         assert_eq!(
             ambiguous.implementation_method(
-                &context.snapshot(),
                 &method,
                 &required,
                 &actual,
@@ -237,8 +184,8 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
         name: "U".into(),
         ..parameter.clone()
     };
-    let member = context
-        .intern_child(marker, DefinitionKind::AssociatedType, "Output", 0)
+    let member = marker
+        .child(DefinitionKind::AssociatedType, "Output", 0)
         .unwrap();
     incomplete
         .trait_type
@@ -246,12 +193,11 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
         .insert(member, TypeId::Generic(unbound.clone()));
     incomplete.generic_params.push(unbound);
     let incomplete_catalog = AggregateCatalog {
-        implementations: [(owner, Arc::new(incomplete))].into(),
+        implementations: [(owner.clone(), Arc::new(incomplete))].into(),
         ..base.clone()
     };
     assert_eq!(
         incomplete_catalog.implementation_count_bounded(
-            &context.snapshot(),
             &required,
             &actual,
             search(1, 0, &fresh_cancel)
@@ -260,95 +206,73 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
     );
 
     let mut chained = signature;
-    let next = definition(&context, DefinitionKind::Trait, "Next");
+    let next = definition(DefinitionKind::Trait, "Next");
     chained.bounds.insert(
         TypeId::Generic(parameter.clone()),
         vec![NominalType {
             associated_types: Default::default(),
-            declaration: next,
+            declaration: next.clone(),
             arguments: vec![TypeId::Generic(parameter.clone())],
         }],
     );
     let next_parameter = GenericParameterType {
-        owner: definition(&context, DefinitionKind::Impl, "next"),
+        owner: definition(DefinitionKind::Impl, "next"),
         position: 0,
         name: "U".into(),
     };
     let next_signature = ImplementationSignature {
         associated_type_families: Default::default(),
-        id: next_parameter.owner,
+        id: next_parameter.owner.clone(),
         trait_type: NominalType {
             associated_types: Default::default(),
-            declaration: next,
+            declaration: next.clone(),
             arguments: vec![TypeId::Generic(next_parameter.clone())],
         },
         for_type: TypeId::Generic(next_parameter.clone()),
         generic_params: vec![next_parameter.clone()],
         bounds: Default::default(),
         methods: Default::default(),
+        default_placements: Default::default(),
     };
     let catalog = AggregateCatalog {
         implementations: [chained, next_signature]
             .into_iter()
-            .map(|signature| (signature.id, Arc::new(signature)))
+            .map(|signature| (signature.id.clone(), Arc::new(signature)))
             .collect(),
         ..base.clone()
     };
     assert_eq!(
-        catalog.implementation_count_bounded(
-            &context.snapshot(),
-            &required,
-            &actual,
-            search(100, 0, &fresh_cancel),
-        ),
+        catalog.implementation_count_bounded(&required, &actual, search(100, 0, &fresh_cancel),),
         Err(ImplementationSearchError::LimitExceeded)
     );
     assert_eq!(
-        catalog.implementation_count_bounded(
-            &context.snapshot(),
-            &required,
-            &actual,
-            search(100, 1, &fresh_cancel),
-        ),
+        catalog.implementation_count_bounded(&required, &actual, search(100, 1, &fresh_cancel),),
         Ok(1)
     );
     assert_eq!(
-        catalog.implementation_method(
-            &context.snapshot(),
-            &method,
-            &required,
-            &actual,
-            search(100, 0, &fresh_cancel),
-        ),
+        catalog.implementation_method(&method, &required, &actual, search(100, 0, &fresh_cancel),),
         Err(ImplementationSearchError::LimitExceeded)
     );
     assert_eq!(
-        catalog.implementation_method(
-            &context.snapshot(),
-            &method,
-            &required,
-            &actual,
-            search(100, 1, &fresh_cancel),
-        ),
-        Ok(Some((target, vec![actual.clone()])))
+        catalog.implementation_method(&method, &required, &actual, search(100, 1, &fresh_cancel),),
+        Ok(Some((target.clone(), vec![actual.clone()])))
     );
 
     let catalog = AggregateCatalog {
         implementations: [(
-            owner,
+            owner.clone(),
             Arc::clone(catalog.implementations.get(&owner).unwrap()),
         )]
         .into(),
         ..base.clone()
     };
     let open = TypeId::Generic(GenericParameterType {
-        owner: definition(&context, DefinitionKind::Function, "caller"),
+        owner: definition(DefinitionKind::Function, "caller"),
         position: 0,
         name: "V".into(),
     });
     assert_eq!(
         catalog.implementation_count_bounded(
-            &context.snapshot(),
             &applied(open.clone()),
             &open,
             search(100, 1, &fresh_cancel),
@@ -357,7 +281,6 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
     );
     assert_eq!(
         catalog.implementation_method(
-            &context.snapshot(),
             &method,
             &applied(open.clone()),
             &open,
@@ -385,22 +308,11 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
         cancel: &cancel,
     };
     assert_eq!(
-        catalog.implementation_count_bounded(
-            &context.snapshot(),
-            &applied(open.clone()),
-            &open,
-            search,
-        ),
+        catalog.implementation_count_bounded(&applied(open.clone()), &open, search,),
         Ok(1)
     );
     assert_eq!(
-        catalog.implementation_method(
-            &context.snapshot(),
-            &method,
-            &applied(open.clone()),
-            &open,
-            search,
-        ),
+        catalog.implementation_method(&method, &applied(open.clone()), &open, search,),
         Ok(Some((target, vec![open])))
     );
 }

@@ -11,8 +11,6 @@ use crate::{
 };
 use smallvec::SmallVec;
 
-mod mapping;
-
 /// Checked function records with eight inline slots before heap allocation.
 pub(crate) type TypedFunctionBuffer = SmallVec<[TypedFunction; 8]>;
 

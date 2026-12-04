@@ -2,16 +2,13 @@
 
 use crate::source::{
     lower::{
-        LoweredModule, MirLoweringError, ModuleLowering, ModuleLoweringInputs, ModuleLoweringUsage,
+        MirLoweringError, ModuleLowering, ModuleLoweringInputs, ModuleLoweringUsage,
+        ModuleSnapshot,
         instances::{MirLoweringOptions, bridge_identities::BridgeIdentities},
     },
     program::{SourceProgramError, discovery::Discovery, update_requests::RequestQueue},
 };
-use kagari_common::identity::{
-    ModuleIdentity,
-    map::DefinitionContext,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_contract::{
     types::ConcreteFunctionIdentity,
     updates::{BodyClassification, DemandRequests},
@@ -43,7 +40,6 @@ pub(super) struct ProgramSnapshot {
 pub(super) struct Scheduler<'a> {
     modules: &'a [CheckedModule<'a>],
     catalog: &'a AggregateCatalog,
-    context: &'a DefinitionContext,
     root: &'a ModuleIdentity,
     options: &'a MirLoweringOptions,
     inputs: ModuleLoweringInputs<'a>,
@@ -56,7 +52,6 @@ pub(super) struct Scheduler<'a> {
 impl<'a> Scheduler<'a> {
     pub fn new(
         compilation: &'a CheckedCompilation<'a>,
-        context: &'a DefinitionContext,
         root: &'a ModuleIdentity,
         options: &'a MirLoweringOptions,
         requests: RequestQueue,
@@ -70,10 +65,9 @@ impl<'a> Scheduler<'a> {
         Self {
             modules,
             catalog,
-            context,
             root,
             options,
-            inputs: ModuleLoweringInputs::new(compilation, context),
+            inputs: ModuleLoweringInputs::new(compilation),
             states: Vec::new(),
             requests,
             bridges: BridgeIdentities::default(),
@@ -91,11 +85,9 @@ impl<'a> Scheduler<'a> {
                 kind: ProgramErrorKind::Cancelled,
             })?;
             let processed = self.process_pending()?;
-            let definitions = self.context.snapshot();
             self.discovery.scan(
                 &self.states,
                 self.modules,
-                &definitions,
                 &mut self.requests,
                 self.root,
                 self.options,
@@ -113,7 +105,6 @@ impl<'a> Scheduler<'a> {
             if !self.discovery.close_constructions(
                 &self.states,
                 self.modules,
-                &definitions,
                 &mut self.requests,
                 self.root,
                 self.options,
@@ -164,23 +155,13 @@ impl<'a> Scheduler<'a> {
         Ok(processed)
     }
 
-    pub fn apply(
-        &mut self,
-        batch: DemandRequests,
-        definitions: &DefinitionTable,
-    ) -> Result<bool, SourceProgramError> {
+    pub fn apply(&mut self, batch: DemandRequests) -> Result<bool, SourceProgramError> {
         self.requests
-            .apply(
-                batch,
-                self.catalog,
-                definitions,
-                self.root,
-                &self.options.cancel,
-            )
+            .apply(batch, self.catalog, self.root, &self.options.cancel)
             .map_err(|error| lowering_error(self.root, error, self.options))
     }
 
-    /// Clone retained products only at a candidate barrier, keeping fresh seals.
+    /// Clone retained products only at a candidate barrier.
     pub fn snapshot(&self) -> Result<ProgramSnapshot, SourceProgramError> {
         let mut available = self.options.clone();
         let mut deferred = 0usize;
@@ -191,7 +172,7 @@ impl<'a> Scheduler<'a> {
         };
         for (source, retained) in self.modules.iter().zip(&self.states) {
             let identity = source.source().module_identity();
-            let LoweredModule {
+            let ModuleSnapshot {
                 module,
                 classifications,
                 source_bodies,
@@ -199,9 +180,7 @@ impl<'a> Scheduler<'a> {
                 .state
                 .snapshot(&self.inputs, &available)
                 .map_err(|error| lowering_error(identity, error, self.options))?;
-            snapshot
-                .modules
-                .push(module.into_unverified().into_records());
+            snapshot.modules.push(module);
             snapshot.classifications.extend(classifications);
             snapshot.source_bodies.extend(source_bodies);
             debit(&mut available, retained.usage, identity, self.options)?;

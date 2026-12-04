@@ -11,7 +11,7 @@ use crate::{
     },
 };
 use kagari_bytecode::instruction::{EnumId, StructId};
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::layout::{EnumLayout, StructLayout};
 use kagari_types::ty::{NominalTy, Ty};
 use std::{num::NonZeroUsize, sync::Arc};
@@ -58,7 +58,6 @@ impl ExecutableModule {
         &self,
         nominal: &NominalTy,
     ) -> Option<(ExecutableModule, StructId)> {
-        let declaration = self.identity_admission().lexical_id(nominal.declaration)?;
         self.members().find_map(|owner| {
             let id = owner
                 .bytecode
@@ -66,11 +65,7 @@ impl ExecutableModule {
                 .iter()
                 .enumerate()
                 .filter(|(_, layout)| {
-                    layout.declaration == declaration
-                        && (layout.accepts(&nominal.arguments)
-                            || owner
-                                .identity_admission()
-                                .equivalent(&layout.arguments, &nominal.arguments))
+                    layout.declaration == nominal.declaration && layout.accepts(&nominal.arguments)
                 })
                 .max_by_key(|(_, layout)| !layout.arguments.iter().all(Ty::is_concrete))?
                 .0;
@@ -82,7 +77,6 @@ impl ExecutableModule {
         &self,
         nominal: &NominalTy,
     ) -> Option<(ExecutableModule, EnumId)> {
-        let declaration = self.identity_admission().lexical_id(nominal.declaration)?;
         self.members().find_map(|owner| {
             let id = owner
                 .bytecode
@@ -90,11 +84,7 @@ impl ExecutableModule {
                 .iter()
                 .enumerate()
                 .filter(|(_, layout)| {
-                    layout.declaration == declaration
-                        && (layout.accepts(&nominal.arguments)
-                            || owner
-                                .identity_admission()
-                                .equivalent(&layout.arguments, &nominal.arguments))
+                    layout.declaration == nominal.declaration && layout.accepts(&nominal.arguments)
                 })
                 .max_by_key(|(_, layout)| !layout.arguments.iter().all(Ty::is_concrete))?
                 .0;
@@ -102,14 +92,16 @@ impl ExecutableModule {
         })
     }
 
-    pub fn applied_struct_layout(&self, id: StructId, arguments: &[Ty]) -> Option<StructLayoutRef> {
+    pub(super) fn applied_struct_layout(
+        &self,
+        id: StructId,
+        arguments: &[Ty],
+    ) -> Option<StructLayoutRef> {
         if !arguments.iter().all(Ty::is_concrete) {
             return None;
         }
         let template = self.bytecode.structures.get(id.index())?;
-        let same_arguments = self
-            .identity_admission()
-            .equivalent(&template.arguments, arguments);
+        let same_arguments = template.arguments == arguments;
         if !same_arguments && !template.accepts(arguments) {
             return None;
         }
@@ -135,7 +127,7 @@ impl ExecutableModule {
         })
     }
 
-    pub fn applied_enum_variant(
+    pub(super) fn applied_enum_variant(
         &self,
         id: EnumId,
         arguments: &[Ty],
@@ -145,9 +137,7 @@ impl ExecutableModule {
             return None;
         }
         let template = self.bytecode.enumerations.get(id.index())?;
-        let same_arguments = self
-            .identity_admission()
-            .equivalent(&template.arguments, arguments);
+        let same_arguments = template.arguments == arguments;
         if !same_arguments && !template.accepts(arguments) {
             return None;
         }
@@ -205,7 +195,7 @@ impl ModuleStore {
         let mut layout = owner.applied_struct_layout(id, arguments)?;
         if scope
             .as_ref()
-            .is_some_and(|scope| !scope.accepts(owner, layout.layout().declaration, arguments))
+            .is_some_and(|scope| !scope.accepts(owner, &layout.layout().declaration, arguments))
         {
             return None;
         }
@@ -287,7 +277,7 @@ impl ModuleStore {
         let mut layout = owner.applied_enum_variant(id, arguments, variant)?;
         if scope
             .as_ref()
-            .is_some_and(|scope| !scope.accepts(owner, layout.layout().declaration, arguments))
+            .is_some_and(|scope| !scope.accepts(owner, &layout.layout().declaration, arguments))
         {
             return None;
         }
@@ -345,7 +335,7 @@ impl StructLayoutRef {
 
     pub(crate) fn type_expression(&self) -> Ty {
         Ty::Struct(NominalTy {
-            declaration: self.layout().declaration,
+            declaration: self.layout().declaration.clone(),
             arguments: if self.scope.is_some() {
                 self.template().arguments.clone()
             } else {
@@ -399,12 +389,7 @@ impl EnumVariantRef {
         .into_owned() else {
             return None;
         };
-        let variant = self
-            .module
-            .identity_admission()
-            .runtime_id(self.variant().declaration)
-            .ok()?;
-        Some((nominal, variant))
+        Some((nominal, self.variant().declaration.clone()))
     }
 
     pub(crate) fn type_bindings(&self) -> Option<&Arc<TypeBindings>> {
@@ -438,7 +423,7 @@ impl EnumVariantRef {
 
     fn type_expression(&self) -> Ty {
         Ty::Enum(NominalTy {
-            declaration: self.layout().declaration,
+            declaration: self.layout().declaration.clone(),
             arguments: self.argument_expressions().to_vec(),
             associated_types: Default::default(),
         })

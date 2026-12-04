@@ -2,7 +2,7 @@
 
 use crate::reload::ReloadValidationError;
 use kagari_bytecode::module::BytecodeModule;
-use kagari_common::identity::{ModuleIdentity, table::DefinitionTable};
+use kagari_common::identity::ModuleIdentity;
 use kagari_contract::{exports::TypeExport, types::PublicItem};
 use kagari_types::{
     declaration::{TypeDefKind, native::NativeTypeConstructor},
@@ -33,23 +33,21 @@ impl<'a> TypeDeclarations<'a> {
     pub(super) fn normalize(
         &self,
         export: &TypeExport,
-        definitions: &DefinitionTable,
     ) -> Result<TypeExport, ReloadValidationError> {
         let TypeExport::Declaration(id) = export else {
             return Ok(export.clone());
         };
         let invalid = ReloadValidationError::PublicExportMismatch;
-        let declaration = definitions.resolve(*id).map_err(|_| invalid.clone())?;
-        let mut segments = declaration.segments();
-        let (Some(segment), None) = (segments.next(), segments.next()) else {
+        let segments = id.segments();
+        let [segment] = segments.as_slice() else {
             return Err(invalid);
         };
         let item = self
             .items
-            .get(&(declaration.module(), segment.name))
+            .get(&(id.module(), segment.name))
             .ok_or_else(|| invalid.clone())?;
         let nominal = NominalTy {
-            declaration: *id,
+            declaration: id.clone(),
             arguments: Vec::new(),
             associated_types: BTreeMap::new(),
         };
@@ -61,7 +59,7 @@ impl<'a> TypeDeclarations<'a> {
                 TypeDefKind::Struct => Ty::Struct(nominal),
                 TypeDefKind::Enum => Ty::Enum(nominal),
                 TypeDefKind::NativeStorage(_) => Ty::NativeObject(nominal),
-                TypeDefKind::Host(_) => Ty::Host(*id),
+                TypeDefKind::Host(_) => Ty::Host(id.clone()),
                 TypeDefKind::Native(NativeTypeConstructor::String) => {
                     Ty::Builtin(BuiltinType::String)
                 }

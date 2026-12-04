@@ -18,11 +18,7 @@ use crate::{
 };
 use kagari_bytecode::source_package::VerifiedSourcePackage;
 use kagari_common::{
-    identity::{
-        ModuleIdentity,
-        definition::DefinitionId as DeclarationName,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
 use kagari_contract::{
@@ -46,7 +42,7 @@ struct DeclarationInfo {
     stable: StableDeclarationId,
     index: usize,
     ambiguous: bool,
-    path: DeclarationName,
+    path: DefinitionId,
     kind: Option<AuthoredKind>,
 }
 
@@ -66,12 +62,12 @@ impl SourceDeclaration {
     }
 
     /// The exact declaration name, independent of this locator's publication.
-    pub fn path(&self) -> &DeclarationName {
+    pub fn path(&self) -> &DefinitionId {
         &self.info.path
     }
 
     /// The immediate declaration parent, or the module root for a top-level item.
-    pub fn owner(&self) -> Option<&DeclarationName> {
+    pub fn owner(&self) -> Option<&DefinitionId> {
         self.info.path.parent()
     }
 
@@ -107,10 +103,7 @@ pub struct FunctionSourceTarget {
 
 impl FunctionSourceTarget {
     /// Preserve a checked member identity without claiming an implementation body.
-    pub(crate) fn unobserved_member(
-        owner: &ExecutableModule,
-        declaration: DeclarationName,
-    ) -> Self {
+    pub(crate) fn unobserved_member(owner: &ExecutableModule, declaration: DefinitionId) -> Self {
         let snapshot = owner.source_snapshot();
         let mut query = snapshot.unavailable(SourceUnavailableReason::NoObservedBody);
         if let SourceQuery::Unavailable(unavailable) = &mut query {
@@ -168,7 +161,7 @@ pub enum SourceQuery {
 pub struct SourceUnavailable {
     /// Known declaration without implying a selected executable application.
     /// For an unbound interface member, this path includes its declaring trait.
-    pub declaration: Option<DeclarationName>,
+    pub declaration: Option<DefinitionId>,
     pub application: Option<ConcreteFunctionIdentity>,
     pub reason: SourceUnavailableReason,
     pub publication: Option<PublicationToken>,
@@ -202,10 +195,6 @@ impl ProgramSourceSnapshot {
         self.data.package.as_ref()
     }
 
-    pub fn definitions(&self) -> &DefinitionTable {
-        self.data.scope.definitions()
-    }
-
     pub fn function(&self, declaration: &SourceDeclaration) -> SourceQuery {
         let index = match self.declaration_index(declaration) {
             Ok(index) => index,
@@ -223,8 +212,8 @@ impl ProgramSourceSnapshot {
                     .data
                     .associations
                     .values()
-                    .find(|association| association.authored == Some(record.declaration))
-                    .and_then(|association| association.native_binding);
+                    .find(|association| association.authored.as_ref() == Some(&record.declaration))
+                    .and_then(|association| association.native_binding.clone());
             }
             return result;
         }

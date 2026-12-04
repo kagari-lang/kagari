@@ -4,11 +4,7 @@ use crate::{
     program::{BytecodeProgram, ModuleRef},
     verifier::BytecodeVerificationError,
 };
-use kagari_common::cancellation::CancellationToken;
-use kagari_common::identity::{
-    scoped::DefinitionReferences,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_contract::{
     exports::{
         entry_function_matches, public_function_matches, public_generic_function_matches,
@@ -28,7 +24,6 @@ pub struct ExportTarget {
 
 pub(crate) fn verify(
     program: &BytecodeProgram,
-    definitions: &DefinitionTable,
     catalog: &ProofCatalog<'_>,
     cancel: &CancellationToken,
 ) -> Result<HashMap<DefinitionId, ExportTarget>, BytecodeVerificationError> {
@@ -43,19 +38,9 @@ pub(crate) fn verify(
         .exports
         .namespaces
         .values()
-        .flat_map(|namespace| namespace.functions.values().copied())
-        .chain(program.exports.entry)
+        .flat_map(|namespace| namespace.functions.values())
+        .chain(program.exports.entry.as_ref())
         .collect::<HashSet<_>>();
-    program
-        .exports
-        .visit_definition_ids(
-            &mut |id| {
-                definitions.resolve(*id)?;
-                Ok(())
-            },
-            cancel,
-        )
-        .map_err(|_| invalid())?;
     let mut bindings = HashMap::new();
     let mut generic_declarations = HashSet::new();
     for (index, module) in program.modules.iter().enumerate() {
@@ -63,13 +48,8 @@ pub(crate) fn verify(
             cancel
                 .check()
                 .map_err(|_| BytecodeVerificationError::Cancelled)?;
-            if public_generic_function_matches(
-                record,
-                &module.identity,
-                &module.public_items,
-                definitions,
-            ) {
-                generic_declarations.insert(record.declaration);
+            if public_generic_function_matches(record, &module.identity, &module.public_items) {
+                generic_declarations.insert(&record.declaration);
             }
         }
         for function in &module.functions {
@@ -85,14 +65,10 @@ pub(crate) fn verify(
             {
                 continue;
             }
-            if definitions
-                .resolve(identity.declaration)
-                .map_err(|_| invalid())?
-                .module()
-                != &module.identity
+            if identity.declaration.module() != &module.identity
                 || bindings
                     .insert(
-                        identity.declaration,
+                        identity.declaration.clone(),
                         ExportTarget {
                             module: ModuleRef::new(index),
                             function: function.id,
@@ -119,13 +95,12 @@ pub(crate) fn verify(
         .exports
         .validate(
             &program.modules[program.root.index()].identity,
-            definitions,
             cancel,
             |id, entry| {
-                if !entry && generic_declarations.contains(&id) {
+                if !entry && generic_declarations.contains(id) {
                     return true;
                 }
-                let Some(target) = bindings.get(&id) else {
+                let Some(target) = bindings.get(id) else {
                     return false;
                 };
                 let owner = &program.modules[target.module.index()];
@@ -137,7 +112,6 @@ pub(crate) fn verify(
                             &owner.public_items,
                             &owner.native_declarations,
                             &function.metadata.semantic,
-                            definitions,
                         )
                 } else {
                     public_function_matches(
@@ -145,7 +119,6 @@ pub(crate) fn verify(
                         &owner.identity,
                         &owner.public_items,
                         &function.metadata.semantic,
-                        definitions,
                     )
                 }
             },

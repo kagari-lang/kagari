@@ -7,9 +7,7 @@ use kagari_bytecode::{
     artifact::KbcArtifact,
     program::{BytecodeProgram, ModuleRef},
 };
-use kagari_common::identity::{
-    DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata, table::DefinitionId,
-};
+use kagari_common::identity::DefinitionKind;
 use kagari_runtime::{
     Runtime,
     error::RuntimeErrorKind,
@@ -74,16 +72,7 @@ fn object_module(identity: &str, fields: Vec<FieldDef>) -> (NativeModule, Type) 
         })
         .unwrap();
     for field in fields {
-        player
-            .field(
-                DefinitionMetadata::checked(
-                    DefinitionContext::new().unwrap().snapshot(),
-                    field,
-                    &Default::default(),
-                )
-                .unwrap(),
-            )
-            .unwrap();
+        player.field(field).unwrap();
     }
     let player = player.finish().unwrap().apply([]).unwrap();
     (module.finish().unwrap(), player)
@@ -93,7 +82,7 @@ fn schema(module: &NativeModule) -> TypeDeclaration {
     TypeDeclaration {
         declaration: module
             .declaration()
-            .definition(DefinitionKind::HostType, "Player", module.definitions())
+            .definition(DefinitionKind::HostType, "Player")
             .unwrap(),
         definition: module.declaration().types[0].clone(),
     }
@@ -129,17 +118,10 @@ fn function(name: &str, parameter: Type, passing: HostPassingStyle) -> FunctionD
         })
 }
 
-fn program(
-    module: &NativeModule,
-    providers: &[&NativeModule],
-) -> DefinitionMetadata<BytecodeProgram> {
-    let context = DefinitionContext::new().unwrap();
+fn program(module: &NativeModule, providers: &[&NativeModule]) -> BytecodeProgram {
     let mut records = None;
     for module in std::iter::once(module).chain(providers.iter().copied()) {
-        let current = free_function_program(&module.to_declaration())
-            .import_into(&context, &Default::default())
-            .unwrap()
-            .into_records();
+        let current = free_function_program(module.declaration());
         if let Some(program) = &mut records {
             let program: &mut BytecodeProgram = program;
             program.modules.extend(current.modules);
@@ -155,7 +137,7 @@ fn program(
         .collect();
     records.modules[0].external_types = external_types;
     records.modules[0].dependencies = (1..records.modules.len()).map(ModuleRef::new).collect();
-    DefinitionMetadata::checked(context.snapshot(), records, &Default::default()).unwrap()
+    records
 }
 
 fn path(
@@ -163,26 +145,18 @@ fn path(
     segments: Vec<HostPathSegmentDeclaration>,
     access: PathAccess,
     epoch: u64,
-) -> DefinitionMetadata<HostPathDeclaration> {
-    DefinitionMetadata::checked(
-        module.definitions().clone(),
-        HostPathDeclaration {
-            root: schema(module).declaration,
-            segments,
-            access,
-            schema_epoch: epoch,
-        },
-        &Default::default(),
-    )
-    .unwrap()
+) -> HostPathDeclaration {
+    HostPathDeclaration {
+        root: schema(module).declaration,
+        segments,
+        access,
+        schema_epoch: epoch,
+    }
 }
 
-fn with_path(module: &NativeModule, path: DefinitionMetadata<HostPathDeclaration>) -> NativeModule {
+fn with_path(module: &NativeModule, path: HostPathDeclaration) -> NativeModule {
     let host_result = matches!(
-        path.records()
-            .contract(&[schema(module)], path.definitions())
-            .unwrap()
-            .result,
+        path.contract(&[schema(module)]).unwrap().result,
         Ty::Host(_)
     );
     let mut builder = ModuleBuilder::from_declaration(
@@ -204,7 +178,7 @@ fn with_path(module: &NativeModule, path: DefinitionMetadata<HostPathDeclaration
             Ok(ValueView::from(10i32))
         }
     });
-    if path.records().access == PathAccess::ReadWrite {
+    if path.access == PathAccess::ReadWrite {
         adapter = adapter.with_prepare_write(|_, _, _| Ok(PreparedHostPathWrite::new(|| {})));
     }
     builder.bind_path(&path, adapter).unwrap();
@@ -233,9 +207,8 @@ fn declaration_conflicts_and_invalid_identities_do_not_partially_register_metada
     );
     assert_eq!(runtime.types().len(), before);
     assert_eq!(runtime.types().get_by_name("game::Player").unwrap(), player);
-    let (definitions, mut invalid) = original.to_declaration().into_parts();
+    let mut invalid = original.to_declaration();
     invalid.types[0].name.clear();
-    let invalid = DefinitionMetadata::checked(definitions, invalid, &Default::default()).unwrap();
     assert!(
         ModuleBuilder::from_declaration(invalid, &Default::default(), BTreeMap::new())
             .unwrap()
@@ -299,25 +272,13 @@ fn nested_signature_types_must_be_bound_before_program_publication() {
         &Default::default(),
     )
     .into_unverified();
-    let context = DefinitionContext::new().unwrap();
-    let bytecode = bytecode.import_into(&context, &Default::default()).unwrap();
-    let artifact = KbcArtifact::from_program(
-        bytecode.into_records(),
-        Default::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    let decoded =
-        KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap()).unwrap();
-    let decoded = decoded.import_into(&context, &Default::default()).unwrap();
+    let artifact =
+        KbcArtifact::from_program(bytecode, Default::default(), &Default::default()).unwrap();
+    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     decoded
-        .records()
-        .validate_for_loader(&Default::default(), &context, &Default::default())
+        .validate_for_loader(&Default::default(), &Default::default())
         .unwrap();
-    let (definitions, decoded) = decoded.into_parts();
-    let program =
-        DefinitionMetadata::checked(definitions, decoded.program, &Default::default()).unwrap();
+    let program = decoded.program;
     let mut runtime = authored_standard::STANDARD.runtime(Default::default());
     assert!(module.install(&mut runtime).is_err());
     assert!(load_bytecode(&mut runtime, "nominal", program.clone()).is_err());
@@ -624,9 +585,9 @@ fn path_fields_are_derived_from_nominal_declarations() {
     );
     let definition = schema(&owner);
     let field_id = |name| {
-        owner
-            .definitions()
-            .lookup_child(definition.declaration, DefinitionKind::Field, name, 0)
+        definition
+            .declaration
+            .child(DefinitionKind::Field, name, 0)
             .unwrap()
     };
     let declaration = path(
@@ -636,8 +597,7 @@ fn path_fields_are_derived_from_nominal_declarations() {
         0,
     );
     let contract = declaration
-        .records()
-        .contract(std::slice::from_ref(&definition), declaration.definitions())
+        .contract(std::slice::from_ref(&definition))
         .unwrap();
     for (name, access) in [
         ("hidden", PathAccess::ReadOnly),
@@ -650,11 +610,7 @@ fn path_fields_are_derived_from_nominal_declarations() {
             access,
             0,
         );
-        assert!(
-            bad.records()
-                .contract(std::slice::from_ref(&definition), bad.definitions())
-                .is_err()
-        );
+        assert!(bad.contract(std::slice::from_ref(&definition)).is_err());
         let mut builder = ModuleBuilder::from_declaration(
             owner.to_declaration(),
             &Default::default(),
@@ -676,7 +632,7 @@ fn path_fields_are_derived_from_nominal_declarations() {
     let descriptor = runtime.host().path_descriptor(id).unwrap();
     assert_eq!(
         descriptor.abi_fingerprint.0,
-        contract.fingerprint(declaration.definitions()).unwrap()
+        contract.fingerprint().unwrap()
     );
     let metadata = runtime.types().get_by_name("game::Player").unwrap();
     assert_eq!(
@@ -699,20 +655,19 @@ fn path_fields_are_derived_from_nominal_declarations() {
             Visibility::Public,
         )],
     );
-    let foreign = other
-        .definitions()
-        .lookup_child(schema(&other).declaration, DefinitionKind::Field, "hp", 0)
+    let foreign = schema(&other)
+        .declaration
+        .child(DefinitionKind::Field, "hp", 0)
         .unwrap();
     // Low-level path execution admission still rejects foreign field ownership
     // and a physical result slot that disagrees with its declared field.
-    for (definitions, field, result) in [
-        (other.definitions().clone(), foreign, metadata.fields[0].ty),
-        (owner.definitions().clone(), field_id("hp"), metadata.id),
+    for (field, result) in [
+        (foreign, metadata.fields[0].ty),
+        (field_id("hp"), metadata.id),
     ] {
         assert_eq!(
             runtime
                 .register_host_path_descriptor(HostPathDescriptorRegistration {
-                    definitions,
                     root_type: metadata.id,
                     result_type: result,
                     segments: vec![HostPathSegmentDeclaration::Field(field)],
@@ -744,14 +699,13 @@ fn path_fingerprints_ignore_runtime_slots_and_track_contract_changes() {
             )],
         );
         let declaration_id = schema(&owner).declaration;
-        let field = owner
-            .definitions()
-            .lookup_child(declaration_id, DefinitionKind::Field, "hp", 0)
+        let field = declaration_id
+            .child(DefinitionKind::Field, "hp", 0)
             .unwrap();
         let declaration = path(
             &owner,
             vec![
-                HostPathSegmentDeclaration::Field(field),
+                HostPathSegmentDeclaration::Field(field.clone()),
                 HostPathSegmentDeclaration::Virtual(HostVirtualSegmentDeclaration {
                     name: "生命".into(),
                     result: Ty::Builtin(ty),
@@ -761,10 +715,9 @@ fn path_fingerprints_ignore_runtime_slots_and_track_contract_changes() {
             PathAccess::ReadOnly,
             epoch,
         );
-        let (definitions, mut module) = owner.to_declaration().into_parts();
+        let mut module = owner.to_declaration();
         module.documentation.insert(declaration_id, docs.into());
         module.documentation.insert(field, docs.into());
-        let module = DefinitionMetadata::checked(definitions, module, &Default::default()).unwrap();
         let mut builder =
             ModuleBuilder::from_declaration(module, &Default::default(), BTreeMap::new()).unwrap();
         let declaration = builder.define_path(declaration).unwrap();
@@ -804,28 +757,19 @@ fn path_fingerprints_ignore_runtime_slots_and_track_contract_changes() {
 #[test]
 fn paths_reject_types_without_portable_contracts_before_publication() {
     let (owner, _) = object_module("game", vec![]);
-    let context = DefinitionContext::new().unwrap();
-    let declaration = owner
-        .to_declaration()
-        .import_into(&context, &Default::default())
+    let mut declaration = owner.to_declaration();
+    let missing = declaration
+        .definition(DefinitionKind::HostType, "Unregistered")
         .unwrap();
-    declaration.records().collect_definitions(&context).unwrap();
-    let root = context
-        .intern_root(&declaration.records().identity)
-        .unwrap();
-    let missing: DefinitionId = context
-        .intern_child(root, DefinitionKind::HostType, "Unregistered", 0)
-        .unwrap();
-    let mut declaration = declaration.into_records();
     let player = declaration
-        .definition(DefinitionKind::HostType, "Player", &context.snapshot())
+        .definition(DefinitionKind::HostType, "Player")
         .unwrap();
     declaration.paths.push(HostPathDeclaration {
         root: player,
         segments: vec![HostPathSegmentDeclaration::Virtual(
             HostVirtualSegmentDeclaration {
                 name: "value".into(),
-                result: Ty::Host(missing),
+                result: Ty::Host(missing.clone()),
                 access: PathAccess::ReadOnly,
             },
         )],
@@ -833,13 +777,11 @@ fn paths_reject_types_without_portable_contracts_before_publication() {
         schema_epoch: 0,
     });
     let path = declaration.paths[0].clone();
-    let metadata =
-        DefinitionMetadata::checked(context.snapshot(), declaration, &Default::default()).unwrap();
     let mut builder =
-        ModuleBuilder::from_declaration(metadata, &Default::default(), BTreeMap::new()).unwrap();
+        ModuleBuilder::from_declaration(declaration, &Default::default(), BTreeMap::new()).unwrap();
     builder
         .bind_path(
-            &DefinitionMetadata::checked(context.snapshot(), path, &Default::default()).unwrap(),
+            &path,
             HostPathAdapter::new().with_read(|_, _| Ok(ValueView::unit())),
         )
         .unwrap();
@@ -854,13 +796,12 @@ fn paths_reject_types_without_portable_contracts_before_publication() {
     assert_eq!(
         runtime
             .register_host_path_descriptor(HostPathDescriptorRegistration {
-                definitions: context.snapshot(),
                 root_type,
                 result_type: unspecified,
                 segments: vec![HostPathSegmentDeclaration::Virtual(
                     HostVirtualSegmentDeclaration {
                         name: "value".into(),
-                        result: Ty::Host(missing),
+                        result: Ty::Host(missing.clone()),
                         access: PathAccess::ReadOnly
                     }
                 )],

@@ -7,7 +7,7 @@ use crate::{
         program::{lower_program_to_mir, lower_program_to_mir_with_demands},
     },
 };
-use kagari_common::{cancellation::CancellationToken, identity::metadata::DefinitionMetadata};
+use kagari_common::cancellation::CancellationToken;
 use kagari_contract::{
     types::named::{NamedContract, NamedDeclaration, correspondence::DeclarationCorrespondence},
     updates::{BodyClassification, DemandEnvelope, demands::publication_demands, limits::Budget},
@@ -20,9 +20,7 @@ use kagari_source::source_database::SourceDatabase;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::collections::HashSet;
 
-pub(super) fn history(
-    program: &VerifiedMirProgram,
-) -> (DefinitionMetadata<DemandEnvelope>, Vec<NamedDeclaration>) {
+pub(super) fn history(program: &VerifiedMirProgram) -> (DemandEnvelope, Vec<NamedDeclaration>) {
     let cancel = CancellationToken::default();
     let mut budget = Budget::new(Default::default(), &cancel).unwrap();
     let demands = publication_demands(program.update_evidence(), &mut budget).unwrap();
@@ -32,35 +30,20 @@ pub(super) fn history(
         .flat_map(|module| module.abi.named_declarations.iter().cloned())
         .filter(|record| matches!(record.contract, NamedContract::Implementation(_)))
         .collect::<Vec<_>>();
-    // Runtime keeps comparison-scoped metadata, not the previous compiler's IDs.
-    let mut correspondence = DeclarationCorrespondence::new().unwrap();
+    // Runtime retains demands with implementation owners normalized by their authored headers.
+    let mut correspondence = DeclarationCorrespondence::new();
     let demands = correspondence
-        .import(
-            &demands,
-            headers.iter().cloned(),
-            program.definitions(),
-            &cancel,
-        )
+        .import(&demands, headers.iter().cloned(), &cancel)
         .unwrap();
     let headers = correspondence
-        .import(
-            &headers,
-            headers.iter().cloned(),
-            program.definitions(),
-            &cancel,
-        )
+        .import(&headers, headers.iter().cloned(), &cancel)
         .unwrap();
-    let definitions = headers.definitions().clone();
     let mut seen = HashSet::new();
     let headers = headers
-        .into_records()
         .into_iter()
-        .filter(|record| seen.insert(record.declaration))
+        .filter(|record| seen.insert(record.declaration.clone()))
         .collect();
-    (
-        DefinitionMetadata::checked(definitions, demands.into_records(), &cancel).unwrap(),
-        headers,
-    )
+    (demands, headers)
 }
 
 #[test]
@@ -101,12 +84,11 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
         .functions
         .iter()
         .find(|function| {
-            candidate
-                .definitions()
-                .resolve(function.instance.declaration)
-                .unwrap()
-                .last()
-                .is_some_and(|part| part.name == "kept")
+            function
+                .instance
+                .declaration
+                .name()
+                .is_some_and(|name| name == "kept")
         })
         .unwrap();
     assert_eq!(kept.instance.arguments, [Ty::Builtin(BuiltinType::I32)]);
@@ -175,17 +157,16 @@ fn publication_keeps_preoptimization_tokens_and_executable_recipe() {
         },
     )
     .unwrap();
-    let definitions = program.definitions();
     let body = program
         .update_evidence()
         .bodies
         .iter()
         .find(|body| {
-            definitions
-                .resolve(body.requirement.origin.declaration)
-                .unwrap()
-                .last()
-                .is_some_and(|part| part.name == "folded")
+            body.requirement
+                .origin
+                .declaration
+                .name()
+                .is_some_and(|name| name == "folded")
         })
         .unwrap();
     assert_ne!(body.instructions, body.actual_instructions);
@@ -193,13 +174,7 @@ fn publication_keeps_preoptimization_tokens_and_executable_recipe() {
         .update_evidence()
         .sources
         .iter()
-        .find(|source| {
-            definitions
-                .resolve(source.declaration)
-                .unwrap()
-                .last()
-                .is_some_and(|part| part.name == "N")
-        })
+        .find(|source| source.declaration.name().is_some_and(|name| name == "N"))
         .unwrap();
     assert!(initializer.tokens.windows(7).any(|tokens| {
         tokens
@@ -226,7 +201,11 @@ fn publication_keeps_preoptimization_tokens_and_executable_recipe() {
         .map(|body| &body.classification)
         .collect::<Vec<_>>();
     for name in ["local", "asynchronous"] {
-        assert!(classifications.iter().any(|kind| matches!(kind, BodyClassification::Named(id) if definitions.resolve(*id).unwrap().last().is_some_and(|part| part.name == name))));
+        assert!(
+            classifications.iter().any(
+                |kind| matches!(kind, BodyClassification::Named(id) if id.name() == Some(name))
+            )
+        );
     }
     assert!(
         classifications

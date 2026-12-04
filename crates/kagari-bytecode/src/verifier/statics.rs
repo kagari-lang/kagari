@@ -5,7 +5,7 @@ use crate::{
     program::BytecodeProgram,
     verifier::BytecodeVerificationError,
 };
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionTable};
+use kagari_common::cancellation::CancellationToken;
 use kagari_contract::{representation::semantic_representation, types::PublicItem};
 use kagari_types::visibility::Visibility;
 use std::collections::HashSet;
@@ -13,7 +13,6 @@ use std::collections::HashSet;
 pub(super) fn verify(
     module: &BytecodeModule,
     program: Option<&BytecodeProgram>,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<(), BytecodeVerificationError> {
     let invalid = || BytecodeVerificationError::InvalidPublicAbi;
@@ -24,9 +23,9 @@ pub(super) fn verify(
             .check()
             .map_err(|_| BytecodeVerificationError::Cancelled)?;
         let contract = &slot.contract;
-        if !contract.valid(definitions, cancel)
+        if !contract.valid(cancel)
             || !contract.accessible_from(&module.identity)
-            || !declarations.insert(contract.declaration)
+            || !declarations.insert(contract.declaration.clone())
         {
             return Err(invalid());
         }
@@ -49,7 +48,7 @@ pub(super) fn verify(
             .get(slot.initializer.index())
             .ok_or_else(invalid)?;
         if initializer.identity.as_ref().is_some_and(|identity| {
-            !contract.accepts_initializer_identity(identity.declaration, definitions)
+            !contract.accepts_initializer_identity(identity.declaration.clone())
         }) || !initializer.metadata.params.is_empty()
             || initializer.parameter_count != 0
             || initializer.metadata.semantic.generic.is_some()
@@ -81,13 +80,11 @@ pub(super) fn verify(
             if module.public_items.iter().any(|item| {
                 matches!(item, PublicItem::Function(value) if value.name == initializer.name
                 || initializer.identity.as_ref().is_some_and(|identity| {
-                    definitions.resolve(identity.declaration).is_ok_and(|view| {
-                        view.last().is_some_and(|part| part.name == value.name)
-                    })
+                    identity.declaration.name() == Some(value.name.as_str())
                 }))
             }) || initializer.identity.as_ref().is_some_and(|identity| {
                 program.is_some_and(|program| {
-                    program.exports.entry == Some(identity.declaration)
+                    program.exports.entry == Some(identity.declaration.clone())
                         || program.exports.namespaces.values().any(|namespace| {
                             namespace
                                 .functions

@@ -1,6 +1,6 @@
 use crate::namespaces;
 use crate::test_library;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 
 use kagari_runtime::{
     Runtime,
@@ -56,15 +56,9 @@ fn ordinary_rust_binding_keeps_explicit_kagari_signature() {
 
 #[test]
 fn builtin_inherent_methods_require_the_language_owner_even_for_raw_declarations() {
-    let context = DefinitionContext::new().unwrap();
     let string = Ty::Builtin(BuiltinType::String);
     let mut owner = ModuleDecl::new(namespaces::module("std", "string").unwrap());
-    assert!(
-        owner.owns_inherent_receiver(&string, &|ty| namespaces::receiver_owner(
-            ty,
-            &context.snapshot()
-        ))
-    );
+    assert!(owner.owns_inherent_receiver(&string, &namespaces::receiver_owner));
     owner.implementations.push(ImplDecl {
         generic_params: vec![],
         bounds: vec![],
@@ -72,29 +66,10 @@ fn builtin_inherent_methods_require_the_language_owner_even_for_raw_declarations
         for_type: string.clone(),
         methods: vec![],
     });
-    owner.collect_definitions(&context).unwrap();
-    owner
-        .validate(
-            &|ty| namespaces::receiver_owner(ty, &context.snapshot()),
-            &context.snapshot(),
-        )
-        .unwrap();
+    owner.validate(&namespaces::receiver_owner).unwrap();
     owner.identity = ModuleIdentity::single_file("foreign.kgr");
-    owner.collect_definitions(&context).unwrap();
-    assert!(
-        !owner.owns_inherent_receiver(&string, &|ty| namespaces::receiver_owner(
-            ty,
-            &context.snapshot()
-        ))
-    );
-    assert!(
-        owner
-            .validate(
-                &|ty| namespaces::receiver_owner(ty, &context.snapshot()),
-                &context.snapshot()
-            )
-            .is_err()
-    );
+    assert!(!owner.owns_inherent_receiver(&string, &namespaces::receiver_owner));
+    assert!(owner.validate(&namespaces::receiver_owner).is_err());
 
     let mut foreign = ModuleBuilder::new("example::foreign", test_library::catalog()).unwrap();
     let error = foreign
@@ -136,14 +111,9 @@ fn trait_groups_bind_declared_members_and_associated_outputs() {
         panic!("one registered implementation")
     };
     let interface = implementation.trait_type.as_ref().unwrap();
-    let member = module
-        .definitions()
-        .lookup_child(
-            interface.declaration,
-            DefinitionKind::AssociatedType,
-            "Output",
-            0,
-        )
+    let member = interface
+        .declaration
+        .child(DefinitionKind::AssociatedType, "Output", 0)
         .unwrap();
     assert_eq!(
         interface.associated_types[&member],

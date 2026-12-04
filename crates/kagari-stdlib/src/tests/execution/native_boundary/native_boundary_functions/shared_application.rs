@@ -15,7 +15,7 @@ use kagari_bytecode::{
     module::CallableTarget,
     program::updates::{self, EvidenceInputs},
 };
-use kagari_common::identity::{DefinitionKind, metadata::DefinitionMetadata};
+use kagari_common::identity::DefinitionKind;
 use kagari_contract::callable::shared::SharedCall;
 use kagari_types::callable::CallableImplementation;
 use std::slice;
@@ -24,26 +24,25 @@ use std::slice;
 fn source_free_closed_shared_application_retains_and_releases_its_environment() {
     let module = generic_identity_module();
     let declaration = declaration_query(&module, DefinitionKind::Function, "identity");
-    let program = compile_program(
+    let mut program = compile_program(
         include_str!("../../../../../tests/fixtures/native/function-shared-application.kgr"),
         Some((
             &module,
             include_str!("../../../../../tests/fixtures/native/generic-identity-provider.kgr"),
         )),
     );
-    let (definitions, mut program) = program.into_parts();
-    let scoped = definitions.lookup(&declaration).unwrap();
+
     let root_slot = program.root;
     let root = &mut program.modules[root_slot.index()];
     let concrete = root
         .native_imports
         .iter()
-        .position(|import| import.instance.declaration == scoped && import.generic.is_none())
+        .position(|import| import.instance.declaration == declaration && import.generic.is_none())
         .unwrap();
     let template = root
         .native_imports
         .iter()
-        .position(|import| import.instance.declaration == scoped && import.generic.is_some())
+        .position(|import| import.instance.declaration == declaration && import.generic.is_some())
         .unwrap();
     let application = root.native_imports[concrete].clone();
     let shared = root.native_imports[template].clone();
@@ -108,13 +107,10 @@ fn source_free_closed_shared_application_retains_and_releases_its_environment() 
                 .map(|body| (body.requirement.origin.clone(), body.classification.clone()))
                 .collect(),
         },
-        &definitions,
         &Default::default(),
     )
     .unwrap();
-    let decoded = round_trip_program(
-        DefinitionMetadata::checked(definitions, program, &Default::default()).unwrap(),
-    );
+    let decoded = round_trip_program(program);
     let mut runtime = authored_standard::STANDARD.runtime(Default::default());
     module.install(&mut runtime).unwrap();
     let owner = load_bytecode(&mut runtime, "shared-application", decoded).unwrap();

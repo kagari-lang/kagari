@@ -15,7 +15,7 @@ use std::{cell::RefCell, collections::BTreeMap};
 use {
     kagari_common::{
         cancellation::{CancellationToken, Cancelled},
-        identity::table::DefinitionId,
+        identity::definition::DefinitionId,
     },
     kagari_source::identity::FileId,
 };
@@ -111,7 +111,7 @@ impl<'a> TypeCatalog<'a> {
             .resolutions
             .values()
             .filter_map(|item| match &item.ty {
-                TypeId::Trait(ty) => Some(ty.declaration),
+                TypeId::Trait(ty) => Some(ty.declaration.clone()),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -124,7 +124,7 @@ impl<'a> TypeCatalog<'a> {
                     .into_iter()
                     .flat_map(|cache| cache.iter())
                     .filter(|(_, surface)| &surface.id.unit == unit)
-                    .map(|(id, _)| *id),
+                    .map(|(id, _)| id.clone()),
             );
         }
         while let Some(id) = pending.pop() {
@@ -135,7 +135,11 @@ impl<'a> TypeCatalog<'a> {
             let Some(item) = cache.as_ref().and_then(|cache| cache.get(&id)) else {
                 continue;
             };
-            pending.extend(item.supertraits.iter().map(|parent| parent.declaration));
+            pending.extend(
+                item.supertraits
+                    .iter()
+                    .map(|parent| parent.declaration.clone()),
+            );
             result.nominal_types.insert(id, item.clone());
         }
         Ok(result)
@@ -222,7 +226,7 @@ impl<'a> TypeCatalog<'a> {
         };
         let nominal = NominalType {
             associated_types: Default::default(),
-            declaration: *identity,
+            declaration: identity.clone(),
             arguments: module
                 .record
                 .declarations
@@ -232,7 +236,7 @@ impl<'a> TypeCatalog<'a> {
                 .collect(),
         };
         let ty = match item {
-            _ if native_type.is_some() => native_type?.apply(&nominal.arguments)?,
+            _ if native_type.is_some() => native_type.clone()?.apply(&nominal.arguments)?,
             SourceItem::NativeType(_) => TypeId::NativeObject(nominal),
             SourceItem::Struct(_) => TypeId::Struct(nominal),
             SourceItem::Enum(_) => TypeId::Enum(nominal),
@@ -283,10 +287,11 @@ impl<'a> TypeCatalog<'a> {
                     .filter_map(|method| {
                         Some(ImportedTraitMethod {
                             name: method.name.clone(),
-                            declaration: *module
+                            declaration: module
                                 .record
                                 .declarations
-                                .definition(ResolvedName::Function(method.function))?,
+                                .definition(ResolvedName::Function(method.function))?
+                                .clone(),
                         })
                     })
                     .collect(),
@@ -315,7 +320,7 @@ impl<'a> TypeCatalog<'a> {
                     let TypeId::Trait(ty) = &surface.ty else {
                         unreachable!("trait surface");
                     };
-                    initial.insert(ty.declaration, surface);
+                    initial.insert(ty.declaration.clone(), surface);
                 }
             }
         }
@@ -332,7 +337,6 @@ impl<'a> TypeCatalog<'a> {
                 cancel.check()?;
                 let mut declarations = module.record.declarations.clone();
                 declarations.imported_types = self.bindings(module.record.names.facts(), cancel)?;
-                declarations.publish_definitions(declarations.context().snapshot());
                 for item in &module.lowered.module.traits {
                     let Some(id) = declarations.definition(ResolvedName::Trait(item.id)) else {
                         continue;
@@ -367,7 +371,6 @@ impl<'a> TypeCatalog<'a> {
 }
 
 pub mod aliases;
-mod mapping;
 
 impl ImportedTypes {
     /// Canonical transparent alias metadata, keyed by its source declaration identity.

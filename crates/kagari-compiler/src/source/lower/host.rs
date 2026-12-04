@@ -1,8 +1,5 @@
 use crate::source::lower::{MirLoweringError, ModuleLoweringInputs};
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_contract::host as module_host;
 use kagari_hir::compile_input::program::CheckedCompilation;
 use kagari_mir::function::MirModule;
@@ -21,8 +18,7 @@ pub(super) fn collect(
     mir: &MirModule,
     cancel: &CancellationToken,
 ) -> Result<Vec<TypeDeclaration>, MirLoweringError> {
-    let definitions = inputs.context.snapshot();
-    let mut pending: Vec<_> = roots.iter().copied().collect();
+    let mut pending: Vec<_> = roots.iter().cloned().collect();
     pending.extend(
         module_host::references(
             &mir.abi.public_items,
@@ -58,7 +54,7 @@ pub(super) fn collect(
     let mut demanded = BTreeSet::new();
     for import in mir.native_applications() {
         cancel.check().map_err(|_| MirLoweringError::Cancelled)?;
-        demanded.insert(import.instance.declaration);
+        demanded.insert(import.instance.declaration.clone());
         pending.extend(
             module_host::type_references(
                 import
@@ -76,7 +72,7 @@ pub(super) fn collect(
         .filter_map(|id| inputs.native_declarations.get(id));
     for declaration in mir.abi.native_declarations.iter().chain(imported) {
         if let Some(operation) = &declaration.path_operation {
-            path_roots(&operation.path, &mut pending, &definitions, cancel)?;
+            path_roots(&operation.path, &mut pending, cancel)?;
         }
     }
     let instructions = mir
@@ -91,28 +87,25 @@ pub(super) fn collect(
             .path_reference()
             .and_then(|path| path.declaration.as_ref())
         {
-            path_roots(path, &mut pending, &definitions, cancel)?;
+            path_roots(path, &mut pending, cancel)?;
         }
     }
-    schema_closure(inputs.compilation, pending, &definitions, cancel)
+    schema_closure(inputs.compilation, pending, cancel)
 }
 
 fn path_roots(
     declaration: &HostPathDeclaration,
     pending: &mut Vec<DefinitionId>,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<(), MirLoweringError> {
-    pending.push(declaration.root);
+    pending.push(declaration.root.clone());
     for segment in &declaration.segments {
         match segment {
             HostPathSegmentDeclaration::Field(field) => {
-                let owner = definitions
-                    .parent(*field)
-                    .ok()
-                    .flatten()
+                let owner = field
+                    .parent()
                     .ok_or(MirLoweringError::MissingBinding("host field owner"))?;
-                pending.push(owner);
+                pending.push(owner.clone());
             }
             HostPathSegmentDeclaration::Index(index) => {
                 pending.extend(
@@ -137,7 +130,6 @@ fn path_roots(
 pub(super) fn schema_closure(
     compilation: &CheckedCompilation<'_>,
     mut pending: Vec<DefinitionId>,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<Vec<TypeDeclaration>, MirLoweringError> {
     let mut shared = BTreeMap::new();
@@ -146,9 +138,7 @@ pub(super) fn schema_closure(
         if shared.contains_key(&id) {
             continue;
         }
-        let declaration = definitions
-            .resolve(id)
-            .map_err(|error| MirLoweringError::Identity(error.into()))?;
+        let declaration = id.clone();
         let schema = compilation.module(declaration.module()).and_then(|module| {
             module
                 .registered_host_schemas()
@@ -168,16 +158,12 @@ pub(super) fn schema_closure(
             continue;
         }
         return Err(MirLoweringError::MissingHostDeclaration(
-            declaration.to_name(),
+            declaration.clone(),
         ));
     }
     // IDs deduplicate the closure, but allocation history must not order emitted contracts.
     cancel.check().map_err(|_| MirLoweringError::Cancelled)?;
     let mut shared: Vec<_> = shared.into_values().collect();
-    shared.sort_by(|left, right| {
-        definitions
-            .compare(left.declaration, right.declaration)
-            .expect("checked external type identities")
-    });
+    shared.sort_by(|left, right| left.declaration.cmp(&right.declaration));
     Ok(shared)
 }

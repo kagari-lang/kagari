@@ -1,9 +1,6 @@
 //! Dynamic admission for value positions, independently of declaration binders.
 use crate::callable::interface::dynamic_interface_valid;
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::{
     declaration::TraitDef,
     ty::{
@@ -15,7 +12,6 @@ use kagari_types::{
 pub(super) fn validate<'ty, 'declaration>(
     types: impl IntoIterator<Item = &'ty Ty>,
     lookup: &impl Fn(&DefinitionId) -> Option<&'declaration TraitDef>,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<(), TypeTransformError> {
     for root in types {
@@ -52,7 +48,7 @@ pub(super) fn validate<'ty, 'declaration>(
                 }
                 Ty::Parameter { owner, position } => {
                     let parameter = GenericParam {
-                        owner: *owner,
+                        owner: owner.clone(),
                         position: *position,
                     };
                     if !parameters.contains(&parameter) {
@@ -75,7 +71,7 @@ pub(super) fn validate<'ty, 'declaration>(
         // Binder ownership is checked by declaration/body validation. Admission
         // preserves these already scoped parameters while rejecting erased Self.
         for interface in interfaces {
-            if !dynamic_interface_valid(&parameters, interface, lookup, definitions, cancel)? {
+            if !dynamic_interface_valid(&parameters, interface, lookup, cancel)? {
                 return Err(TypeTransformError::InvalidContract);
             }
         }

@@ -6,7 +6,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, table::DefinitionId},
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_types::declaration::{
     NativeDeclaration, applications::ApplicationValidator, module::ModuleDecl,
@@ -16,11 +16,8 @@ impl DeclarationCatalog {
     /// Validate local shape and ownership in this catalog's scope. The module may
     /// supply local constructor records not yet inserted into the catalog.
     pub(crate) fn validate_module_shape(&self, module: &ModuleDecl) -> NativeResult<()> {
-        let definitions = self.definitions();
         let owners = self.receiver_owners(Some(module))?;
-        module
-            .validate(&|ty| owners.owner(ty, &definitions), &definitions)
-            .map_err(conflict)
+        module.validate(&|ty| owners.owner(ty)).map_err(conflict)
     }
 
     /// Validate declarations against the complete available catalog and return
@@ -32,15 +29,15 @@ impl DeclarationCatalog {
     ) -> NativeResult<Vec<NativeDeclaration>> {
         self.validate_module_shape(module)?;
         for target in module.exports.values() {
-            self.checked_export_owner(*target)?;
+            self.checked_export_owner(target)?;
         }
         let cancel = CancellationToken::default();
         let applications = ApplicationValidator::new(
             &cancel,
-            |id| self.traits.get_id(*id),
+            |id| self.traits.get(id),
             |id| {
                 self.types
-                    .get_id(*id)
+                    .get(id)
                     .map(|ty| (ty.kind, ty.generic_params.len()))
             },
         );
@@ -50,39 +47,30 @@ impl DeclarationCatalog {
             .map_err(|error| {
                 conflict(format!("{}: type applications: {error:?}", module.identity))
             })?;
-        module
-            .native_declarations(&self.definitions())
-            .map_err(conflict)
+        module.native_declarations().map_err(conflict)
     }
 
     /// Resolve an exported type/trait or enum variant to its declared owner.
-    /// Interning a path alone is not evidence that the export exists.
-    pub(crate) fn checked_export_owner(&self, target: DefinitionId) -> NativeResult<DefinitionId> {
-        let definitions = self.definitions();
-        let target_view = definitions.resolve(target).map_err(conflict)?;
-        let owner = if target_view
-            .last()
-            .is_some_and(|part| part.kind == DefinitionKind::Variant)
-        {
-            definitions
-                .parent(target)
-                .map_err(conflict)?
+    /// Constructing a name alone is not evidence that the export exists.
+    pub(crate) fn checked_export_owner(&self, target: &DefinitionId) -> NativeResult<DefinitionId> {
+        let owner = if target.kind() == Some(DefinitionKind::Variant) {
+            target
+                .parent()
                 .ok_or_else(|| conflict("export variant has no owner"))?
         } else {
             target
         };
-        let owner_view = definitions.resolve(owner).map_err(conflict)?;
-        let exists = match owner_view.last().map(|part| part.kind) {
-            Some(DefinitionKind::Trait) => self.traits.get_id(target).is_some(),
-            Some(kind) => self.types.get_id(owner).is_some_and(|ty| {
+        let exists = match owner.kind() {
+            Some(DefinitionKind::Trait) if owner == target => self.traits.contains_key(target),
+            Some(kind) => self.types.get(owner).is_some_and(|ty| {
                 ty.kind.definition_kind() == kind
                     && (owner == target
                         || kind == DefinitionKind::Enum
-                            && target_view.last().is_some_and(|member| {
-                                ty.variants
-                                    .iter()
-                                    .any(|variant| variant.name == member.name)
-                            }))
+                            && target.occurrence() == Some(0)
+                            && ty
+                                .variants
+                                .iter()
+                                .any(|variant| target.name() == Some(&variant.name)))
             }),
             _ => false,
         };
@@ -91,7 +79,7 @@ impl DeclarationCatalog {
                 "re-export target is not declared by an available provider",
             ));
         }
-        Ok(owner)
+        Ok(owner.clone())
     }
 }
 

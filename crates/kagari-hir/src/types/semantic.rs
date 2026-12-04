@@ -1,9 +1,6 @@
 //! Convert checked HIR types to source-independent semantic facts in the same scope.
 use crate::types::{GenericParameterType, NominalType, TypeId};
-use kagari_common::identity::{
-    ModuleIdentity,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
     declaration::ownership::trait_impl_orphan_error,
     ty::{NominalTy, Ty, matching::impl_headers_overlap},
@@ -27,16 +24,9 @@ impl ImplHeader {
     pub(crate) fn orphan_error(
         &self,
         module: &ModuleIdentity,
-        definitions: &DefinitionTable,
-        interface: DefinitionId,
+        interface: &DefinitionId,
     ) -> Option<&'static str> {
-        trait_impl_orphan_error(
-            module,
-            definitions,
-            interface,
-            &self.receiver,
-            &self.arguments,
-        )
+        trait_impl_orphan_error(module, interface, &self.receiver, &self.arguments)
     }
 
     pub(crate) fn overlaps(&self, other: &Self) -> bool {
@@ -55,9 +45,9 @@ pub fn lower_nominal_type(ty: &NominalType) -> NominalTy {
         associated_types: ty
             .associated_types
             .iter()
-            .map(|(id, ty)| (*id, lower_type(ty)))
+            .map(|(id, ty)| (id.clone(), lower_type(ty)))
             .collect(),
-        declaration: ty.declaration,
+        declaration: ty.declaration.clone(),
         arguments: ty.arguments.iter().map(lower_type).collect(),
     }
 }
@@ -80,9 +70,9 @@ pub fn lower_type(ty: &TypeId) -> Ty {
             arguments: arguments.iter().map(lower_type).collect(),
             receiver: Box::new(lower_type(receiver)),
             interface: Box::new(lower_nominal_type(interface)),
-            member: *member,
+            member: member.clone(),
         },
-        TypeId::Host(id) => Ty::Host(*id),
+        TypeId::Host(id) => Ty::Host(id.clone()),
         TypeId::Builtin(ty) => Ty::Builtin(*ty),
         TypeId::Tuple(elements) => Ty::Tuple(elements.iter().map(lower_type).collect()),
         TypeId::Function { params, result } => Ty::Function {
@@ -99,10 +89,10 @@ pub fn lower_type(ty: &TypeId) -> Ty {
         TypeId::Trait(ty) => Ty::Trait(lower_nominal_type(ty)),
 
         TypeId::Generic(parameter) => Ty::Parameter {
-            owner: parameter.owner,
+            owner: parameter.owner.clone(),
             position: parameter.position,
         },
-        TypeId::SelfType(owner) => Ty::SelfType(*owner),
+        TypeId::SelfType(owner) => Ty::SelfType(owner.clone()),
         TypeId::Inference(_) | TypeId::Unknown | TypeId::Error => {
             unreachable!("non-concrete type reached concrete ABI encoding")
         }
@@ -115,9 +105,9 @@ pub fn raise_nominal_type(ty: &NominalTy) -> NominalType {
         associated_types: ty
             .associated_types
             .iter()
-            .map(|(id, ty)| (*id, raise_type(ty)))
+            .map(|(id, ty)| (id.clone(), raise_type(ty)))
             .collect(),
-        declaration: ty.declaration,
+        declaration: ty.declaration.clone(),
         arguments: ty.arguments.iter().map(raise_type).collect(),
     }
 }
@@ -134,12 +124,12 @@ pub fn raise_type(ty: &Ty) -> TypeId {
             arguments: arguments.iter().map(raise_type).collect(),
             receiver: Box::new(raise_type(receiver)),
             interface: Box::new(raise_nominal_type(interface)),
-            member: *member,
+            member: member.clone(),
         },
-        Ty::Host(id) => TypeId::Host(*id),
-        Ty::SelfType(id) => TypeId::SelfType(*id),
+        Ty::Host(id) => TypeId::Host(id.clone()),
+        Ty::SelfType(id) => TypeId::SelfType(id.clone()),
         Ty::Parameter { owner, position } => TypeId::Generic(GenericParameterType {
-            owner: *owner,
+            owner: owner.clone(),
             position: *position,
             name: String::new(),
         }),

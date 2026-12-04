@@ -6,7 +6,7 @@ use kagari_bytecode::{
     module::BytecodeFunction,
     program::{BytecodeProgram, ModuleRef},
 };
-use kagari_common::identity::{DefinitionKind, table::DefinitionId};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_contract::types::named::NamedContract;
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -15,7 +15,7 @@ fn direct_callee<'a>(
     program: &'a BytecodeProgram,
     caller_module: ModuleRef,
     caller: &BytecodeFunction,
-    expected: DefinitionId,
+    expected: &DefinitionId,
     arguments: &[Ty],
 ) -> (ModuleRef, &'a BytecodeFunction) {
     caller
@@ -32,7 +32,7 @@ fn direct_callee<'a>(
             };
             let function = &program.modules[module.index()].functions[function.index()];
             let identity = function.identity.as_ref()?;
-            (identity.declaration == expected && identity.arguments == arguments)
+            (&identity.declaration == expected && identity.arguments == arguments)
                 .then_some((module, function))
         })
         .unwrap_or_else(|| {
@@ -57,19 +57,18 @@ fn conditional_blanket_methods_execute_for_concrete_and_open_callers() {
         include_str!("../../../../tests/fixtures/language/blanket_traits/caller.kgr"),
     );
     let artifact = compile(&engine, root);
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let artifact = BytecodeArtifact::from_bytes(&bytes).unwrap();
-    let program = &artifact.records().program;
-    let definitions = artifact.definitions();
+    let program = &artifact.program;
     let provider = program
         .modules
         .iter()
         .find(|m| m.identity.path_eq(&["provider"]))
         .unwrap();
-    let provider_root = definitions.lookup_root(&provider.identity).unwrap();
+    let provider_root = DefinitionId::root(provider.identity.clone()).unwrap();
     let method = |trait_name, name| {
-        let interface = definitions
-            .lookup_child(provider_root, DefinitionKind::Trait, trait_name, 0)
+        let interface = provider_root
+            .child(DefinitionKind::Trait, trait_name, 0)
             .unwrap();
         provider
             .named_declarations
@@ -84,17 +83,19 @@ fn conditional_blanket_methods_execute_for_concrete_and_open_callers() {
                 if applied.declaration != interface {
                     return None;
                 }
-                definitions.lookup_child(item.declaration, DefinitionKind::Method, name, 0)
+                Some(
+                    item.declaration
+                        .child(DefinitionKind::Method, name, 0)
+                        .unwrap(),
+                )
             })
             .unwrap()
     };
     let reverse = method("Reverse", "reverse");
     let forward = method("Forward", "forward");
     let caller = &program.modules[program.root.index()];
-    let owner = definitions.lookup_root(&caller.identity).unwrap();
-    let open = definitions
-        .lookup_child(owner, DefinitionKind::Function, "open", 0)
-        .unwrap();
+    let owner = DefinitionId::root(caller.identity.clone()).unwrap();
+    let open = owner.child(DefinitionKind::Function, "open", 0).unwrap();
     let main = caller.functions.iter().find(|f| f.name == "main").unwrap();
     let destination = Ty::Builtin(BuiltinType::I32);
     let tag = Ty::Builtin(BuiltinType::Bool);
@@ -103,7 +104,7 @@ fn conditional_blanket_methods_execute_for_concrete_and_open_callers() {
         program,
         program.root,
         main,
-        open,
+        &open,
         &[open_source.clone(), destination.clone()],
     );
     for (module, caller, source) in [
@@ -114,10 +115,10 @@ fn conditional_blanket_methods_execute_for_concrete_and_open_callers() {
             program,
             module,
             caller,
-            reverse,
+            &reverse,
             &[source.clone(), destination.clone(), tag.clone()],
         );
-        direct_callee(program, module, body, forward, &[source]);
+        direct_callee(program, module, body, &forward, &[source]);
     }
     let context = ExecutionContext::default();
     let mut runtime = engine.runtime(context.clone());

@@ -17,15 +17,17 @@ use crate::{
     test_support::cancellation::CancelAt,
 };
 use contracts::alter_bindings;
-use kagari_bytecode::{artifact::KbcArtifact, program::updates};
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
-    table::DefinitionId,
+use kagari_bytecode::{
+    artifact::{ArtifactValidationError, KbcArtifact},
+    program::updates,
+    verifier::BytecodeVerificationError,
 };
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::types::{PublicItem, named::NamedContract};
 use kagari_gc::heap::HeapStats;
 use kagari_runtime::{
     Runtime,
+    error::RuntimeErrorKind,
     module::{InstalledProgram, entry::ProgramEntry},
     native::{binding::NativeResult, context::NativeCall},
 };
@@ -62,7 +64,7 @@ fn engine(config: EngineConfig) -> KagariEngine {
     provider_engine(config, vec![bindings], Default::default(), true)
 }
 
-fn artifact(source: &str) -> DefinitionMetadata<KbcArtifact> {
+fn artifact(source: &str) -> KbcArtifact {
     let engine = engine(EngineConfig::default());
     let checked = check(
         &engine,
@@ -105,7 +107,7 @@ fn assert_provider_released(
 
 fn execute(source: &str) {
     let artifact = artifact(source);
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let program = Program::from_artifact(
         KbcArtifact::from_bytes(&bytes).unwrap(),
         &Default::default(),
@@ -194,38 +196,50 @@ fn main() -> i32 {
 */
 
 #[test]
-fn structural_agreement_does_not_authorize_an_unknown_or_wrong_native_entry() {
+fn native_bindings_require_a_declared_name_and_the_exact_installed_contract() {
     let baseline = artifact("fn main() -> i32 { provider::from_fn(1u64, |i| { 42 }); 42 }");
-    for change in 0..3 {
-        let context = DefinitionContext::new().unwrap();
-        let mut original = baseline
-            .import_into(&context, &Default::default())
-            .unwrap()
-            .into_records();
-        alter_bindings(&mut original, &context, |id| {
-            let definitions = context.snapshot();
-            let owner = definitions.resolve(*id).unwrap();
-            if owner.module().package() == "external" {
-                *id = altered_binding(&context, *id, change);
+    let owner = DefinitionId::root(ModuleIdentity::new("external", ["fixture"]).unwrap()).unwrap();
+    let function = |name| owner.child(DefinitionKind::Function, name, 0).unwrap();
+    let from_fn = function("from_fn");
+    let forge = |binding: DefinitionId| {
+        let mut forged = baseline.clone();
+        alter_bindings(&mut forged, |id| {
+            if *id == from_fn {
+                *id = binding.clone();
             }
         });
-        // Consistent unsigned contract assertions remain structurally checkable.
-        let forged = KbcArtifact::from_program(
-            original.program,
-            Default::default(),
-            &context,
-            &Default::default(),
-        )
+        KbcArtifact::from_program(forged.program, Default::default(), &Default::default())
+    };
+
+    let foreign = DefinitionId::root(ModuleIdentity::root("unprovided"))
+        .unwrap()
+        .child(DefinitionKind::Function, "from_fn", 0)
         .unwrap();
-        let program = Program::from_artifact(
-            DefinitionMetadata::checked(context.snapshot(), forged, &Default::default()).unwrap(),
-            &Default::default(),
-            &Default::default(),
-        )
-        .unwrap();
-        let context = ExecutionContext::default();
-        let mut runtime = engine(EngineConfig::default()).runtime(context);
-        assert!(runtime.load_program(&program, Default::default()).is_err());
+    assert!(matches!(
+        forge(foreign),
+        Err(ArtifactValidationError::Bytecode(
+            BytecodeVerificationError::InvalidPublicAbi
+        ))
+    ));
+
+    // The provider record can claim a same-owner binding name. Runtime must still
+    // check that the name is installed with the exact template for `from_fn`.
+    let engine = engine(EngineConfig::default());
+    for name in ["unknown", "hold"] {
+        let forged = forge(function(name)).unwrap();
+        let program =
+            Program::from_artifact(forged, &Default::default(), &Default::default()).unwrap();
+        let mut runtime = engine.runtime(Default::default());
+        let error = runtime
+            .load_program(&program, Default::default())
+            .unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
+        assert!(
+            error
+                .to_string()
+                .contains("native declaration differs from its installed contract"),
+            "{name}: {error}"
+        );
         runtime.collect_garbage().unwrap();
         assert_eq!(runtime.gc_stats().root_registrations, 0);
         assert_eq!(runtime.resources().counters().current_call_depth, 0);
@@ -254,7 +268,6 @@ fn a_forged_source_signature_cannot_change_the_installed_native_signature() {
         )
         .unwrap();
     let engine = provider_engine(Default::default(), vec![binding], Default::default(), false);
-    let context = DefinitionContext::new().unwrap();
     let checked = check(
         &engine,
         "fixture",
@@ -262,20 +275,10 @@ fn a_forged_source_signature_cannot_change_the_installed_native_signature() {
         "fn main() -> u8 { fixture::number() }",
     )
     .unwrap();
-    let mut original = engine
-        .emit_artifact(&checked, Default::default())
-        .unwrap()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
-    let definitions = context.snapshot();
+    let mut original = engine.emit_artifact(&checked, Default::default()).unwrap();
     for module in &mut original.program.modules {
         for import in &mut module.native_imports {
-            if definitions
-                .resolve(import.instance.declaration)
-                .unwrap()
-                .last()
-                .is_some_and(|part| part.name == "number")
+            if import.instance.declaration.name() == Some("number")
                 && import.signature.result == Ty::Builtin(BuiltinType::U8)
             {
                 import.signature.result = Ty::Builtin(BuiltinType::U16);
@@ -317,11 +320,7 @@ fn a_forged_source_signature_cannot_change_the_installed_native_signature() {
         }
         for function in &mut module.functions {
             if !function.identity.as_ref().is_some_and(|identity| {
-                definitions
-                    .resolve(identity.declaration)
-                    .unwrap()
-                    .last()
-                    .is_some_and(|part| matches!(part.name, "number" | "main"))
+                matches!(identity.declaration.name(), Some("number" | "main"))
             }) {
                 continue;
             }
@@ -349,7 +348,6 @@ fn a_forged_source_signature_cannot_change_the_installed_native_signature() {
                 .map(|body| (body.requirement.origin.clone(), body.classification.clone()))
                 .collect(),
         },
-        &context.snapshot(),
         &Default::default(),
     )
     .unwrap();
@@ -358,19 +356,10 @@ fn a_forged_source_signature_cannot_change_the_installed_native_signature() {
     // Alter only the native result and its caller, leaving the binding identity intact.
     // u8 and u16 share a representation: portable checks accept the forgery,
     // but installation must check the source ABI.
-    let forged = KbcArtifact::from_program(
-        original.program,
-        Default::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    let program = Program::from_artifact(
-        DefinitionMetadata::checked(context.snapshot(), forged, &Default::default()).unwrap(),
-        &Default::default(),
-        &Default::default(),
-    )
-    .unwrap();
+    let forged =
+        KbcArtifact::from_program(original.program, Default::default(), &Default::default())
+            .unwrap();
+    let program = Program::from_artifact(forged, &Default::default(), &Default::default()).unwrap();
     let mut runtime = engine.runtime(Default::default());
     assert!(runtime.load_program(&program, Default::default()).is_err());
     runtime.collect_garbage().unwrap();
@@ -458,46 +447,4 @@ fn cancellation_boundaries_unwind_nested_provider_callbacks() {
     }
     assert!(finished);
     assert!(cancelled > 20);
-}
-
-/// Forge a binding at its authoring boundary without changing the declaration it claims to implement.
-fn altered_binding(context: &DefinitionContext, id: DefinitionId, change: usize) -> DefinitionId {
-    let definitions = context.snapshot();
-    let view = definitions.resolve(id).unwrap();
-    let owner = view.module();
-    if change == 0 {
-        let owner =
-            ModuleIdentity::new(format!("{}-unknown", owner.package()), owner.segments()).unwrap();
-        let root = context.intern_root(&owner).unwrap();
-        let name = view
-            .segments()
-            .map(|segment| format!("{}_{}", segment.name, segment.occurrence))
-            .collect::<Vec<_>>()
-            .join("_");
-        return context
-            .intern_child(
-                root,
-                DefinitionKind::Function,
-                &format!("$unknown_{name}"),
-                0,
-            )
-            .unwrap();
-    }
-    let mut parent = context.intern_root(owner).unwrap();
-    let segments: Vec<_> = view.segments().collect();
-    for (index, segment) in segments.iter().enumerate() {
-        let name = if index + 1 == segments.len() && change != 0 {
-            if change == 1 {
-                format!("{}-unknown", segment.name)
-            } else {
-                "hold".to_owned()
-            }
-        } else {
-            segment.name.to_owned()
-        };
-        parent = context
-            .intern_child(parent, segment.kind, &name, segment.occurrence)
-            .unwrap();
-    }
-    parent
 }

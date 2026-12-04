@@ -13,7 +13,7 @@ use crate::{
         methods::InherentMember,
     },
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId as DeclarationName};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_contract::types::PublicItem;
 use std::{
     any::TypeId,
@@ -57,7 +57,7 @@ impl Runtime {
     pub fn bind_function_declaration<A: KagariArguments + 'static, R: KagariType + 'static>(
         &mut self,
         owner: &Module,
-        declaration: &DeclarationName,
+        declaration: &DefinitionId,
     ) -> NativeResult<Function<A, R>> {
         self.bind_function_application_declaration(owner, declaration, &[])
     }
@@ -71,7 +71,7 @@ impl Runtime {
     >(
         &mut self,
         owner: &Module,
-        declaration: &DeclarationName,
+        declaration: &DefinitionId,
         arguments: &[TypeArgument],
     ) -> NativeResult<Function<A, R>> {
         self.resources.ensure_synchronous_thread()?;
@@ -109,11 +109,7 @@ impl Runtime {
         if exported.generic_params.len() != arguments.len() {
             return Err(invalid());
         }
-        let declaration = owner
-            .definitions()
-            .lookup(declaration)
-            .ok_or_else(invalid)?;
-        let evidence = EntryEvidence::find(self, owner, declaration, arguments)?;
+        let evidence = EntryEvidence::find(self, owner, declaration.clone(), arguments)?;
         self.cache_function(evidence)
     }
 
@@ -125,8 +121,12 @@ impl Runtime {
         self.resources.ensure_synchronous_thread()?;
         member.applied.validate(self)?;
         let arguments = member.arguments(self, arguments)?;
-        let evidence =
-            EntryEvidence::find(self, member.applied.owner(), member.declaration, &arguments)?;
+        let evidence = EntryEvidence::find(
+            self,
+            member.applied.owner(),
+            member.declaration.clone(),
+            &arguments,
+        )?;
         if member.has_receiver
             && !evidence.signature.params.first().is_some_and(|receiver| {
                 receiver

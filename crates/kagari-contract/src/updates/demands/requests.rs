@@ -1,4 +1,5 @@
 //! The admission walker either reports a missing product or batches it for the planner.
+use crate::types::identity::wire_error;
 use crate::{
     callable::interface::InterfaceCallContract,
     types::ConcreteFunctionIdentity,
@@ -9,7 +10,8 @@ use crate::{
     },
 };
 use kagari_common::identity::{
-    mapping::DefinitionMappingError, scoped::DefinitionReferences, table::DefinitionTable,
+    references::DefinitionReferenceError, references::DefinitionReferences,
+    wire::PortableDefinitionTable,
 };
 use kagari_types::ty::Ty;
 use std::collections::HashSet;
@@ -24,16 +26,18 @@ pub(super) enum Request {
     Layout(Ty),
 }
 
-pub(super) struct Requests<'a> {
-    definitions: Option<&'a DefinitionTable>,
+pub(super) struct Requests {
+    collect: bool,
+
     seen: HashSet<Request>,
     result: DemandRequests,
 }
 
-impl<'a> Requests<'a> {
-    pub(super) fn new(definitions: Option<&'a DefinitionTable>) -> Self {
+impl Requests {
+    pub(super) fn new(collect: bool) -> Self {
         Self {
-            definitions,
+            collect,
+
             seen: HashSet::new(),
             result: DemandRequests::default(),
         }
@@ -45,14 +49,14 @@ impl<'a> Requests<'a> {
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
         budget.visit()?;
-        let Some(definitions) = self.definitions else {
+        if !self.collect {
             return Err(match request {
                 Request::Function(id) => UpdateError::MissingTarget(id),
                 Request::Native(id) => UpdateError::MissingNative(id),
                 Request::Shared(application) => UpdateError::MissingBody(application.body),
                 _ => UpdateError::MissingCoverage,
             });
-        };
+        }
         if self.seen.contains(&request) {
             return Ok(());
         }
@@ -82,17 +86,15 @@ impl<'a> Requests<'a> {
         accounting.visit_definition_ids(
             &mut |id| {
                 budget.visit().map_err(|error| match error {
-                    UpdateError::Cancelled => DefinitionMappingError::Cancelled,
-                    _ => DefinitionMappingError::LimitExceeded,
+                    UpdateError::Cancelled => DefinitionReferenceError::Cancelled,
+                    _ => DefinitionReferenceError::LimitExceeded,
                 })?;
-                references.insert(*id);
+                references.insert(id.clone());
                 Ok(())
             },
             cancel,
         )?;
-        let encoding = definitions
-            .encode(references)
-            .map_err(DefinitionMappingError::from)?;
+        let encoding = PortableDefinitionTable::encode(&references).map_err(wire_error)?;
         let _ = call_key(&accounting, &encoding, budget)?;
         match &request {
             Request::Function(id) | Request::Native(id) => {

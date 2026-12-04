@@ -17,12 +17,10 @@ use std::collections::BTreeSet;
 
 #[test]
 fn const_abi_uses_evaluated_values_and_preserves_float_bits() {
-    let context = DefinitionContext::new().unwrap();
     let artifact = |source: &str| {
         KbcArtifact::from_program(
-            common::adopt_bytecode(&context, common::bytecode_ok(source)),
+            common::bytecode_ok(source),
             Default::default(),
-            &context,
             &Default::default(),
         )
         .unwrap()
@@ -43,15 +41,11 @@ fn const_abi_uses_evaluated_values_and_preserves_float_bits() {
 
 #[test]
 fn builds_versioned_kbc_artifact_metadata() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            r#"
+    let mut module = common::bytecode_ok(
+        r#"
 fn add(a: i32, b: i32) -> i32 { a + b }
 fn main() -> i32 { add(1, 2) }
 "#,
-        ),
     );
     let identity = module.modules[module.root.index()].identity.clone();
     let dependency_module = BytecodeModule {
@@ -60,8 +54,7 @@ fn main() -> i32 { add(1, 2) }
     };
     let dependency = DependencyFingerprint {
         module_id: dependency_module.identity.clone(),
-        fingerprint: ArtifactFingerprint::of_module(&dependency_module, &context.snapshot())
-            .unwrap(),
+        fingerprint: ArtifactFingerprint::of_module(&dependency_module).unwrap(),
     };
     let dependency_slot = ModuleRef::new(module.modules.len());
     module.modules[module.root.index()]
@@ -75,7 +68,7 @@ fn main() -> i32 { add(1, 2) }
         .filter(|(index, _)| *index != module.root.index())
         .map(|(_, member)| DependencyFingerprint {
             module_id: member.identity.clone(),
-            fingerprint: ArtifactFingerprint::of_module(member, &context.snapshot()).unwrap(),
+            fingerprint: ArtifactFingerprint::of_module(member).unwrap(),
         })
         .collect();
     assert!(dependencies.contains(&dependency));
@@ -84,7 +77,6 @@ fn main() -> i32 { add(1, 2) }
         ArtifactBuildOptions {
             ..Default::default()
         },
-        &context,
         &Default::default(),
     )
     .unwrap();
@@ -109,11 +101,7 @@ fn main() -> i32 { add(1, 2) }
         dependencies
     );
 
-    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap())
-        .unwrap()
-        .import_into(&context, &Default::default())
-        .unwrap();
-    let decoded = decoded.records();
+    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     assert_eq!(decoded.header.format_version, KBC_ARTIFACT_FORMAT_VERSION);
     assert_eq!(decoded.header.module_identity, identity);
     assert_eq!(decoded.tables.sections, artifact.tables.sections);
@@ -123,34 +111,25 @@ fn main() -> i32 { add(1, 2) }
         ..Default::default()
     };
     decoded
-        .validate_for_loader(&requirements, &context, &Default::default())
+        .validate_for_loader(&requirements, &Default::default())
         .unwrap();
 }
 
 #[test]
 fn user_reference_names_lower_as_ordinary_aggregates_in_source_free_bytecode() {
     let bytes = {
-        let context = DefinitionContext::new().unwrap();
-        let program = common::adopt_bytecode(
-            &context,
-            common::bytecode_ok(include_str!(
-                "../../../tests/fixtures/reference_named_aggregates.kgr"
-            )),
-        );
-        KbcArtifact::from_program(program, Default::default(), &context, &Default::default())
+        let program = common::bytecode_ok(include_str!(
+            "../../../tests/fixtures/reference_named_aggregates.kgr"
+        ));
+        KbcArtifact::from_program(program, Default::default(), &Default::default())
             .unwrap()
-            .to_bytes(&context.snapshot())
+            .to_bytes()
             .unwrap()
     };
-    let context = DefinitionContext::new().unwrap();
-    let artifact = KbcArtifact::from_bytes(&bytes)
-        .unwrap()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+    let artifact = KbcArtifact::from_bytes(&bytes).unwrap();
     assert!(artifact.source.is_none());
     let verified = artifact
-        .into_verified(&Default::default(), &context, &Default::default())
+        .into_verified(&Default::default(), &Default::default())
         .unwrap()
         .into_bytecode();
     let program = verified.program();
@@ -181,11 +160,8 @@ fn disassembles_compiler_generated_artifact_without_runtime() {
     // Reuse the generic interface fixture from bytecode/interfaces.rs, aggregates
     // from lower.rs, captured cells from patterns.rs and the loop from analysis.rs.
     let bytes = {
-        let context = DefinitionContext::new().unwrap();
-        let program = common::adopt_bytecode(
-            &context,
-            common::bytecode_ok(
-                r#"
+        let program = common::bytecode_ok(
+            r#"
 pub trait Get { fn get(self) -> i32; }
 pub struct Holder<T> { val value: T }
 impl<T> Get for Holder<T> { fn get(self) -> i32 { 42 } }
@@ -220,16 +196,14 @@ fn main(flag: bool) -> (i32, bool) {
     if flag { keep } else { (2, false) }
 }
 "#,
-            ),
         );
         KbcArtifact::from_program(
             program,
             ArtifactBuildOptions::default(),
-            &context,
             &Default::default(),
         )
         .unwrap()
-        .to_bytes(&context.snapshot())
+        .to_bytes()
         .unwrap()
     };
     // Compilation and its definition context are gone; only serialized KBC enters
@@ -426,12 +400,8 @@ fn main(flag: bool) -> (i32, bool) {
 
 #[test]
 fn fingerprints_public_module_abi_records() {
-    let context = DefinitionContext::new().unwrap();
-
-    let module = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            r#"
+    let module = common::bytecode_ok(
+        r#"
 pub const VERSION: i32 = 1;
 
 pub struct Player {
@@ -458,7 +428,6 @@ pub fn greet(player: Player) -> String {
     player.name
 }
 "#,
-        ),
     );
 
     let player = Ty::Struct(NominalTy {
@@ -466,9 +435,10 @@ pub fn greet(player: Player) -> String {
         declaration: module.modules[module.root.index()]
             .structures
             .iter()
-            .find(|layout| layout.name(&context.snapshot()) == Some("Player"))
+            .find(|layout| layout.name() == Some("Player"))
             .unwrap()
-            .declaration,
+            .declaration
+            .clone(),
         arguments: vec![],
     });
     assert!(module.modules[module.root.index()].public_items.iter().any(|item| matches!(
@@ -508,7 +478,7 @@ pub fn greet(player: Player) -> String {
     assert!(module.modules[module.root.index()].public_items.iter().any(|item| matches!(
         item,
         PublicItem::InterfaceTable(item)
-            if matches!(&item.trait_type, Ty::Trait(ty) if *context.snapshot().resolve(ty.declaration).unwrap().module() == module.modules[module.root.index()].identity && context.snapshot().resolve(ty.declaration).unwrap().last().unwrap().name == "Display")
+            if matches!(&item.trait_type, Ty::Trait(ty) if *ty.declaration.module() == module.modules[module.root.index()].identity && ty.declaration.name().unwrap() == "Display")
                 && item.for_type == player
                 && item.methods.iter().any(|method| method.name == "show")
     )));
@@ -521,13 +491,13 @@ pub fn greet(player: Player) -> String {
     let PublicItem::InterfaceTable(other) = &mut same_label else {
         unreachable!()
     };
-    common::edit_definition(&context, &mut other.declaration, |module, _| {
+    common::edit_definition(&mut other.declaration, |module, _| {
         *module = ModuleIdentity::new("other-package", module.segments()).unwrap()
     });
     assert_eq!(table.name(), same_label.name());
     assert_ne!(
-        table.fingerprint_name(&context.snapshot()),
-        same_label.fingerprint_name(&context.snapshot())
+        table.fingerprint_name().unwrap(),
+        same_label.fingerprint_name().unwrap()
     );
     assert!(
         module.modules[module.root.index()]
@@ -543,13 +513,9 @@ pub fn greet(player: Player) -> String {
             ))
     );
 
-    let artifact = KbcArtifact::from_program(
-        module,
-        ArtifactBuildOptions::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
+    let artifact =
+        KbcArtifact::from_program(module, ArtifactBuildOptions::default(), &Default::default())
+            .unwrap();
     let names = artifact
         .verification
         .public_abi_fingerprints
@@ -573,21 +539,15 @@ pub fn greet(player: Player) -> String {
 
 #[test]
 fn abi_fingerprints_change_with_public_signatures_and_path_descriptors() {
-    let context = DefinitionContext::new().unwrap();
     let first = KbcArtifact::from_program(
-        common::adopt_bytecode(&context, common::bytecode_ok("pub fn main() -> i32 { 1 }")),
+        common::bytecode_ok("pub fn main() -> i32 { 1 }"),
         ArtifactBuildOptions::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
     let second = KbcArtifact::from_program(
-        common::adopt_bytecode(
-            &context,
-            common::bytecode_ok("pub fn main(value: i32) -> i32 { value }"),
-        ),
+        common::bytecode_ok("pub fn main(value: i32) -> i32 { value }"),
         ArtifactBuildOptions::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
@@ -619,11 +579,10 @@ fn abi_fingerprints_change_with_public_signatures_and_path_descriptors() {
             root: ModuleRef::new(0),
             modules: vec![BytecodeModule {
                 types: vec![ValueType::HostHandle, ValueType::I32],
-                ..actor_path_module(&context, "health", PathAccess::ReadWrite)
+                ..actor_path_module("health", PathAccess::ReadWrite)
             }],
         },
         ArtifactBuildOptions::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
@@ -641,7 +600,6 @@ fn abi_fingerprints_change_with_public_signatures_and_path_descriptors() {
     let renamed = KbcArtifact::from_program(
         renamed,
         ArtifactBuildOptions::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
@@ -652,16 +610,14 @@ fn abi_fingerprints_change_with_public_signatures_and_path_descriptors() {
     let mut changed = renamed.program;
     let module = &mut changed.modules[0];
     module.path_declarations[0].schema_epoch += 1;
-    let definitions = context.snapshot();
     module.paths[0].contract_fingerprint = module.path_declarations[0]
-        .contract(&module.external_types, &definitions)
+        .contract(&module.external_types)
         .unwrap()
-        .fingerprint(&definitions)
+        .fingerprint()
         .unwrap();
     let changed = KbcArtifact::from_program(
         changed,
         ArtifactBuildOptions::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
@@ -673,8 +629,7 @@ fn abi_fingerprints_change_with_public_signatures_and_path_descriptors() {
 
 #[test]
 fn rejects_previous_runtime_abis_even_when_loader_requests_them() {
-    let context = DefinitionContext::new().unwrap();
-    let program = common::adopt_bytecode(&context, common::bytecode_ok("fn main() -> i32 { 1 }"));
+    let program = common::bytecode_ok("fn main() -> i32 { 1 }");
     let previous = "kagari-runtime-abi-v32";
     let artifact = KbcArtifact::from_program(
         program,
@@ -682,20 +637,17 @@ fn rejects_previous_runtime_abis_even_when_loader_requests_them() {
             runtime_abi_version: previous.into(),
             ..Default::default()
         },
-        &context,
         &Default::default(),
     )
     .unwrap();
-    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap())
-        .map(|metadata| common::adopt(&context, metadata))
-        .unwrap();
+    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     for runtime_abi_version in [KAGARI_RUNTIME_ABI_VERSION, previous] {
         let requirements = ArtifactCompatibility {
             runtime_abi_version: runtime_abi_version.into(),
             ..Default::default()
         };
         assert!(matches!(
-            decoded.validate_for_loader(&requirements, &context, &Default::default()),
+            decoded.validate_for_loader(&requirements, &Default::default()),
             Err(ArtifactValidationError::RuntimeAbiMismatch { .. })
         ));
     }
@@ -703,8 +655,7 @@ fn rejects_previous_runtime_abis_even_when_loader_requests_them() {
 
 #[test]
 fn rejects_previous_helper_abi_even_when_loader_requests_it() {
-    let context = DefinitionContext::new().unwrap();
-    let program = common::adopt_bytecode(&context, common::bytecode_ok("fn main() -> i32 { 1 }"));
+    let program = common::bytecode_ok("fn main() -> i32 { 1 }");
     let previous = "kagari-runtime-helper-abi-v4";
     let artifact = KbcArtifact::from_program(
         program,
@@ -712,20 +663,17 @@ fn rejects_previous_helper_abi_even_when_loader_requests_it() {
             runtime_helper_abi_version: previous.into(),
             ..Default::default()
         },
-        &context,
         &Default::default(),
     )
     .unwrap();
-    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap())
-        .map(|metadata| common::adopt(&context, metadata))
-        .unwrap();
+    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     for version in [KAGARI_RUNTIME_HELPER_ABI_VERSION, previous] {
         let requirements = ArtifactCompatibility {
             runtime_helper_abi_version: version.into(),
             ..Default::default()
         };
         assert!(matches!(
-            decoded.validate_for_loader(&requirements, &context, &Default::default()),
+            decoded.validate_for_loader(&requirements, &Default::default()),
             Err(ArtifactValidationError::RuntimeHelperAbiMismatch { .. })
         ));
     }
@@ -733,27 +681,22 @@ fn rejects_previous_helper_abi_even_when_loader_requests_it() {
 
 #[test]
 fn rejects_incompatible_kbc_artifact_metadata_before_loading() {
-    let context = DefinitionContext::new().unwrap();
-    let module = common::adopt_bytecode(&context, common::bytecode_ok("fn main() -> i32 { 1 }"));
-    let mut artifact = KbcArtifact::from_program(
-        module,
-        ArtifactBuildOptions::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
+    let module = common::bytecode_ok("fn main() -> i32 { 1 }");
+    let mut artifact =
+        KbcArtifact::from_program(module, ArtifactBuildOptions::default(), &Default::default())
+            .unwrap();
     let requirements = ArtifactCompatibility {
         runtime_abi_version: "other-runtime".to_owned(),
         ..Default::default()
     };
 
     assert!(matches!(
-        artifact.validate_for_loader(&requirements, &context, &Default::default()),
+        artifact.validate_for_loader(&requirements, &Default::default()),
         Err(ArtifactValidationError::RuntimeAbiMismatch { .. })
     ));
     assert_eq!(
         artifact
-            .validate_for_loader(&requirements, &context, &Default::default())
+            .validate_for_loader(&requirements, &Default::default())
             .unwrap_err()
             .code(),
         "KG_ARTIFACT_RUNTIME_ABI_MISMATCH"
@@ -764,21 +707,20 @@ fn rejects_incompatible_kbc_artifact_metadata_before_loading() {
         .source_name
         .push_str("changed");
     assert!(matches!(
-        artifact.validate_for_loader(&requirements, &context, &Default::default()),
+        artifact.validate_for_loader(&requirements, &Default::default()),
         Err(ArtifactValidationError::ContentHashMismatch)
     ));
     assert_eq!(
         artifact
-            .validate_for_loader(&requirements, &context, &Default::default())
+            .validate_for_loader(&requirements, &Default::default())
             .unwrap_err()
             .code(),
         "KG_ARTIFACT_CONTENT_HASH_MISMATCH"
     );
 
     let artifact = KbcArtifact::from_program(
-        common::adopt_bytecode(&context, common::bytecode_ok("fn main() -> i32 { 1 }")),
+        common::bytecode_ok("fn main() -> i32 { 1 }"),
         Default::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
@@ -790,12 +732,12 @@ fn rejects_incompatible_kbc_artifact_metadata_before_loading() {
         ..Default::default()
     };
     assert!(matches!(
-        artifact.validate_for_loader(&requirements, &context, &Default::default()),
+        artifact.validate_for_loader(&requirements, &Default::default()),
         Err(ArtifactValidationError::DependencyFingerprintMismatch)
     ));
     assert_eq!(
         artifact
-            .validate_for_loader(&requirements, &context, &Default::default())
+            .validate_for_loader(&requirements, &Default::default())
             .unwrap_err()
             .code(),
         "KG_ARTIFACT_DEPENDENCY_FINGERPRINT_MISMATCH"

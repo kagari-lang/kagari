@@ -2,9 +2,7 @@ use crate::types::{
     InterfaceTable, PublicItem,
     inherent::{InherentTable, native_signatures_match},
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, table::DefinitionId,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
     callable::CallableImplementation,
     declaration::{FnDecl, NativeDeclaration, Param},
@@ -12,44 +10,34 @@ use kagari_types::{
     ty::{GenericBound, GenericParam, NominalTy, Ty},
 };
 use std::collections::BTreeMap;
-fn owner(context: &DefinitionContext, name: &str) -> DefinitionId {
-    let root = context
-        .intern_root(&ModuleIdentity::single_file("substitution.kgr"))
-        .unwrap();
-    context
-        .intern_child(root, DefinitionKind::Trait, name, 0)
-        .unwrap()
+fn owner(name: &str) -> DefinitionId {
+    let root = DefinitionId::root(ModuleIdentity::single_file("substitution.kgr")).unwrap();
+    root.child(DefinitionKind::Trait, name, 0).unwrap()
 }
 
 fn parameter(owner: &DefinitionId, position: usize) -> Ty {
     Ty::Parameter {
-        owner: *owner,
+        owner: owner.clone(),
         position,
     }
 }
 
 #[test]
 fn impl_instantiation_preserves_method_generics_and_substitutes_their_bounds() {
-    let context = DefinitionContext::new().unwrap();
-    let implementation = owner(&context, "Impl");
-    let method = context
-        .intern_child(
-            implementation,
-            DefinitionKind::AssociatedType,
-            "construct",
-            0,
-        )
+    let implementation = owner("Impl");
+    let method = implementation
+        .child(DefinitionKind::AssociatedType, "construct", 0)
         .unwrap();
-    let interface = owner(&context, "Iterable");
-    let item = context
-        .intern_child(interface, DefinitionKind::AssociatedType, "Item", 0)
+    let interface = owner("Iterable");
+    let item = interface
+        .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
     let outer = GenericParam {
-        owner: implementation,
+        owner: implementation.clone(),
         position: 0,
     };
     let local = GenericParam {
-        owner: method,
+        owner: method.clone(),
         position: 0,
     };
     let source = parameter(&method, 0);
@@ -64,7 +52,7 @@ fn impl_instantiation_preserves_method_generics_and_substitutes_their_bounds() {
         generic_params: vec![outer.clone()],
         bounds: vec![],
         trait_type: Ty::Trait(NominalTy {
-            declaration: interface,
+            declaration: interface.clone(),
             arguments: vec![],
             associated_types: BTreeMap::new(),
         }),
@@ -80,7 +68,7 @@ fn impl_instantiation_preserves_method_generics_and_substitutes_their_bounds() {
                 constraints: vec![NominalTy {
                     declaration: interface,
                     arguments: vec![],
-                    associated_types: BTreeMap::from([(item, input.clone())]),
+                    associated_types: BTreeMap::from([(item.clone(), input.clone())]),
                 }],
             }],
             params: vec![Param {
@@ -93,7 +81,7 @@ fn impl_instantiation_preserves_method_generics_and_substitutes_their_bounds() {
     };
     let number = Ty::Builtin(BuiltinType::I32);
     let applied = table
-        .instantiate(std::slice::from_ref(&number), &[], &context.snapshot())
+        .instantiate(std::slice::from_ref(&number), &[])
         .unwrap();
     assert_eq!(applied.for_type, Ty::Tuple(vec![number.clone()]));
     assert!(applied.generic_params.is_empty());
@@ -108,29 +96,24 @@ fn impl_instantiation_preserves_method_generics_and_substitutes_their_bounds() {
 
 #[test]
 fn native_inherent_bounds_merge_canonically_without_weakening_the_installed_contract() {
-    let context = DefinitionContext::new().unwrap();
-    let root = context
-        .intern_root(&ModuleIdentity::single_file("native-inherent.kgr"))
-        .unwrap();
-    let implementation = context
-        .intern_child(root, DefinitionKind::Impl, "Array", 0)
-        .unwrap();
-    let method = context
-        .intern_child(implementation, DefinitionKind::Method, "map", 0)
+    let root = DefinitionId::root(ModuleIdentity::single_file("native-inherent.kgr")).unwrap();
+    let implementation = root.child(DefinitionKind::Impl, "Array", 0).unwrap();
+    let method = implementation
+        .child(DefinitionKind::Method, "map", 0)
         .unwrap();
     let outer = GenericParam {
-        owner: implementation,
+        owner: implementation.clone(),
         position: 0,
     };
     let local = GenericParam {
-        owner: method,
+        owner: method.clone(),
         position: 0,
     };
     // Allocate in reverse semantic order to distinguish identities from slots.
-    let omega = owner(&context, "Omega");
-    let alpha = owner(&context, "Alpha");
-    let output = context
-        .intern_child(alpha, DefinitionKind::AssociatedType, "Output", 0)
+    let omega = owner("Omega");
+    let alpha = owner("Alpha");
+    let output = alpha
+        .child(DefinitionKind::AssociatedType, "Output", 0)
         .unwrap();
     let omega = NominalTy {
         declaration: omega,
@@ -140,14 +123,14 @@ fn native_inherent_bounds_merge_canonically_without_weakening_the_installed_cont
     let alpha = NominalTy {
         declaration: alpha,
         arguments: vec![local.as_type()],
-        associated_types: BTreeMap::from([(output, outer.as_type())]),
+        associated_types: BTreeMap::from([(output.clone(), outer.as_type())]),
     };
     let receiver = Ty::Array(Box::new(outer.as_type()));
     let function = FnDecl {
         host_policy: None,
         method_policy: Default::default(),
         name: "map".into(),
-        implementation: CallableImplementation::Native(method),
+        implementation: CallableImplementation::Native(method.clone()),
         generic_params: vec![local.clone()],
         bounds: vec![GenericBound {
             ty: outer.as_type(),
@@ -180,8 +163,7 @@ fn native_inherent_bounds_merge_canonically_without_weakening_the_installed_cont
     };
     installed.function.generic_params = vec![outer, local];
     installed.function.bounds[0].constraints = vec![alpha, omega.clone()];
-    let matches =
-        |declaration| native_signatures_match(&items, &[declaration], &context.snapshot());
+    let matches = |declaration| native_signatures_match(&items, &[declaration]);
     assert!(matches(installed.clone()));
     for mutation in 0..8 {
         let mut changed = installed.clone();
@@ -192,9 +174,9 @@ fn native_inherent_bounds_merge_canonically_without_weakening_the_installed_cont
             3 => {
                 changed.function.bounds[0].constraints[0]
                     .associated_types
-                    .insert(output, Ty::Builtin(BuiltinType::Bool));
+                    .insert(output.clone(), Ty::Builtin(BuiltinType::Bool));
             }
-            4 => changed.function.bounds[0].constraints[0].declaration = omega.declaration,
+            4 => changed.function.bounds[0].constraints[0].declaration = omega.declaration.clone(),
             5 => changed.function.generic_params.reverse(),
             6 => changed.function.params[0].mutable = true,
             7 => changed.function.return_type = Ty::Builtin(BuiltinType::Bool),

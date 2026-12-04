@@ -1,6 +1,5 @@
 //! Selected native callbacks must have a matching concrete executable target.
 use crate::module::BytecodeModule;
-use kagari_common::identity::table::DefinitionTable;
 use kagari_contract::{
     callable::witness::OperationWitness,
     native_import::{
@@ -11,24 +10,16 @@ use kagari_contract::{
 };
 use kagari_types::callable::CallableImplementation;
 
-pub(super) fn witness_valid(
-    operation: &OperationWitness,
-    closure: &[&BytecodeModule],
-    definitions: &DefinitionTable,
-) -> bool {
+pub(super) fn witness_valid(operation: &OperationWitness, closure: &[&BytecodeModule]) -> bool {
     operation
         .walk()
-        .all(|operation| witness_target_valid(operation, closure, definitions))
+        .all(|operation| witness_target_valid(operation, closure))
 }
 
-fn witness_target_valid(
-    operation: &OperationWitness,
-    closure: &[&BytecodeModule],
-    definitions: &DefinitionTable,
-) -> bool {
+fn witness_target_valid(operation: &OperationWitness, closure: &[&BytecodeModule]) -> bool {
     match operation {
         OperationWitness::SharedAdapter(adapter) => {
-            let Some((body, required, signature)) = adapter.template(definitions) else {
+            let Some((body, required, signature)) = adapter.template() else {
                 return false;
             };
             closure
@@ -49,14 +40,10 @@ fn witness_target_valid(
                 })
         }
         OperationWitness::Forward(_) => true,
-        OperationWitness::Selected(call) => target_valid(call, closure, definitions),
+        OperationWitness::Selected(call) => target_valid(call, closure),
         OperationWitness::SharedMethod(selected) => closure
             .iter()
-            .find(|owner| {
-                definitions
-                    .resolve(selected.implementation.declaration)
-                    .is_ok_and(|view| view.module() == &owner.identity)
-            })
+            .find(|owner| selected.implementation.declaration.module() == &owner.identity)
             .is_some_and(|owner| {
                 owner.interface_tables.iter().any(|table| {
                     table.declaration == selected.implementation.declaration
@@ -79,16 +66,11 @@ fn witness_target_valid(
     }
 }
 
-pub(super) fn target_valid(
-    call: &NativeCallableApplication,
-    closure: &[&BytecodeModule],
-    definitions: &DefinitionTable,
-) -> bool {
-    let Some(owner) = closure.iter().find(|owner| {
-        definitions
-            .resolve(call.instance.declaration)
-            .is_ok_and(|view| view.module() == &owner.identity)
-    }) else {
+pub(super) fn target_valid(call: &NativeCallableApplication, closure: &[&BytecodeModule]) -> bool {
+    let Some(owner) = closure
+        .iter()
+        .find(|owner| call.instance.declaration.module() == &owner.identity)
+    else {
         return false;
     };
     match &call.implementation {
@@ -121,7 +103,7 @@ pub(super) fn target_valid(
                     && function.metadata.semantic.result.as_ref() == Some(&call.signature.result)
             }),
         CallableImplementation::Native(binding) => owner.native_imports.iter().any(|import| {
-            FoundationNative::for_id(*binding, definitions).is_none()
+            FoundationNative::for_id(binding).is_none()
                 && import.instance == call.instance
                 && &import.binding == binding
                 && import.signature == call.signature

@@ -7,7 +7,8 @@ use crate::{
     },
 };
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::{DefinitionKind, map::DefinitionContext};
+use kagari_common::identity::DefinitionKind;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::{
     types::{
         ConcreteFunctionIdentity,
@@ -26,13 +27,10 @@ use std::collections::HashMap;
 
 /// Complete old hand-authored scalar fixtures without changing their executable.
 /// Non-scalar signatures must already be explicit; physical carriers cannot prove them.
-pub(crate) fn certify(
-    mut program: BytecodeProgram,
-    context: &DefinitionContext,
-) -> BytecodeProgram {
+pub(crate) fn certify(mut program: BytecodeProgram) -> BytecodeProgram {
     let mut classifications = HashMap::new();
     for module in &mut program.modules {
-        prepare(module, context, &mut classifications);
+        prepare(module, &mut classifications);
     }
     let mut sources = Vec::new();
     let mut initializers = Vec::new();
@@ -40,7 +38,7 @@ pub(crate) fn certify(
         for declaration in &module.named_declarations {
             if !matches!(declaration.contract, NamedContract::Alias(_)) {
                 sources.push(SourceRecord {
-                    declaration: declaration.declaration,
+                    declaration: declaration.declaration.clone(),
                     generic: None,
                     tokens: vec![],
                     inputs: vec![],
@@ -55,7 +53,7 @@ pub(crate) fn certify(
             .filter(|slot| slot.contract.supplier == module.identity)
         {
             sources.push(SourceRecord {
-                declaration: slot.contract.declaration,
+                declaration: slot.contract.declaration.clone(),
                 generic: None,
                 tokens: vec![SourceToken {
                     kind: 0,
@@ -66,17 +64,12 @@ pub(crate) fn certify(
                 bodies: vec![],
             });
             initializers.push(StaticInitializer {
-                declaration: slot.contract.declaration,
+                declaration: slot.contract.declaration.clone(),
             });
         }
     }
-    let definitions = context.snapshot();
-    initializers.sort_by_key(|initializer| {
-        definitions
-            .resolve(initializer.declaration)
-            .unwrap()
-            .to_name()
-    });
+
+    initializers.sort_by(|left, right| left.declaration.cmp(&right.declaration));
     program.update_evidence = updates::build(
         &program.modules,
         EvidenceInputs {
@@ -85,7 +78,6 @@ pub(crate) fn certify(
             selections: vec![],
             classifications,
         },
-        &definitions,
         &Default::default(),
     )
     .expect("source-free fixture supplies true executable evidence");
@@ -94,16 +86,15 @@ pub(crate) fn certify(
 
 fn prepare(
     module: &mut BytecodeModule,
-    context: &DefinitionContext,
     classifications: &mut HashMap<ConcreteFunctionIdentity, BodyClassification>,
 ) {
-    let root = context.intern_root(&module.identity).unwrap();
+    let root = DefinitionId::root(module.identity.clone()).unwrap();
     for function in &mut module.functions {
         let identity = function
             .identity
             .get_or_insert_with(|| ConcreteFunctionIdentity {
-                declaration: context
-                    .intern_child(root, DefinitionKind::Function, &function.name, 0)
+                declaration: root
+                    .child(DefinitionKind::Function, &function.name, 0)
                     .unwrap(),
                 arguments: vec![],
             })
@@ -128,7 +119,7 @@ fn prepare(
         if let Some(slot) = initializer {
             classifications.insert(
                 identity,
-                BodyClassification::StaticInitializer(slot.contract.declaration),
+                BodyClassification::StaticInitializer(slot.contract.declaration.clone()),
             );
             continue;
         }
@@ -137,19 +128,12 @@ fn prepare(
             .iter()
             .any(|declaration| declaration.declaration == identity.declaration)
         {
-            let name = context
-                .snapshot()
-                .resolve(identity.declaration)
-                .unwrap()
-                .last()
-                .unwrap()
-                .name
-                .to_owned();
+            let name = identity.declaration.name().unwrap().to_owned();
             let parameters = semantic.generic.as_ref().map_or_else(
                 || {
                     (0..identity.arguments.len())
                         .map(|position| GenericParam {
-                            owner: identity.declaration,
+                            owner: identity.declaration.clone(),
                             position,
                         })
                         .collect()
@@ -157,7 +141,7 @@ fn prepare(
                 |body| body.parameters.clone(),
             );
             module.named_declarations.push(NamedDeclaration {
-                declaration: identity.declaration,
+                declaration: identity.declaration.clone(),
                 visibility: Visibility::Private,
                 ambiguous_local_body: None,
                 contract: NamedContract::Function(FnDecl {

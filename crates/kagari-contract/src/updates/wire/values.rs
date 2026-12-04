@@ -1,3 +1,4 @@
+use crate::types::identity::wire_error;
 use crate::updates::wire::shape::LeafShape;
 use crate::{
     callable::{
@@ -22,12 +23,9 @@ use crate::{
 };
 use bincode::{DefaultOptions, Options};
 use kagari_common::identity::{
-    mapping::DefinitionMappingError,
-    table::{
-        DefinitionId,
-        wire::{DefinitionDecoding, DefinitionEncoding},
-    },
-    wire::PortableDefinitionRef,
+    definition::DefinitionId,
+    references::DefinitionReferenceError,
+    wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
 };
 use kagari_types::{
     callable::Signature,
@@ -119,8 +117,8 @@ impl WireValue for DefinitionId {
     ) -> Result<Self::Record, UpdateError> {
         budget.bytes(4)?;
         encoding
-            .reference(*self)
-            .map_err(DefinitionMappingError::from)
+            .reference(self)
+            .map_err(wire_error)
             .map_err(Into::into)
     }
 
@@ -132,7 +130,7 @@ impl WireValue for DefinitionId {
         budget.bytes(4)?;
         decoding
             .resolve(value)
-            .map_err(DefinitionMappingError::from)
+            .map_err(wire_error)
             .map_err(Into::into)
     }
 }
@@ -231,7 +229,7 @@ macro_rules! leaf {
                 self.check_leaf(budget)?;
                 budget.records(1)?;
                 let value = <$wire>::$encode(self, encoding, budget.cancel)
-                    .map_err(DefinitionMappingError::from)?;
+                    .map_err(DefinitionReferenceError::from)?;
                 size(&value, budget)?;
                 Ok(value)
             }
@@ -245,7 +243,7 @@ macro_rules! leaf {
                 size(&value, budget)?;
                 let decoded = value
                     .$decode(decoding, budget.cancel)
-                    .map_err(DefinitionMappingError::from)?;
+                    .map_err(DefinitionReferenceError::from)?;
                 decoded.check_leaf(budget)?;
                 Ok(decoded)
             }

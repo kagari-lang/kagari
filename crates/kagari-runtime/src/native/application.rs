@@ -72,7 +72,7 @@ impl Runtime {
             .get(import.index())
             .and_then(|import| import.generic.as_ref())
             .ok_or_else(|| RuntimeError::module_validation("native application template"))?;
-        if !environment.types.matches(body) {
+        if !environment.types.belongs_to(owner) || !environment.types.matches(body) {
             return Err(RuntimeError::module_validation(
                 "native application type scope",
             ));

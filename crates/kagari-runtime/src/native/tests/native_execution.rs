@@ -26,10 +26,7 @@ use kagari_bytecode::{
     },
     program::{BytecodeProgram, ModuleRef},
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
-    map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_contract::{
     ids::FunctionRef,
     layout::StructLayout,
@@ -67,8 +64,7 @@ fn runtime() -> Runtime {
     })
 }
 
-fn program() -> DefinitionMetadata<BytecodeProgram> {
-    let context = DefinitionContext::new().unwrap();
+fn program() -> BytecodeProgram {
     let instructions = vec![
         BytecodeInstruction::Jump {
             target: JumpTarget::new(1),
@@ -91,7 +87,8 @@ fn program() -> DefinitionMetadata<BytecodeProgram> {
         instructions,
         ..Default::default()
     };
-    let program = ProgramFixture {
+
+    ProgramFixture {
         exports: Default::default(),
         root: ModuleRef::new(0),
         modules: vec![BytecodeModule {
@@ -108,8 +105,7 @@ fn program() -> DefinitionMetadata<BytecodeProgram> {
             ..Default::default()
         }],
     }
-    .build(&context);
-    DefinitionMetadata::checked(context.snapshot(), program, &Default::default()).unwrap()
+    .build()
 }
 
 unsafe extern "C" fn execute(
@@ -397,21 +393,11 @@ fn failed_reload_keeps_installed_code_callable_and_its_version_retained() {
     }
     .unwrap();
     let roots = runtime.collected_gc_stats().root_registrations;
-    let definitions = DefinitionContext::new().unwrap();
-    let mut candidate = KbcArtifact::from_program(
-        program()
-            .import_into(&definitions, &Default::default())
-            .unwrap()
-            .into_records(),
-        Default::default(),
-        &definitions,
-        &Default::default(),
-    )
-    .unwrap();
+
+    let mut candidate =
+        KbcArtifact::from_program(program(), Default::default(), &Default::default()).unwrap();
     candidate.header.content_hash.0 ^= 1;
-    let candidate =
-        DefinitionMetadata::checked(definitions.snapshot(), candidate, &Default::default())
-            .unwrap();
+    let candidate = candidate;
     assert!(matches!(
         runtime.stage_reload_artifact(&module_program, None, candidate, &Default::default()),
         Err(ReloadValidationError::Artifact(_))
@@ -546,7 +532,7 @@ fn incompatible_native_abis_are_rejected_before_installation(#[case] helper: boo
 
 #[test]
 fn native_handles_pin_the_entire_dependency_program_across_reload() {
-    let (definitions, mut graph) = program().into_parts();
+    let mut graph = program();
     graph.modules[0].dependencies.push(ModuleRef::new(0));
     graph.modules.insert(
         0,
@@ -556,9 +542,7 @@ fn native_handles_pin_the_entire_dependency_program_across_reload() {
         },
     );
     graph.root = ModuleRef::new(1);
-    let graph = ProgramFixture::from(graph)
-        .metadata(definitions, &Default::default())
-        .unwrap();
+    let graph = ProgramFixture::from(graph).build();
     let mut runtime = runtime();
     let module_program = load_bytecode(&mut runtime, "native", graph.clone()).unwrap();
     let module = runtime.select_program(&module_program).unwrap();
@@ -648,8 +632,8 @@ fn execution_observers_prevent_native_entry_without_debug_callbacks() {
 
 #[test]
 fn shared_verified_program_identity_survives_independent_runtime_linking() {
-    let verified = VerifiedProgram::new(program(), &DefinitionContext::new().unwrap()).unwrap();
-    let separate = VerifiedProgram::new(program(), &DefinitionContext::new().unwrap()).unwrap();
+    let verified = VerifiedProgram::new(program(), &Default::default()).unwrap();
+    let separate = VerifiedProgram::new(program(), &Default::default()).unwrap();
     let original = Arc::downgrade(&verified.modules()[0]);
     let mut first = runtime();
     let mut second = runtime();
@@ -683,104 +667,47 @@ fn shared_verified_program_identity_survives_independent_runtime_linking() {
 }
 
 #[test]
-fn scoped_programs_import_exact_identities_without_replacing_versions_or_epochs() {
-    let context = DefinitionContext::new().unwrap();
-    let mut raw = program()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
-    let path = DeclarationName::root(raw.modules[0].identity.clone())
-        .unwrap()
-        .child(DefinitionKind::Struct, "Record", 0)
-        .unwrap();
-    raw.modules[0].structures.push(StructLayout {
-        declaration: context.intern(&path).unwrap(),
-        arguments: vec![],
-        fields: vec![],
-    });
-    let raw = DefinitionMetadata::checked(context.snapshot(), raw, &Default::default()).unwrap();
-    let verified = VerifiedProgram::new(raw.clone(), &context).unwrap();
-    let source_id = verified.modules()[0].structures[0].declaration;
+fn exact_names_do_not_transfer_type_arguments_between_installations() {
+    let raw = lifecycle::program_with_record("Record");
+    let verified = VerifiedProgram::new(raw.clone(), &Default::default()).unwrap();
     let mut first = runtime();
     let mut second = runtime();
     let a_program = first
-        .load_verified_program("scoped", verified.clone())
+        .load_verified_program("first", verified.clone())
         .unwrap();
     let a = first.select_program(&a_program).unwrap();
     let b_program = second
-        .load_verified_program("scoped", verified.clone())
+        .load_verified_program("second", verified.clone())
         .unwrap();
     let b = second.select_program(&b_program).unwrap();
-    let a_id = a.bytecode.structures[0].declaration;
-    let b_id = b.bytecode.structures[0].declaration;
-    assert_eq!(source_id, a_id);
-    assert_eq!(a_id, b_id);
-    let a_runtime_id = a.identity_admission().runtime_id(a_id).unwrap();
-    let b_runtime_id = b.identity_admission().runtime_id(b_id).unwrap();
-    assert_ne!(source_id, a_runtime_id);
-    assert_ne!(a_runtime_id, b_runtime_id);
-    let first_argument = first
-        .resolve_type_arguments(
-            &a,
-            &[Ty::Struct(NominalTy {
-                declaration: a_id,
-                arguments: vec![],
-                associated_types: Default::default(),
-            })],
-        )
-        .unwrap()
-        .remove(0);
-    assert!(first_argument.validate_for(&second, &b).is_err());
-    assert_eq!(a.definitions().resolve(a_id).unwrap().to_name(), path);
-    assert_eq!(b.definitions().resolve(b_id).unwrap().to_name(), path);
+    let id = &a.bytecode.structures[0].declaration;
+    assert_eq!(&b.bytecode.structures[0].declaration, id);
     assert!(a.verified_program().same_version(b.verified_program()));
-    assert!(a.verified_program().same_version(&verified));
-    let imported_program = second
-        .load_verified_program("already_normalized", a.verified_program().clone())
-        .unwrap();
-    let imported = second.select_program(&imported_program).unwrap();
-    assert_eq!(imported.bytecode.structures[0].declaration, b_id);
-    assert!(imported.verified_program().same_version(&verified));
-    let foreign = Ty::Struct(NominalTy {
-        declaration: a_runtime_id,
+    let ty = Ty::Struct(NominalTy {
+        declaration: id.clone(),
         arguments: vec![],
         associated_types: Default::default(),
     });
-    assert!(second.resolve_type_arguments(&b, &[foreign]).is_err());
+    let argument = first
+        .resolve_type_arguments(&a, std::slice::from_ref(&ty))
+        .unwrap()
+        .remove(0);
+    assert!(argument.validate_for(&second, &b).is_err());
+    let second_argument = second
+        .resolve_type_arguments(&b, std::slice::from_ref(&ty))
+        .unwrap()
+        .remove(0);
+    drop((second, b));
+    assert_eq!(second_argument.ty(), &ty);
     let candidate = first.stage_reload_program(&a_program, None, raw).unwrap();
     first.publish_staged_reload(candidate).unwrap();
-
     let current = first.select_program(&a_program).unwrap();
-    assert_eq!(
-        current
-            .identity_admission()
-            .runtime_id(current.bytecode.structures[0].declaration)
-            .unwrap(),
-        a_runtime_id
-    );
+    assert_eq!(&current.bytecode.structures[0].declaration, id);
     assert_ne!(current.key(), a.key());
     assert!(
         !current
             .verified_program()
             .same_version(a.verified_program())
     );
-    drop(verified);
-    assert_eq!(a.definitions().resolve(a_id).unwrap().to_name(), path);
-    assert!(a.verified_program().same_version(b.verified_program()));
-    let ty = Ty::Struct(NominalTy {
-        declaration: b_id,
-        arguments: vec![],
-        associated_types: Default::default(),
-    });
-    let retained = second.resolve_type_arguments(&b, &[ty]).unwrap().remove(0);
-    drop(b);
-    drop(second);
-    assert_eq!(
-        retained
-            .definitions()
-            .resolve(b_runtime_id)
-            .unwrap()
-            .to_name(),
-        path
-    );
+    assert_eq!(argument.ty(), &ty);
 }

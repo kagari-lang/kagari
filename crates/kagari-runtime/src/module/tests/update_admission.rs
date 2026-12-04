@@ -11,7 +11,7 @@ use crate::{
         update_publication::publish_without_execution,
     },
 };
-use kagari_common::identity::map::DefinitionContext;
+
 use kagari_contract::updates::{BodyRecord, CallRequirement};
 
 use std::sync::Arc;
@@ -23,12 +23,12 @@ fn rejected_without_effects(
     expected_error: Option<&str>,
 ) {
     let loaded = runtime.select_program(loaded_program).unwrap();
-    let history = loaded.retained_demands().metadata().records().clone();
+    let history = loaded.retained_demands().metadata().clone();
     let count = runtime.modules().loaded_count();
     let heap = runtime.gc_stats();
     let code = bytecode(candidate, None);
     let artifact = source_free_artifact(code.clone());
-    let verified = VerifiedProgram::new(code.clone(), &DefinitionContext::new().unwrap()).unwrap();
+    let verified = VerifiedProgram::new(code.clone(), &Default::default()).unwrap();
     for result in source_free_reload_results(&loaded, candidate)
         .into_iter()
         .chain([
@@ -57,7 +57,7 @@ fn rejected_without_effects(
     }
     let current = runtime.select_program(loaded_program).unwrap();
     assert_eq!(current.key(), loaded.key());
-    assert_eq!(current.retained_demands().metadata().records(), &history);
+    assert_eq!(current.retained_demands().metadata(), &history);
     assert_eq!(runtime.modules().loaded_count(), count);
     assert_eq!(runtime.resources().counters().peak_call_depth, 0);
     assert_eq!(runtime.gc_stats(), heap);
@@ -90,14 +90,7 @@ fn lazy_initializer_freezes_expression_but_allows_transitive_helper_updates() {
     let facts = loaded.verified_program();
     assert_eq!(facts.update_evidence().initializers.len(), 1);
     let initializer = &facts.update_evidence().initializers[0];
-    assert!(
-        facts
-            .definitions()
-            .resolve(initializer.declaration)
-            .unwrap()
-            .last()
-            .is_some_and(|part| part.name == "STATE")
-    );
+    assert_eq!(initializer.declaration.name(), Some("STATE"));
     rejected_without_effects(
         &mut runtime,
         &loaded_program,
@@ -174,13 +167,13 @@ fn historical_demands_survive_old_code_collection_and_failed_candidates() {
     runtime.collect_garbage().unwrap();
     assert!(runtime.modules().loaded(old_key).is_none());
     assert!(code.iter().all(|module| module.upgrade().is_none()));
-    let baseline = current.retained_demands().metadata().records().clone();
+    let baseline = current.retained_demands().metadata().clone();
     let abandoned_source = format!("{replacement} pub fn abandoned_only() -> i32 {{ helper() }}");
     let abandoned = runtime
         .stage_reload_verified_program(&old_program, None, source_code(&abandoned_source))
         .unwrap();
     drop(abandoned);
-    assert_eq!(current.retained_demands().metadata().records(), &baseline);
+    assert_eq!(current.retained_demands().metadata(), &baseline);
     let stale_source = format!("{replacement} pub fn stale_only() -> i32 {{ helper() }}");
     let stale = runtime
         .stage_reload_verified_program(&old_program, None, source_code(&stale_source))
@@ -197,19 +190,16 @@ fn historical_demands_survive_old_code_collection_and_failed_candidates() {
         Err(ReloadValidationError::ModuleNotActive { .. })
     ));
     let history = latest.retained_demands().metadata();
-    assert!(!history.records().bodies.iter().any(|body| {
-        history
-            .definitions()
-            .resolve(body.origin.declaration)
-            .ok()
-            .and_then(|view| view.last())
-            .is_some_and(|part| matches!(part.name, "abandoned_only" | "stale_only"))
+    assert!(!history.bodies.iter().any(|body| {
+        body.origin
+            .declaration
+            .name()
+            .is_some_and(|name| matches!(name, "abandoned_only" | "stale_only"))
     }));
-    assert!(history.records().bodies.iter().any(|body| body.calls.iter().any(|call| {
-        matches!(call, CallRequirement::Direct(target) if history.definitions().resolve(target.declaration)
-            .ok().and_then(|view| view.last()).is_some_and(|part| part.name == "helper"))
+    assert!(history.bodies.iter().any(|body| body.calls.iter().any(|call| {
+        matches!(call, CallRequirement::Direct(target) if target.declaration.name().is_some_and(|name| name == "helper"))
     })));
-    let baseline = history.records().clone();
+    let baseline = history.clone();
     let incompatible = next
         .replace("helper() -> i32", "helper() -> i64")
         .replace("{ 1 }", "{ 1i64 }");
@@ -223,8 +213,7 @@ fn historical_demands_survive_old_code_collection_and_failed_candidates() {
             .select_program(&old_program)
             .unwrap()
             .retained_demands()
-            .metadata()
-            .records(),
+            .metadata(),
         &baseline
     );
     assert_eq!(
@@ -241,9 +230,8 @@ fn historical_demands_survive_old_code_collection_and_failed_candidates() {
         latest.key()
     );
     let history = fresh.retained_demands().metadata();
-    assert!(!history.records().bodies.iter().any(|body| body.calls.iter().any(|call| {
-        matches!(call, CallRequirement::Direct(target) if history.definitions().resolve(target.declaration)
-            .ok().and_then(|view| view.last()).is_some_and(|part| part.name == "helper"))
+    assert!(!history.bodies.iter().any(|body| body.calls.iter().any(|call| {
+        matches!(call, CallRequirement::Direct(target) if target.declaration.name().is_some_and(|name| name == "helper"))
     })));
 }
 
@@ -260,12 +248,12 @@ fn specialization(program: &VerifiedProgram) -> &BodyRecord {
                     .arguments
                     .iter()
                     .all(|argument| argument.is_concrete())
-                && program
-                    .definitions()
-                    .resolve(body.requirement.origin.declaration)
-                    .ok()
-                    .and_then(|view| view.last())
-                    .is_some_and(|part| part.name == "generic")
+                && body
+                    .requirement
+                    .origin
+                    .declaration
+                    .name()
+                    .is_some_and(|name| name == "generic")
         })
         .expect("the candidate must materialize the retained concrete application")
 }
@@ -275,10 +263,9 @@ fn retained_candidate(baseline: &ExecutableModule, source: &str) -> VerifiedProg
     for result in source_free_program_results(baseline, code.clone()) {
         result.unwrap();
     }
-    let program = VerifiedProgram::new(code, &DefinitionContext::new().unwrap()).unwrap();
+    let program = VerifiedProgram::new(code, &Default::default()).unwrap();
     assert!(!program.update_evidence().bodies.iter().any(|body| body.requirement.calls.iter().any(|call| {
-        matches!(call, CallRequirement::Direct(target) if program.definitions().resolve(target.declaration)
-            .ok().and_then(|view| view.last()).is_some_and(|part| part.name == "generic"))
+        matches!(call, CallRequirement::Direct(target) if target.declaration.name().is_some_and(|name| name == "generic"))
     })), "only historical calls should demand the specialization");
     program
 }

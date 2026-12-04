@@ -4,13 +4,13 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind,
-        mapping::{DefinitionMapper, DefinitionMappingError},
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::{DefinitionId, DefinitionTable},
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
 use kagari_contract::{
     layout::EnumLayout,
+    types::named::correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
     types::{
         InterfaceTable, PublicItem, TraitContract,
         proofs::{ProofCatalog, implementation::Implementation},
@@ -28,7 +28,7 @@ pub(super) struct ProofFacts {
 }
 
 impl ProofFacts {
-    pub(super) fn from_checked(modules: &[BytecodeModule], definitions: &DefinitionTable) -> Self {
+    pub(super) fn from_checked(modules: &[BytecodeModule]) -> Self {
         let mut facts = Self {
             interfaces: Vec::new(),
             enumerations: Vec::new(),
@@ -49,11 +49,10 @@ impl ProofFacts {
                         facts.interfaces.push(table.as_ref().clone())
                     }
                     PublicItem::Trait(abi) => {
-                        let root = definitions
-                            .lookup_root(&module.identity)
+                        let root = DefinitionId::root(module.identity.clone())
                             .expect("verified public trait module identity");
-                        let declaration = definitions
-                            .lookup_child(root, DefinitionKind::Trait, &abi.name, 0)
+                        let declaration = root
+                            .child(DefinitionKind::Trait, &abi.name, 0)
                             .expect("verified public trait declaration identity");
                         facts.traits.push(TraitContract {
                             declaration,
@@ -69,7 +68,6 @@ impl ProofFacts {
 
     pub(super) fn catalog(
         &self,
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
     ) -> Result<ProofCatalog<'_>, TypeTransformError> {
         ProofCatalog::new(
@@ -80,9 +78,8 @@ impl ProofFacts {
             &self.enumerations,
             self.traits
                 .iter()
-                .map(|record| (record.declaration, &record.abi)),
+                .map(|record| (record.declaration.clone(), &record.abi)),
             &self.natives,
-            definitions,
             cancel,
         )
     }
@@ -91,9 +88,9 @@ impl ProofFacts {
 impl DefinitionReferences for ProofFacts {
     fn visit_definition_ids(
         &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionMappingError>,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
         cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         self.interfaces.visit_definition_ids(visit, cancel)?;
         self.enumerations.visit_definition_ids(visit, cancel)?;
         self.traits.visit_definition_ids(visit, cancel)?;
@@ -101,16 +98,16 @@ impl DefinitionReferences for ProofFacts {
     }
 }
 
-impl RemapDefinitions for ProofFacts {
-    fn remap_definitions(
+impl NormalizeDefinitions for ProofFacts {
+    fn normalize_definitions(
         &self,
-        mapper: &mut DefinitionMapper<'_>,
-    ) -> Result<Self, DefinitionMappingError> {
+        normalization: &mut DefinitionNormalization<'_>,
+    ) -> Result<Self, DefinitionReferenceError> {
         Ok(Self {
-            interfaces: self.interfaces.remap_definitions(mapper)?,
-            enumerations: self.enumerations.remap_definitions(mapper)?,
-            traits: self.traits.remap_definitions(mapper)?,
-            natives: self.natives.remap_definitions(mapper)?,
+            interfaces: self.interfaces.normalize_definitions(normalization)?,
+            enumerations: self.enumerations.normalize_definitions(normalization)?,
+            traits: self.traits.normalize_definitions(normalization)?,
+            natives: self.natives.normalize_definitions(normalization)?,
         })
     }
 }

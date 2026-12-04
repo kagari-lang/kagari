@@ -12,10 +12,7 @@ use kagari_bytecode::{
     verifier::BytecodeVerificationError,
 };
 use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{
-        map::DefinitionContext, mapping::DefinitionMappingError, metadata::DefinitionMetadata,
-    },
+    cancellation::CancellationToken, identity::references::DefinitionReferenceError,
 };
 use std::sync::{Arc, Weak};
 
@@ -40,7 +37,7 @@ pub enum ProgramPreparationError {
     #[error("program preparation cancelled")]
     Cancelled,
     #[error("invalid definition scope: {0}")]
-    Identity(DefinitionMappingError),
+    Identity(DefinitionReferenceError),
     #[error("invalid artifact: {0}")]
     Artifact(ArtifactValidationError),
     #[error("invalid source package attachment: {0}")]
@@ -52,7 +49,7 @@ pub enum ProgramPreparationError {
 impl From<ArtifactValidationError> for ProgramPreparationError {
     fn from(error: ArtifactValidationError) -> Self {
         match error {
-            ArtifactValidationError::Identity(DefinitionMappingError::Cancelled)
+            ArtifactValidationError::Identity(DefinitionReferenceError::Cancelled)
             | ArtifactValidationError::Bytecode(BytecodeVerificationError::Cancelled) => {
                 Self::Cancelled
             }
@@ -61,10 +58,10 @@ impl From<ArtifactValidationError> for ProgramPreparationError {
     }
 }
 
-impl From<DefinitionMappingError> for ProgramPreparationError {
-    fn from(error: DefinitionMappingError) -> Self {
+impl From<DefinitionReferenceError> for ProgramPreparationError {
+    fn from(error: DefinitionReferenceError) -> Self {
         match error {
-            DefinitionMappingError::Cancelled => Self::Cancelled,
+            DefinitionReferenceError::Cancelled => Self::Cancelled,
             error => Self::Identity(error),
         }
     }
@@ -185,19 +182,14 @@ impl Program {
     /// Opaque compiler payload bounds/integrity are checked by artifact verification;
     /// using that payload for backend compilation requires separate SDK preparation.
     pub fn from_artifact(
-        artifact: DefinitionMetadata<KbcArtifact>,
+        artifact: KbcArtifact,
         compatibility: &ArtifactCompatibility,
         cancel: &CancellationToken,
     ) -> Result<Self, ProgramPreparationError> {
         cancel
             .check()
             .map_err(|_| ProgramPreparationError::Cancelled)?;
-        artifact
-            .records()
-            .validate_resource_limits(artifact.definitions(), cancel)?;
-        let context = DefinitionContext::new().map_err(DefinitionMappingError::from)?;
-        let artifact = artifact.import_into(&context, cancel)?.into_records();
-        let artifact = artifact.into_verified(compatibility, &context, cancel)?;
+        let artifact = artifact.into_verified(compatibility, cancel)?;
         let (bytecode, _, source) = artifact.into_parts();
         let mut bytecode = VerifiedProgram::from_bytecode(bytecode);
         if let Some(source) = source {

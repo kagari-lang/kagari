@@ -14,8 +14,8 @@ use kagari_abi::representation::ValueType;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
 use kagari_contract::{ids::FunctionRef, source::wire::SourcePackageRecord};
@@ -41,7 +41,7 @@ impl KbcArtifactRecord {
         value: &KbcArtifact,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             header: value.header.clone(),
@@ -69,7 +69,7 @@ impl KbcArtifactRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<KbcArtifact, DefinitionMappingError> {
+    ) -> Result<KbcArtifact, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(KbcArtifact {
             header: self.header,
@@ -113,7 +113,7 @@ impl VerificationMetadataRecord {
         value: &VerificationMetadata,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             bytecode_verified: value.bytecode_verified,
@@ -137,7 +137,7 @@ impl VerificationMetadataRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<VerificationMetadata, DefinitionMappingError> {
+    ) -> Result<VerificationMetadata, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(VerificationMetadata {
             bytecode_verified: self.bytecode_verified,
@@ -176,7 +176,7 @@ impl FunctionLayoutMetadataRecord {
         value: &FunctionLayoutMetadata,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             semantic: BytecodeSemanticSlotsRecord::encode(&value.semantic, encoding, cancel)?,
@@ -194,7 +194,7 @@ impl FunctionLayoutMetadataRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<FunctionLayoutMetadata, DefinitionMappingError> {
+    ) -> Result<FunctionLayoutMetadata, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(FunctionLayoutMetadata {
             semantic: self.semantic.decode(decoding, cancel)?,

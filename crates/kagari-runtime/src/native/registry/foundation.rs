@@ -41,11 +41,9 @@ fn forward_err_origin<'call>(call: &mut NativeCall<'call>) -> NativeResult<Value
     if &call.owner().bytecode.identity != result.module() {
         return Err(invalid());
     }
-    let definitions = call.owner().identity_admission().target();
-    let owner = definitions.lookup(&result).ok_or_else(invalid)?;
-    let err = definitions
-        .lookup_child(owner, DefinitionKind::Variant, "Err", 0)
-        .ok_or_else(invalid)?;
+    let err = result
+        .child(DefinitionKind::Variant, "Err", 0)
+        .map_err(|_| invalid())?;
     let original = call.argument(0)?;
     let destination = call.argument(1)?;
     for (index, value) in [&original, &destination].into_iter().enumerate() {
@@ -56,7 +54,7 @@ fn forward_err_origin<'call>(call: &mut NativeCall<'call>) -> NativeResult<Value
             .closed()
             .ok_or_else(invalid)?;
         if variant != err
-            || nominal.declaration != owner
+            || nominal.declaration != result
             || !layout.variant().reports_failure
             || count != 1
             || *expected != Ty::Enum(nominal)

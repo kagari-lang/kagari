@@ -6,9 +6,8 @@ use crate::{
     tests::{analyze_with_standard, with_foundation_sources},
     typeck::table::{CallTarget, ResolvedInterfaceImplementation},
 };
-use kagari_common::identity::map::DefinitionContext;
+use kagari_common::identity::ModuleIdentity;
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceSnapshot};
-use kagari_stdlib::namespaces;
 use std::sync::Arc;
 
 const FACTORY: &str = r#"
@@ -419,7 +418,7 @@ fn blanket_method_applications_require_a_destination_and_forward_evidence() {
 
 #[test]
 fn bare_receiver_cannot_override_standard_formatting() {
-    let owner = namespaces::module("core", "checks").unwrap();
+    let owner = ModuleIdentity::new("kagari-core", ["checks"]).unwrap();
     let text = include_str!("../../../tests/fixtures/typeck/traits/bare-display.kgr");
     let source = Arc::new(SourceFile::new_in_module("format-impl.kgr", text, owner).unwrap());
     let id = source.id();
@@ -626,7 +625,7 @@ where T: Display
         TypeId::Trait(crate::types::NominalType {
             associated_types: Default::default(),
             declaration: common::definition(
-                analyzed.declarations.definitions(),
+                &analyzed.declarations,
                 &lowered,
                 kagari_common::identity::DefinitionKind::Trait,
                 "Display"
@@ -661,12 +660,11 @@ fn use_mapper(value: Mapper) -> (i32, String) {
 
 #[test]
 fn trait_method_generic_binders_match_by_position() {
-    let context = DefinitionContext::new().unwrap();
     let valid = common::lower_ok(
         "trait Convert { fn take<T>(self, value: T) -> T; } struct Holder {} impl Convert for Holder { fn take<U>(self, value: U) -> U { value } }",
     );
     let names = resolve_names(&valid).unwrap().into_checked().unwrap();
-    check_module(&context, &valid, &names)
+    check_module(&valid, &names)
         .into_checked()
         .expect("equivalent method binders should match");
 
@@ -674,7 +672,7 @@ fn trait_method_generic_binders_match_by_position() {
         "trait Convert { fn take<T>(self, value: T) -> T; } struct Holder {} impl Convert for Holder { fn take<U, V>(self, value: U) -> U { value } }",
     );
     let names = resolve_names(&invalid).unwrap().into_checked().unwrap();
-    let diagnostics = check_module(&context, &invalid, &names)
+    let diagnostics = check_module(&invalid, &names)
         .into_checked()
         .expect_err("different method binder arity should fail");
     assert!(diagnostics.iter().any(|diagnostic| matches!(
@@ -686,12 +684,11 @@ fn trait_method_generic_binders_match_by_position() {
 
 #[test]
 fn private_trait_method_bounds_match_after_trait_and_method_substitution() {
-    let context = DefinitionContext::new().unwrap();
     let valid = common::lower_ok(
         "trait Marker<T> {} trait Consumer<T> { fn take<U: Marker<T>>(self, value: U) -> U; } struct Holder {} impl Consumer<i32> for Holder { fn take<V: Marker<i32>>(self, value: V) -> V { value } }",
     );
     let names = resolve_names(&valid).unwrap().into_checked().unwrap();
-    check_module(&context, &valid, &names)
+    check_module(&valid, &names)
         .into_checked()
         .expect("equivalent applied method bounds should match");
 
@@ -699,7 +696,7 @@ fn private_trait_method_bounds_match_after_trait_and_method_substitution() {
         "trait Marker<T> {} trait Consumer<T> { fn take<U: Marker<T>>(self, value: U) -> U; } struct Holder {} impl Consumer<i32> for Holder { fn take<V: Marker<bool>>(self, value: V) -> V { value } }",
     );
     let names = resolve_names(&invalid).unwrap().into_checked().unwrap();
-    let diagnostics = check_module(&context, &invalid, &names)
+    let diagnostics = check_module(&invalid, &names)
         .into_checked()
         .expect_err("different private method bounds should fail");
     assert!(diagnostics.iter().any(|diagnostic| matches!(
@@ -710,12 +707,11 @@ fn private_trait_method_bounds_match_after_trait_and_method_substitution() {
 
 #[test]
 fn applied_trait_interface_type_keeps_trait_and_method_binders_distinct() {
-    let context = DefinitionContext::new().unwrap();
     let valid = common::lower_ok(
         "trait Echo<T> { fn get(self) -> T; } fn use_interface(value: Echo<i32>) {}",
     );
     let names = resolve_names(&valid).unwrap().into_checked().unwrap();
-    check_module(&context, &valid, &names)
+    check_module(&valid, &names)
         .into_checked()
         .expect("an applied trait interface has concrete inherited arguments");
 
@@ -723,7 +719,7 @@ fn applied_trait_interface_type_keeps_trait_and_method_binders_distinct() {
         "trait Echo<T> { fn get<U>(self, value: U) -> T; } fn use_interface(value: Echo<i32>) -> i32 { value.get(\"key\") }",
     );
     let names = resolve_names(&generic).unwrap().into_checked().unwrap();
-    check_module(&context, &generic, &names)
+    check_module(&generic, &names)
         .into_checked()
         .expect("T remains i32 while method U is inferred as String");
 }
@@ -965,7 +961,7 @@ fn default_self_interface_conversion_requires_the_owning_bound_and_output() {
     );
     assert_eq!(
         own.concrete_type,
-        TypeId::SelfType(own.interface_type.declaration)
+        TypeId::SelfType(own.interface_type.declaration.clone())
     );
     assert!(
         matches!(&own.implementation, ResolvedInterfaceImplementation::Bound { interface } if interface == &own.interface_type)

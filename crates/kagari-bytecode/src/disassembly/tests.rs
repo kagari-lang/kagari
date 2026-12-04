@@ -13,8 +13,9 @@ use crate::{
     program::{BytecodeProgram, ModuleRef},
 };
 use kagari_abi::representation::ValueType;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_common::{
-    identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext},
+    identity::{DefinitionKind, ModuleIdentity},
     span::Span,
 };
 use kagari_contract::{
@@ -93,10 +94,9 @@ fn push_function(module: &mut BytecodeModule, mut function: BytecodeFunction) {
     module.functions.push(function);
 }
 
-fn fixture() -> (DefinitionContext, KbcArtifact) {
-    let context = DefinitionContext::new().unwrap();
+fn fixture() -> KbcArtifact {
     // Unreferenced earlier IDs must not become the meaning of decoded handles.
-    context.intern_root(&identity("unrelated")).unwrap();
+
     let mut dependency = BytecodeModule {
         identity: identity("dependency"),
         types: vec![ValueType::I32],
@@ -110,14 +110,12 @@ fn fixture() -> (DefinitionContext, KbcArtifact) {
         source_name: "nonexistent/source.kgr".into(),
         ..Default::default()
     };
-    let owner = context.intern_root(&root.identity).unwrap();
-    let declaration = context
-        .intern_child(owner, DefinitionKind::Function, "echo", 0)
-        .unwrap();
+    let owner = DefinitionId::root(root.identity.clone()).unwrap();
+    let declaration = owner.child(DefinitionKind::Function, "echo", 0).unwrap();
     for argument in [BuiltinType::I32, BuiltinType::I64] {
         let mut body = function("generated_echo");
         body.identity = Some(ConcreteFunctionIdentity {
-            declaration,
+            declaration: declaration.clone(),
             arguments: vec![Ty::Builtin(argument)],
         });
         body.metadata
@@ -137,33 +135,28 @@ fn fixture() -> (DefinitionContext, KbcArtifact) {
         .insert(0, Ty::Builtin(BuiltinType::I32));
     occurrence.metadata.semantic.result = Some(Ty::Builtin(BuiltinType::I32));
     occurrence.identity = Some(ConcreteFunctionIdentity {
-        declaration: context
-            .intern_child(declaration, DefinitionKind::Function, "echo", 2)
+        declaration: declaration
+            .child(DefinitionKind::Function, "echo", 2)
             .unwrap(),
         arguments: vec![],
     });
     push_function(&mut root, occurrence);
-    let artifact = KbcArtifact::from_program(
-        crate::program::updates::fixtures::certify(
-            BytecodeProgram {
-                update_evidence: crate::program::updates::empty(),
-                root: ModuleRef::new(1),
-                modules: vec![dependency, root],
-                exports: Default::default(),
-            },
-            &context,
-        ),
+    KbcArtifact::from_program(
+        crate::program::updates::fixtures::certify(BytecodeProgram {
+            update_evidence: crate::program::updates::empty(),
+            root: ModuleRef::new(1),
+            modules: vec![dependency, root],
+            exports: Default::default(),
+        }),
         ArtifactBuildOptions::default(),
-        &context,
         &Default::default(),
     )
-    .unwrap();
-    (context, artifact)
+    .unwrap()
 }
 
 fn bytes() -> Vec<u8> {
-    let (context, artifact) = fixture();
-    artifact.to_bytes(&context.snapshot()).unwrap()
+    let artifact = fixture();
+    artifact.to_bytes().unwrap()
 }
 
 fn directory(prepared: &PreparedDisassembly) -> String {
@@ -206,7 +199,7 @@ fn selection_error_before_output(
 }
 
 #[test]
-fn source_free_preparation_retains_scope_and_deterministic_output() {
+fn source_free_preparation_retains_names_and_deterministic_output() {
     let bytes = bytes();
     let first = PreparedDisassembly::from_bytes(&bytes).unwrap();
     let second = PreparedDisassembly::from_bytes(&bytes).unwrap();
@@ -214,23 +207,16 @@ fn source_free_preparation_retains_scope_and_deterministic_output() {
         .identity
         .as_ref()
         .unwrap()
-        .declaration;
+        .declaration
+        .clone();
     let second_id = second.program().program().modules[1].functions[0]
         .identity
         .as_ref()
         .unwrap()
-        .declaration;
-    assert_ne!(first_id, second_id);
-    assert!(first.program().definitions().resolve(second_id).is_err());
-    assert_eq!(
-        first
-            .program()
-            .definitions()
-            .resolve(first_id)
-            .unwrap()
-            .module(),
-        &identity("app")
-    );
+        .declaration
+        .clone();
+    assert_eq!(first_id, second_id);
+    assert_eq!(first_id.module(), &identity("app"));
     assert_eq!(directory(&first), directory(&second));
     let full = disassembly(&first, None);
     assert_eq!(full, disassembly(&second, None));
@@ -258,19 +244,16 @@ fn source_free_preparation_retains_scope_and_deterministic_output() {
 
 #[test]
 fn decoded_static_descriptors_link_supplier_body_and_debug_without_runtime_state() {
-    let context = DefinitionContext::new().unwrap();
     let mut supplier = BytecodeModule {
         identity: identity("state"),
         types: vec![ValueType::I32],
         constants: vec![ConstantOperand::I32(7)],
         ..Default::default()
     };
-    let owner = context.intern_root(&supplier.identity).unwrap();
+    let owner = DefinitionId::root(supplier.identity.clone()).unwrap();
     let descriptor = StaticDescriptor {
         contract: StaticContract {
-            declaration: context
-                .intern_child(owner, DefinitionKind::Static, "STATE", 0)
-                .unwrap(),
+            declaration: owner.child(DefinitionKind::Static, "STATE", 0).unwrap(),
             supplier: supplier.identity.clone(),
             name: "STATE".into(),
             ty: Ty::Builtin(BuiltinType::I32),
@@ -281,8 +264,8 @@ fn decoded_static_descriptors_link_supplier_body_and_debug_without_runtime_state
     };
     let mut initializer = function("initialize_state");
     initializer.identity = Some(ConcreteFunctionIdentity {
-        declaration: context
-            .intern_child(owner, DefinitionKind::Function, "initialize_state", 0)
+        declaration: owner
+            .child(DefinitionKind::Function, "initialize_state", 0)
             .unwrap(),
         arguments: vec![],
     });
@@ -326,21 +309,17 @@ fn decoded_static_descriptors_link_supplier_body_and_debug_without_runtime_state
     };
     push_function(&mut consumer, reader);
     let artifact = KbcArtifact::from_program(
-        crate::program::updates::fixtures::certify(
-            BytecodeProgram {
-                update_evidence: crate::program::updates::empty(),
-                root: ModuleRef::new(1),
-                modules: vec![supplier, consumer],
-                exports: Default::default(),
-            },
-            &context,
-        ),
+        crate::program::updates::fixtures::certify(BytecodeProgram {
+            update_evidence: crate::program::updates::empty(),
+            root: ModuleRef::new(1),
+            modules: vec![supplier, consumer],
+            exports: Default::default(),
+        }),
         ArtifactBuildOptions::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let prepared = PreparedDisassembly::from_bytes(&bytes).unwrap();
     let read = disassembly(&prepared, Some("@1:0"));
     assert!(read.contains("@1:slot#0 fixture::state::STATE name=\"STATE\" type=i32 physical=i32 visibility=pub(crate) mutable=true supplier=@0 fixture::state initializer=@0:0 state=runtime-only"), "{read}");
@@ -452,8 +431,8 @@ fn exact_selection_uses_raw_names_and_reports_ordered_instance_candidates() {
 
 #[test]
 fn preparation_rejects_decode_compatibility_hash_and_unselected_code_failures() {
-    let (context, artifact) = fixture();
-    let valid = artifact.to_bytes(&context.snapshot()).unwrap();
+    let artifact = fixture();
+    let valid = artifact.to_bytes().unwrap();
     for invalid in [&[][..], &valid[..valid.len() - 1]] {
         assert!(matches!(
             PreparedDisassembly::from_bytes(invalid),
@@ -468,9 +447,7 @@ fn preparation_rejects_decode_compatibility_hash_and_unselected_code_failures() 
     ));
     let mut incompatible = artifact.clone();
     incompatible.header.runtime_abi_version = "incompatible\n\u{202e}".into();
-    let error =
-        PreparedDisassembly::from_bytes(&incompatible.to_bytes(&context.snapshot()).unwrap())
-            .unwrap_err();
+    let error = PreparedDisassembly::from_bytes(&incompatible.to_bytes().unwrap()).unwrap_err();
     assert!(
         matches!(&error, DisassemblyError::Validation(error) if matches!(error.as_ref(), ArtifactValidationError::RuntimeAbiMismatch { .. }))
     );
@@ -478,7 +455,7 @@ fn preparation_rejects_decode_compatibility_hash_and_unselected_code_failures() 
     let mut changed = artifact.clone();
     changed.program.modules[0].source_name.push_str("changed");
     assert!(matches!(
-        PreparedDisassembly::from_bytes(&changed.to_bytes(&context.snapshot()).unwrap()),
+        PreparedDisassembly::from_bytes(&changed.to_bytes().unwrap()),
         Err(DisassemblyError::Validation(error)) if matches!(error.as_ref(), ArtifactValidationError::ContentHashMismatch)
     ));
     let mut invalid = artifact;
@@ -486,7 +463,7 @@ fn preparation_rejects_decode_compatibility_hash_and_unselected_code_failures() 
         BytecodeInstruction::Return(Some(Slot::new(99)));
     // Decoding still succeeds. No caller can obtain a prepared directory or select
     // an unaffected function without validating this invalid, unselected body.
-    let invalid = invalid.to_bytes(&context.snapshot()).unwrap();
+    let invalid = invalid.to_bytes().unwrap();
     assert!(KbcArtifact::from_bytes(&invalid).is_ok());
     assert!(matches!(
         PreparedDisassembly::from_bytes(&invalid),
@@ -496,7 +473,7 @@ fn preparation_rejects_decode_compatibility_hash_and_unselected_code_failures() 
 
 #[test]
 fn portable_mir_is_reported_but_never_interpreted() {
-    let (context, artifact) = fixture();
+    let artifact = fixture();
     let artifact = KbcArtifact::from_program(
         artifact.program,
         ArtifactBuildOptions {
@@ -505,12 +482,10 @@ fn portable_mir_is_reported_but_never_interpreted() {
             }),
             ..Default::default()
         },
-        &context,
         &Default::default(),
     )
     .unwrap();
-    let prepared =
-        PreparedDisassembly::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap()).unwrap();
+    let prepared = PreparedDisassembly::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     assert!(directory(&prepared).contains("portable_mir: present, not semantically checked\n"));
     let output = disassembly(&prepared, Some("@1:0"));
     assert!(output.contains("portable_mir: present, not semantically checked\n"));
@@ -590,16 +565,15 @@ fn writer_errors_stop_summary_and_directory_without_flushing() {
 
 #[test]
 fn custom_native_calls_render_verified_offline_contracts_without_providers() {
-    let context = DefinitionContext::new().unwrap();
     let module_identity = identity("custom_provider");
-    let root = context.intern_root(&module_identity).unwrap();
-    let binding = context
-        .intern_child(root, DefinitionKind::Function, "rust_limit", 0)
+    let root = DefinitionId::root(module_identity.clone()).unwrap();
+    let binding = root
+        .child(DefinitionKind::Function, "rust_limit", 0)
         .unwrap();
     let mut declarations = ModuleDecl::new(module_identity.clone());
     declarations.functions.push(FnDecl {
         name: "limit".into(),
-        implementation: CallableImplementation::Native(binding),
+        implementation: CallableImplementation::Native(binding.clone()),
         host_policy: Some(HostCallPolicy {
             passing: vec![],
             effects: Default::default(),
@@ -610,16 +584,13 @@ fn custom_native_calls_render_verified_offline_contracts_without_providers() {
         params: vec![],
         return_type: Ty::Builtin(BuiltinType::I32),
     });
-    declarations.collect_definitions(&context).unwrap();
-    let required = declarations
-        .native_declarations(&context.snapshot())
-        .unwrap();
+    let required = declarations.native_declarations().unwrap();
     let import = NativeImport {
         receiver_access: None,
         result_adapter: None,
         generic: None,
         instance: ConcreteFunctionIdentity {
-            declaration: required[0].declaration,
+            declaration: required[0].declaration.clone(),
             arguments: vec![],
         },
         binding,
@@ -636,7 +607,7 @@ fn custom_native_calls_render_verified_offline_contracts_without_providers() {
         types: vec![ValueType::I32],
         public_items: vec![PublicItem::Function(required[0].function.clone())],
         named_declarations: vec![NamedDeclaration {
-            declaration: required[0].declaration,
+            declaration: required[0].declaration.clone(),
             visibility: Visibility::Public,
             ambiguous_local_body: None,
             contract: NamedContract::Function(required[0].function.clone()),
@@ -693,37 +664,32 @@ fn custom_native_calls_render_verified_offline_contracts_without_providers() {
     push_function(&mut module, caller);
     push_function(&mut module, function("echo"));
     let artifact = KbcArtifact::from_program(
-        crate::program::updates::fixtures::certify(
-            BytecodeProgram {
-                update_evidence: crate::program::updates::empty(),
-                root: ModuleRef::new(0),
-                exports: Default::default(),
-                modules: vec![module],
-            },
-            &context,
-        ),
+        crate::program::updates::fixtures::certify(BytecodeProgram {
+            update_evidence: crate::program::updates::empty(),
+            root: ModuleRef::new(0),
+            exports: Default::default(),
+            modules: vec![module],
+        }),
         Default::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let mut invalid = artifact;
     invalid.program.modules[0].functions[0].instructions[0] = BytecodeInstruction::Call {
         dst: Some(Slot::new(0)),
         callee: CallTarget::Native(NativeImportId::new(99)),
         args: vec![],
     };
-    let invalid_bytes = invalid.to_bytes(&context.snapshot()).unwrap();
+    let invalid_bytes = invalid.to_bytes().unwrap();
     drop(invalid);
     drop(declarations);
-    drop(context);
 
     // Only encoded artifacts remain: no compiler, source documents, runtime,
-    // provider installation or original definition scope participates in output.
+    // provider installation or external identity registry participates in output.
     let prepared = PreparedDisassembly::from_bytes(&bytes).unwrap();
     let fresh = PreparedDisassembly::from_bytes(&bytes).unwrap();
-    assert_ne!(
+    assert_eq!(
         prepared.program().program().modules[0].native_imports[0].binding,
         fresh.program().program().modules[0].native_imports[0].binding,
     );

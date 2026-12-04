@@ -7,7 +7,7 @@ use crate::native::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, table::DefinitionId},
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_types::{
     callable::{CallableImplementation, Signature},
@@ -55,24 +55,25 @@ impl MethodsBuilder<'_> {
         {
             return Err(conflict("unknown implementation member"));
         }
-        let context = self.catalog.types.context();
-        let id = context
-            .intern_child(self.id, DefinitionKind::Method, &declaration.name, 0)
+
+        let id = self
+            .id
+            .child(DefinitionKind::Method, &declaration.name, 0)
             .map_err(conflict)?;
         let documentation = declaration.documentation.take();
-        let mut method = declaration.lower(CallableImplementation::Native(id), context)?;
+        let mut method = declaration.lower(CallableImplementation::Native(id.clone()))?;
         let mut concrete = BTreeMap::new();
         let mut requirements = Vec::new();
         configure(&mut FunctionBuilder {
-            id,
-            context,
+            id: id.clone(),
+
             concrete_results: &mut concrete,
             signature: &mut method,
             requirements: &mut requirements,
             names: &mut Vec::new(),
         })?;
         let cancel = CancellationToken::default();
-        let definitions = context.snapshot();
+
         let rebind = |ty: &Ty| {
             self.substitution
                 .apply(ty, &cancel)
@@ -84,7 +85,7 @@ impl MethodsBuilder<'_> {
         method.return_type = rebind(&method.return_type)?;
         method.bounds = self
             .substitution
-            .apply_bounds(&method.bounds, &definitions, &cancel)
+            .apply_bounds(&method.bounds, &cancel)
             .map_err(|_| conflict("invalid implementation bounds substitution"))?;
         method
             .generic_params
@@ -105,18 +106,15 @@ impl MethodsBuilder<'_> {
         }
         self.apply_policies(&mut method);
         let binding = self.prepare(&method, entry)?;
-        binding.check(
-            &Signature {
-                params: method.params.iter().map(|param| param.ty.clone()).collect(),
-                result: concrete.as_ref().unwrap_or(&method.return_type).clone(),
-            },
-            &definitions,
-        )?;
+        binding.check(&Signature {
+            params: method.params.iter().map(|param| param.ty.clone()).collect(),
+            result: concrete.as_ref().unwrap_or(&method.return_type).clone(),
+        })?;
         if let Some(text) = documentation {
             self.documentation.insert(method.name.clone(), text);
         }
         if let Some(concrete) = concrete {
-            self.authored.concrete_results.insert(id, concrete);
+            self.authored.concrete_results.insert(id.clone(), concrete);
         }
         if !requirements.is_empty() {
             self.authored.requirements.insert(id, requirements);

@@ -17,9 +17,8 @@ use kagari::{
 use kagari_bytecode::{
     artifact::{ArtifactBuildOptions, KbcArtifact},
     native_input::PortableMir,
-    program::{identity, verify_program},
+    program::verify_program,
 };
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
 use kagari_runtime::{
     RuntimeConfig,
     error::RuntimeErrorKind,
@@ -101,7 +100,7 @@ fn artifact_bytes() -> &'static [u8] {
     })
 }
 
-fn artifact() -> DefinitionMetadata<KbcArtifact> {
+fn artifact() -> KbcArtifact {
     KbcArtifact::from_bytes(artifact_bytes()).unwrap()
 }
 
@@ -365,8 +364,7 @@ fn source_free_try_carriers_execute_with_selected_residual_calls() {
 
 #[test]
 fn source_free_native_imports_reject_forged_signatures() {
-    let (context, artifact) = editable_artifact();
-    let definitions = context.snapshot();
+    let artifact = editable_artifact();
     for corrupt in 0..3 {
         let mut program = artifact.program.clone();
         let import = program
@@ -375,11 +373,7 @@ fn source_free_native_imports_reject_forged_signatures() {
             .flat_map(|module| &mut module.native_imports)
             .find(|import| match corrupt {
                 0 => !import.signature.params.is_empty(),
-                1 => definitions
-                    .resolve(import.binding)
-                    .unwrap()
-                    .last()
-                    .is_some_and(|part| part.name == "apply"),
+                1 => import.binding.name() == Some("apply"),
                 _ => {
                     matches!(import.signature.params.first(), Some(Ty::Array(_)))
                         && matches!(import.signature.result, Ty::NativeObject(_))
@@ -397,8 +391,7 @@ fn source_free_native_imports_reject_forged_signatures() {
             _ => import.signature.params[0] = import.signature.result.clone(),
         }
         assert!(
-            KbcArtifact::from_program(program, Default::default(), &context, &Default::default())
-                .is_err(),
+            KbcArtifact::from_program(program, Default::default(), &Default::default()).is_err(),
             "forgery {corrupt}"
         );
     }
@@ -406,23 +399,20 @@ fn source_free_native_imports_reject_forged_signatures() {
 
 #[test]
 fn native_payload_interpretation_follows_the_feature_boundary() {
-    let (context, valid) = editable_artifact();
+    let valid = editable_artifact();
     let malformed = KbcArtifact::from_program(
         valid.program,
         ArtifactBuildOptions {
             portable_mir: Some(PortableMir { bytes: vec![0xff] }),
             ..Default::default()
         },
-        &context,
         &Default::default(),
     )
     .unwrap();
     // The envelope is valid in both builds; only native-enabled preparation reads MIR.
     malformed
-        .validate_for_loader(&Default::default(), &context, &Default::default())
+        .validate_for_loader(&Default::default(), &Default::default())
         .unwrap();
-    let malformed =
-        DefinitionMetadata::checked(context.snapshot(), malformed, &Default::default()).unwrap();
     let result = Compilation::from_artifact(malformed, &Default::default(), &Default::default());
     #[cfg(feature = "native")]
     assert!(matches!(
@@ -452,13 +442,7 @@ fn native_payload_interpretation_follows_the_feature_boundary() {
 #[test]
 fn portable_fixture_matches_source_emission() {
     let generated = fixture_source::emit(include_str!("fixtures/feature_artifact.kgr"));
-    assert_eq!(
-        generated
-            .records()
-            .to_bytes(generated.definitions())
-            .unwrap(),
-        artifact_bytes()
-    );
+    assert_eq!(generated.to_bytes().unwrap(), artifact_bytes());
 }
 
 #[cfg(feature = "native")]
@@ -692,44 +676,28 @@ fn source_free_application_payload_traces_closures_and_arrays() {
 
 #[test]
 fn structurally_valid_library_binding_mismatch_is_rejected_on_load() {
-    let (context, mut artifact) = editable_artifact();
-    let definitions = context.snapshot();
+    let mut artifact = editable_artifact();
     let mut changed = false;
-    contracts::alter_bindings(&mut artifact, &context, |id| {
-        let view = definitions.resolve(*id).unwrap();
-        if view.last().is_some_and(|part| part.name == "trim") {
-            let segment = view.last().unwrap();
-            *id = context
-                .intern_child(
-                    definitions.parent(*id).unwrap().unwrap(),
-                    segment.kind,
-                    "replace",
-                    segment.occurrence,
-                )
+    contracts::alter_bindings(&mut artifact, |id| {
+        let view = id.clone();
+        if view.name() == Some("trim") {
+            let segment = view.segments().pop().unwrap();
+            *id = id
+                .parent()
+                .unwrap()
+                .child(segment.kind, "replace", segment.occurrence)
                 .unwrap();
         }
     });
-    let definitions = context.snapshot();
     for module in &artifact.program.modules {
         changed |= module.native_imports.iter().any(|import| {
-            definitions
-                .resolve(import.binding)
-                .unwrap()
-                .last()
-                .is_some_and(|part| part.name == "replace")
-                && import.signature.params.len() == 1
+            import.binding.name() == Some("replace") && import.signature.params.len() == 1
         });
     }
     assert!(changed);
-    let artifact = KbcArtifact::from_program(
-        artifact.program,
-        Default::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
     let artifact =
-        DefinitionMetadata::checked(context.snapshot(), artifact, &Default::default()).unwrap();
+        KbcArtifact::from_program(artifact.program, Default::default(), &Default::default())
+            .unwrap();
     let program =
         Program::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
     let mut runtime = fixture_runtime(Default::default(), Default::default(), Default::default());
@@ -792,18 +760,9 @@ fn source_free_converted_residual_keeps_its_original_failure_origin() {
     );
 }
 
-fn editable_artifact() -> (DefinitionContext, KbcArtifact) {
-    let context = DefinitionContext::new().unwrap();
-    let artifact = artifact()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
-    let table = identity::collect(
-        &artifact.program.modules.iter().collect::<Vec<_>>(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    verify_program(&artifact.program, &table, &Default::default()).unwrap();
-    (context, artifact)
+fn editable_artifact() -> KbcArtifact {
+    let artifact = artifact();
+
+    verify_program(&artifact.program, &Default::default()).unwrap();
+    artifact
 }

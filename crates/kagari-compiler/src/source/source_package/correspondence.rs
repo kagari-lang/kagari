@@ -3,13 +3,7 @@ use crate::source::lower::module_contract;
 use kagari_bytecode::{
     program::verified::VerifiedBytecodeProgram, source_package::SourcePackageError,
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{
-        mapping::{DefinitionMapper, DefinitionMappingError, check_cancel},
-        scoped::RemapDefinitions,
-    },
-};
+use kagari_common::{cancellation::CancellationToken, identity::references::check_cancel};
 use kagari_hir::compile_input::program::CheckedCompilation;
 
 pub(super) fn validate(
@@ -17,23 +11,11 @@ pub(super) fn validate(
     bytecode: &VerifiedBytecodeProgram,
     cancel: &CancellationToken,
 ) -> Result<(), SourcePackageError> {
-    let definitions = bytecode.definitions();
     for module in checked.modules() {
         check_cancel(cancel)?;
         let contract = module_contract(module, cancel);
         check_cancel(cancel)?;
-        let contract = contract.map_err(|_| SourcePackageError::DeclarationMismatch)?;
-        let records = contract
-            .records()
-            .remap_definitions(&mut DefinitionMapper::new(
-                &mut |id| {
-                    definitions
-                        .lookup_view(contract.definitions().resolve(*id)?)
-                        .ok_or(DefinitionMappingError::InvalidContract)
-                },
-                definitions,
-                cancel,
-            ))?;
+        let records = contract.map_err(|_| SourcePackageError::DeclarationMismatch)?;
         let compiled = bytecode
             .program()
             .modules

@@ -176,20 +176,15 @@ mod tests {
         module::BytecodeModule,
         program::{BytecodeProgram, ModuleRef},
     };
-    use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
     use std::thread;
 
-    fn program() -> DefinitionMetadata<BytecodeProgram> {
+    fn program() -> BytecodeProgram {
         ProgramFixture {
             exports: Default::default(),
             root: ModuleRef::new(0),
             modules: vec![BytecodeModule::default()],
         }
-        .metadata(
-            DefinitionContext::new().unwrap().snapshot(),
-            &Default::default(),
-        )
-        .unwrap()
+        .build()
     }
 
     fn load(runtime: &mut Runtime) -> (InstalledProgram, ExecutableModule) {

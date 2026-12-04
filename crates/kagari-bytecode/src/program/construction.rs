@@ -6,7 +6,7 @@ use crate::{
     program::BytecodeProgram,
     verifier::BytecodeVerificationError,
 };
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionTable};
+use kagari_common::cancellation::CancellationToken;
 use kagari_contract::{
     callable::construction::{
         ConstructionBody, ConstructionMethod, ConstructionStep, closed_constructions,
@@ -37,7 +37,6 @@ impl fmt::Debug for UpdateCoverage {
 
 pub(super) fn verify(
     program: &BytecodeProgram,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<UpdateCoverage, BytecodeVerificationError> {
     let invalid = || BytecodeVerificationError::InvalidInterfaceTable;
@@ -76,7 +75,7 @@ pub(super) fn verify(
                             constructions: constructions.clone(),
                         });
                         steps.push(ConstructionStep::Interface(ConcreteFunctionIdentity {
-                            declaration: table.declaration,
+                            declaration: table.declaration.clone(),
                             arguments: arguments.clone(),
                         }));
                     }
@@ -173,7 +172,7 @@ pub(super) fn verify(
             }) else {
                 continue;
             };
-            let Some(table) = template.instantiate(&linked.arguments, &[], definitions) else {
+            let Some(table) = template.instantiate(&linked.arguments, &[]) else {
                 continue;
             };
             let mut bindings = TypeSubstitution::default();
@@ -189,7 +188,6 @@ pub(super) fn verify(
                     &module.public_items,
                     &module.trait_contracts,
                     &interface.declaration,
-                    definitions,
                 )
             }) else {
                 continue;
@@ -206,12 +204,7 @@ pub(super) fn verify(
                 let Some(identity) = identity else {
                     continue;
                 };
-                let Some(name) = definitions
-                    .resolve(slot.method)
-                    .ok()
-                    .and_then(|view| view.last())
-                    .map(|part| part.name)
-                else {
+                let Some(name) = slot.method.name() else {
                     continue;
                 };
                 let Some(method_slot) = contract
@@ -251,7 +244,7 @@ pub(super) fn verify(
             module.public_items.iter().find_map(|item| match item {
                 PublicItem::InterfaceTable(table) if table.declaration == demand.declaration => {
                     table
-                        .instantiate(&demand.arguments, &[], definitions)
+                        .instantiate(&demand.arguments, &[])
                         .map(|table| (module, table))
                 }
                 _ => None,
@@ -274,7 +267,7 @@ pub(super) fn verify(
                 .map_err(|_| BytecodeVerificationError::Cancelled)?;
             if table.arguments.iter().all(Ty::is_concrete) {
                 constructions.push(ConcreteFunctionIdentity {
-                    declaration: table.declaration,
+                    declaration: table.declaration.clone(),
                     arguments: table.arguments.clone(),
                 });
             }
@@ -285,7 +278,7 @@ pub(super) fn verify(
                 .map_err(|_| BytecodeVerificationError::Cancelled)?;
             if layout.arguments.iter().all(Ty::is_concrete) {
                 layouts.push(Ty::Struct(NominalTy {
-                    declaration: layout.declaration,
+                    declaration: layout.declaration.clone(),
                     arguments: layout.arguments.clone(),
                     associated_types: Default::default(),
                 }));
@@ -297,7 +290,7 @@ pub(super) fn verify(
                 .map_err(|_| BytecodeVerificationError::Cancelled)?;
             if layout.arguments.iter().all(Ty::is_concrete) {
                 layouts.push(Ty::Enum(NominalTy {
-                    declaration: layout.declaration,
+                    declaration: layout.declaration.clone(),
                     arguments: layout.arguments.clone(),
                     associated_types: Default::default(),
                 }));

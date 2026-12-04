@@ -58,7 +58,6 @@ pub mod loading;
 mod objects;
 mod observer;
 
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
 use kagari_contract::{ids::FunctionRef, standard::RuntimePrimitive};
 use kagari_gc::{
     error::GcError,
@@ -224,10 +223,6 @@ pub struct RootedInterfaceMethod {
 }
 
 impl Runtime {
-    pub(crate) fn definition_context(&self) -> &DefinitionContext {
-        self.native_entries.catalog.types.context()
-    }
-
     pub fn new(config: RuntimeConfig) -> Self {
         Self::with_native_registry(config, NativeRegistry::default(), None)
     }
@@ -237,7 +232,7 @@ impl Runtime {
         native_entries: NativeRegistry,
         host_types: Option<&PreparedHostTypes>,
     ) -> Self {
-        let host = HostRegistry::new(native_entries.catalog.types.context().clone(), host_types);
+        let host = HostRegistry::new(host_types);
         let resources = ResourceState::new(config.limits);
         let types = native_entries.metadata.runtime_registry();
         Self {
@@ -618,7 +613,7 @@ impl Runtime {
 
     pub fn register_host_path(
         &mut self,
-        declaration: &DefinitionMetadata<HostPathDeclaration>,
+        declaration: &HostPathDeclaration,
     ) -> Result<host::HostPathDescriptorId, RuntimeError> {
         self.host.register_path(declaration, &self.types)
     }
@@ -631,11 +626,11 @@ impl Runtime {
         self.host.register_path_adapter(descriptor_id, adapter)
     }
 
-    /// Resolve an explicitly installed manual path in this runtime's identity scope.
+    /// Resolve an explicitly installed manual path in this runtime.
     /// Reject unknown or ambiguous contracts without creating a descriptor or binding.
     pub fn resolve_host_path(
         &self,
-        declaration: &DefinitionMetadata<HostPathDeclaration>,
+        declaration: &HostPathDeclaration,
     ) -> Result<host::HostPathDescriptorId, RuntimeError> {
         self.host.resolve_path(declaration)
     }

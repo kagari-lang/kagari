@@ -74,7 +74,6 @@ def run() -> None:
     metadata["build_seconds"] = {
         "baseline": build(BASELINE, "baseline", "kagari-embed", "definition_pipeline"),
         "candidate": build(ROOT, "candidate", "kagari", "definition_pipeline", "--features", "stdlib"),
-        "table_probe": build(ROOT, "table-probe", "kagari-common", "definition_identity"),
     }
     for index, label in enumerate(metadata["order"], 1):
         cwd = BASELINE if label == "baseline" else ROOT
@@ -83,8 +82,7 @@ def run() -> None:
         result = command([str(binary)], cwd)
         (OUTPUT / f"{index}-{label}.log").write_text(result + "\n", encoding="utf-8")
         print(f"{index}-{label}: checked probe finished in {time.perf_counter() - start:.2f}s", flush=True)
-    table_binary = ROOT / "target" / "release" / "examples" / f"definition_identity{suffix}"
-    (OUTPUT / "table-probe.log").write_text(command([str(table_binary)]) + "\n", encoding="utf-8")
+
     (OUTPUT / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 
 

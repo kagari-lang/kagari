@@ -19,8 +19,7 @@ use kagari_types::ty::{GenericBound, Ty};
 
 fn local_trait(module: &mut ModuleDraft<'_>, name: &str) -> NativeResult<DraftReference> {
     let id = module.definition(DefinitionKind::Trait, name)?;
-    let path = module.definitions().resolve(id).unwrap().to_name();
-    module.reference_trait(&path, 1)
+    module.reference_trait(&id, 1)
 }
 
 fn forwarding(module: &mut ModuleDraft<'_>, callee: &str) -> NativeResult<()> {
@@ -36,7 +35,7 @@ fn forwarding(module: &mut ModuleDraft<'_>, callee: &str) -> NativeResult<()> {
             )?,
         );
     }
-    module.define_trait("Forward", 1, |record, _| {
+    module.define_trait("Forward", 1, |record| {
         record.methods = methods;
         Ok(())
     })?;
@@ -47,7 +46,7 @@ fn forwarding(module: &mut ModuleDraft<'_>, callee: &str) -> NativeResult<()> {
         reverse.id(),
         MethodDecl::instance("reverse").returns(reverse.parameter(0)?),
     )?;
-    module.define_trait("Reverse", 1, |record, _| {
+    module.define_trait("Reverse", 1, |record| {
         record.methods.push(method);
         Ok(())
     })?;
@@ -106,7 +105,7 @@ fn product(callee: &str) -> Program {
         include_str!("../../../../tests/fixtures/language/blanket_traits/registered-caller.kgr"),
     );
     let artifact = compile(&engine, root);
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     Program::from_artifact(
         BytecodeArtifact::from_bytes(&bytes).unwrap(),
         &Default::default(),

@@ -63,20 +63,15 @@ impl Runtime {
         // Preserve builtin failure order: prepare only after operand validation,
         // and only the result contract actually requested by the operation.
         // No module-store borrow crosses type/layout preparation.
-        let definitions = owner.definitions();
         let ordering = Ty::Enum(NominalTy {
-            declaration: definitions
-                .lookup(&binding::ordering_declaration())
-                .ok_or_else(invalid)?,
+            declaration: binding::ordering_declaration(),
             arguments: vec![],
             associated_types: Default::default(),
         });
         let ty = match result {
             BuiltinResult::Ordering => ordering,
             BuiltinResult::OptionalOrdering => Ty::Enum(NominalTy {
-                declaration: definitions
-                    .lookup(&binding::option_declaration())
-                    .ok_or_else(invalid)?,
+                declaration: binding::option_declaration(),
                 arguments: vec![ordering],
                 associated_types: Default::default(),
             }),

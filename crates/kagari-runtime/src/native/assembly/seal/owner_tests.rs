@@ -1,12 +1,9 @@
 //! Provider module ownership survives catalog projections without inferring owners from references.
 use crate::native::{
     assembly::{ModuleDefinition, ModuleSetBuilder},
-    catalog::{DeclarationCatalog, import::CatalogImports},
+    catalog::DeclarationCatalog,
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
-    map::DefinitionContext,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
     declaration::{
         TraitDef,
@@ -25,13 +22,13 @@ fn provider_catalogs() -> Vec<DeclarationCatalog> {
     set.add(ModuleDefinition::new(owner("empty"), |_| Ok(())))
         .unwrap();
     set.add(ModuleDefinition::new(owner("source"), |module| {
-        module.define_trait("Marker", 0, |_, _| Ok(()))?;
+        module.define_trait("Marker", 0, |_| Ok(()))?;
         Ok(())
     }))
     .unwrap();
     set.add(ModuleDefinition::new(owner("exports"), |module| {
         let reference = module.reference_trait(
-            &DeclarationName::root(owner("source"))
+            &DefinitionId::root(owner("source"))
                 .unwrap()
                 .child(DefinitionKind::Trait, "Marker", 0)
                 .unwrap(),
@@ -59,14 +56,14 @@ fn explicit_dependencies_and_path_exports_keep_empty_provider_owners() {
         let mut recipes = vec![
             ModuleDefinition::new(owner("empty"), |_| Ok(())),
             ModuleDefinition::new(owner("contracts"), |module| {
-                module.define_trait("Marker", 0, |_, _| Ok(()))?;
+                module.define_trait("Marker", 0, |_| Ok(()))?;
                 Ok(())
             }),
             ModuleDefinition::new(owner("facade"), |module| {
                 module.dependency(owner("empty"))?;
                 module.export_declaration(
                     ExportName::new(NameNamespace::Type, "Marker"),
-                    &DeclarationName::root(owner("contracts"))
+                    &DefinitionId::root(owner("contracts"))
                         .unwrap()
                         .child(DefinitionKind::Trait, "Marker", 0)
                         .unwrap(),
@@ -91,9 +88,9 @@ fn explicit_dependencies_and_path_exports_keep_empty_provider_owners() {
             let module = snapshot
                 .modules()
                 .iter()
-                .find(|module| module.records().identity == owner(name))
+                .find(|module| module.identity == owner(name))
                 .unwrap();
-            assert!(module.records().dependencies.contains(&owner("empty")));
+            assert!(module.dependencies.contains(&owner("empty")));
         }
         let modules = assembly.into_modules().unwrap();
         assert!(
@@ -124,7 +121,7 @@ fn dependency_and_export_paths_do_not_fabricate_providers_or_members() {
             if export {
                 module.export_declaration(
                     ExportName::new(NameNamespace::Type, "Absent"),
-                    &DeclarationName::root(owner("missing"))
+                    &DefinitionId::root(owner("missing"))
                         .unwrap()
                         .child(DefinitionKind::Trait, "Absent", 0)
                         .unwrap(),
@@ -139,12 +136,12 @@ fn dependency_and_export_paths_do_not_fabricate_providers_or_members() {
     for namespace in [NameNamespace::Type, NameNamespace::Value] {
         let mut set = ModuleSetBuilder::new(&DeclarationCatalog::default()).unwrap();
         set.add(ModuleDefinition::new(owner("contracts"), |module| {
-            module.define_trait("Marker", 0, |_, _| Ok(()))?;
+            module.define_trait("Marker", 0, |_| Ok(()))?;
             Ok(())
         }))
         .unwrap();
         set.add(ModuleDefinition::new(owner("facade"), move |module| {
-            let path = DeclarationName::root(owner("contracts"))
+            let path = DefinitionId::root(owner("contracts"))
                 .unwrap()
                 .child(DefinitionKind::Trait, "Marker", 0)
                 .unwrap();
@@ -194,12 +191,11 @@ fn reexport_only_provider_owner_is_rejected_before_recipe_execution() {
 }
 
 #[test]
-fn owner_inventory_merges_and_imports_without_claiming_interned_references() {
-    let context = DefinitionContext::new().unwrap();
+fn owner_inventory_merges_without_claiming_referenced_modules() {
     let mut first = ModuleDecl::new(owner("first"));
-    let foreign = context.intern_root(&owner("referenced_only")).unwrap();
-    let parent = context
-        .intern_child(foreign, DefinitionKind::Trait, "Unprovided", 0)
+    let foreign = DefinitionId::root(owner("referenced_only").clone()).unwrap();
+    let parent = foreign
+        .child(DefinitionKind::Trait, "Unprovided", 0)
         .unwrap();
     first.traits.push(TraitDef {
         name: "Child".into(),
@@ -215,37 +211,19 @@ fn owner_inventory_merges_and_imports_without_claiming_interned_references() {
         methods: vec![],
         conversion_adapter: None,
     });
-    let original = DeclarationCatalog::declared([&first], &context).unwrap();
-    let other = DeclarationCatalog::declared(
-        [&ModuleDecl::new(owner("second"))],
-        &DefinitionContext::new().unwrap(),
-    )
-    .unwrap();
-    let mut imports = CatalogImports::new(DefinitionContext::new().unwrap());
-    let original_import = imports.import(&original).unwrap();
-    assert!(
-        original_import
-            .definitions()
-            .lookup_root(&owner("referenced_only"))
-            .is_some()
-    );
-
+    let original = DeclarationCatalog::declared([&first]).unwrap();
+    let other = DeclarationCatalog::declared([&ModuleDecl::new(owner("second"))]).unwrap();
     let mut merged = original.clone();
     merged.merge(&other).unwrap();
     merged.merge(&other).unwrap();
-    let merged_import = imports.import(&merged).unwrap();
 
-    for catalog in [&original, &original_import] {
-        assert_owner_rejected(catalog, "first");
-        assert_owner_available(catalog, "second");
-        assert_owner_available(catalog, "referenced_only");
-    }
-    for catalog in [&merged, &merged_import] {
-        assert_owner_rejected(catalog, "first");
-        assert_owner_rejected(catalog, "second");
-        assert_owner_available(catalog, "referenced_only");
-    }
-    let foreign = merged_import.foreign_to(&original_import).unwrap();
+    assert_owner_rejected(&original, "first");
+    assert_owner_available(&original, "second");
+    assert_owner_available(&original, "referenced_only");
+    assert_owner_rejected(&merged, "first");
+    assert_owner_rejected(&merged, "second");
+    assert_owner_available(&merged, "referenced_only");
+    let foreign = merged.foreign_to(&original).unwrap();
     assert_owner_available(&foreign, "first");
     assert_owner_rejected(&foreign, "second");
 }

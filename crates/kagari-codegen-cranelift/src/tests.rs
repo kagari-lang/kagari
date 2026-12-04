@@ -1,12 +1,9 @@
-// Reuse explicit verified-loader fixture preparation at the Runtime boundary.
-#[path = "../../kagari-runtime/tests/support/bytecode.rs"]
-mod bytecode_fixture;
 use super::*;
-use bytecode_fixture::load_bytecode;
 use kagari_abi::{
     native::{ExecutableEntryPoint, NativeLinkDescription},
     native_call::JIT_POLL_EXECUTION_SYMBOL,
 };
+use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_contract::native::ExecutableSafepointKind;
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
@@ -15,7 +12,7 @@ use kagari_runtime::{
     Runtime, RuntimeConfig,
     backend::{BackendInvocationError, native::InstalledNativeFunction},
     error::RuntimeErrorKind,
-    module::retention::RetentionOrigin,
+    module::{VerifiedProgram, retention::RetentionOrigin},
     value::carriers::RootedValue,
 };
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
@@ -32,6 +29,10 @@ fn mir(source: &str) -> VerifiedMirProgram {
     let checked = snapshot.check_program(root, &cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
     lower_program_to_mir(&input, &Default::default()).unwrap()
+}
+
+fn bytecode(program: &VerifiedMirProgram) -> VerifiedBytecodeProgram {
+    lower_program_to_bytecode(program, &Default::default()).unwrap()
 }
 
 fn root(program: &VerifiedMirProgram) -> &VerifiedMirModule {
@@ -80,9 +81,7 @@ fn finalized_code_and_installed_runtimes_move_execute_and_release_on_other_threa
     shareable::<NativeCompilationProduct>();
     shareable::<InstalledNativeFunction>();
     let mir = mir(include_str!("../tests/fixtures/scalar-add.kgr"));
-    let bytecode = lower_program_to_bytecode(&mir, &Default::default())
-        .map(|program| program.into_unverified())
-        .unwrap();
+    let bytecode = bytecode(&mir);
     let mut backend = CraneliftBackend::for_host().unwrap();
     let product = Arc::new(compile(&mut backend, &mir).unwrap());
     let owner = Arc::downgrade(&product.owner);
@@ -90,7 +89,12 @@ fn finalized_code_and_installed_runtimes_move_execute_and_release_on_other_threa
     drop((backend, mir));
     let spawn = |product: Arc<NativeCompilationProduct>| {
         let mut runtime = runtime();
-        let loaded = load_bytecode(&mut runtime, "threaded-native", bytecode.clone()).unwrap();
+        let loaded = runtime
+            .load_verified_program(
+                "threaded-native",
+                VerifiedProgram::from_bytecode(bytecode.clone()),
+            )
+            .unwrap();
         let _loaded_program = loaded;
         let loaded = runtime.select_program(&_loaded_program).unwrap();
         // SAFETY: this product was compiled from this exact bytecode's MIR;
@@ -162,14 +166,9 @@ fn cranelift_backend_compiles_scalar_mir_and_products_outlive_the_backend() {
     drop(backend);
     for (mir, code, expected, _points) in products {
         let mut runtime = runtime();
-        let module = load_bytecode(
-            &mut runtime,
-            "native",
-            lower_program_to_bytecode(&mir, &Default::default())
-                .map(|program| program.into_unverified())
-                .unwrap(),
-        )
-        .unwrap();
+        let module = runtime
+            .load_verified_program("native", VerifiedProgram::from_bytecode(bytecode(&mir)))
+            .unwrap();
         let _module_program = module;
         let module = runtime.select_program(&_module_program).unwrap();
         let installed = unsafe {
@@ -255,12 +254,13 @@ fn checked_i32_traps_keep_the_exact_mir_point(#[case] expression: &str) {
     let overflow_offset = code.artifact.code.traps.last().unwrap().instruction_offset;
     {
         let mut runtime = runtime();
-        let bytecode = lower_program_to_bytecode(&mir, &Default::default())
-            .map(|program| program.into_unverified())
-            .unwrap();
-        let function = &bytecode.records().modules[bytecode.records().root.index()].functions[0];
+        let bytecode = bytecode(&mir);
+        let program = bytecode.program();
+        let function = &program.modules[program.root.index()].functions[0];
         let origin = function.metadata.origins[overflow_offset].clone();
-        let module_program = load_bytecode(&mut runtime, "native", bytecode).unwrap();
+        let module_program = runtime
+            .load_verified_program("native", VerifiedProgram::from_bytecode(bytecode))
+            .unwrap();
         let module = runtime.select_program(&module_program).unwrap();
         let installed = unsafe {
             runtime.install_native_function(&module, code.clone(), RetentionOrigin::Current)

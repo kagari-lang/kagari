@@ -9,10 +9,7 @@ use crate::{
 use kagari_analyzer::AnalyzerQueries;
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext,
-        metadata::DefinitionMetadata,
-    },
+    identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId},
 };
 use kagari_hir::typeck::const_budget::ConstLimits;
 use kagari_runtime::native::installation::source::HostRegistrations;
@@ -133,10 +130,10 @@ fn static_source_prepares_and_roundtrips_unused_initializer_descriptors() {
         .unwrap();
     engine.prepare(&checked, Default::default()).unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let decoded = BytecodeArtifact::from_bytes(&bytes).unwrap();
     for artifact in [artifact, decoded] {
-        let modules = &artifact.records().program.modules;
+        let modules = &artifact.program.modules;
         let owned: Vec<_> = modules
             .iter()
             .flat_map(|module| {
@@ -185,12 +182,12 @@ fn module_rebinding_changes_analysis_and_artifacts_without_changing_text() {
     assert_eq!(new.module_identity(), &second);
     let artifact = engine.emit_artifact(&new, Default::default()).unwrap();
     assert_eq!(
-        artifact.records().program.modules[artifact.records().program.root.index()].identity,
+        artifact.program.modules[artifact.program.root.index()].identity,
         second
     );
     assert_eq!(
-        artifact.records().header.module_identity,
-        artifact.records().program.modules[artifact.records().program.root.index()].identity
+        artifact.header.module_identity,
+        artifact.program.modules[artifact.program.root.index()].identity
     );
     let old_again = engine.compile_snapshot(old_source, id, &token).unwrap();
     assert_eq!(old_again.module_identity(), &first);
@@ -239,10 +236,7 @@ fn edited_snapshot_emits_the_same_artifact_as_fresh_analysis() {
     let fresh = fresh_engine
         .emit_artifact(&fresh, Default::default())
         .unwrap();
-    assert_eq!(
-        updated.records().to_bytes(updated.definitions()).unwrap(),
-        fresh.records().to_bytes(fresh.definitions()).unwrap()
-    );
+    assert_eq!(updated.to_bytes().unwrap(), fresh.to_bytes().unwrap());
 }
 
 #[test]
@@ -260,36 +254,24 @@ fn host_artifacts_are_canonical_across_schema_identity_allocation_orders() {
         path_access: PathAccess::ReadOnly,
     };
     let artifacts = [["A", "B"], ["B", "A"]].map(|order| {
-        let context = DefinitionContext::new().unwrap();
-        let root = context.intern_root(provider.identity()).unwrap();
-        for name in order {
-            context
-                .intern_child(root, DefinitionKind::HostType, name, 0)
-                .unwrap();
-        }
-        // Keep the source and submitted schema order fixed; only the Rust-side
-        // identity allocation history differs.
-        let types = ["A", "B"].map(|name| {
-            let declaration = context
-                .intern_child(root, DefinitionKind::HostType, name, 0)
-                .unwrap();
-            DefinitionMetadata::checked(
-                context.snapshot(),
-                TypeDeclaration {
-                    declaration,
-                    definition: TypeDef {
-                        name: name.into(),
-                        kind: TypeDefKind::Host(policy),
-                        generic_params: vec![],
-                        bounds: vec![],
-                        fields: vec![],
-                        variants: vec![],
-                    },
+        let root = DefinitionId::root(provider.identity().clone()).unwrap();
+        // Keep submitted schema order fixed while constructing the actual names in
+        // opposite orders, so allocation history cannot affect encoding.
+        let mut types = order.map(|name| {
+            let declaration = root.child(DefinitionKind::HostType, name, 0).unwrap();
+            TypeDeclaration {
+                declaration,
+                definition: TypeDef {
+                    name: name.into(),
+                    kind: TypeDefKind::Host(policy),
+                    generic_params: vec![],
+                    bounds: vec![],
+                    fields: vec![],
+                    variants: vec![],
                 },
-                &cancel,
-            )
-            .unwrap()
+            }
         });
+        types.sort_by(|left, right| left.declaration.cmp(&right.declaration));
         let packages =
             PackageEnvironment::new([(package.clone(), PackageScope::default())].into()).unwrap();
         let mut builder = KagariEngine::builder().unwrap();
@@ -314,7 +296,7 @@ fn host_artifacts_are_canonical_across_schema_identity_allocation_orders() {
             &package,
         );
         let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-        artifact.records().to_bytes(artifact.definitions()).unwrap()
+        artifact.to_bytes().unwrap()
     });
     assert!(
         artifacts[0] == artifacts[1],
@@ -371,11 +353,8 @@ fn compilation_and_tools_share_overlay_revision_and_profile() {
         .emit_artifact(&from_snapshot, ArtifactOptions::default())
         .unwrap();
     assert_eq!(
-        artifact.records().to_bytes(artifact.definitions()).unwrap(),
-        from_snapshot
-            .records()
-            .to_bytes(from_snapshot.definitions())
-            .unwrap()
+        artifact.to_bytes().unwrap(),
+        from_snapshot.to_bytes().unwrap()
     );
     assert!(
         engine

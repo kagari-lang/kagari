@@ -186,6 +186,7 @@ mod tests {
     use super::*;
     use crate::{
         Runtime,
+        error::{RuntimeError, reason::StaleHandleReason},
         frame::types::bindings::TypeBindings,
         test_support::{layouts as layout_fixtures, native::program::ProgramFixture},
         value::{EnumTag, carriers::RootedValue},
@@ -196,11 +197,13 @@ mod tests {
         module::BytecodeModule,
         program::{BytecodeProgram, ModuleRef},
     };
-    use kagari_common::identity::{
-        DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata,
+    use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+    use kagari_contract::{
+        layout::{EnumLayout, EnumVariantLayout, StructLayout},
+        types::PublicItem,
     };
-    use kagari_contract::layout::{EnumLayout, EnumVariantLayout, StructLayout};
     use kagari_types::{
+        declaration::{TypeDef, TypeDefKind, VariantDef},
         scalar::BuiltinType,
         ty::{GenericParam, NominalTy, Ty},
     };
@@ -228,19 +231,54 @@ mod tests {
             .unwrap()
     }
 
-    fn installation_layouts() -> DefinitionMetadata<BytecodeProgram> {
-        let context = DefinitionContext::new().unwrap();
+    fn installation_layouts(payload: BytecodeModule) -> BytecodeProgram {
         let mut module = BytecodeModule::default();
-        let root = context.intern_root(&module.identity).unwrap();
-        let record = context
-            .intern_child(root, DefinitionKind::Struct, "Record", 0)
-            .unwrap();
-        let holder = context
-            .intern_child(root, DefinitionKind::Struct, "Holder", 0)
-            .unwrap();
-        let choice = context
-            .intern_child(root, DefinitionKind::Enum, "Choice", 0)
-            .unwrap();
+        let root = DefinitionId::root(module.identity.clone()).unwrap();
+        let record = root.child(DefinitionKind::Struct, "Record", 0).unwrap();
+        let holder = root.child(DefinitionKind::Struct, "Holder", 0).unwrap();
+        let choice = root.child(DefinitionKind::Enum, "Choice", 0).unwrap();
+        let variant = choice.child(DefinitionKind::Variant, "Some", 0).unwrap();
+        let holder_param = GenericParam {
+            owner: holder.clone(),
+            position: 0,
+        };
+        let choice_param = GenericParam {
+            owner: choice.clone(),
+            position: 0,
+        };
+        let variant_type = VariantDef {
+            name: "Some".into(),
+            payload: vec![choice_param.as_type()],
+            reports_failure: false,
+            shape: Default::default(),
+        };
+        module.public_items = [
+            ("Record", TypeDefKind::Struct, vec![], vec![]),
+            (
+                "Holder",
+                TypeDefKind::Struct,
+                vec![holder_param.clone()],
+                vec![],
+            ),
+            (
+                "Choice",
+                TypeDefKind::Enum,
+                vec![choice_param.clone()],
+                vec![variant_type.clone()],
+            ),
+        ]
+        .into_iter()
+        .map(|(name, kind, generic_params, variants)| {
+            PublicItem::Type(TypeDef {
+                name: name.into(),
+                kind,
+                generic_params,
+                variants,
+                fields: vec![],
+                bounds: vec![],
+            })
+        })
+        .collect();
         module.structures = vec![
             StructLayout {
                 declaration: record,
@@ -249,53 +287,37 @@ mod tests {
             },
             StructLayout {
                 declaration: holder,
-                arguments: vec![Ty::Parameter {
-                    owner: holder,
-                    position: 0,
-                }],
+                arguments: vec![holder_param.as_type()],
                 fields: vec![],
             },
         ];
         module.enumerations = vec![EnumLayout {
             declaration: choice,
-            arguments: vec![Ty::Parameter {
-                owner: choice,
-                position: 0,
-            }],
+            arguments: vec![choice_param.as_type()],
             variants: vec![EnumVariantLayout {
-                declaration: context
-                    .intern_child(choice, DefinitionKind::Variant, "Some", 0)
-                    .unwrap(),
-                payload: vec![Ty::Parameter {
-                    owner: choice,
-                    position: 0,
-                }],
+                declaration: variant,
+                payload: variant_type.payload,
                 reports_failure: false,
-                shape: Default::default(),
+                shape: variant_type.shape,
             }],
         }];
+        module.dependencies.push(ModuleRef::new(1));
         ProgramFixture {
             root: ModuleRef::new(0),
-            modules: vec![module],
+            modules: vec![module, payload],
             exports: Default::default(),
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap()
+        .build()
     }
 
     #[test]
     fn installation_nominals_reject_cached_fallback_and_nested_lexical_admission() {
         let mut runtime = Runtime::default();
         let native_owner = layout_fixtures::payload_owner(&mut runtime);
-        let native_root = native_owner
-            .definitions()
-            .lookup_root(&native_owner.bytecode.identity)
+        let native_declaration = DefinitionId::root(native_owner.bytecode.identity.clone())
+            .and_then(|root| root.child(DefinitionKind::NativeType, "Payload", 0))
             .unwrap();
-        let native_declaration = native_owner
-            .definitions()
-            .lookup_child(native_root, DefinitionKind::NativeType, "Payload", 0)
-            .unwrap();
-        let code = installation_layouts();
+        let code = installation_layouts(native_owner.to_unverified());
         let left_program = load_bytecode(&mut runtime, "same", code.clone()).unwrap();
         let left = runtime.select_program(&left_program).unwrap();
         let right_program = load_bytecode(&mut runtime, "same", code.clone()).unwrap();
@@ -331,7 +353,7 @@ mod tests {
                 .prepare_struct_application(&left, StructId::new(1), slice::from_ref(&foreign))
                 .is_err()
         );
-        let holder = left.bytecode.structures[1].declaration;
+        let holder = left.bytecode.structures[1].declaration.clone();
         // Borrowed storage disables optional scope/application caches, not admission.
         let held = runtime.modules.inner.borrow_mut();
         let detached = runtime
@@ -343,7 +365,7 @@ mod tests {
         assert!(!detached.matches(&detached_foreign));
         drop(held);
         let foreign_scope = runtime
-            .prepare_layout_scope(&right, holder, slice::from_ref(&foreign))
+            .prepare_layout_scope(&right, holder.clone(), slice::from_ref(&foreign))
             .unwrap();
         assert!(
             runtime
@@ -361,14 +383,8 @@ mod tests {
             owner: holder,
             position: 0,
         };
-        let bindings = Arc::new(
-            TypeBindings::new(
-                &runtime.definition_context().snapshot(),
-                vec![parameter.clone()],
-                vec![foreign],
-            )
-            .unwrap(),
-        );
+        let bindings =
+            Arc::new(TypeBindings::new(&left, vec![parameter.clone()], vec![foreign]).unwrap());
         let nested = Ty::Tuple(vec![Ty::Array(Box::new(parameter.as_type()))]);
         assert!(!TypeView::new(&nested, &left, Some(&bindings)).belongs_to_installation(&left));
         assert!(
@@ -379,7 +395,7 @@ mod tests {
 
         let scalar = Ty::Builtin(BuiltinType::I32);
         let enumeration = Ty::Enum(NominalTy {
-            declaration: left.bytecode.enumerations[0].declaration,
+            declaration: left.bytecode.enumerations[0].declaration.clone(),
             arguments: vec![scalar.clone()],
             associated_types: Default::default(),
         });
@@ -392,9 +408,16 @@ mod tests {
             .unwrap()
             .remove(0);
         let variant = runtime
-            .prepare_enum_layout(&left, &enum_argument)
-            .unwrap()
+            .declared_enum_variant(&left, &enum_argument, "Some")
             .unwrap();
+        assert_eq!(
+            runtime
+                .declared_enum_variant(&right, &enum_argument, "Some")
+                .err(),
+            Some(RuntimeError::module_validation(
+                "type argument belongs to another installation"
+            ))
+        );
         let foreign_variant = runtime
             .prepare_enum_layout(&right, &foreign_enum_argument)
             .unwrap()
@@ -419,7 +442,7 @@ mod tests {
                 .prepare_enum_layout(&left, &foreign_enum_argument)
                 .is_err()
         );
-        let nested_enum = Ty::Array(Box::new(enumeration));
+        let nested_enum = Ty::Array(Box::new(enumeration.clone()));
         assert!(
             !TypeView::new(&nested_enum, &left, None).compatible(TypeView::new(
                 &nested_enum,
@@ -431,7 +454,7 @@ mod tests {
             TypeView::new(&scalar, &left, None).compatible(TypeView::new(&scalar, &right, None))
         );
         let native = Ty::NativeObject(NominalTy {
-            declaration: native_declaration,
+            declaration: native_declaration.clone(),
             arguments: vec![scalar.clone()],
             associated_types: Default::default(),
         });
@@ -471,6 +494,35 @@ mod tests {
                 .is_ok()
         );
 
+        let abandoned = runtime
+            .stage_reload_program(&left_program, None, code.clone())
+            .unwrap();
+        let candidate = abandoned.module().clone();
+        let candidate_enum = runtime
+            .resolve_type_arguments(&candidate, &[enumeration])
+            .unwrap()
+            .remove(0);
+        {
+            let mut session = runtime.begin_candidate_initialization(&abandoned).unwrap();
+            let layout = session
+                .runtime_mut()
+                .declared_enum_variant(&candidate, &candidate_enum, "Some")
+                .unwrap();
+            assert_eq!(
+                layout.module().program_identity(),
+                candidate.program_identity()
+            );
+        }
+        drop(abandoned);
+        assert_eq!(
+            runtime
+                .declared_enum_variant(&candidate, &candidate_enum, "Some")
+                .err(),
+            Some(RuntimeError::from(
+                StaleHandleReason::ExecutableModuleHasBeenReleased
+            ))
+        );
+
         let staged = runtime
             .stage_reload_program(&left_program, None, code)
             .unwrap();
@@ -500,6 +552,13 @@ mod tests {
             .unwrap();
         assert!(variant.matches_layout(&current_enum));
         assert!(variant.matches_layout(&current_enum));
+        let retained_enum = runtime
+            .declared_enum_variant(&current, &enum_argument, "Some")
+            .unwrap();
+        assert_eq!(
+            retained_enum.module().program_identity(),
+            left.program_identity()
+        );
         let current_value = runtime
             .alloc_enum(EnumTag::Declared(current_enum), &[RootedValue::from(7i32)])
             .unwrap();

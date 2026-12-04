@@ -61,15 +61,13 @@ fn prepare(
 
 #[test]
 fn version_token_preserves_root_identity_without_retaining_execution() {
-    let context = DefinitionContext::new().unwrap();
     let input = ProgramFixture {
         exports: Default::default(),
         root: ModuleRef::new(0),
         modules: vec![BytecodeModule::default()],
     }
-    .metadata(context.snapshot(), &Default::default())
-    .unwrap();
-    let code = VerifiedProgram::new(input.clone(), &context).unwrap();
+    .build();
+    let code = VerifiedProgram::new(input.clone(), &Default::default()).unwrap();
     let token = code.version.clone();
     let execution = Arc::downgrade(&code.execution);
     let original = code
@@ -121,59 +119,39 @@ fn version_token_preserves_root_identity_without_retaining_execution() {
 
 #[test]
 fn invalid_code_cannot_become_a_shared_verified_program() {
-    let context = DefinitionContext::new().unwrap();
     let invalid = ProgramFixture {
         exports: Default::default(),
         root: ModuleRef::new(1),
         modules: vec![BytecodeModule::default()],
     }
-    .build(&context);
-    assert!(
-        VerifiedProgram::new(
-            DefinitionMetadata::checked(context.snapshot(), invalid, &Default::default()).unwrap(),
-            &context
-        )
-        .is_err()
-    );
+    .build();
+    assert!(VerifiedProgram::new(invalid, &Default::default()).is_err());
 }
 
 #[test]
 fn shared_verification_rejects_in_memory_resource_exhaustion() {
-    let context = DefinitionContext::new().unwrap();
     let oversized = ProgramFixture {
         exports: Default::default(),
         root: ModuleRef::new(0),
         modules: vec![BytecodeModule::default(); 1_025],
     }
-    .build(&context);
+    .build();
     assert_eq!(
-        VerifiedProgram::new(
-            DefinitionMetadata::checked(context.snapshot(), oversized, &Default::default())
-                .unwrap(),
-            &context
-        )
-        .unwrap_err()
-        .kind(),
+        VerifiedProgram::new(oversized, &Default::default())
+            .unwrap_err()
+            .kind(),
         RuntimeErrorKind::ResourceLimitExceeded
     );
 }
 
 #[test]
 fn verified_code_is_shared_but_runtime_linkage_and_instances_are_private() {
-    let context = DefinitionContext::new().unwrap();
-    let mut program = static_program(Ty::Builtin(BuiltinType::I32), true)
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+    let mut program = static_program(Ty::Builtin(BuiltinType::I32), true);
     program.modules[0].constants = vec![
         ConstantOperand::Str("shared".into()),
         ConstantOperand::Str("pool-only".into()),
     ];
-    let code = VerifiedProgram::new(
-        DefinitionMetadata::checked(context.snapshot(), program, &Default::default()).unwrap(),
-        &context,
-    )
-    .unwrap();
+    let code = VerifiedProgram::new(program, &Default::default()).unwrap();
     let mut first_runtime = Runtime::new(RuntimeConfig::default());
     let mut second_runtime = Runtime::new(RuntimeConfig::default());
     let first_program = first_runtime
@@ -208,11 +186,7 @@ fn verified_code_is_shared_but_runtime_linkage_and_instances_are_private() {
         first.program.code.revision(),
         second.program.code.revision()
     );
-    assert_eq!(first.definitions().id(), second.definitions().id());
-    assert_ne!(
-        first.identity_admission().target().id(),
-        second.identity_admission().target().id()
-    );
+    assert_ne!(first.publication_token(), second.publication_token());
     assert!(first_runtime.validate_executable_module(&first).is_ok());
     assert!(second_runtime.validate_executable_module(&second).is_ok());
     assert!(first_runtime.validate_executable_module(&second).is_err());
@@ -307,10 +281,7 @@ fn verified_code_is_shared_but_runtime_linkage_and_instances_are_private() {
             RetentionOrigin::Current,
         )
         .unwrap();
-    let (definitions, mut replacement) = first
-        .to_unverified(&CancellationToken::default())
-        .unwrap()
-        .into_parts();
+    let mut replacement = first.to_unverified();
     replacement.constants.clear();
     let candidate = first_runtime
         .stage_reload_program(
@@ -321,8 +292,7 @@ fn verified_code_is_shared_but_runtime_linkage_and_instances_are_private() {
                 root: ModuleRef::new(0),
                 modules: vec![replacement],
             }
-            .metadata(definitions, &Default::default())
-            .unwrap(),
+            .build(),
         )
         .unwrap();
     first_runtime.publish_staged_reload(candidate).unwrap();
@@ -401,7 +371,6 @@ fn assert_constant_text(runtime: &mut Runtime, value: &RootedValue, expected: &s
 
 #[test]
 fn staged_programs_keep_instances_alive_without_activating_them() {
-    let context = DefinitionContext::new().unwrap();
     let mut store = ModuleStore::default();
     let resources = &ResourceState::default();
     let mut memory = ManagedMemory::new(Default::default());
@@ -412,7 +381,6 @@ fn staged_programs_keep_instances_alive_without_activating_them() {
     let stage = |epoch| {
         let mut dependency = BytecodeModule::default();
         add_static(
-            &context,
             &mut dependency,
             "state",
             Ty::Builtin(BuiltinType::I32),
@@ -423,7 +391,6 @@ fn staged_programs_keep_instances_alive_without_activating_them() {
         root.identity = root.identity.child("root").unwrap();
         root.dependencies.push(ModuleRef::new(0));
         add_static(
-            &context,
             &mut root,
             "state",
             Ty::Builtin(BuiltinType::I32),
@@ -434,7 +401,6 @@ fn staged_programs_keep_instances_alive_without_activating_them() {
             // Only the abandoned candidate introduces this initializer. Attaching
             // its new cell to current bindings would retain the entire candidate.
             add_static(
-                &context,
                 &mut root,
                 "unpublished",
                 Ty::Builtin(BuiltinType::I32),
@@ -448,9 +414,8 @@ fn staged_programs_keep_instances_alive_without_activating_them() {
                 root: ModuleRef::new(1),
                 modules: vec![dependency, root],
             }
-            .metadata(context.snapshot(), &Default::default())
-            .unwrap(),
-            &context,
+            .build(),
+            &Default::default(),
         )
         .unwrap();
         let admission = store
@@ -458,16 +423,12 @@ fn staged_programs_keep_instances_alive_without_activating_them() {
             .ok()
             .map(|baseline| validate_verified_reload_candidate(&baseline, &code).unwrap());
         {
-            let code = code;
-            let definitions =
-                DefinitionAdmission::prepare(&code, &context, &Default::default()).unwrap();
             store.stage_verified_program(
                 installation.clone(),
                 "game.player",
                 ModuleEpoch(epoch),
                 code,
                 LinkedProgramBindings {
-                    definitions,
                     members: vec![LinkedHostBindings::default(), LinkedHostBindings::default()],
                     conversion_catalog: Default::default(),
                     shared_traits: Default::default(),
@@ -567,7 +528,6 @@ fn staged_programs_keep_instances_alive_without_activating_them() {
 
 #[test]
 fn abandoning_candidates_invalidates_access_even_after_quarantine() {
-    let context = DefinitionContext::new().unwrap();
     let mut runtime = Runtime::default();
     let installation = runtime
         .modules
@@ -581,20 +541,17 @@ fn abandoning_candidates_invalidates_access_even_after_quarantine() {
                 root: ModuleRef::new(0),
                 modules: vec![BytecodeModule::default()],
             }
-            .metadata(context.snapshot(), &Default::default())
-            .unwrap(),
-            &context,
+            .build(),
+            &Default::default(),
         )
         .unwrap();
-        let definitions =
-            DefinitionAdmission::prepare(&code, &context, &Default::default()).unwrap();
+
         store.stage_verified_program(
             installation.clone(),
             "candidate",
             ModuleEpoch(epoch),
             code,
             LinkedProgramBindings {
-                definitions,
                 members: vec![LinkedHostBindings::default()],
                 conversion_catalog: Default::default(),
                 shared_traits: Default::default(),
@@ -618,7 +575,6 @@ fn abandoning_candidates_invalidates_access_even_after_quarantine() {
 
 #[test]
 fn assigns_stable_module_ids_across_epochs() {
-    let context = DefinitionContext::new().unwrap();
     let mut store = ModuleStore::default();
     let resources = &ResourceState::default();
     let mut memory = ManagedMemory::new(Default::default());
@@ -635,20 +591,17 @@ fn assigns_stable_module_ids_across_epochs() {
                 root: ModuleRef::new(0),
                 modules: vec![BytecodeModule::default()],
             }
-            .metadata(context.snapshot(), &Default::default())
-            .unwrap(),
-            &context,
+            .build(),
+            &Default::default(),
         )
         .unwrap();
-        let definitions =
-            DefinitionAdmission::prepare(&code, &context, &Default::default()).unwrap();
+
         store.stage_verified_program(
             installation.clone(),
             "game.player",
             ModuleEpoch(1),
             code,
             LinkedProgramBindings {
-                definitions,
                 members: vec![LinkedHostBindings::default()],
                 conversion_catalog: Default::default(),
                 shared_traits: Default::default(),
@@ -667,20 +620,17 @@ fn assigns_stable_module_ids_across_epochs() {
                 root: ModuleRef::new(0),
                 modules: vec![BytecodeModule::default()],
             }
-            .metadata(context.snapshot(), &Default::default())
-            .unwrap(),
-            &context,
+            .build(),
+            &Default::default(),
         )
         .unwrap();
-        let definitions =
-            DefinitionAdmission::prepare(&code, &context, &Default::default()).unwrap();
+
         store.stage_verified_program(
             installation.clone(),
             "game.player",
             ModuleEpoch(2),
             code,
             LinkedProgramBindings {
-                definitions,
                 members: vec![LinkedHostBindings::default()],
                 conversion_catalog: Default::default(),
                 shared_traits: Default::default(),
@@ -705,20 +655,17 @@ fn assigns_stable_module_ids_across_epochs() {
                 root: ModuleRef::new(0),
                 modules: vec![BytecodeModule::default()],
             }
-            .metadata(context.snapshot(), &Default::default())
-            .unwrap(),
-            &context,
+            .build(),
+            &Default::default(),
         )
         .unwrap();
-        let definitions =
-            DefinitionAdmission::prepare(&code, &context, &Default::default()).unwrap();
+
         store.stage_verified_program(
             other_installation,
             "game.world",
             ModuleEpoch(1),
             code,
             LinkedProgramBindings {
-                definitions,
                 members: vec![LinkedHostBindings::default()],
                 conversion_catalog: Default::default(),
                 shared_traits: Default::default(),
@@ -744,7 +691,6 @@ fn assigns_stable_module_ids_across_epochs() {
 
 #[test]
 fn keeps_latest_and_retained_old_epochs_reachable() {
-    let context = DefinitionContext::new().unwrap();
     let mut store = ModuleStore::default();
     let resources = &ResourceState::default();
     let mut memory = ManagedMemory::new(Default::default());
@@ -761,20 +707,17 @@ fn keeps_latest_and_retained_old_epochs_reachable() {
                 root: ModuleRef::new(0),
                 modules: vec![BytecodeModule::default()],
             }
-            .metadata(context.snapshot(), &Default::default())
-            .unwrap(),
-            &context,
+            .build(),
+            &Default::default(),
         )
         .unwrap();
-        let definitions =
-            DefinitionAdmission::prepare(&code, &context, &Default::default()).unwrap();
+
         store.stage_verified_program(
             installation.clone(),
             "game.player",
             ModuleEpoch(1),
             code,
             LinkedProgramBindings {
-                definitions,
                 members: vec![LinkedHostBindings::default()],
                 conversion_catalog: Default::default(),
                 shared_traits: Default::default(),
@@ -802,20 +745,17 @@ fn keeps_latest_and_retained_old_epochs_reachable() {
                 root: ModuleRef::new(0),
                 modules: vec![BytecodeModule::default()],
             }
-            .metadata(context.snapshot(), &Default::default())
-            .unwrap(),
-            &context,
+            .build(),
+            &Default::default(),
         )
         .unwrap();
-        let definitions =
-            DefinitionAdmission::prepare(&code, &context, &Default::default()).unwrap();
+
         store.stage_verified_program(
             installation.clone(),
             "game.player",
             ModuleEpoch(2),
             code,
             LinkedProgramBindings {
-                definitions,
                 members: vec![LinkedHostBindings::default()],
                 conversion_catalog: Default::default(),
                 shared_traits: Default::default(),

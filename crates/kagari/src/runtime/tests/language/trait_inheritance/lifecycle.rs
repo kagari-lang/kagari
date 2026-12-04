@@ -3,8 +3,7 @@ use crate::runtime::tests::language::library_namespaces::standard_engine;
 use crate::test_support::bytecode::load_bytecode;
 use kagari_common::identity::{
     DefinitionKind,
-    definition::{DefinitionId as DeclarationName, DefinitionSegment},
-    metadata::DefinitionMetadata,
+    definition::{DefinitionId, DefinitionSegment},
 };
 use kagari_runtime::{error::RuntimeErrorKind, module::entry::ProgramEntry};
 use kagari_types::ty::{NominalTy, Ty};
@@ -25,9 +24,7 @@ fn main() -> i32 { boxed().read() }
     let mut vm = standard_engine(Default::default())
         .native_installation()
         .runtime(Default::default());
-    let (definitions, artifact) = artifact.into_parts();
-    let program =
-        DefinitionMetadata::checked(definitions, artifact.program, &Default::default()).unwrap();
+    let program = artifact.program;
     let loaded = load_bytecode(&mut vm, "inheritance", program).unwrap();
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
@@ -37,7 +34,7 @@ fn main() -> i32 { boxed().read() }
         .execute_module(&loaded, "boxed", vm.execution_options())
         .unwrap()
         .return_value;
-    let method = DeclarationName::from_segments(
+    let method = DefinitionId::from_segments(
         loaded.bytecode.identity.clone(),
         [
             DefinitionSegment {
@@ -53,15 +50,14 @@ fn main() -> i32 { boxed().read() }
         ],
     )
     .unwrap();
-    let method = loaded.definitions().lookup(&method).unwrap();
     let resolved = vm.resolve_interface_method(&value, &method).unwrap();
     let parent = resolved.interface_type().clone();
-    let parent_decl = loaded.definitions().parent(method).unwrap().unwrap();
+    let parent_decl = method.parent().unwrap();
     let expected = vm
         .resolve_type_arguments(
             &loaded,
             &[Ty::Trait(NominalTy {
-                declaration: parent_decl,
+                declaration: parent_decl.clone(),
                 arguments: vec![],
                 associated_types: Default::default(),
             })],
@@ -106,17 +102,7 @@ fn main() -> i32 { boxed().read() }
             .unwrap(),
         43
     );
-    assert_eq!(
-        expected
-            .definitions()
-            .resolve(parent.declaration)
-            .unwrap()
-            .segments()
-            .last()
-            .unwrap()
-            .name,
-        "Read"
-    );
+    assert_eq!(parent.declaration.name().unwrap(), "Read");
     let mut foreign = standard_engine(Default::default())
         .native_installation()
         .runtime(Default::default());

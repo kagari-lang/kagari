@@ -19,9 +19,7 @@ use kagari_bytecode::{
     instruction::{BinaryOp, BytecodeInstruction, CallTarget, ConstantOperand, PathId, Slot},
     module::{BytecodeFunction, BytecodeModule, FunctionMetadata, FunctionRecord, PathRecord},
 };
-use kagari_common::identity::{
-    DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::DefinitionKind;
 use kagari_contract::ids::FunctionRef;
 
 use kagari_types::{
@@ -53,23 +51,16 @@ fn player_module() -> NativeModule {
         })
         .unwrap();
     player
-        .field(
-            DefinitionMetadata::checked(
-                DefinitionContext::new().unwrap().snapshot(),
-                FieldDef {
-                    name: "hp".into(),
-                    ty: Ty::Builtin(BuiltinType::I32),
-                    visibility: Visibility::Public,
-                    mutable: true,
-                    host_policy: Some(HostFieldPolicy {
-                        readable: true,
-                        path_access: PathAccess::ReadWrite,
-                    }),
-                },
-                &Default::default(),
-            )
-            .unwrap(),
-        )
+        .field(FieldDef {
+            name: "hp".into(),
+            ty: Ty::Builtin(BuiltinType::I32),
+            visibility: Visibility::Public,
+            mutable: true,
+            host_policy: Some(HostFieldPolicy {
+                readable: true,
+                path_access: PathAccess::ReadWrite,
+            }),
+        })
         .unwrap();
     let player = player.finish().unwrap();
     let entry_policy = HostCallPolicy {
@@ -104,29 +95,17 @@ fn register_vm_host_path_runtime(access: PathAccess) -> (Runtime, Arc<Mutex<i32>
     let module = player_module();
     let declaration = module.to_declaration();
     let player = declaration
-        .records()
-        .definition(
-            DefinitionKind::HostType,
-            "Player",
-            declaration.definitions(),
-        )
+        .definition(DefinitionKind::HostType, "Player")
         .unwrap();
-    let field = declaration
-        .definitions()
-        .lookup_child(player, DefinitionKind::Field, "hp", 0)
-        .unwrap();
-    let field = declaration.definitions().resolve(field).unwrap().to_name();
+    let field = player.child(DefinitionKind::Field, "hp", 0).unwrap();
     module.install(&mut runtime).unwrap();
     let player_id = runtime.types().get_by_name("game::Player").unwrap().id;
     let i32_id = runtime.types().get_by_name("i32").unwrap().id;
     runtime
         .register_host_root(HostObjectId(1), player_id, HostSchemaEpoch::new(0))
         .unwrap();
-    let definitions = runtime.host().definitions();
-    let field = definitions.lookup(&field).unwrap();
     let descriptor_id = runtime
         .register_host_path_descriptor(HostPathDescriptorRegistration {
-            definitions,
             root_type: player_id,
             result_type: i32_id,
             segments: vec![HostPathSegmentDeclaration::Field(field)],
@@ -164,13 +143,9 @@ fn path_module(
     instructions: Vec<BytecodeInstruction>,
     return_type: ValueType,
     constants: Vec<ConstantOperand>,
-) -> DefinitionMetadata<BytecodeModule> {
+) -> BytecodeModule {
     let provider = player_module();
-    let context = DefinitionContext::new().unwrap();
-    let (_, mut program) = native_program::free_function_program(&provider.to_declaration())
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_parts();
+    let mut program = native_program::free_function_program(&provider.to_declaration());
     let module = program.modules.remove(0);
     let metadata = FunctionMetadata {
         slots: [
@@ -188,11 +163,8 @@ fn path_module(
         return_type,
         ..Default::default()
     };
-    let root = module.external_types[0].declaration;
-    let field = context
-        .intern_child(root, DefinitionKind::Field, "hp", 0)
-        .unwrap();
-    let definitions = context.snapshot();
+    let root = module.external_types[0].declaration.clone();
+    let field = (root).child(DefinitionKind::Field, "hp", 0).unwrap();
     let path = HostPathDeclaration {
         root,
         segments: vec![HostPathSegmentDeclaration::Field(field)],
@@ -200,11 +172,11 @@ fn path_module(
         schema_epoch: 0,
     };
     let fingerprint = path
-        .contract(&module.external_types, &definitions)
+        .contract(&module.external_types)
         .unwrap()
-        .fingerprint(&definitions)
+        .fingerprint()
         .unwrap();
-    let module = BytecodeModule {
+    BytecodeModule {
         path_declarations: vec![path],
         module_slots: vec![],
         constants,
@@ -250,30 +222,18 @@ fn path_module(
             }
         }],
         ..module
-    };
-    DefinitionMetadata::checked(definitions, module, &Default::default()).unwrap()
+    }
 }
 
 /// Select an explicit portable path requirement; physical records derive from its contract.
-fn with_path_contract(
-    module: DefinitionMetadata<BytecodeModule>,
-    path: DefinitionMetadata<HostPathDeclaration>,
-) -> DefinitionMetadata<BytecodeModule> {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = module
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
-    let path = path
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
-    let definitions = context.snapshot();
-    let contract = path.contract(&module.external_types, &definitions).unwrap();
-    module.paths[0].contract_fingerprint = contract.fingerprint(&definitions).unwrap();
+fn with_path_contract(module: BytecodeModule, path: HostPathDeclaration) -> BytecodeModule {
+    let mut module = module;
+    let path = path;
+    let contract = path.contract(&module.external_types).unwrap();
+    module.paths[0].contract_fingerprint = contract.fingerprint().unwrap();
     module.paths[0].read_only = path.access == PathAccess::ReadOnly;
     module.path_declarations = vec![path];
-    DefinitionMetadata::checked(definitions, module, &Default::default()).unwrap()
+    module
 }
 
 mod host_paths;

@@ -5,11 +5,7 @@ use crate::native::{
     catalog::DeclarationCatalog,
     types::{Type, constructor_type},
 };
-use kagari_common::identity::{
-    DefinitionKind,
-    map::DefinitionContext,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_types::{
     declaration::{TypeDefKind, requirement::NativeCallableRequirement},
     ty::{NominalTy, Ty},
@@ -28,18 +24,14 @@ pub enum ReferenceKind {
 #[derive(Clone, Debug)]
 pub struct DraftReference {
     pub(crate) id: DefinitionId,
-    pub(crate) definitions: DefinitionTable,
+
     pub(crate) kind: ReferenceKind,
     pub(crate) arity: usize,
 }
 
 impl DraftReference {
     pub fn id(&self) -> DefinitionId {
-        self.id
-    }
-
-    pub fn definitions(&self) -> &DefinitionTable {
-        &self.definitions
+        self.id.clone()
     }
 
     /// Refer to a parameter of the expected declaration, not an implementation binder.
@@ -47,13 +39,10 @@ impl DraftReference {
         if position >= self.arity {
             return Err(conflict("forward reference parameter index"));
         }
-        Type::from_semantic(
-            Ty::Parameter {
-                owner: self.id,
-                position,
-            },
-            &self.definitions,
-        )
+        Ok(Type::from_semantic(Ty::Parameter {
+            owner: self.id.clone(),
+            position,
+        }))
     }
 
     /// The symbolic receiver of a trait contract, substituted by implementation lowering.
@@ -61,27 +50,19 @@ impl DraftReference {
         if self.kind != ReferenceKind::Trait {
             return Err(conflict("symbolic receiver requires a trait reference"));
         }
-        Type::from_semantic(Ty::SelfType(self.id), &self.definitions)
+        Ok(Type::from_semantic(Ty::SelfType(self.id.clone())))
     }
 
     /// Apply the declared expectation without inventing a completed provider.
-    /// Argument scopes are composed by the ordinary Type mapping machinery.
     pub fn apply(&self, arguments: impl IntoIterator<Item = Type>) -> NativeResult<Type> {
         let arguments = arguments.into_iter().collect::<Vec<_>>();
         if arguments.len() != self.arity {
             return Err(conflict("forward reference argument count"));
         }
-        let marker = Type::from_semantic(Ty::SelfType(self.id), &self.definitions)?;
-        let combined = Type::tuple([marker].into_iter().chain(arguments))?;
-        let Ty::Tuple(items) = combined.abi() else {
-            unreachable!("tuple composition")
-        };
-        let Ty::SelfType(id) = items[0] else {
-            unreachable!("identity marker")
-        };
-        let arguments = items[1..].to_vec();
+        let id = self.id.clone();
+        let arguments = arguments.into_iter().map(|ty| ty.abi().clone()).collect();
         let nominal = NominalTy {
-            declaration: id,
+            declaration: id.clone(),
             arguments,
             associated_types: BTreeMap::new(),
         };
@@ -98,24 +79,18 @@ impl DraftReference {
                 constructor_type(constructor, nominal.arguments)?
             }
         };
-        Type::from_semantic(
-            ty,
-            combined.definitions().expect("reference identity scope"),
-        )
+        Ok(Type::from_semantic(ty))
     }
 
     pub(crate) fn validate(&self, catalog: &DeclarationCatalog) -> NativeResult<()> {
-        if self.definitions.id() != catalog.definitions().id() {
-            return Err(conflict("foreign assembly reference"));
-        }
         let valid = match self.kind {
             ReferenceKind::Trait => catalog
                 .traits
-                .get_id(self.id)
+                .get(&self.id)
                 .is_some_and(|item| item.generic_params.len() == self.arity),
             ReferenceKind::Type(kind) => catalog
                 .types
-                .get_id(self.id)
+                .get(&self.id)
                 .is_some_and(|item| item.kind == kind && item.generic_params.len() == self.arity),
         };
         if !valid {
@@ -127,7 +102,7 @@ impl DraftReference {
     }
 }
 
-/// A checked-scope forward member expectation. Existence and generic arity are
+/// A forward member expectation. Existence and generic arity are
 /// checked against the complete trait at sealing, including unused references.
 #[derive(Clone, Debug)]
 pub struct DraftMember {
@@ -140,7 +115,7 @@ pub struct DraftMember {
 
 impl DraftMember {
     pub fn id(&self) -> DefinitionId {
-        self.id
+        self.id.clone()
     }
 
     /// A method/associated-type parameter under the member's declaration binder.
@@ -148,13 +123,10 @@ impl DraftMember {
         if position >= self.arity {
             return Err(conflict("forward member parameter index"));
         }
-        Type::from_semantic(
-            Ty::Parameter {
-                owner: self.id,
-                position,
-            },
-            &self.owner.definitions,
-        )
+        Ok(Type::from_semantic(Ty::Parameter {
+            owner: self.id.clone(),
+            position,
+        }))
     }
 
     /// Attach a non-generic associated output to its applied trait. Duplicate
@@ -165,27 +137,15 @@ impl DraftMember {
                 "associated binding requires a non-generic associated type",
             ));
         }
-        let combined = self.compose(interface, [output])?;
-        let Ty::Tuple(items) = combined.abi() else {
-            unreachable!("tuple composition")
-        };
-        let Ty::SelfType(member) = items[1] else {
-            unreachable!("member marker")
-        };
-        let Ty::Trait(mut interface) = items[2].clone() else {
-            unreachable!("checked interface")
-        };
+        let mut interface = self.checked_interface(interface)?;
         if interface
             .associated_types
-            .insert(member, items[3].clone())
+            .insert(self.id.clone(), output.abi().clone())
             .is_some()
         {
             return Err(conflict("duplicate associated output"));
         }
-        Type::from_semantic(
-            Ty::Trait(interface),
-            combined.definitions().expect("member scope"),
-        )
+        Ok(Type::from_semantic(Ty::Trait(interface)))
     }
 
     /// Form a symbolic associated projection without claiming a completed contract.
@@ -199,25 +159,13 @@ impl DraftMember {
         if self.kind != DefinitionKind::AssociatedType || arguments.len() != self.arity {
             return Err(conflict("associated projection category or argument count"));
         }
-        let combined = self.compose(interface, [receiver].into_iter().chain(arguments))?;
-        let Ty::Tuple(items) = combined.abi() else {
-            unreachable!("tuple composition")
-        };
-        let Ty::SelfType(member) = items[1] else {
-            unreachable!("member marker")
-        };
-        let Ty::Trait(interface) = &items[2] else {
-            unreachable!("checked interface")
-        };
-        Type::from_semantic(
-            Ty::Projection {
-                receiver: Box::new(items[3].clone()),
-                interface: Box::new(interface.clone()),
-                member,
-                arguments: items[4..].to_vec(),
-            },
-            combined.definitions().expect("member scope"),
-        )
+        let interface = self.checked_interface(interface)?;
+        Ok(Type::from_semantic(Ty::Projection {
+            receiver: Box::new(receiver.abi().clone()),
+            interface: Box::new(interface),
+            member: self.id.clone(),
+            arguments: arguments.into_iter().map(|ty| ty.abi().clone()).collect(),
+        }))
     }
 
     /// Describe an ordered selected-call obligation. The originating assembly
@@ -232,7 +180,7 @@ impl DraftMember {
         if self.kind != DefinitionKind::Method || arguments.len() != self.arity {
             return Err(conflict("callable requirement category or argument count"));
         }
-        self.compose(interface.clone(), [])?;
+        self.checked_interface(interface.clone())?;
         Ok(DraftCallableRequirement {
             member: self.clone(),
             receiver,
@@ -241,50 +189,30 @@ impl DraftMember {
         })
     }
 
-    fn compose(
-        &self,
-        interface: Type,
-        values: impl IntoIterator<Item = Type>,
-    ) -> NativeResult<Type> {
-        let marker = |id| Type::from_semantic(Ty::SelfType(id), &self.owner.definitions);
-        let combined = Type::tuple(
-            [marker(self.owner.id)?, marker(self.id)?, interface]
-                .into_iter()
-                .chain(values),
-        )?;
-        let Ty::Tuple(items) = combined.abi() else {
-            unreachable!("tuple composition")
-        };
-        let Ty::SelfType(owner) = items[0] else {
-            unreachable!("owner marker")
-        };
-        if !matches!(&items[2], Ty::Trait(interface) if interface.declaration == owner
-            && interface.arguments.len() == self.owner.arity)
-        {
-            return Err(conflict(
+    fn checked_interface(&self, interface: Type) -> NativeResult<NominalTy> {
+        match interface.abi() {
+            Ty::Trait(interface)
+                if interface.declaration == self.owner.id
+                    && interface.arguments.len() == self.owner.arity =>
+            {
+                Ok(interface.clone())
+            }
+            _ => Err(conflict(
                 "member application belongs to another trait or has wrong arity",
-            ));
+            )),
         }
-        Ok(combined)
-    }
-
-    pub(crate) fn check_scope(&self, context: &DefinitionContext) -> NativeResult<()> {
-        if self.owner.definitions.id() != context.snapshot().id() {
-            return Err(conflict("foreign assembly member reference"));
-        }
-        Ok(())
     }
 
     pub(crate) fn validate(&self, catalog: &DeclarationCatalog) -> NativeResult<()> {
         self.owner.validate(catalog)?;
-        let definitions = catalog.definitions();
-        if definitions.lookup_child(self.owner.id, self.kind, &self.name, 0) != Some(self.id) {
+        if self.id.parent() != Some(&self.owner.id)
+            || self.id.kind() != Some(self.kind)
+            || self.id.name() != Some(self.name.as_str())
+            || self.id.occurrence() != Some(0)
+        {
             return Err(conflict("forward member identity or owner disagreement"));
         }
-        let contract = catalog
-            .traits
-            .get_id(self.owner.id)
-            .expect("validated trait");
+        let contract = catalog.traits.get(&self.owner.id).expect("validated trait");
         let valid = match self.kind {
             DefinitionKind::Method => contract.methods.iter().any(|method| {
                 method.name == self.name && method.generic_params.len() == self.arity
@@ -301,7 +229,7 @@ impl DraftMember {
     }
 }
 
-/// A same-assembly obligation, accepted by FunctionBuilder::requires_draft and
+/// A forward callable obligation, accepted by FunctionBuilder::requires_draft and
 /// trait overrides. Semantic applicability remains the catalog proof check's job.
 #[derive(Clone, Debug)]
 pub struct DraftCallableRequirement {
@@ -312,12 +240,8 @@ pub struct DraftCallableRequirement {
 }
 
 impl DraftCallableRequirement {
-    pub(crate) fn lower(
-        &self,
-        context: &DefinitionContext,
-    ) -> NativeResult<NativeCallableRequirement> {
-        self.member.check_scope(context)?;
-        let Ty::Trait(interface) = self.interface.adopt(context)? else {
+    pub(crate) fn lower(&self) -> NativeResult<NativeCallableRequirement> {
+        let Ty::Trait(interface) = self.interface.abi().clone() else {
             return Err(conflict(
                 "callable requirement requires a trait application",
             ));
@@ -326,14 +250,10 @@ impl DraftCallableRequirement {
             return Err(conflict("callable member belongs to another trait"));
         }
         Ok(NativeCallableRequirement {
-            receiver: self.receiver.adopt(context)?,
+            receiver: self.receiver.abi().clone(),
             interface,
-            member: self.member.id,
-            arguments: self
-                .arguments
-                .iter()
-                .map(|ty| ty.adopt(context))
-                .collect::<NativeResult<_>>()?,
+            member: self.member.id.clone(),
+            arguments: self.arguments.iter().map(|ty| ty.abi().clone()).collect(),
         })
     }
 }

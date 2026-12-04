@@ -12,12 +12,11 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind,
-        mapping::DefinitionMappingError,
-        scoped::DefinitionReferences,
-        table::{DefinitionId, DefinitionTable},
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// The checked path capability used by an ordinary, monomorphic Native callable.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -54,9 +53,8 @@ impl HostPathDeclaration {
     pub fn contract(
         &self,
         types: &[TypeDeclaration],
-        definitions: &DefinitionTable,
-    ) -> Result<HostPathContract, DefinitionMappingError> {
-        resolve(self, types, definitions)
+    ) -> Result<HostPathContract, DefinitionReferenceError> {
+        resolve(self, types)
     }
 }
 
@@ -79,17 +77,17 @@ pub struct HostIndexSegmentDeclaration {
 }
 
 impl HostIndexSegmentDeclaration {
-    pub fn validate(&self, definitions: &DefinitionTable) -> Result<(), DefinitionMappingError> {
+    pub fn validate(&self) -> Result<(), DefinitionReferenceError> {
         if self.slot >= 4096
             || self.access == PathAccess::None
             || (matches!(self.access, PathAccess::ReadWrite)
                 && read_only_collection(&self.collection))
         {
-            return Err(DefinitionMappingError::InvalidContract);
+            return Err(DefinitionReferenceError::InvalidContract);
         }
-        value_valid(&self.collection, definitions)?;
-        value_valid(&self.index, definitions)?;
-        value_valid(&self.result, definitions)
+        value_valid(&self.collection)?;
+        value_valid(&self.index)?;
+        value_valid(&self.result)
     }
 }
 
@@ -102,11 +100,11 @@ pub struct HostVirtualSegmentDeclaration {
 }
 
 impl HostVirtualSegmentDeclaration {
-    pub fn validate(&self, definitions: &DefinitionTable) -> Result<(), DefinitionMappingError> {
+    pub fn validate(&self) -> Result<(), DefinitionReferenceError> {
         if self.name.is_empty() || self.name.len() > 4096 || self.access == PathAccess::None {
-            return Err(DefinitionMappingError::InvalidContract);
+            return Err(DefinitionReferenceError::InvalidContract);
         }
-        value_valid(&self.result, definitions)
+        value_valid(&self.result)
     }
 }
 
@@ -159,12 +157,9 @@ pub struct HostPathContract {
 }
 
 impl HostPathContract {
-    /// Fingerprint the resolved value-only contract in its identity scope.
+    /// Fingerprint the resolved value-only contract using canonical identities.
     /// This is a compatibility key; it grants no execution or Rust access by itself.
-    pub fn fingerprint(
-        &self,
-        definitions: &DefinitionTable,
-    ) -> Result<u64, DefinitionMappingError> {
+    pub fn fingerprint(&self) -> Result<u64, DefinitionReferenceError> {
         if self.segments.is_empty()
             || self.access == PathAccess::None
             || self
@@ -172,27 +167,23 @@ impl HostPathContract {
                 .last()
                 .is_none_or(|segment| segment.result != self.result)
         {
-            return Err(DefinitionMappingError::InvalidContract);
+            return Err(DefinitionReferenceError::InvalidContract);
         }
         let mut encoded = Fingerprint::new();
         encoded.number(self.root_fingerprint);
-        encoded.number(fingerprint::value(
-            &self.result,
-            definitions,
-            &Default::default(),
-        )?);
+        encoded.number(fingerprint::value(&self.result, &Default::default())?);
         encoded.number(self.schema_epoch);
         encoded.access(self.access);
 
         encoded.number(self.segments.len() as u64);
         for (position, segment) in self.segments.iter().enumerate() {
             if !segment.allows_access(self.access, position + 1 == self.segments.len()) {
-                return Err(DefinitionMappingError::InvalidContract);
+                return Err(DefinitionReferenceError::InvalidContract);
             }
             match &segment.input {
                 HostPathInput::Field { owner, .. } => {
                     encoded.bytes(&[0]);
-                    encoded.number(fingerprint::value(owner, definitions, &Default::default())?);
+                    encoded.number(fingerprint::value(owner, &Default::default())?);
                 }
                 HostPathInput::Index {
                     slot,
@@ -202,16 +193,12 @@ impl HostPathContract {
                     if matches!(segment.access, PathAccess::ReadWrite)
                         && read_only_collection(collection)
                     {
-                        return Err(DefinitionMappingError::InvalidContract);
+                        return Err(DefinitionReferenceError::InvalidContract);
                     }
                     encoded.bytes(&[1]);
                     encoded.number(*slot);
-                    encoded.number(fingerprint::value(
-                        collection,
-                        definitions,
-                        &Default::default(),
-                    )?);
-                    encoded.number(fingerprint::value(index, definitions, &Default::default())?);
+                    encoded.number(fingerprint::value(collection, &Default::default())?);
+                    encoded.number(fingerprint::value(index, &Default::default())?);
                 }
                 HostPathInput::Virtual { name } => {
                     encoded.bytes(&[2]);
@@ -219,11 +206,7 @@ impl HostPathContract {
                     encoded.bytes(name.as_bytes());
                 }
             }
-            encoded.number(fingerprint::value(
-                &segment.result,
-                definitions,
-                &Default::default(),
-            )?);
+            encoded.number(fingerprint::value(&segment.result, &Default::default())?);
             encoded.access(segment.access);
             encoded.number(segment.member_fingerprint);
         }
@@ -234,71 +217,67 @@ impl HostPathContract {
 fn resolve(
     declaration: &HostPathDeclaration,
     types: &[TypeDeclaration],
-    definitions: &DefinitionTable,
-) -> Result<HostPathContract, DefinitionMappingError> {
+) -> Result<HostPathContract, DefinitionReferenceError> {
     let cancel = CancellationToken::default();
     if declaration.segments.len() > 256 {
-        return Err(DefinitionMappingError::LimitExceeded);
+        return Err(DefinitionReferenceError::LimitExceeded);
     }
     let mut owners = BTreeMap::new();
     for record in types {
         if owners
-            .insert(record.declaration, &record.definition)
+            .insert(&record.declaration, &record.definition)
             .is_some()
-            || !verify::type_definition_valid(
-                &record.definition,
-                record.declaration,
-                &cancel,
-                definitions,
-            )
+            || !verify::type_definition_valid(&record.definition, &record.declaration, &cancel)
         {
-            return Err(DefinitionMappingError::InvalidContract);
+            return Err(DefinitionReferenceError::InvalidContract);
         }
     }
     for record in types {
         for field in &record.definition.fields {
-            external_targets(&field.ty, &owners, definitions)?;
+            external_targets(&field.ty, &owners)?;
         }
     }
     let root = owners
         .get(&declaration.root)
-        .ok_or(DefinitionMappingError::InvalidContract)?;
+        .ok_or(DefinitionReferenceError::InvalidContract)?;
     let TypeDefKind::Host(policy) = root.kind else {
-        return Err(DefinitionMappingError::InvalidContract);
+        return Err(DefinitionReferenceError::InvalidContract);
     };
     if policy.ownership != HostTypeOwnership::HostRoot
         || !allows(policy.path_access, declaration.access)
         || declaration.access == PathAccess::None
         || declaration.segments.is_empty()
     {
-        return Err(DefinitionMappingError::InvalidContract);
+        return Err(DefinitionReferenceError::InvalidContract);
     }
-    let mut current = Ty::Host(declaration.root);
+    let mut current = Ty::Host(declaration.root.clone());
     let mut segments = Vec::with_capacity(declaration.segments.len());
     let mut parameters = BTreeMap::new();
     for (position, step) in declaration.segments.iter().enumerate() {
         let segment = match step {
             HostPathSegmentDeclaration::Field(id) => {
-                let Ty::Host(owner) = current else {
-                    return Err(DefinitionMappingError::InvalidContract);
+                let Ty::Host(owner) = &current else {
+                    return Err(DefinitionReferenceError::InvalidContract);
                 };
                 let definition = owners
-                    .get(&owner)
-                    .ok_or(DefinitionMappingError::InvalidContract)?;
+                    .get(owner)
+                    .ok_or(DefinitionReferenceError::InvalidContract)?;
                 let (slot, field) = definition
                     .fields
                     .iter()
                     .enumerate()
                     .find(|(_, field)| {
-                        definitions.lookup_child(owner, DefinitionKind::Field, &field.name, 0)
-                            == Some(*id)
+                        id.parent() == Some(owner)
+                            && id.kind() == Some(DefinitionKind::Field)
+                            && id.occurrence() == Some(0)
+                            && id.name() == Some(field.name.as_str())
                     })
-                    .ok_or(DefinitionMappingError::InvalidContract)?;
+                    .ok_or(DefinitionReferenceError::InvalidContract)?;
                 let policy = field
                     .host_policy
-                    .ok_or(DefinitionMappingError::InvalidContract)?;
+                    .ok_or(DefinitionReferenceError::InvalidContract)?;
                 if field.visibility != Visibility::Public || !policy.readable {
-                    return Err(DefinitionMappingError::InvalidContract);
+                    return Err(DefinitionReferenceError::InvalidContract);
                 }
                 HostPathSegmentContract {
                     input: HostPathInput::Field {
@@ -308,24 +287,19 @@ fn resolve(
                     result: field.ty.clone(),
                     access: policy.path_access,
                     member_fingerprint: fingerprint::field(
-                        owner,
-                        definition,
-                        slot,
-                        &field.ty,
-                        definitions,
-                        &cancel,
+                        owner, definition, slot, &field.ty, &cancel,
                     )?,
                 }
             }
             HostPathSegmentDeclaration::Index(index) => {
-                index.validate(definitions)?;
-                external_targets(&index.index, &owners, definitions)?;
+                index.validate()?;
+                external_targets(&index.index, &owners)?;
                 if parameters
                     .insert(index.slot, index.index.clone())
                     .is_some_and(|previous| previous != index.index)
                     || current != index.collection
                 {
-                    return Err(DefinitionMappingError::InvalidContract);
+                    return Err(DefinitionReferenceError::InvalidContract);
                 }
                 HostPathSegmentContract {
                     input: HostPathInput::Index {
@@ -339,7 +313,7 @@ fn resolve(
                 }
             }
             HostPathSegmentDeclaration::Virtual(step) => {
-                step.validate(definitions)?;
+                step.validate()?;
                 HostPathSegmentContract {
                     input: HostPathInput::Virtual {
                         name: step.name.clone(),
@@ -354,10 +328,10 @@ fn resolve(
             declaration.access,
             position + 1 == declaration.segments.len(),
         ) {
-            return Err(DefinitionMappingError::InvalidContract);
+            return Err(DefinitionReferenceError::InvalidContract);
         }
-        value_valid(&segment.result, definitions)?;
-        external_targets(&segment.result, &owners, definitions)?;
+        value_valid(&segment.result)?;
+        external_targets(&segment.result, &owners)?;
         current = segment.result.clone();
         segments.push(segment);
     }
@@ -367,10 +341,10 @@ fn resolve(
         .enumerate()
         .any(|(slot, actual)| actual as usize != slot)
     {
-        return Err(DefinitionMappingError::InvalidContract);
+        return Err(DefinitionReferenceError::InvalidContract);
     }
     Ok(HostPathContract {
-        root_fingerprint: fingerprint::schema(declaration.root, root, definitions, &cancel)?,
+        root_fingerprint: fingerprint::schema(&declaration.root, root, &cancel)?,
         result: current,
         schema_epoch: declaration.schema_epoch,
         access: declaration.access,
@@ -378,65 +352,35 @@ fn resolve(
     })
 }
 
-fn value_valid(ty: &Ty, definitions: &DefinitionTable) -> Result<(), DefinitionMappingError> {
+fn value_valid(ty: &Ty) -> Result<(), DefinitionReferenceError> {
     if !ty.within_wire_limits()
-        || !verify::concrete_type_valid(ty, &Default::default(), definitions)
+        || !verify::concrete_type_valid(ty, &Default::default())
         || !ty.is_concrete()
     {
-        return Err(DefinitionMappingError::InvalidContract);
+        return Err(DefinitionReferenceError::InvalidContract);
     }
     Ok(())
 }
 
 fn external_targets(
     ty: &Ty,
-    owners: &BTreeMap<DefinitionId, &TypeDef>,
-    definitions: &DefinitionTable,
-) -> Result<(), DefinitionMappingError> {
-    value_valid(ty, definitions)?;
-    let mut references = BTreeSet::new();
+    owners: &BTreeMap<&DefinitionId, &TypeDef>,
+) -> Result<(), DefinitionReferenceError> {
+    value_valid(ty)?;
+    // After concrete type validation, a HostType reference can only come from Ty::Host.
     ty.visit_definition_ids(
         &mut |id| {
-            references.insert(*id);
+            if id.kind() == Some(DefinitionKind::HostType)
+                && owners
+                    .get(id)
+                    .is_none_or(|definition| !matches!(definition.kind, TypeDefKind::Host(_)))
+            {
+                return Err(DefinitionReferenceError::InvalidContract);
+            }
             Ok(())
         },
         &Default::default(),
-    )?;
-    for id in references {
-        if contains_host(ty, id)
-            && owners
-                .get(&id)
-                .is_none_or(|definition| !matches!(definition.kind, TypeDefKind::Host(_)))
-        {
-            return Err(DefinitionMappingError::InvalidContract);
-        }
-    }
-    Ok(())
-}
-
-fn contains_host(ty: &Ty, declaration: DefinitionId) -> bool {
-    let mut pending = vec![ty];
-    while let Some(ty) = pending.pop() {
-        match ty {
-            Ty::Host(id) if *id == declaration => return true,
-            Ty::Tuple(items) => pending.extend(items),
-            Ty::Array(item) | Ty::Range(item, _) => pending.push(item),
-
-            Ty::Struct(nominal)
-            | Ty::NativeObject(nominal)
-            | Ty::Enum(nominal)
-            | Ty::Trait(nominal) => {
-                pending.extend(&nominal.arguments);
-                pending.extend(nominal.associated_types.values());
-            }
-            Ty::Function { params, result } => {
-                pending.extend(params);
-                pending.push(result);
-            }
-            _ => {}
-        }
-    }
-    false
+    )
 }
 
 fn allows(available: PathAccess, requested: PathAccess) -> bool {
@@ -482,5 +426,5 @@ fn read_only_collection(ty: &Ty) -> bool {
     matches!(ty, Ty::Trait(_))
 }
 
-mod mapping;
 mod operation;
+mod references;

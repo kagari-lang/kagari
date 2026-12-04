@@ -13,7 +13,7 @@ use crate::{
     },
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::identity::{DefinitionKind, table::DefinitionId};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::language::{Protocol, binding};
 
@@ -95,26 +95,36 @@ impl BodyChecker<'_> {
         let Some(mut requested) = self.aggregates.language_trait(Protocol::Try) else {
             return TypeId::Error;
         };
-        let Some(output_id) = self.declarations.definitions().lookup_child(
-            requested.declaration,
-            DefinitionKind::AssociatedType,
-            "Output",
-            0,
-        ) else {
+        let Some(output_id) = self
+            .declarations
+            .member(
+                &requested.declaration,
+                DefinitionKind::AssociatedType,
+                "Output",
+                0,
+            )
+            .cloned()
+        else {
             return TypeId::Error;
         };
-        let Some(residual_id) = self.declarations.definitions().lookup_child(
-            requested.declaration,
-            DefinitionKind::AssociatedType,
-            "Residual",
-            0,
-        ) else {
+        let Some(residual_id) = self
+            .declarations
+            .member(
+                &requested.declaration,
+                DefinitionKind::AssociatedType,
+                "Residual",
+                0,
+            )
+            .cloned()
+        else {
             return TypeId::Error;
         };
-        requested.associated_types.insert(output_id, output.clone());
         requested
             .associated_types
-            .insert(residual_id, residual.clone());
+            .insert(output_id.clone(), output.clone());
+        requested
+            .associated_types
+            .insert(residual_id.clone(), residual.clone());
         self.constrain_declared_bound(&ty, &requested, env);
         let ty = self.solver.resolve(&ty);
         let Some((interface, _)) = self.select_operator(
@@ -129,21 +139,18 @@ impl BodyChecker<'_> {
         };
         let projection_interface = interface.clone();
         let mut outputs = Vec::new();
-        for (member, fallback) in [(output_id, output), (residual_id, residual)] {
+        for (member, fallback) in [(output_id.clone(), output), (residual_id, residual)] {
             let value = interface
                 .associated_types
                 .get(&member)
                 .cloned()
                 .unwrap_or_else(|| {
-                    self.aggregates.normalize_type(
-                        self.declarations.definitions(),
-                        &TypeId::Projection {
-                            receiver: Box::new(ty.clone()),
-                            interface: Box::new(projection_interface.clone()),
-                            member,
-                            arguments: vec![],
-                        },
-                    )
+                    self.aggregates.normalize_type(&TypeId::Projection {
+                        receiver: Box::new(ty.clone()),
+                        interface: Box::new(projection_interface.clone()),
+                        member,
+                        arguments: vec![],
+                    })
                 });
             self.constrain_types(&fallback, &value);
             outputs.push(self.solver.resolve(&value));
@@ -171,10 +178,7 @@ impl BodyChecker<'_> {
                 self.propagation_bound_error(
                     site,
                     &target,
-                    format!(
-                        "FromResidual<{}>",
-                        residual.display_name(self.declarations.definitions())
-                    ),
+                    format!("FromResidual<{}>", residual.display_name()),
                 );
             }
             return output;
@@ -189,13 +193,13 @@ impl BodyChecker<'_> {
         };
         let Some(control_flow) = self
             .declarations
-            .definitions()
-            .lookup(&binding::control_flow_declaration())
+            .canonical_source_name(&binding::control_flow_declaration())
+            .cloned()
         else {
             return TypeId::Error;
         };
         let expected_branch = TypeId::Enum(NominalType {
-            declaration: control_flow,
+            declaration: control_flow.clone(),
             arguments: vec![residual.clone(), output.clone()],
             associated_types: Default::default(),
         });
@@ -238,8 +242,8 @@ impl BodyChecker<'_> {
                 branch,
                 from_residual,
                 return_type: target.clone(),
-                break_variant: break_variant.id,
-                continue_variant: continue_variant.id,
+                break_variant: break_variant.id.clone(),
+                continue_variant: continue_variant.id.clone(),
             },
         );
         let returned = self.propagation_return_context(&target, &output_id);
@@ -252,7 +256,7 @@ impl BodyChecker<'_> {
     fn propagation_bound_error(&mut self, site: ExprId, ty: &TypeId, trait_name: String) {
         self.diagnostics.push(
             Diagnostic::error(DiagnosticKind::GenericBoundNotSatisfied {
-                type_name: ty.display_name(self.declarations.definitions()),
+                type_name: ty.display_name(),
                 trait_name,
             })
             .with_span(self.lowered.module.expr(site).origin.diagnostic_span()),
@@ -310,8 +314,7 @@ impl BodyChecker<'_> {
         for (target, constraints) in &implementation.bounds {
             for constraint in constraints {
                 let bound = constraint;
-                if Some(bound.declaration)
-                    == Protocol::From.definition(self.declarations.definitions())
+                if Protocol::from_definition(&bound.declaration) == Some(Protocol::From)
                     && let [input] = bound.arguments.as_slice()
                 {
                     let source = input.instantiate(substitution);
@@ -338,17 +341,16 @@ impl BodyChecker<'_> {
             .cloned()
             .zip(interface.arguments.iter().cloned())
             .collect();
-        substitution.insert_receiver(contract.id, receiver.clone());
+        substitution.insert_receiver(contract.id.clone(), receiver.clone());
         let resolve = |ty: &TypeId| {
             self.aggregates.normalize_type(
-                self.declarations.definitions(),
                 &ty.instantiate(&substitution)
                     .with_associated_types(interface, receiver),
             )
         };
         Some(ResolvedCall {
             target: CallTarget::TraitMethod {
-                method: method.id,
+                method: method.id.clone(),
                 interface: interface.clone(),
             },
             receiver: None,
@@ -369,8 +371,8 @@ impl BodyChecker<'_> {
             .aggregates
             .implementations()
             .filter(|implementation| {
-                Some(implementation.trait_type.declaration)
-                    == Protocol::Try.definition(self.declarations.definitions())
+                Protocol::from_definition(&implementation.trait_type.declaration)
+                    == Some(Protocol::Try)
             })
             .take(4096)
             .filter_map(|implementation| {

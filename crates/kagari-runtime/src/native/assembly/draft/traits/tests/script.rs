@@ -41,7 +41,7 @@ fn contract(
         owner: member.id(),
         position: 0,
     });
-    module.define_trait(name, 1, |record, _| {
+    module.define_trait(name, 1, |record| {
         record.associated_types.push(AssociatedTypeDef {
             declaration: output.id(),
             generic_params: vec![],
@@ -85,28 +85,27 @@ fn script_override_forwards_with_distinct_impl_and_method_binders() {
     .unwrap();
     let assembly = set.finish().unwrap();
     let prepared = assembly.try_into_send().unwrap().into_modules().unwrap();
-    let definitions = prepared[0].definitions();
+
     let module = prepared[0].declaration();
     let implementation = &module.implementations[0];
-    let impl_id = module.implementation_id(0, definitions).unwrap();
-    let method_id = ModuleDecl::method_id(impl_id, "convert", definitions).unwrap();
+    let impl_id = module.implementation_id(0).unwrap();
+    let method_id = ModuleDecl::method_id(&impl_id, "convert").unwrap();
     let parameter = |owner, position| Ty::Parameter { owner, position };
-    let source = parameter(impl_id, 0);
+    let source = parameter(impl_id.clone(), 0);
     let destination = parameter(impl_id, 1);
-    let tag = parameter(method_id, 0);
-    let forward = module
-        .definition(DefinitionKind::Trait, "Forward", definitions)
-        .unwrap();
+    let tag = parameter(method_id.clone(), 0);
+    let forward = module.definition(DefinitionKind::Trait, "Forward").unwrap();
     let interface = NominalTy {
-        declaration: forward,
+        declaration: forward.clone(),
         arguments: vec![source.clone()],
         associated_types: Default::default(),
     };
     let expected_output = Ty::Projection {
         receiver: Box::new(destination.clone()),
         interface: Box::new(interface.clone()),
-        member: definitions
-            .lookup_child(forward, DefinitionKind::AssociatedType, "Output", 0)
+        member: forward
+            .child(DefinitionKind::AssociatedType, "Output", 0)
+            .ok()
             .unwrap(),
         arguments: vec![],
     };
@@ -119,13 +118,10 @@ fn script_override_forwards_with_distinct_impl_and_method_binders() {
         }]
     );
     let reverse = implementation.trait_type.as_ref().unwrap();
-    let output = definitions
-        .lookup_child(
-            reverse.declaration,
-            DefinitionKind::AssociatedType,
-            "Output",
-            0,
-        )
+    let output = reverse
+        .declaration
+        .child(DefinitionKind::AssociatedType, "Output", 0)
+        .ok()
         .unwrap();
     assert_eq!(reverse.associated_types[&output], expected_output);
     let method = &implementation.methods[0];
@@ -138,7 +134,7 @@ fn script_override_forwards_with_distinct_impl_and_method_binders() {
             callee: Box::new(ScriptExpr::TraitMethod {
                 receiver: destination,
                 interface,
-                member: ModuleDecl::method_id(forward, "convert", definitions).unwrap()
+                member: ModuleDecl::method_id(&forward, "convert").unwrap()
             }),
             type_arguments: vec![tag],
             arguments: vec![
@@ -147,5 +143,5 @@ fn script_override_forwards_with_distinct_impl_and_method_binders() {
             ],
         }
     );
-    assert!(module.native_declarations(definitions).unwrap().is_empty());
+    assert!(module.native_declarations().unwrap().is_empty());
 }

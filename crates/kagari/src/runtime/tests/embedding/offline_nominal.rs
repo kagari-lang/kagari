@@ -12,15 +12,10 @@ use crate::{
     error::EmbeddingError,
     program::Compilation,
 };
-use kagari_bytecode::{
-    artifact::KbcArtifact,
-    program::{identity, verify_program},
-};
+use kagari_bytecode::{artifact::KbcArtifact, program::verify_program};
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId as DeclarationName,
-    map::DefinitionContext, metadata::DefinitionMetadata, scoped::DefinitionReferences,
-    table::DefinitionId,
+    DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId,
 };
 use kagari_runtime::{
     host::{HostError, HostObjectId, HostPathAdapter, HostSchemaEpoch, PreparedHostPathWrite},
@@ -53,7 +48,7 @@ use std::sync::{
 
 fn bind_score_methods(
     bindings: &mut NativeBindings<'_>,
-    path: &DefinitionMetadata<HostPathDeclaration>,
+    path: &HostPathDeclaration,
     indices: usize,
     kinds: &[NativePathOperationKind],
 ) {
@@ -72,31 +67,23 @@ fn bind_score_methods(
                     method,
                 },
                 move |_, _| {
-                    Ok(DefinitionMetadata::checked(
-                        path.definitions().clone(),
-                        NativeCallableContract {
-                            host_policy: Some(HostCallPolicy {
-                                passing: vec![
-                                    HostPassingStyle::Owned;
-                                    1 + indices + usize::from(write)
-                                ],
-                                effects: HostFunctionEffects {
-                                    may_call_host_services: true,
-                                    may_mutate_host_state: write,
-                                    may_allocate: true,
-                                    may_trap: true,
-                                    ..Default::default()
-                                },
-                            }),
-                            path_operation: Some(NativePathOperation {
-                                path: path.into_records(),
-                                kind,
-                            }),
-                            ..Default::default()
-                        },
-                        &Default::default(),
-                    )
-                    .unwrap())
+                    Ok(NativeCallableContract {
+                        host_policy: Some(HostCallPolicy {
+                            passing: vec![
+                                HostPassingStyle::Owned;
+                                1 + indices + usize::from(write)
+                            ],
+                            effects: HostFunctionEffects {
+                                may_call_host_services: true,
+                                may_mutate_host_state: write,
+                                may_allocate: true,
+                                may_trap: true,
+                                ..Default::default()
+                            },
+                        }),
+                        path_operation: Some(NativePathOperation { path, kind }),
+                        ..Default::default()
+                    })
                 },
                 PendingBinding::path_operation(),
             )
@@ -105,32 +92,26 @@ fn bind_score_methods(
 }
 
 fn score_schema(
-    context: &DefinitionContext,
     declaration: DefinitionId,
     name: &str,
     reflect: HostReflectionPolicy,
     fields: Vec<FieldDef>,
-) -> DefinitionMetadata<TypeDeclaration> {
-    DefinitionMetadata::checked(
-        context.snapshot(),
-        TypeDeclaration {
-            declaration,
-            definition: TypeDef {
-                name: name.into(),
-                kind: TypeDefKind::Host(HostTypePolicy {
-                    ownership: HostTypeOwnership::HostRoot,
-                    reflection: reflect,
-                    path_access: PathAccess::ReadWrite,
-                }),
-                fields,
-                generic_params: vec![],
-                bounds: vec![],
-                variants: vec![],
-            },
+) -> TypeDeclaration {
+    TypeDeclaration {
+        declaration,
+        definition: TypeDef {
+            name: name.into(),
+            kind: TypeDefKind::Host(HostTypePolicy {
+                ownership: HostTypeOwnership::HostRoot,
+                reflection: reflect,
+                path_access: PathAccess::ReadWrite,
+            }),
+            fields,
+            generic_params: vec![],
+            bounds: vec![],
+            variants: vec![],
         },
-        &Default::default(),
-    )
-    .unwrap()
+    }
 }
 
 fn bind_score_functions<'a>(
@@ -188,18 +169,13 @@ fn assert_source_index_path(field_prefix: bool) {
             include_str!("../../../../tests/fixtures/embedding/host/index-direct-provider.kgr")
         },
     );
-    let definitions = DefinitionContext::new().unwrap();
-    let owner = definitions.intern_root(decl.identity()).unwrap();
-    let player = definitions
-        .intern_child(owner, DefinitionKind::HostType, "Player", 0)
-        .unwrap();
+    let owner = DefinitionId::root(decl.identity().clone()).unwrap();
+    let player = owner.child(DefinitionKind::HostType, "Player", 0).unwrap();
     let array = Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)));
     let mut fields = vec![];
     let mut segments = vec![];
     if field_prefix {
-        let scores = definitions
-            .intern_child(player, DefinitionKind::Field, "scores", 0)
-            .unwrap();
+        let scores = player.child(DefinitionKind::Field, "scores", 0).unwrap();
         segments.push(HostPathSegmentDeclaration::Field(scores));
         fields.push(FieldDef {
             name: "scores".into(),
@@ -213,8 +189,7 @@ fn assert_source_index_path(field_prefix: bool) {
         });
     }
     let schema = score_schema(
-        &definitions,
-        player,
+        player.clone(),
         "Player",
         HostReflectionPolicy::Hidden,
         fields,
@@ -225,24 +200,19 @@ fn assert_source_index_path(field_prefix: bool) {
             collection: if field_prefix {
                 array
             } else {
-                Ty::Host(player)
+                Ty::Host(player.clone())
             },
             index: Ty::Builtin(BuiltinType::I32),
             result: Ty::Builtin(BuiltinType::I32),
             access: PathAccess::ReadWrite,
         },
     ));
-    let path = DefinitionMetadata::checked(
-        definitions.snapshot(),
-        HostPathDeclaration {
-            root: player,
-            segments,
-            access: PathAccess::ReadWrite,
-            schema_epoch: 0,
-        },
-        &Default::default(),
-    )
-    .unwrap();
+    let path = HostPathDeclaration {
+        root: player,
+        segments,
+        access: PathAccess::ReadWrite,
+        schema_epoch: 0,
+    };
     let trace = Arc::new(Mutex::new(Vec::new()));
     let state = Arc::new(AtomicI32::new(10));
     let mut bindings = bind_score_functions(&decl, &trace, &[("index", 1), ("rhs", 2)]);
@@ -307,8 +277,7 @@ fn assert_source_index_path(field_prefix: bool) {
         trace.lock().unwrap().clear();
         state.store(10, Ordering::SeqCst);
         let artifact = if encoded {
-            KbcArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-                .unwrap()
+            KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
             artifact.clone()
         };
@@ -360,33 +329,8 @@ mod paths;
 mod schema;
 mod traits;
 
-fn scoped<T: DefinitionReferences>(
-    definitions: &DefinitionContext,
-    records: T,
-) -> DefinitionMetadata<T> {
-    DefinitionMetadata::checked(definitions.snapshot(), records, &Default::default()).unwrap()
-}
-
-/// Normalize expected and compiled declarations only where the fixture compares them.
-fn adopt_artifact(
-    definitions: &DefinitionContext,
-    artifact: DefinitionMetadata<KbcArtifact>,
-) -> DefinitionMetadata<KbcArtifact> {
-    let artifact = artifact
-        .import_into(definitions, &Default::default())
-        .unwrap()
-        .into_records();
-    identity::collect(
-        &artifact.program.modules.iter().collect::<Vec<_>>(),
-        definitions,
-        &Default::default(),
-    )
-    .unwrap();
-    verify_program(
-        &artifact.program,
-        &definitions.snapshot(),
-        &Default::default(),
-    )
-    .unwrap();
-    scoped(definitions, artifact)
+/// Verify the fixture before editing the executable records.
+fn adopt_artifact(artifact: KbcArtifact) -> KbcArtifact {
+    verify_program(&artifact.program, &Default::default()).unwrap();
+    artifact
 }

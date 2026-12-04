@@ -5,9 +5,9 @@ use crate::native::{
     binding::{NativeBinding, NativeResult},
     catalog::DeclarationCatalog,
     declarations::{FunctionBuilder, MethodDecl},
-    types::{Type, same_definition},
+    types::Type,
 };
-use kagari_common::identity::{metadata::DefinitionMetadata, table::DefinitionId};
+use kagari_common::identity::definition::DefinitionId;
 use kagari_types::{
     callable::Signature,
     declaration::{FnDecl, NativeDeclaration, host::HostCallPolicy},
@@ -21,7 +21,7 @@ type Configure = Box<dyn FnOnce(&mut FunctionBuilder<'_>) -> NativeResult<()>>;
 
 /// Read-only preparation facts for this exact sealed binding target.
 ///
-/// The scoped declaration includes lowered generic parameters, ordered callable
+/// The exact declaration includes lowered generic parameters, ordered callable
 /// requirements and the concrete result. Factories can pass `declaration()` to
 /// `NativeBinding::declared` and `SelectedCall::from_declaration` without discovering
 /// generated names. The catalog contains the complete sealed dependency graph.
@@ -32,26 +32,23 @@ type Configure = Box<dyn FnOnce(&mut FunctionBuilder<'_>) -> NativeResult<()>>;
 /// explicit requirement owner uses authored-method tokens. Pair template tokens
 /// with `NativeBinding::declared(declaration(), callback)` so their provenance is
 /// retained. Defaults reject explicit owners other than their authored method or
-/// sealed template, comparing complete scoped identities.
+/// sealed template, comparing complete declaration identities.
 ///
 /// Factories run only when a module assembly or checked source batch is prepared.
 pub struct SealedPreparation<'a> {
-    declaration: &'a DefinitionMetadata<NativeDeclaration>,
+    declaration: &'a NativeDeclaration,
     catalog: &'a DeclarationCatalog,
 }
 
 impl<'a> SealedPreparation<'a> {
-    pub(crate) fn new(
-        declaration: &'a DefinitionMetadata<NativeDeclaration>,
-        catalog: &'a DeclarationCatalog,
-    ) -> Self {
+    pub(crate) fn new(declaration: &'a NativeDeclaration, catalog: &'a DeclarationCatalog) -> Self {
         Self {
             declaration,
             catalog,
         }
     }
 
-    pub fn declaration(&self) -> &DefinitionMetadata<NativeDeclaration> {
+    pub fn declaration(&self) -> &NativeDeclaration {
         self.declaration
     }
 
@@ -77,7 +74,7 @@ impl PendingBinding {
     /// its path must be installed with a separate storage adapter.
     pub fn path_operation() -> Self {
         Self::implementation_with_send(|preparation| {
-            NativeBinding::path_operation(&preparation.declaration().records().function)
+            NativeBinding::path_operation(&preparation.declaration().function)
         })
     }
 
@@ -135,20 +132,17 @@ impl PendingBinding {
         self.with_signature(authored.clone(), move |mut binding, preparation| {
             binding.check_policies(&authored)?;
             let target = preparation.declaration();
-            let definitions = target.definitions();
-            if target.records().declaration != template {
+            if target.declaration != template {
                 return Err(conflict(
                     "default preparation target differs from its sealed template",
                 ));
             }
             match &binding.requirement_owner {
-                None => binding.requirement_owner = Some((method, definitions.clone())),
-                Some((owner, scope))
-                    if same_definition(*owner, scope, method, definitions)
-                        || same_definition(*owner, scope, template, definitions) => {}
+                None => binding.requirement_owner = Some(method),
+                Some(owner) if owner == &method || owner == &template => {}
                 Some(_) => return Err(conflict("foreign native default requirement owner")),
             }
-            binding.check(&signature, definitions)?;
+            binding.check(&signature)?;
             Ok(binding)
         })
     }

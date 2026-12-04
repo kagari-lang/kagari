@@ -7,7 +7,7 @@ use crate::{
 };
 
 use kagari_bytecode::program::exports::ExportTarget;
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::{
     exports::{
         ProgramExports,
@@ -30,7 +30,7 @@ impl VerifiedProgram {
             .exports
             .resolve_public_path(root, path, PublicPathKind::Function)?
         {
-            PublicPathTarget::Function(declaration) => Ok(declaration),
+            PublicPathTarget::Function(declaration) => Ok(declaration.clone()),
             _ => Err(PublicPathError::InvalidGraph),
         }
     }
@@ -65,7 +65,9 @@ impl VerifiedProgram {
     /// Return the separate zero-argument root `main` capability, if present.
     /// A private entry is never added to public-path lookup.
     pub fn entry_function(&self) -> Option<ExportTarget> {
-        self.export_targets.get(&self.exports.entry?).copied()
+        self.export_targets
+            .get(self.exports.entry.as_ref()?)
+            .copied()
     }
 }
 
@@ -124,10 +126,10 @@ impl ModuleSnapshot {
             return Err(invalid());
         };
         let code = &self.root.program.code;
-        let Some(target) = code.export_targets.get(&declaration) else {
+        let Some(target) = code.export_targets.get(declaration) else {
             if code.modules.iter().any(|module| {
                 module.named_declarations.iter().any(|record| {
-                    record.declaration == declaration
+                    &record.declaration == declaration
                         && matches!(&record.contract, NamedContract::Function(function)
                             if !function.generic_params.is_empty())
                 })
@@ -170,7 +172,7 @@ fn public_path_error(path: &str, kind: PublicPathKind, error: PublicPathError) -
 
 impl ExecutableModule {
     /// Resolve a public authored function declaration, including unspecialized generics.
-    /// The ID belongs to `definitions()`; it grants neither an executable entry nor
+    /// The ID names the declaration; it grants neither an executable entry nor
     /// private access. This intentional Program-root query supports source updates
     /// without requiring an emitted specialization slot; live Module binding is relative.
     pub fn exported_function_declaration(
@@ -200,6 +202,7 @@ impl ExecutableModule {
 
 #[cfg(test)]
 mod tests {
+    use crate::native::types::TypeRef;
     use crate::test_support::bytecode::load_bytecode;
     use crate::{
         Runtime,
@@ -211,10 +214,7 @@ mod tests {
         module::BytecodeModule,
         program::{BytecodeProgram, ModuleRef},
     };
-    use kagari_common::identity::{
-        DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
-        map::DefinitionContext, metadata::DefinitionMetadata,
-    };
+    use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
     use kagari_compiler::{
         bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir,
     };
@@ -224,6 +224,9 @@ mod tests {
     };
     use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
     use kagari_source::source_database::{SourceDatabase, SourceLayer};
+    use kagari_types::declaration::{
+        TypeDef, TypeDefKind, module::ModuleDecl, native::NativeStorageLayout,
+    };
     use rstest::rstest;
     use std::sync::Arc;
 
@@ -263,11 +266,7 @@ mod tests {
         )
         .unwrap();
         let bytecode = lower_program_to_bytecode(&mir, &Default::default()).unwrap();
-        VerifiedProgram::new(
-            bytecode.into_unverified(),
-            &DefinitionContext::new().unwrap(),
-        )
-        .unwrap()
+        VerifiedProgram::new(bytecode.into_unverified(), &Default::default()).unwrap()
     }
 
     #[test]
@@ -374,7 +373,7 @@ mod tests {
             .exported_function_declaration("api::generic")
             .unwrap();
         assert!(
-            matches!(runtime.capture_module(&child).unwrap().resolve_public_path("generic", PublicPathKind::Function), Ok(PublicPathTarget::Function(id)) if id == generic)
+            matches!(runtime.capture_module(&child).unwrap().resolve_public_path("generic", PublicPathKind::Function), Ok(PublicPathTarget::Function(id)) if *id == generic)
         );
         for result in [
             runtime
@@ -404,7 +403,7 @@ mod tests {
         assert_eq!(runtime.gc_stats(), heap);
     }
 
-    fn navigation_program(updated: bool) -> DefinitionMetadata<BytecodeProgram> {
+    fn navigation_program(updated: bool) -> BytecodeProgram {
         let root = ModuleIdentity::single_file("navigation");
         let prefix = root.child("internal").unwrap();
         let users = prefix.child("users").unwrap();
@@ -456,37 +455,22 @@ mod tests {
             }],
             exports,
         }
-        .metadata(
-            DefinitionContext::new().unwrap().snapshot(),
-            &Default::default(),
-        )
-        .unwrap()
+        .build()
     }
 
     fn assert_live_binding_authority(runtime: &mut Runtime, owner: &Module) {
-        let invalid = DeclarationName::root(owner.namespace.clone()).unwrap();
-        let definitions = DefinitionContext::new().unwrap();
-        let native = definitions
-            .intern_child(
-                definitions
-                    .intern_root(&ModuleIdentity::single_file("unadmitted-binding"))
-                    .unwrap(),
-                DefinitionKind::NativeType,
-                "Uninstalled",
-                0,
-            )
-            .unwrap();
-        let definitions = definitions.snapshot();
-        let native_path = definitions.resolve(native).unwrap().to_name();
-        assert!(
-            runtime
-                .definition_context()
-                .snapshot()
-                .lookup(&native_path)
-                .is_none()
-        );
-        // Malformed paths/declarations and unavailable constructor applications
-        // must not hide failed installation admission or import foreign metadata.
+        let invalid = DefinitionId::root(owner.namespace.clone()).unwrap();
+        let mut declaration = ModuleDecl::new(ModuleIdentity::single_file("unadmitted-binding"));
+        declaration.types.push(TypeDef {
+            name: "Uninstalled".into(),
+            kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
+            fields: vec![],
+            variants: vec![],
+            generic_params: vec![],
+            bounds: vec![],
+        });
+        let native = TypeRef::from_module(&declaration, "Uninstalled").unwrap();
+        // Bad paths and unavailable types must not hide a stale installation.
         let results = [
             (
                 "object",
@@ -529,7 +513,7 @@ mod tests {
             (
                 "native payload",
                 runtime
-                    .bind_native_type_declaration::<i32>(owner, native, &definitions, &[])
+                    .bind_native_type::<i32>(owner, &native, &[])
                     .map(|_| ()),
             ),
         ];
@@ -540,13 +524,6 @@ mod tests {
                 "{name}"
             );
         }
-        assert!(
-            runtime
-                .definition_context()
-                .snapshot()
-                .lookup(&native_path)
-                .is_none()
-        );
     }
 
     #[test]

@@ -46,7 +46,7 @@ use kagari_types::{
     ty::{NominalTy, Ty},
 };
 use rstest::rstest;
-use std::sync::Arc;
+use std::{slice, sync::Arc};
 
 fn load_source(
     source: &str,
@@ -161,7 +161,7 @@ fn protected_native_applications_reuse_environment_and_release_their_old_graphs(
             table
                 .methods
                 .iter()
-                .any(|method| loaded.definition_name(method.method) == Some("twice"))
+                .any(|method| method.method.name() == Some("twice"))
         })
         .unwrap();
     let value = runtime
@@ -174,7 +174,7 @@ fn protected_native_applications_reuse_environment_and_release_their_old_graphs(
         .position(|method| {
             method
                 .as_ref()
-                .is_some_and(|method| loaded.definition_name(method.method) == Some("twice"))
+                .is_some_and(|method| method.method.name() == Some("twice"))
         })
         .unwrap();
     let prepare = |runtime: &mut Runtime, sources: &[MetadataSource<'_>]| {
@@ -218,7 +218,7 @@ fn protected_native_applications_reuse_environment_and_release_their_old_graphs(
                 .operation_ids()
                 .map(move |id| (id, group.get(id).unwrap()))
         })
-        .find(|(_, operation)| loaded.definition_name(operation.requirement.member) == Some("read"))
+        .find(|(_, operation)| operation.requirement.member.name() == Some("read"))
         .unwrap();
     assert_eq!(
         snapshot.operation(&operation.requirement_key, &operation.receiver_identity),
@@ -370,7 +370,7 @@ fn protected_applications_reuse_facts_across_receivers_and_distinguish_types_and
     );
     assert_ne!(application_id(&first), application_id(&fresh));
     let nominal = Ty::Struct(NominalTy {
-        declaration: loaded.bytecode.structures[0].declaration,
+        declaration: loaded.bytecode.structures[0].declaration.clone(),
         arguments: vec![],
         associated_types: Default::default(),
     });
@@ -524,6 +524,30 @@ fn retained_method_transports_binders_witnesses_and_constructions_after_impl_reo
     }
     runtime.publish_staged_reload(candidate).unwrap();
     let current = runtime.select_program(&program).unwrap();
+    let declaration = current
+        .bytecode
+        .private_types
+        .iter()
+        .find(|record| record.declaration.name() == Some("LaterType"))
+        .expect("the replacement really declares LaterType");
+    let later_type = Ty::Tuple(vec![Ty::Struct(NominalTy {
+        declaration: declaration.declaration.clone(),
+        arguments: vec![],
+        associated_types: Default::default(),
+    })]);
+    let admitted_type = runtime
+        .resolve_type_arguments(&current, slice::from_ref(&later_type))
+        .unwrap();
+    assert_eq!(admitted_type[0].ty(), &later_type);
+    let error = runtime
+        .type_arguments(&old, Some(old_environment.types.clone()), &[later_type])
+        .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
+    assert!(
+        error
+            .to_string()
+            .contains("unadmitted type declaration in supplying generation")
+    );
     runtime.collect_garbage().unwrap();
     {
         let exact = admitted.view(&mut runtime).unwrap();
@@ -551,7 +575,7 @@ fn retained_method_transports_binders_witnesses_and_constructions_after_impl_reo
     assert!(environment.types.matches(body));
     for (old_parameter, parameter) in old_body.parameters.iter().zip(&body.parameters) {
         assert_eq!(
-            view.selected.mapping().map(old_parameter.owner).unwrap(),
+            view.selected.mapping().map(&old_parameter.owner).unwrap(),
             parameter.owner
         );
     }
@@ -569,7 +593,7 @@ fn retained_method_transports_binders_witnesses_and_constructions_after_impl_reo
     let requirement = view
         .selected
         .mapping()
-        .remap_closed(&operation.requirement_key, &Default::default())
+        .remap_applied(&operation.requirement_key, &Default::default())
         .unwrap();
     let snapshot = runtime
         .environment_snapshot_in(&current_admitted.sources().unwrap(), &environment)
@@ -683,7 +707,7 @@ fn retained_method_transports_binders_witnesses_and_constructions_after_impl_reo
         .run(|runtime, stack, value| stack.retain_result(runtime, value))
         .unwrap();
     let description = runtime.interface_description(&result).unwrap();
-    let method = description.methods[0].as_ref().unwrap().method;
+    let method = description.methods[0].as_ref().unwrap().method.clone();
     assert_eq!(
         runtime
             .invoke_interface_method(&result, &method, &[])
@@ -992,8 +1016,7 @@ fn witness_preparation_reuses_checked_selections_and_retires_with_its_program() 
         .unwrap();
     let execution = runtime.memory.enter_execution(&runtime.resources).unwrap();
     let mut record =
-        EnvironmentRecord::new(loaded.definitions(), parameters.clone(), arguments.clone())
-            .unwrap();
+        EnvironmentRecord::new(&loaded, parameters.clone(), arguments.clone()).unwrap();
     record.extend_operations(first_call.operations.clone());
     record.set_constructions(first_call.arguments.constructions().clone());
     let environment = runtime
@@ -1039,8 +1062,7 @@ fn witness_preparation_reuses_checked_selections_and_retires_with_its_program() 
     for _ in 0..128 {
         let execution = runtime.memory.enter_execution(&runtime.resources).unwrap();
         let mut record =
-            EnvironmentRecord::new(loaded.definitions(), parameters.clone(), arguments.clone())
-                .unwrap();
+            EnvironmentRecord::new(&loaded, parameters.clone(), arguments.clone()).unwrap();
         record.extend_operations(first_call.operations.clone());
         record.set_constructions(first_call.arguments.constructions().clone());
         let environment = runtime

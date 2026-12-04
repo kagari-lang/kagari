@@ -48,7 +48,13 @@ fn struct_update_fields_keep_explicit_order_and_omitted_declaration_order() {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            names(resolved.fields.iter().map(|field| field.unwrap()).collect()),
+            names(
+                resolved
+                    .fields
+                    .iter()
+                    .map(|field| field.clone().unwrap())
+                    .collect()
+            ),
             explicit
         );
         assert_eq!(names(resolved.base_fields.clone()), omitted);

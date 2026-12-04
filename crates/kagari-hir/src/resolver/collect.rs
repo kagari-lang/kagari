@@ -19,11 +19,7 @@ use kagari_types::visibility::Visibility;
 use smallvec::SmallVec;
 use std::sync::Arc;
 use {
-    kagari_common::{
-        cancellation::CancellationToken,
-        identity::{map::DefinitionContext, mapping::DefinitionMappingError},
-        span::Span,
-    },
+    kagari_common::{cancellation::CancellationToken, span::Span},
     kagari_source::diagnostic::{Diagnostic, DiagnosticKind},
 };
 
@@ -35,8 +31,7 @@ use {
 pub fn resolve_names(
     lowered: &LoweredModule,
 ) -> Result<AnalysisResult<ResolvedNames>, AnalysisError> {
-    let definitions = DefinitionContext::new().map_err(DefinitionMappingError::from)?;
-    let graph = ModuleGraph::build([lowered], &definitions, &Default::default())?;
+    let graph = ModuleGraph::build([lowered], &Default::default())?;
     let unit = graph
         .catalog
         .unit_for_lowering(lowered)

@@ -498,18 +498,11 @@ impl DebugSession {
                     let CallableTarget::Native(import) = frame.target() else {
                         unreachable!("native frame target");
                     };
-                    member
-                        .definitions()
-                        .resolve(
-                            member.bytecode.native_imports[import.index()]
-                                .instance
-                                .declaration,
-                        )
-                        .expect("verified native identity")
-                        .segments()
-                        .last()
+                    member.bytecode.native_imports[import.index()]
+                        .instance
+                        .declaration
+                        .name()
                         .expect("verified native name")
-                        .name
                         .to_owned()
                 }
             },

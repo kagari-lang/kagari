@@ -34,13 +34,13 @@ impl AppliedSchema {
             .native_entries
             .catalog
             .types
-            .get_id(nominal.declaration)
+            .get(&nominal.declaration)
             .ok_or_else(invalid)?;
         let arguments = (0..declared.generic_params.len())
             .map(|index| argument.parameter(runtime, owner, index))
             .collect::<NativeResult<Vec<_>>>()?;
         let environment = Arc::new(TypeBindings::new(
-            &runtime.definition_context().snapshot(),
+            owner,
             declared.generic_params.clone(),
             arguments,
         )?);
@@ -50,14 +50,10 @@ impl AppliedSchema {
             .map_err(|_| RuntimeError::resource_limit("managed field applications"))?;
         for field in &declaration.fields {
             let argument = match &field.ty {
-                FieldTypeSource::Scoped(ty) => {
-                    // Adopt the retained author's scope before binding generic parameters.
-                    let ty = ty.adopt(runtime.definition_context())?;
-                    runtime
-                        .type_arguments(owner, Some(environment.clone()), slice::from_ref(&ty))?
-                        .pop()
-                        .ok_or_else(invalid)?
-                }
+                FieldTypeSource::Scoped(ty) => runtime
+                    .type_arguments(owner, Some(environment.clone()), slice::from_ref(ty.abi()))?
+                    .pop()
+                    .ok_or_else(invalid)?,
                 FieldTypeSource::TypeParameter(index) => {
                     argument.parameter(runtime, owner, *index)?
                 }

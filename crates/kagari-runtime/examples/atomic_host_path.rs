@@ -1,7 +1,5 @@
 //! Declare and bind manual paths once; prepare updates before committing them.
-use kagari_common::identity::{
-    DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::DefinitionKind;
 use kagari_runtime::{
     Runtime,
     error::RuntimeErrorKind,
@@ -30,21 +28,16 @@ use std::sync::{
 
 fn main() {
     let mut module = ModuleBuilder::new("game::state", &Default::default()).unwrap();
-    let field = DefinitionMetadata::checked(
-        DefinitionContext::new().unwrap().snapshot(),
-        FieldDef {
-            name: "hp".into(),
-            ty: Ty::Builtin(BuiltinType::I32),
-            visibility: Visibility::Public,
-            mutable: true,
-            host_policy: Some(HostFieldPolicy {
-                readable: true,
-                path_access: PathAccess::ReadWrite,
-            }),
-        },
-        &Default::default(),
-    )
-    .unwrap();
+    let field = FieldDef {
+        name: "hp".into(),
+        ty: Ty::Builtin(BuiltinType::I32),
+        visibility: Visibility::Public,
+        mutable: true,
+        host_policy: Some(HostFieldPolicy {
+            readable: true,
+            path_access: PathAccess::ReadWrite,
+        }),
+    };
     let mut player = module.define_type("Player").unwrap();
     player
         .external(HostTypePolicy {
@@ -55,45 +48,28 @@ fn main() {
         .unwrap();
     player.field(field).unwrap();
     let player = player.finish().unwrap();
-    let definitions = player.definitions();
-    let hp_field = definitions
-        .lookup_child(player.id(), DefinitionKind::Field, "hp", 0)
-        .unwrap();
+    let hp_field = player.id().child(DefinitionKind::Field, "hp", 0).unwrap();
     let path = module
-        .define_path(
-            DefinitionMetadata::checked(
-                definitions.clone(),
-                HostPathDeclaration {
-                    root: player.id(),
-                    segments: vec![HostPathSegmentDeclaration::Field(hp_field)],
-                    access: PathAccess::ReadWrite,
-                    schema_epoch: 0,
-                },
-                &Default::default(),
-            )
-            .unwrap(),
-        )
+        .define_path(HostPathDeclaration {
+            root: player.id(),
+            segments: vec![HostPathSegmentDeclaration::Field(hp_field)],
+            access: PathAccess::ReadWrite,
+            schema_epoch: 0,
+        })
         .unwrap();
     let preview = module
-        .define_path(
-            DefinitionMetadata::checked(
-                definitions.clone(),
-                HostPathDeclaration {
-                    root: player.id(),
-                    segments: vec![HostPathSegmentDeclaration::Virtual(
-                        HostVirtualSegmentDeclaration {
-                            name: "hp_preview".into(),
-                            result: Ty::Builtin(BuiltinType::I32),
-                            access: PathAccess::ReadOnly,
-                        },
-                    )],
+        .define_path(HostPathDeclaration {
+            root: player.id(),
+            segments: vec![HostPathSegmentDeclaration::Virtual(
+                HostVirtualSegmentDeclaration {
+                    name: "hp_preview".into(),
+                    result: Ty::Builtin(BuiltinType::I32),
                     access: PathAccess::ReadOnly,
-                    schema_epoch: 0,
                 },
-                &Default::default(),
-            )
-            .unwrap(),
-        )
+            )],
+            access: PathAccess::ReadOnly,
+            schema_epoch: 0,
+        })
         .unwrap();
     let hp = Arc::new(AtomicI32::new(10));
     let (read_hp, prepare_hp) = (hp.clone(), hp.clone());

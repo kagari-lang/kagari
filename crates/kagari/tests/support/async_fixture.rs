@@ -14,9 +14,7 @@ use kagari_bytecode::{
     },
     program::ModuleRef,
 };
-use kagari_common::identity::{
-    DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_contract::{
     exports::{ExportNamespace, ProgramExports},
     ids::FunctionRef,
@@ -119,34 +117,13 @@ fn function(
 fn synthetic_program(
     #[cfg(feature = "source")] engine: &KagariEngine,
     catalog: &DeclarationCatalog,
-    declaration: DefinitionMetadata<ModuleDecl>,
+    declaration: ModuleDecl,
 ) -> Compilation {
-    let definitions = DefinitionContext::new().unwrap();
     let future = catalog.future_type().unwrap();
-    let owner = future
-        .definitions()
-        .resolve(future.id())
-        .unwrap()
-        .module()
-        .clone();
+    let owner = future.id().module().clone();
     let future = future.apply([Type::i32()]).unwrap();
-    let future = DefinitionMetadata::checked(
-        future.definitions().unwrap().clone(),
-        future.abi().clone(),
-        &Default::default(),
-    )
-    .unwrap()
-    .import_into(&definitions, &Default::default())
-    .unwrap()
-    .into_records();
-    let declaration = declaration
-        .import_into(&definitions, &Default::default())
-        .unwrap();
-    let request = declaration
-        .records()
-        .native_declarations(declaration.definitions())
-        .unwrap();
-    let declaration = declaration.into_records();
+    let future = future.abi().clone();
+    let request = declaration.native_declarations().unwrap();
     let scalar = Ty::Builtin(BuiltinType::I32);
     let load = I::Move {
         dst: Slot::new(0),
@@ -222,7 +199,7 @@ fn synthetic_program(
     functions.push(run);
     // These SDK fixtures test public host entry, so author the full callable
     // contract from their explicit semantic signatures before serialization.
-    let root = definitions.intern_root(&declaration.identity).unwrap();
+    let root = DefinitionId::root(declaration.identity.clone()).unwrap();
     let mut namespace = ExportNamespace::default();
     let mut public_items = declaration
         .functions
@@ -230,11 +207,11 @@ fn synthetic_program(
         .map(PublicItem::Function)
         .collect::<Vec<_>>();
     for function in &mut functions {
-        let id = definitions
-            .intern_child(root, DefinitionKind::Function, &function.name, 0)
+        let id = root
+            .child(DefinitionKind::Function, &function.name, 0)
             .unwrap();
         function.identity = Some(ConcreteFunctionIdentity {
-            declaration: id,
+            declaration: id.clone(),
             arguments: vec![],
         });
         namespace.functions.insert(function.name.clone(), id);
@@ -270,10 +247,10 @@ fn synthetic_program(
         native_imports: vec![NativeImport {
             receiver_access: request[0].function.method_policy.receiver_access,
             instance: ConcreteFunctionIdentity {
-                declaration: request[0].declaration,
+                declaration: request[0].declaration.clone(),
                 arguments: vec![],
             },
-            binding: request[0].declaration,
+            binding: request[0].declaration.clone(),
             signature: Signature {
                 params: vec![scalar],
                 result: future,
@@ -287,7 +264,7 @@ fn synthetic_program(
         named_declarations: request
             .iter()
             .map(|entry| NamedDeclaration {
-                declaration: entry.declaration,
+                declaration: entry.declaration.clone(),
                 visibility: Visibility::Public,
                 ambiguous_local_body: None,
                 contract: NamedContract::Function(entry.function.clone()),
@@ -328,21 +305,12 @@ fn synthetic_program(
             .unwrap()
     };
     let core_future = core
-        .records()
         .program
         .modules
         .iter()
         .find(|module| module.identity == owner)
         .expect("emitted artifact carries the authored Future owner");
-    let public_items = DefinitionMetadata::checked(
-        core.definitions().clone(),
-        core_future.public_items.clone(),
-        &Default::default(),
-    )
-    .unwrap()
-    .import_into(&definitions, &Default::default())
-    .unwrap()
-    .into_records();
+    let public_items = core_future.public_items.clone();
     let foundation = BytecodeModule {
         identity: owner,
         public_items,
@@ -355,14 +323,12 @@ fn synthetic_program(
             root: ModuleRef::new(0),
             modules: vec![application, foundation],
         }
-        .build(&definitions),
+        .build(),
         Default::default(),
-        &definitions,
         &Default::default(),
     )
     .unwrap();
-    let decoded =
-        KbcArtifact::from_bytes(&artifact.to_bytes(&definitions.snapshot()).unwrap()).unwrap();
+    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     Compilation::from_artifact(decoded, &Default::default(), &Default::default()).unwrap()
 }
 

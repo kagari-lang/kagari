@@ -1,4 +1,5 @@
 //! Canonical emitted bytecode, with all non-local slots resolved to semantic facts.
+use crate::artifact::wire::definition_error;
 use crate::{
     artifact::wire::instruction::canonical_record,
     instruction::{
@@ -8,17 +9,14 @@ use crate::{
     module::{BytecodeFunction, BytecodeModule, CallableTarget},
     program::{
         ModuleRef,
-        updates::{call, context::Context, mapping_error},
+        updates::{call, context::Context, reference_error},
     },
 };
 use bincode::{serialize, serialized_size};
+use kagari_common::identity::wire::PortableDefinitionTable;
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        mapping::DefinitionMappingError,
-        scoped::DefinitionReferences,
-        table::{DefinitionTable, wire::DefinitionEncoding},
-    },
+    identity::{references::DefinitionReferences, wire::DefinitionEncoding},
 };
 use kagari_contract::{
     callable::construction::evidence::{
@@ -51,7 +49,6 @@ pub(super) fn extract(
     budget: &mut Budget<'_>,
 ) -> Result<BodyRecord, UpdateError> {
     let modules = context.modules;
-    let definitions = context.definitions;
     let cancel = context.cancel;
     budget.records(1)?;
     let identity = function
@@ -237,7 +234,8 @@ pub(super) fn extract(
                     .get(slot.index())
                     .ok_or(UpdateError::InvalidEvidence)?
                     .contract
-                    .declaration;
+                    .declaration
+                    .clone();
                 operands.push(CanonicalOperand::Declaration(declaration));
                 *slot = ModuleSlot::new(0);
             }
@@ -272,7 +270,8 @@ pub(super) fn extract(
                         .structures
                         .get(structure.index())
                         .ok_or(UpdateError::InvalidEvidence)?
-                        .declaration,
+                        .declaration
+                        .clone(),
                 ));
                 *structure = StructId::new(0);
             }
@@ -284,7 +283,8 @@ pub(super) fn extract(
                         .enumerations
                         .get(enumeration.index())
                         .ok_or(UpdateError::InvalidEvidence)?
-                        .declaration,
+                        .declaration
+                        .clone(),
                 ));
                 *enumeration = EnumId::new(0);
             }
@@ -295,7 +295,8 @@ pub(super) fn extract(
                         .structures
                         .get(field.structure.index())
                         .ok_or(UpdateError::InvalidEvidence)?
-                        .declaration,
+                        .declaration
+                        .clone(),
                 ));
                 field.structure = StructId::new(0);
             }
@@ -312,7 +313,7 @@ pub(super) fn extract(
                     .get(owner.index())
                     .and_then(|module| module.interface_tables.get(implementation.index()))
                     .ok_or(UpdateError::InvalidEvidence)?;
-                operands.push(CanonicalOperand::Declaration(table.declaration));
+                operands.push(CanonicalOperand::Declaration(table.declaration.clone()));
                 *owner = ModuleRef::new(0);
                 *implementation = InterfaceTableRef::new(0);
             }
@@ -328,8 +329,8 @@ pub(super) fn extract(
                 for declaration in &module.path_declarations {
                     budget.visit()?;
                     if declaration
-                        .contract(&module.external_types, definitions)?
-                        .fingerprint(definitions)?
+                        .contract(&module.external_types)?
+                        .fingerprint()?
                         == record.contract_fingerprint
                     {
                         found = Some(declaration);
@@ -337,7 +338,7 @@ pub(super) fn extract(
                     }
                 }
                 let declaration = found.ok_or(UpdateError::InvalidEvidence)?;
-                let encoding = references(declaration, &mut operands, definitions, cancel, budget)?;
+                let encoding = references(declaration, &mut operands, cancel, budget)?;
                 operands.push(bytes(
                     &PathDeclarationRecord::encode(declaration, &encoding, cancel)?,
                     budget,
@@ -376,7 +377,8 @@ pub(super) fn extract(
                         .interface_tables
                         .get(implementation.index())
                         .ok_or(UpdateError::InvalidEvidence)?
-                        .declaration;
+                        .declaration
+                        .clone();
                     let semantic = &function.metadata.semantic;
                     let receiver = semantic
                         .slots
@@ -418,7 +420,8 @@ pub(super) fn extract(
                     .structures
                     .get(structure.index())
                     .ok_or(UpdateError::InvalidEvidence)?
-                    .declaration,
+                    .declaration
+                    .clone(),
                 arguments: arguments.clone(),
                 associated_types: Default::default(),
             })),
@@ -441,7 +444,8 @@ pub(super) fn extract(
                     .enumerations
                     .get(enumeration.index())
                     .ok_or(UpdateError::InvalidEvidence)?
-                    .declaration,
+                    .declaration
+                    .clone(),
                 arguments: arguments.clone(),
                 associated_types: Default::default(),
             })),
@@ -452,7 +456,8 @@ pub(super) fn extract(
                         .structures
                         .get(field.structure.index())
                         .ok_or(UpdateError::InvalidEvidence)?
-                        .declaration,
+                        .declaration
+                        .clone(),
                     arguments: field.arguments.clone(),
                     associated_types: Default::default(),
                 }))
@@ -467,7 +472,7 @@ pub(super) fn extract(
                 budget,
             )?;
         }
-        let encoding = references(&normalized, &mut operands, definitions, cancel, budget)?;
+        let encoding = references(&normalized, &mut operands, cancel, budget)?;
         operands.push(bytes(
             &canonical_record(&normalized, &encoding, cancel)?,
             budget,
@@ -484,30 +489,24 @@ pub(super) fn extract(
 fn references(
     value: &impl DefinitionReferences,
     operands: &mut Vec<CanonicalOperand>,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
     budget: &mut Budget<'_>,
 ) -> Result<DefinitionEncoding, UpdateError> {
     let mut references = HashSet::new();
     value.visit_definition_ids(
         &mut |id| {
-            budget.visit().map_err(mapping_error)?;
-            references.insert(*id);
+            budget.visit().map_err(reference_error)?;
+            references.insert(id.clone());
             Ok(())
         },
         cancel,
     )?;
-    let encoding = definitions
-        .encode(references.iter().copied())
-        .map_err(DefinitionMappingError::from)?;
+    let encoding = PortableDefinitionTable::encode(&references).map_err(definition_error)?;
     let mut references = references
         .into_iter()
         .map(|id| {
             Ok((
-                encoding
-                    .reference(id)
-                    .map_err(DefinitionMappingError::from)?
-                    .index(),
+                encoding.reference(&id).map_err(definition_error)?.index(),
                 id,
             ))
         })
@@ -617,11 +616,7 @@ fn classification_contract(
         // the executable identity, not a retained call or certificate association.
         // Callable adapters use receiver/interface arguments, not inherited ones.
         if !context.bodies.contains(parent)
-            || context
-                .definitions
-                .parent(identity.declaration)
-                .map_err(DefinitionMappingError::from)?
-                != Some(parent.declaration)
+            || identity.declaration.parent() != Some(&parent.declaration)
             || (!matches!(classification, BodyClassification::Adapter(_))
                 && identity.arguments != parent.arguments)
         {
@@ -635,7 +630,7 @@ fn classification_contract(
                 && slot.initializer == function.id
                 && function.identity.as_ref().is_some_and(|identity| {
                     slot.contract
-                        .accepts_initializer_identity(identity.declaration, context.definitions)
+                        .accepts_initializer_identity(identity.declaration.clone())
                 })
         })
     {
@@ -652,12 +647,10 @@ fn classification_contract(
     // intrinsic. Only module-owned protocol recipes or verified bridge methods qualify.
     if let BodyClassification::IntrinsicAdapter(identity) = classification
         && !context.bridges.contains(identity)
-        && context
-            .definitions
-            .parent(identity.declaration)
-            .ok()
-            .flatten()
-            != context.definitions.lookup_root(&module.identity)
+        && !identity
+            .declaration
+            .parent()
+            .is_some_and(|parent| parent.is_root() && parent.module() == &module.identity)
     {
         return Err(UpdateError::InvalidEvidence);
     }

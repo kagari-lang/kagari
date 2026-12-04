@@ -20,7 +20,7 @@ use std::io::{self, Write};
 
 pub(super) fn write(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     resolution: &Resolution<'_>,
     owner: usize,
     slot: usize,
@@ -39,7 +39,7 @@ pub(super) fn write(
         writer,
         "  @{owner}:native#{slot} {} binding={} receiver_access={} installation=not_checked",
         contracts::instance(context, instance),
-        context.definition(*binding),
+        context.definition(binding),
         contracts::access(*receiver_access)
     )?;
     writeln!(
@@ -74,13 +74,13 @@ pub(super) fn write(
     }
     contracts::operations(writer, context, resolution, "    ", callables)?;
     // The retained declaration may belong to a different module than the import.
-    let declaration = resolution.native_declaration(instance.declaration);
+    let declaration = resolution.native_declaration(instance.declaration.clone());
     write_declaration(writer, context, declaration)
 }
 
 fn write_declaration(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     declaration: &NativeDeclaration,
 ) -> io::Result<()> {
     let NativeDeclaration {
@@ -93,14 +93,14 @@ fn write_declaration(
     writeln!(
         writer,
         "    declaration {}",
-        context.definition(*declaration)
+        context.definition(declaration)
     )?;
     if let Some(op) = path_operation {
         writeln!(
             writer,
             "      path_operation={:?} root={} epoch={} segments={}",
             op.kind,
-            context.definition(op.path.root),
+            context.definition(&op.path.root),
             op.path.schema_epoch,
             op.path.segments.len()
         )?;

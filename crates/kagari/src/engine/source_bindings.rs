@@ -10,12 +10,7 @@ use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
     identity::{
         DefinitionKind, ModuleIdentity,
-        definition::{DefinitionId as DeclarationName, DefinitionIdError},
-        map::DefinitionContext,
-        mapping::{DefinitionMapper, DefinitionMappingError},
-        metadata::DefinitionMetadata,
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::DefinitionId,
+        definition::{DefinitionId, DefinitionIdError},
     },
 };
 use kagari_hir::{
@@ -75,7 +70,7 @@ pub enum NativeTarget<'a> {
 pub struct NativeBindings<'a> {
     declaration: &'a ModuleDecl,
     entries: Vec<PendingTarget>,
-    storage: Vec<(DeclarationName, NativeStorage)>,
+    storage: Vec<(DefinitionId, NativeStorage)>,
 }
 
 impl fmt::Debug for NativeBindings<'_> {
@@ -95,12 +90,8 @@ impl fmt::Debug for NativeBindings<'_> {
     }
 }
 
-type Configure = Box<
-    dyn FnOnce(
-        &DefinitionMetadata<FnDecl>,
-        &DeclarationCatalog,
-    ) -> NativeResult<DefinitionMetadata<NativeCallableContract>>,
->;
+type Configure =
+    Box<dyn FnOnce(&FnDecl, &DeclarationCatalog) -> NativeResult<NativeCallableContract>>;
 
 struct PendingTarget {
     target: OwnedTarget,
@@ -125,7 +116,7 @@ impl<'a> NativeBindings<'a> {
     /// Register a real storage descriptor for a locally declared managed `native type`.
     /// The descriptor supplies no names, signatures, or permission to run code.
     pub fn bind_storage(&mut self, name: &str, storage: NativeStorage) -> Result<(), BindingError> {
-        let target = DeclarationName::root(self.declaration.identity().clone())?.child(
+        let target = DefinitionId::root(self.declaration.identity().clone())?.child(
             DefinitionKind::NativeType,
             name,
             0,
@@ -140,7 +131,7 @@ impl<'a> NativeBindings<'a> {
         Ok(())
     }
 
-    pub(super) fn take_storage(&mut self) -> Vec<(DeclarationName, NativeStorage)> {
+    pub(super) fn take_storage(&mut self) -> Vec<(DefinitionId, NativeStorage)> {
         mem::take(&mut self.storage)
     }
 
@@ -163,10 +154,7 @@ impl<'a> NativeBindings<'a> {
     pub fn bind_contract(
         &mut self,
         target: NativeTarget<'_>,
-        configure: impl FnOnce(
-            &DefinitionMetadata<FnDecl>,
-            &DeclarationCatalog,
-        ) -> NativeResult<DefinitionMetadata<NativeCallableContract>>
+        configure: impl FnOnce(&FnDecl, &DeclarationCatalog) -> NativeResult<NativeCallableContract>
         + 'static,
         preparation: PendingBinding,
     ) -> Result<(), BindingError> {
@@ -206,47 +194,6 @@ pub struct NativeCallableContract {
     /// Ordered operation slots. Repeating a requirement retains both slots.
     pub callable_requirements: Vec<NativeCallableRequirement>,
     pub concrete_result: Option<Ty>,
-}
-
-impl DefinitionReferences for NativeCallableContract {
-    fn visit_definition_ids(
-        &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionMappingError>,
-        cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
-        self.callable_requirements
-            .visit_definition_ids(visit, cancel)?;
-        if let Some(operation) = &self.path_operation {
-            operation.visit_definition_ids(visit, cancel)?;
-        }
-        if let Some(result) = &self.concrete_result {
-            result.visit_definition_ids(visit, cancel)?;
-        }
-        Ok(())
-    }
-}
-
-impl RemapDefinitions for NativeCallableContract {
-    fn remap_definitions(
-        &self,
-        mapper: &mut DefinitionMapper<'_>,
-    ) -> Result<Self, DefinitionMappingError> {
-        Ok(Self {
-            host_policy: self.host_policy.clone(),
-            receiver_access: self.receiver_access,
-            path_operation: self
-                .path_operation
-                .as_ref()
-                .map(|operation| operation.remap_definitions(mapper))
-                .transpose()?,
-            callable_requirements: self.callable_requirements.remap_definitions(mapper)?,
-            concrete_result: self
-                .concrete_result
-                .as_ref()
-                .map(|result| result.remap_definitions(mapper))
-                .transpose()?,
-        })
-    }
 }
 
 /// A pending binding could not be associated with a checked provider declaration.
@@ -297,9 +244,7 @@ pub enum BindingError {
     #[error(transparent)]
     Analysis(#[from] AnalysisError),
     #[error(transparent)]
-    Identity(#[from] DefinitionMappingError),
-    #[error(transparent)]
-    DeclarationName(#[from] DefinitionIdError),
+    DefinitionId(#[from] DefinitionIdError),
     #[error(transparent)]
     Contract(#[from] Box<RuntimeError>),
 }
@@ -353,10 +298,10 @@ pub(super) fn check_bindings(
             cancel.check()?;
             let selected = entry.target.select(file, cancel)?;
             let declaration = signature::project(file, &entry.target, &selected, cancel)?;
-            let CallableImplementation::Native(id) = declaration.records().implementation else {
+            let CallableImplementation::Native(id) = &declaration.implementation else {
                 unreachable!("checked native binding")
             };
-            if !seen.insert(id) {
+            if !seen.insert(id.clone()) {
                 return Err(BindingError::DuplicateTarget {
                     module: captured.declaration.identity().clone(),
                     target: entry.target.to_string(),
@@ -418,47 +363,38 @@ fn matches_declaration(file: &SourceFile, declaration: &ModuleDecl) -> bool {
 
 /// A checked source target. No Host metadata has been configured and no factory has run.
 pub(super) struct CheckedNativeBinding {
-    declaration: DefinitionMetadata<FnDecl>,
+    declaration: FnDecl,
     configure: Option<Configure>,
     preparation: PendingBinding,
 }
 
 impl CheckedNativeBinding {
-    /// Adopt into the Runtime batch's definition context before configuring Host facts.
-    /// `catalog` is the selected provider catalog from that context. The result is
+    /// Configure Host facts against the selected provider catalog. The result is
     /// input to Runtime sealing, not authority to run a factory or install a callback.
     pub(super) fn configure(
         self,
-        context: &DefinitionContext,
         catalog: &DeclarationCatalog,
         cancel: &CancellationToken,
     ) -> Result<ConfiguredNativeBinding, BindingError> {
         cancel.check()?;
-        let declaration = self.declaration.import_into(context, cancel)?;
+        let mut function = self.declaration;
         let contract = match self.configure {
-            Some(configure) => configure(&declaration, catalog)
-                .map_err(Box::new)?
-                .import_into(context, cancel)?
-                .into_records(),
+            Some(configure) => configure(&function, catalog).map_err(Box::new)?,
             None => NativeCallableContract::default(),
         };
-        let mut function = declaration.into_records();
+        cancel.check()?;
         function.host_policy = contract.host_policy;
         function.method_policy.receiver_access = contract.receiver_access;
-        let CallableImplementation::Native(declaration) = function.implementation else {
+        let CallableImplementation::Native(declaration) = &function.implementation else {
             unreachable!("checked native binding")
         };
-        let declaration = DefinitionMetadata::checked(
-            context.snapshot(),
-            NativeDeclaration {
-                declaration,
-                function,
-                path_operation: contract.path_operation,
-                concrete_result: contract.concrete_result,
-                callable_requirements: contract.callable_requirements,
-            },
-            cancel,
-        )?;
+        let declaration = NativeDeclaration {
+            declaration: declaration.clone(),
+            function,
+            path_operation: contract.path_operation,
+            concrete_result: contract.concrete_result,
+            callable_requirements: contract.callable_requirements,
+        };
         Ok(ConfiguredNativeBinding {
             declaration,
             preparation: self.preparation,
@@ -470,6 +406,6 @@ impl CheckedNativeBinding {
 /// Inherited defaults are not additional bindings. Runtime can lower a private
 /// default template while passing the original authored signature to its adapter.
 pub(super) struct ConfiguredNativeBinding {
-    pub(super) declaration: DefinitionMetadata<NativeDeclaration>,
+    pub(super) declaration: NativeDeclaration,
     pub(super) preparation: PendingBinding,
 }

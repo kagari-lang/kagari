@@ -3,9 +3,17 @@
 mod display;
 pub mod semantic;
 
-use crate::collections::{HashMap, HashSet};
-use crate::typeck::{GenericBounds, associated};
-use kagari_common::identity::table::DefinitionId;
+use crate::{
+    collections::{HashMap, HashSet},
+    typeck::{GenericBounds, associated},
+};
+use kagari_common::{
+    cancellation::CancellationToken,
+    identity::{
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
+    },
+};
 use kagari_types::{range::RangeKind, scalar::BuiltinType, surface as standard_surface};
 use std::{
     collections::BTreeMap,
@@ -205,7 +213,7 @@ impl TypeId {
                     != &Self::Projection {
                         receiver: Box::new(receiver.clone()),
                         interface: Box::new(projected.clone()),
-                        member: *member,
+                        member: member.clone(),
                         arguments: vec![],
                     })
                     .then(|| output.clone());
@@ -213,7 +221,7 @@ impl TypeId {
             (projected != interface).then(|| Self::Projection {
                 receiver: Box::new(receiver.clone()),
                 interface: Box::new(interface.clone()),
-                member: *member,
+                member: member.clone(),
                 arguments: vec![],
             })
         })
@@ -252,9 +260,16 @@ pub fn supports_array_repetition(
     true
 }
 
-mod mapping;
-
 mod shape;
+
+impl TypeId {
+    pub(crate) fn check_resource_limits(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
+        self.visit_definition_ids(&mut |_| Ok(()), cancel)
+    }
+}
 
 impl TypeSubstitution {
     /// Records/replaces the `Self` type for a declaring owner.
@@ -317,11 +332,11 @@ impl NominalType {
     /// Substitutes generic/Self occurrences in arguments and associated outputs.
     pub fn instantiate(&self, substitution: &TypeSubstitution) -> Self {
         Self {
-            declaration: self.declaration,
+            declaration: self.declaration.clone(),
             associated_types: self
                 .associated_types
                 .iter()
-                .map(|(id, ty)| (*id, ty.instantiate(substitution)))
+                .map(|(id, ty)| (id.clone(), ty.instantiate(substitution)))
                 .collect(),
             arguments: self
                 .arguments
@@ -333,11 +348,11 @@ impl NominalType {
 
     fn map_arguments(&self, mut map: impl FnMut(&TypeId) -> TypeId) -> Self {
         Self {
-            declaration: self.declaration,
+            declaration: self.declaration.clone(),
             associated_types: self
                 .associated_types
                 .iter()
-                .map(|(id, ty)| (*id, map(ty)))
+                .map(|(id, ty)| (id.clone(), map(ty)))
                 .collect(),
             arguments: self.arguments.iter().map(&mut map).collect(),
         }
@@ -469,7 +484,7 @@ impl TypeId {
                 arguments: arguments.iter().map(&mut map).collect(),
                 receiver: Box::new(map(receiver)),
                 interface: Box::new(interface.map_arguments(map)),
-                member: *member,
+                member: member.clone(),
             },
             _ => self.clone(),
         }
@@ -525,7 +540,7 @@ impl TypeId {
                     arguments: vec![Self::Unknown; arguments.len()],
                     receiver: Box::new(Self::Unknown),
                     interface: Box::new(interface.map_arguments(|_| Self::Unknown)),
-                    member: *member,
+                    member: member.clone(),
                 },
                 _ => source.clone(),
             };

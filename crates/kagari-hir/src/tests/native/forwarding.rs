@@ -26,11 +26,11 @@ fn qualified_forwarding_call_retains_its_binders() {
         file.result().diagnostics()
     );
     snapshot.check_program(id, &cancel).unwrap();
-    let definitions = file.definitions();
+    let definitions = file.declarations();
     let root = definitions
-        .lookup_root(file.source().module_identity())
+        .source_root(file.source().module_identity())
         .unwrap();
-    let child = |id, kind, name| definitions.lookup_child(id, kind, name, 0).unwrap();
+    let child = |id, kind, name| definitions.member(id, kind, name, 0).unwrap().clone();
     let forward = child(root, DefinitionKind::Trait, "Forward");
     let reverse = child(root, DefinitionKind::Trait, "Reverse");
     let owner = child(root, DefinitionKind::Impl, "");
@@ -41,19 +41,22 @@ fn qualified_forwarding_call_retains_its_binders() {
             name: String::new(),
         })
     };
-    let s = generic(owner, 0);
-    let d = generic(owner, 1);
-    let m = generic(child(owner, DefinitionKind::Method, "route"), 0);
+    let s = generic(owner.clone(), 0);
+    let d = generic(owner.clone(), 1);
+    let m = generic(child(&owner, DefinitionKind::Method, "route").clone(), 0);
     let facts = file.result().facts();
     let table = facts.typed.type_table();
     let (_, header, receiver, _, bounds, _) = table
         .implementation_entries()
         .find(|(id, ..)| **id == owner)
         .unwrap();
-    assert_eq!((header.declaration, receiver), (reverse, &s));
+    assert_eq!(
+        (header.declaration.clone(), receiver),
+        (reverse.clone(), &s)
+    );
     assert_eq!(header.arguments.as_slice(), slice::from_ref(&d));
     assert_eq!(
-        header.associated_types[&child(reverse, DefinitionKind::AssociatedType, "Output")],
+        header.associated_types[&child(&reverse, DefinitionKind::AssociatedType, "Output")],
         d
     );
     let hir = &facts.lowered.module;
@@ -68,8 +71,11 @@ fn qualified_forwarding_call_retains_its_binders() {
     let CallTarget::TraitMethod { method, interface } = &call.target else {
         panic!("not an ordinary trait call: {call:?}")
     };
-    assert_eq!(*method, child(forward, DefinitionKind::Method, "route"));
-    assert_eq!(interface.declaration, forward);
+    assert_eq!(
+        *method,
+        child(&forward, DefinitionKind::Method, "route").clone()
+    );
+    assert_eq!(interface.declaration, forward.clone());
     assert_eq!(interface.arguments.as_slice(), slice::from_ref(&s));
     assert_eq!(bounds[&d].as_slice(), slice::from_ref(interface));
     assert!(call.receiver.is_none());

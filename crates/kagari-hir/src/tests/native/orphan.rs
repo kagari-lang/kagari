@@ -77,15 +77,9 @@ fn trait_package_and_ordered_inputs_control_orphans() {
                 .facts()
                 .aggregates
                 .implementations()
-                .find(|item| file.definitions().resolve(item.id).unwrap().module() == &importer)
+                .find(|item| item.id.module() == &importer)
                 .unwrap();
-            assert_eq!(
-                file.definitions()
-                    .resolve(header.trait_type.declaration)
-                    .unwrap()
-                    .module(),
-                &api
-            );
+            assert_eq!(header.trait_type.declaration.module(), &api);
         }
     }
 }

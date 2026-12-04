@@ -1,12 +1,8 @@
 //! Source/semantic identity is distinct from runtime slots and display spelling.
 mod codec;
 pub mod definition;
-pub mod map;
-pub mod mapping;
-pub mod metadata;
 mod package;
-pub mod scoped;
-pub mod table;
+pub mod references;
 pub mod wire;
 use crate::identifier::is_identifier;
 use serde::{Deserialize, Serialize};

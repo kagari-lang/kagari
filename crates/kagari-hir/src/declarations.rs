@@ -27,11 +27,9 @@ use crate::{
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
     identity::{
-        DefinitionKind,
-        definition::DefinitionId as DeclarationName,
-        map::DefinitionContext,
-        mapping::DefinitionMappingError,
-        table::{DefinitionId, DefinitionTable},
+        DefinitionKind, ModuleIdentity,
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, check_cancel},
     },
     span::Span,
 };
@@ -52,14 +50,14 @@ pub struct AnalysisId(u64);
 
 /// Analysis-qualified identity of a parameter or local binding for navigation.
 ///
-/// Combines an analysis identity, a scoped owning-body definition and the resolved
+/// Combines an analysis identity, a named owning-body definition and the resolved
 /// local slot. Equal source text/slot numbers in another analysis do not identify
 /// the same binding. Unlike a portable definition path, this is snapshot-local.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BindingId {
     /// Analysis instance that owns the binding record.
     pub analysis: AnalysisId,
-    /// Scoped definition identity of the owning function or constant.
+    /// Named definition identity of the owning function or constant.
     pub body: DefinitionId,
     /// Parameter/local resolver handle qualified by the enclosing analysis/body.
     slot: ResolvedName,
@@ -68,7 +66,7 @@ pub struct BindingId {
 /// Semantic declaration identity, distinguishing nominal definitions, binders and body locals.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DeclarationId {
-    /// Scoped identity of a named definition.
+    /// Canonical identity of a named definition.
     Definition(DefinitionId),
     /// A binder identified by its declaring owner and ordinal, not spelling.
     GenericParameter {
@@ -119,12 +117,11 @@ impl Declaration {
 /// resolved local/member handle -> targets -> Declaration { id, name, origin }
 /// DeclarationId               -> identities -> local/member handle -> targets
 /// generic parameter           -> owner definition + ordinal
-/// parameter/local binding     -> AnalysisId + scoped body definition + local slot
+/// parameter/local binding     -> AnalysisId + named body definition + local slot
 /// ```
 ///
-/// `collect_named` registers headers/members directly in the shared definition
-/// context before signatures are checked. `with_bindings` adds parameters and locals
-/// under those existing body identities. Publication retains the matching prefix.
+/// The source catalog shares authored names across analysis stages. `with_bindings`
+/// adds parameters and locals under those existing body identities.
 /// Import lookup tables are shared inputs, not copied into every declaration.
 #[derive(Debug, Clone)]
 pub struct Declarations {
@@ -137,15 +134,85 @@ pub struct Declarations {
     /// Shared access-checked namespace catalog.
     catalog: Arc<NamespaceCatalog>,
     analysis: AnalysisId,
-    definitions: DefinitionTable,
-    /// Shared definition interning context; publication retains a matching table snapshot.
-    context: DefinitionContext,
-    /// Local name/member keys to identity and navigation records.
+    source: Option<Arc<SourceDeclarations>>,
+    bindings: DeclarationRecords,
+    /// Omitted implementation methods declared by a resolved trait header.
+    implicit_methods: HashMap<DefinitionId, HashMap<DefinitionId, DefinitionId>>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct DeclarationRecords {
     targets: HashMap<DeclarationKey, Declaration>,
-    /// Reverse identity lookup; binding keys include analysis identity.
     identities: HashMap<DeclarationId, DeclarationKey>,
-    /// Local implementation slots to semantic definition identities.
-    impl_identities: HashMap<ImplId, DefinitionId>,
+}
+
+/// One declaration inventory budget per source query, shared with implicit placements.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DeclarationBudget(usize);
+
+impl Default for DeclarationBudget {
+    fn default() -> Self {
+        Self(1_000_000)
+    }
+}
+
+impl DeclarationBudget {
+    fn reserve(&mut self) -> Result<(), DefinitionReferenceError> {
+        self.0 = self
+            .0
+            .checked_sub(1)
+            .ok_or(DefinitionReferenceError::LimitExceeded)?;
+        Ok(())
+    }
+}
+
+/// Source-owned declaration records, indexed by authored handles and member names.
+#[derive(Debug, Clone)]
+pub(crate) struct SourceDeclarations {
+    root: DefinitionId,
+    records: DeclarationRecords,
+    implementations: HashMap<ImplId, DefinitionId>,
+    members: MemberNames,
+}
+
+type NamesByKind = HashMap<(DefinitionKind, u32), HashMap<String, DefinitionId>>;
+
+#[derive(Debug, Clone, Default)]
+struct MemberNames(HashMap<DefinitionId, NamesByKind>);
+
+impl MemberNames {
+    fn member(
+        &self,
+        parent: &DefinitionId,
+        kind: DefinitionKind,
+        name: &str,
+        occurrence: u32,
+    ) -> Option<&DefinitionId> {
+        self.0.get(parent)?.get(&(kind, occurrence))?.get(name)
+    }
+
+    fn insert(
+        &mut self,
+        parent: &DefinitionId,
+        kind: DefinitionKind,
+        name: &str,
+        occurrence: u32,
+    ) -> Result<DefinitionId, DefinitionReferenceError> {
+        let names = self
+            .0
+            .entry(parent.clone())
+            .or_default()
+            .entry((kind, occurrence))
+            .or_default();
+        if let Some(id) = names.get(name) {
+            return Ok(id.clone());
+        }
+        let id = parent
+            .child(kind, name, occurrence)
+            .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+        names.insert(name.into(), id.clone());
+        Ok(id)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -165,51 +232,61 @@ impl From<ResolvedName> for DeclarationKey {
 }
 
 impl Declarations {
-    /// Construct empty recovery facts without assigning an identity to an invalid source module.
-    pub(crate) fn empty(names: &DeclarationNames, context: &DefinitionContext) -> Self {
-        let analysis = AnalysisId(
-            NEXT_ANALYSIS
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-                .expect("analysis identity exhausted"),
-        );
+    pub(crate) fn new(names: &DeclarationNames, lowered: &LoweredModule) -> Self {
         Self {
             language_items: BTreeMap::new(),
             imported_types: Default::default(),
             names: names.items.clone(),
             catalog: names.catalog.clone(),
-            analysis,
-            definitions: context.snapshot(),
-            context: context.clone(),
-            targets: HashMap::default(),
-            identities: HashMap::default(),
-            impl_identities: HashMap::default(),
+            analysis: next_analysis(),
+            source: names
+                .catalog
+                .unit_for_lowering(lowered)
+                .and_then(|unit| names.catalog.source_declarations(&unit).cloned()),
+            bindings: DeclarationRecords::default(),
+            implicit_methods: HashMap::default(),
         }
     }
+}
 
-    /// Register header/member identities before checking signatures; failed collection publishes no facts.
-    pub(crate) fn collect_named(
-        source: &SourceFile,
+fn next_analysis() -> AnalysisId {
+    AnalysisId(
+        NEXT_ANALYSIS
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .expect("analysis identity exhausted"),
+    )
+}
+
+impl SourceDeclarations {
+    /// Collects authored identities before import and signature resolution.
+    pub(crate) fn collect(
         lowered: &LoweredModule,
-        names: &DeclarationNames,
-        context: &DefinitionContext,
+        budget: &mut DeclarationBudget,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
-        cancel
-            .check()
-            .map_err(|_| DefinitionMappingError::Cancelled)?;
-        let root = context.intern_root(source.module_identity())?;
+    ) -> Result<Self, DefinitionReferenceError> {
+        check_cancel(cancel)?;
+        budget.reserve()?;
+        let source = &lowered.source;
+        let root = DefinitionId::root(source.module_identity().clone())
+            .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
         let mut builder = Builder {
             source,
             module: &lowered.module,
             cancel,
-            result: Self::empty(names, context),
+            budget,
+            result: Self {
+                root: root.clone(),
+                records: DeclarationRecords::default(),
+                implementations: HashMap::default(),
+                members: MemberNames::default(),
+            },
             occurrences: HashMap::default(),
         };
         let module = &lowered.module;
         for item in &module.functions {
             cancel
                 .check()
-                .map_err(|_| DefinitionMappingError::Cancelled)?;
+                .map_err(|_| DefinitionReferenceError::Cancelled)?;
             let kind = match item.kind {
                 FunctionKind::User => DefinitionKind::Function,
                 FunctionKind::Local { .. }
@@ -218,7 +295,7 @@ impl Declarations {
             };
             let owner = builder.definition(
                 ResolvedName::Function(item.id),
-                root,
+                &root,
                 kind,
                 &item.name,
                 item.origin.diagnostic_name(item.name_span),
@@ -231,10 +308,10 @@ impl Declarations {
             }
             cancel
                 .check()
-                .map_err(|_| DefinitionMappingError::Cancelled)?;
+                .map_err(|_| DefinitionReferenceError::Cancelled)?;
             builder.definition(
                 ResolvedName::Const(item.id),
-                root,
+                &root,
                 DefinitionKind::Const,
                 &item.name,
                 item.origin.diagnostic_name(item.name_span),
@@ -243,10 +320,10 @@ impl Declarations {
         for item in &module.statics {
             cancel
                 .check()
-                .map_err(|_| DefinitionMappingError::Cancelled)?;
+                .map_err(|_| DefinitionReferenceError::Cancelled)?;
             builder.definition(
                 ResolvedName::Static(item.id),
-                root,
+                &root,
                 DefinitionKind::Static,
                 &item.name,
                 item.origin.diagnostic_name(item.name_span),
@@ -255,10 +332,10 @@ impl Declarations {
         for item in &module.modules {
             cancel
                 .check()
-                .map_err(|_| DefinitionMappingError::Cancelled)?;
+                .map_err(|_| DefinitionReferenceError::Cancelled)?;
             builder.definition(
                 ResolvedName::Module(item.id),
-                root,
+                &root,
                 DefinitionKind::Module,
                 &item.name,
                 item.origin.diagnostic_name(item.name_span),
@@ -267,10 +344,10 @@ impl Declarations {
         for item in &module.type_aliases {
             cancel
                 .check()
-                .map_err(|_| DefinitionMappingError::Cancelled)?;
+                .map_err(|_| DefinitionReferenceError::Cancelled)?;
             let owner = builder.definition(
                 ResolvedName::TypeAlias(item.id),
-                root,
+                &root,
                 DefinitionKind::TypeAlias,
                 &item.name,
                 item.origin.diagnostic_name(item.name_span),
@@ -280,10 +357,10 @@ impl Declarations {
         for item in &module.native_types {
             cancel
                 .check()
-                .map_err(|_| DefinitionMappingError::Cancelled)?;
+                .map_err(|_| DefinitionReferenceError::Cancelled)?;
             let owner = builder.definition(
                 ResolvedName::NativeType(item.id),
-                root,
+                &root,
                 item.definition_kind(),
                 &item.name,
                 item.origin.diagnostic_name(item.name_span),
@@ -292,8 +369,8 @@ impl Declarations {
             for field in &item.fields {
                 cancel
                     .check()
-                    .map_err(|_| DefinitionMappingError::Cancelled)?;
-                let id = builder.identity(owner, DefinitionKind::Field, &field.name)?;
+                    .map_err(|_| DefinitionReferenceError::Cancelled)?;
+                let id = builder.identity(&owner, DefinitionKind::Field, &field.name)?;
                 builder.insert(
                     DeclarationKey::Field(field.id),
                     DeclarationId::Definition(id),
@@ -305,10 +382,10 @@ impl Declarations {
         for item in &module.structs {
             cancel
                 .check()
-                .map_err(|_| DefinitionMappingError::Cancelled)?;
+                .map_err(|_| DefinitionReferenceError::Cancelled)?;
             let owner = builder.definition(
                 ResolvedName::Struct(item.id),
-                root,
+                &root,
                 DefinitionKind::Struct,
                 &item.name,
                 item.origin.diagnostic_name(item.name_span),
@@ -317,8 +394,8 @@ impl Declarations {
             for field in &item.fields {
                 cancel
                     .check()
-                    .map_err(|_| DefinitionMappingError::Cancelled)?;
-                let id = builder.identity(owner, DefinitionKind::Field, &field.name)?;
+                    .map_err(|_| DefinitionReferenceError::Cancelled)?;
+                let id = builder.identity(&owner, DefinitionKind::Field, &field.name)?;
                 builder.insert(
                     DeclarationKey::Field(field.id),
                     DeclarationId::Definition(id),
@@ -330,10 +407,10 @@ impl Declarations {
         for item in &module.enums {
             cancel
                 .check()
-                .map_err(|_| DefinitionMappingError::Cancelled)?;
+                .map_err(|_| DefinitionReferenceError::Cancelled)?;
             let owner = builder.definition(
                 ResolvedName::Enum(item.id),
-                root,
+                &root,
                 DefinitionKind::Enum,
                 &item.name,
                 item.origin.diagnostic_name(item.name_span),
@@ -342,8 +419,8 @@ impl Declarations {
             for variant in &item.variants {
                 cancel
                     .check()
-                    .map_err(|_| DefinitionMappingError::Cancelled)?;
-                let id = builder.identity(owner, DefinitionKind::Variant, &variant.name)?;
+                    .map_err(|_| DefinitionReferenceError::Cancelled)?;
+                let id = builder.identity(&owner, DefinitionKind::Variant, &variant.name)?;
                 builder.insert(
                     DeclarationKey::Variant(variant.id),
                     DeclarationId::Definition(id),
@@ -355,10 +432,10 @@ impl Declarations {
         for item in &module.traits {
             cancel
                 .check()
-                .map_err(|_| DefinitionMappingError::Cancelled)?;
+                .map_err(|_| DefinitionReferenceError::Cancelled)?;
             let owner = builder.definition(
                 ResolvedName::Trait(item.id),
-                root,
+                &root,
                 DefinitionKind::Trait,
                 &item.name,
                 item.origin.diagnostic_name(item.name_span),
@@ -367,11 +444,11 @@ impl Declarations {
             for method in &item.methods {
                 cancel
                     .check()
-                    .map_err(|_| DefinitionMappingError::Cancelled)?;
+                    .map_err(|_| DefinitionReferenceError::Cancelled)?;
                 let function = &module.functions[method.function.index()];
                 let method_owner = builder.definition(
                     ResolvedName::Function(method.function),
-                    owner,
+                    &owner,
                     DefinitionKind::Method,
                     &method.name,
                     function.origin.diagnostic_name(function.name_span),
@@ -382,18 +459,21 @@ impl Declarations {
         for item in &module.impls {
             cancel
                 .check()
-                .map_err(|_| DefinitionMappingError::Cancelled)?;
-            let owner = builder.identity(root, DefinitionKind::Impl, "")?;
-            builder.result.impl_identities.insert(item.id, owner);
+                .map_err(|_| DefinitionReferenceError::Cancelled)?;
+            let owner = builder.identity(&root, DefinitionKind::Impl, "")?;
+            builder
+                .result
+                .implementations
+                .insert(item.id, owner.clone());
             builder.generic_params(&owner, &item.generic_params);
             for method in &item.methods {
                 cancel
                     .check()
-                    .map_err(|_| DefinitionMappingError::Cancelled)?;
+                    .map_err(|_| DefinitionReferenceError::Cancelled)?;
                 let function = &module.functions[method.function.index()];
                 let method_owner = builder.definition(
                     ResolvedName::Function(method.function),
-                    owner,
+                    &owner,
                     DefinitionKind::Method,
                     &method.name,
                     function.origin.diagnostic_name(function.name_span),
@@ -408,23 +488,24 @@ impl Declarations {
                 builder
                     .result
                     .definition(ResolvedName::Trait(item.id))
-                    .copied()
+                    .cloned()
                     .map(|owner| (&item.associated_consts, owner))
             })
             .chain(module.impls.iter().filter_map(|item| {
                 builder
                     .result
-                    .impl_identity(item.id)
-                    .copied()
+                    .implementations
+                    .get(&item.id)
+                    .cloned()
                     .map(|owner| (&item.associated_consts, owner))
             }))
             .collect::<Vec<_>>()
         {
             for member in members {
-                let id = builder.identity(owner, DefinitionKind::Const, &member.name)?;
+                let id = builder.identity(&owner, DefinitionKind::Const, &member.name)?;
                 builder.insert(
                     DeclarationKey::AssociatedConst(member.name_ref),
-                    DeclarationId::Definition(id),
+                    DeclarationId::Definition(id.clone()),
                     &member.name,
                     member.origin.diagnostic_name(member.name_span),
                 );
@@ -449,19 +530,19 @@ impl Declarations {
                 HirOwner::Body(BodyOwner::Function(id)) => builder
                     .result
                     .definition(ResolvedName::Function(id))
-                    .copied(),
+                    .cloned(),
                 HirOwner::Body(BodyOwner::Const(id)) => {
-                    builder.result.definition(ResolvedName::Const(id)).copied()
+                    builder.result.definition(ResolvedName::Const(id)).cloned()
                 }
                 HirOwner::Body(BodyOwner::Static(id)) => {
-                    builder.result.definition(ResolvedName::Static(id)).copied()
+                    builder.result.definition(ResolvedName::Static(id)).cloned()
                 }
                 _ => None,
             }
-            .ok_or(DefinitionMappingError::InvalidContract)?;
+            .ok_or(DefinitionReferenceError::InvalidContract)?;
             let owner = builder.definition(
                 ResolvedName::Function(function.id),
-                parent,
+                &parent,
                 DefinitionKind::Function,
                 &function.name,
                 function.origin.diagnostic_name(function.name_span),
@@ -475,14 +556,15 @@ impl Declarations {
                 builder
                     .result
                     .definition(ResolvedName::Trait(item.id))
-                    .copied()
+                    .cloned()
                     .map(|owner| (&item.associated_types, owner))
             })
             .chain(module.impls.iter().filter_map(|item| {
                 builder
                     .result
-                    .impl_identity(item.id)
-                    .copied()
+                    .implementations
+                    .get(&item.id)
+                    .cloned()
                     .map(|owner| (&item.associated_types, owner))
             }))
             .collect::<Vec<_>>()
@@ -490,11 +572,11 @@ impl Declarations {
             for member in members {
                 cancel
                     .check()
-                    .map_err(|_| DefinitionMappingError::Cancelled)?;
-                let id = builder.identity(owner, DefinitionKind::AssociatedType, &member.name)?;
+                    .map_err(|_| DefinitionReferenceError::Cancelled)?;
+                let id = builder.identity(&owner, DefinitionKind::AssociatedType, &member.name)?;
                 builder.insert(
                     DeclarationKey::AssociatedType(member.name_ref),
-                    DeclarationId::Definition(id),
+                    DeclarationId::Definition(id.clone()),
                     &member.name,
                     member.origin.diagnostic_name(member.name_span),
                 );
@@ -503,12 +585,34 @@ impl Declarations {
         }
         cancel
             .check()
-            .map_err(|_| DefinitionMappingError::Cancelled)?;
-        builder.result.definitions = context.snapshot();
+            .map_err(|_| DefinitionReferenceError::Cancelled)?;
         Ok(builder.result)
     }
 
-    /// Adds resolved parameter/local declarations using this analysis and the owning body's scoped identity.
+    pub(crate) fn root(&self) -> &DefinitionId {
+        &self.root
+    }
+
+    pub(crate) fn member(
+        &self,
+        parent: &DefinitionId,
+        kind: DefinitionKind,
+        name: &str,
+        occurrence: u32,
+    ) -> Option<&DefinitionId> {
+        self.members.member(parent, kind, name, occurrence)
+    }
+
+    fn definition(&self, name: ResolvedName) -> Option<&DefinitionId> {
+        let DeclarationId::Definition(id) = &self.records.targets.get(&name.into())?.id else {
+            return None;
+        };
+        Some(id)
+    }
+}
+
+impl Declarations {
+    /// Adds resolved parameter/local declarations using this analysis and the owning body's declaration identity.
     pub(crate) fn with_bindings(
         mut self,
         lowered: &LoweredModule,
@@ -521,19 +625,9 @@ impl Declarations {
         if !lowered.source.module_identity().within_path_limit() {
             return self;
         }
-        self.analysis = AnalysisId(
-            NEXT_ANALYSIS
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-                .expect("analysis identity exhausted"),
-        );
+        self.analysis = next_analysis();
+        self.bindings = DeclarationRecords::default();
         let analysis = self.analysis;
-        let mut builder = Builder {
-            source: &lowered.source,
-            module: &lowered.module,
-            cancel,
-            result: self,
-            occurrences: HashMap::default(),
-        };
         for binding in names.bindings() {
             if cancel.check().is_err() {
                 break;
@@ -543,18 +637,19 @@ impl Declarations {
                 BodyOwner::Const(id) => ResolvedName::Const(id),
                 BodyOwner::Static(id) => ResolvedName::Static(id),
             };
-            let DeclarationId::Definition(body) = builder.result.targets[&owner.into()].id.clone()
-            else {
-                unreachable!("body owner is a definition")
-            };
+            let body = self
+                .definition(owner)
+                .expect("body owner is a definition")
+                .clone();
             let range = match binding.resolved {
                 ResolvedName::Param(id) => lowered.module.parameter(id).binding_span(),
                 ResolvedName::Local(id) => lowered.module.nodes.local(id).origin.diagnostic_span(),
                 ResolvedName::Function(_) => continue,
                 _ => unreachable!("directory binds parameters, locals and local functions"),
             };
-            builder.insert(
-                binding.resolved,
+            self.bindings.insert(
+                &lowered.source,
+                binding.resolved.into(),
                 DeclarationId::Binding(BindingId {
                     analysis,
                     body,
@@ -564,7 +659,7 @@ impl Declarations {
                 range,
             );
         }
-        builder.result
+        self
     }
 }
 
@@ -572,7 +667,8 @@ struct Builder<'a> {
     source: &'a SourceFile,
     module: &'a Module,
     cancel: &'a CancellationToken,
-    result: Declarations,
+    budget: &'a mut DeclarationBudget,
+    result: SourceDeclarations,
     occurrences: HashMap<(DefinitionId, DefinitionKind, String), u32>,
 }
 
@@ -585,14 +681,14 @@ impl Builder<'_> {
             }
             let key = DeclarationKey::GenericParameter(*param);
             // Inherited parameters keep the identity of their trait/impl declaration.
-            if self.result.targets.contains_key(&key) {
+            if self.result.records.targets.contains_key(&key) {
                 continue;
             }
             let param = self.module.generic_parameter(*param);
             self.insert(
                 key,
                 DeclarationId::GenericParameter {
-                    owner: *owner,
+                    owner: owner.clone(),
                     position,
                 },
                 &param.name,
@@ -604,37 +700,38 @@ impl Builder<'_> {
 
     fn identity(
         &mut self,
-        parent: DefinitionId,
+        parent: &DefinitionId,
         kind: DefinitionKind,
         name: &str,
-    ) -> Result<DefinitionId, DefinitionMappingError> {
+    ) -> Result<DefinitionId, DefinitionReferenceError> {
         self.cancel
             .check()
-            .map_err(|_| DefinitionMappingError::Cancelled)?;
+            .map_err(|_| DefinitionReferenceError::Cancelled)?;
         let occurrence = self
             .occurrences
-            .entry((parent, kind, name.into()))
+            .entry((parent.clone(), kind, name.into()))
             .or_default();
+        self.budget.reserve()?;
         let id = self
             .result
-            .context
-            .intern_child(parent, kind, name, *occurrence)?;
+            .members
+            .insert(parent, kind, name, *occurrence)?;
         *occurrence = occurrence
             .checked_add(1)
-            .ok_or(DefinitionMappingError::LimitExceeded)?;
+            .ok_or(DefinitionReferenceError::LimitExceeded)?;
         Ok(id)
     }
 
     fn definition(
         &mut self,
         key: ResolvedName,
-        parent: DefinitionId,
+        parent: &DefinitionId,
         kind: DefinitionKind,
         name: &str,
         range: Span,
-    ) -> Result<DefinitionId, DefinitionMappingError> {
+    ) -> Result<DefinitionId, DefinitionReferenceError> {
         let id = self.identity(parent, kind, name)?;
-        self.insert(key, DeclarationId::Definition(id), name, range);
+        self.insert(key, DeclarationId::Definition(id.clone()), name, range);
         Ok(id)
     }
 
@@ -645,15 +742,28 @@ impl Builder<'_> {
         name: &str,
         range: Span,
     ) {
-        let key = key.into();
+        self.result
+            .records
+            .insert(self.source, key.into(), id, name, range);
+    }
+}
 
+impl DeclarationRecords {
+    fn insert(
+        &mut self,
+        source: &SourceFile,
+        key: DeclarationKey,
+        id: DeclarationId,
+        name: &str,
+        range: Span,
+    ) {
         let origin = DeclarationOrigin::Source(
-            self.source
+            source
                 .span(range)
                 .expect("declaration range must belong to its retained source"),
         );
-        self.result.identities.insert(id.clone(), key.clone());
-        self.result.targets.insert(
+        self.identities.insert(id.clone(), key.clone());
+        self.targets.insert(
             key,
             Declaration {
                 id,
@@ -662,31 +772,109 @@ impl Builder<'_> {
             },
         );
     }
-}
 
-mod mapping;
+    fn get(&self, id: &DeclarationId) -> Option<&Declaration> {
+        self.targets.get(self.identities.get(id)?)
+    }
+}
 
 #[cfg(test)]
 mod tests;
 
 impl Declarations {
-    /// Borrows the scoped definition table associated with these records.
-    pub fn definitions(&self) -> &DefinitionTable {
-        &self.definitions
+    /// Canonical identity of this exact source module, when representable.
+    pub fn root(&self) -> Option<&DefinitionId> {
+        Some(self.source.as_ref()?.root())
+    }
+
+    pub(crate) fn member(
+        &self,
+        owner: &DefinitionId,
+        kind: DefinitionKind,
+        name: &str,
+        occurrence: u32,
+    ) -> Option<&DefinitionId> {
+        if let Some(source) = &self.source
+            && source.root().module() == owner.module()
+        {
+            return source.member(owner, kind, name, occurrence);
+        }
+        self.catalog.member(owner, kind, name, occurrence)
+    }
+
+    pub(crate) fn register_implicit_method(
+        &mut self,
+        owner: &DefinitionId,
+        method: &DefinitionId,
+        budget: &mut DeclarationBudget,
+    ) -> Result<(), DefinitionReferenceError> {
+        let name = method
+            .name()
+            .ok_or(DefinitionReferenceError::InvalidContract)?;
+        let occurrence = method
+            .occurrence()
+            .ok_or(DefinitionReferenceError::InvalidContract)?;
+        if self
+            .member(owner, DefinitionKind::Method, name, occurrence)
+            .is_none()
+        {
+            let placements = self.implicit_methods.entry(owner.clone()).or_default();
+            if placements.contains_key(method) {
+                return Ok(());
+            }
+            budget.reserve()?;
+            let placement = owner
+                .child(DefinitionKind::Method, name, occurrence)
+                .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+            placements.insert(method.clone(), placement);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn implicit_methods<'a>(
+        &'a self,
+        owner: &DefinitionId,
+    ) -> impl Iterator<Item = (DefinitionId, DefinitionId)> + 'a {
+        self.implicit_methods
+            .get(owner)
+            .into_iter()
+            .flat_map(|methods| {
+                methods
+                    .iter()
+                    .map(|(method, placement)| (method.clone(), placement.clone()))
+            })
+    }
+
+    pub(crate) fn owns_definition(&self, id: &DefinitionId) -> bool {
+        let Some(source) = &self.source else {
+            return false;
+        };
+        if source.root().module() != id.module() {
+            return false;
+        }
+        if id.is_root() {
+            return true;
+        }
+        let (Some(owner), Some(kind), Some(name), Some(occurrence)) =
+            (id.parent(), id.kind(), id.name(), id.occurrence())
+        else {
+            return false;
+        };
+        source.member(owner, kind, name, occurrence).is_some()
+            || self
+                .implicit_methods
+                .get(owner)
+                .is_some_and(|methods| methods.values().any(|placement| placement == id))
     }
 
     pub(crate) fn native_type(&self, id: NativeTypeId) -> Option<TypeConstructor> {
-        let declaration = *self.definition(ResolvedName::NativeType(id))?;
-        TypeConstructor::declaration(
-            declaration,
-            self.parameters_of(&declaration).len(),
-            &self.definitions,
-        )
+        let declaration = self.definition(ResolvedName::NativeType(id))?;
+        TypeConstructor::declaration(declaration.clone(), self.parameters_of(declaration).len())
     }
 
     /// Borrows the semantic identity assigned to a local implementation block.
     pub fn impl_identity(&self, id: ImplId) -> Option<&DefinitionId> {
-        self.impl_identities.get(&id)
+        self.source.as_ref()?.implementations.get(&id)
     }
 
     pub(crate) fn resolve_name(
@@ -702,7 +890,7 @@ impl Declarations {
     pub(crate) fn source_unit(&self, lowered: &LoweredModule) -> Option<SourceUnit> {
         self.names
             .source_unit()
-            .copied()
+            .cloned()
             .filter(|unit| unit.matches(lowered, &self.catalog))
     }
 
@@ -722,42 +910,62 @@ impl Declarations {
         )
     }
 
-    /// Resolve an implicit Native type from this request, not just the append-only identity table.
+    pub(crate) fn top_level(
+        &self,
+        module: &ModuleIdentity,
+        kind: DefinitionKind,
+        name: &str,
+    ) -> Option<&DefinitionId> {
+        let unit = self.catalog.source_unit(module)?;
+        let declarations = self.catalog.source_declarations(&unit)?;
+        declarations.member(declarations.root(), kind, name, 0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn source_root(&self, module: &ModuleIdentity) -> Option<&DefinitionId> {
+        let unit = self.catalog.source_unit(module)?;
+        Some(self.catalog.source_declarations(&unit)?.root())
+    }
+
+    pub(crate) fn canonical_source_name(&self, name: &DefinitionId) -> Option<&DefinitionId> {
+        self.catalog.named_definition(name)
+    }
+
+    /// Resolve an implicit Native type from an actual public declaration in this request.
     pub(crate) fn language_native(
         &self,
-        name: &DeclarationName,
+        name: &DefinitionId,
         cancel: &CancellationToken,
     ) -> Option<DefinitionId> {
         self.catalog.language_native_source(name, cancel).ok()??;
-        self.definitions.lookup(name)
+        self.catalog.named_definition(name).cloned()
     }
 
     /// Check a type identity supplied by portable Native evidence against this source scope.
     pub(crate) fn resolve_definition(
         &self,
-        declaration: DefinitionId,
+        declaration: &DefinitionId,
         namespace: NameNamespace,
         cancel: &CancellationToken,
     ) -> Result<Option<ResolvedName>, Cancelled> {
         cancel.check()?;
-        let (Some(unit), Ok(view)) = (&self.names.unit, self.definitions.resolve(declaration))
-        else {
+        let Some(unit) = &self.names.unit else {
             return Ok(None);
         };
-        if self.catalog.module_for_unit(unit) == Some(view.module()) {
-            let Some(member) = view.last() else {
+        if self.catalog.module_for_unit(unit) == Some(declaration.module()) {
+            let Some(name) = declaration.name() else {
                 return Ok(None);
             };
             let hit = self.catalog.lookup_member(
                 &LookupContext::new(unit),
                 &NamespaceId::Module(*unit),
-                member.name,
+                name,
                 namespace,
                 cancel,
             )?;
             return Ok(hit.hit().and_then(|hit| {
                 let resolved = hit.target.resolved(Some(unit));
-                (self.definition(resolved) == Some(&declaration)).then_some(resolved)
+                (self.definition(resolved) == Some(declaration)).then_some(resolved)
             }));
         }
         if namespace != NameNamespace::Type {
@@ -767,7 +975,7 @@ impl Declarations {
         // a supertrait). Only the normal, access-checked import projection counts.
         let resolved = self
             .imported_types
-            .by_declaration(&declaration)
+            .by_declaration(declaration)
             .map(|imported| ResolvedName::Source(imported.id))
             .filter(|resolved| self.imported_types.resolved(*resolved).is_some());
         cancel.check()?;
@@ -786,17 +994,29 @@ impl Declarations {
 
     /// Borrow an associated type header by its retained source type-name handle.
     pub fn associated_type(&self, name: TypeRefId) -> Option<&Declaration> {
-        self.targets.get(&DeclarationKey::AssociatedType(name))
+        self.source
+            .as_ref()?
+            .records
+            .targets
+            .get(&DeclarationKey::AssociatedType(name))
     }
 
     /// Borrow an associated constant header, including a required member without an initializer.
     pub fn associated_const(&self, name: TypeRefId) -> Option<&Declaration> {
-        self.targets.get(&DeclarationKey::AssociatedConst(name))
+        self.source
+            .as_ref()?
+            .records
+            .targets
+            .get(&DeclarationKey::AssociatedConst(name))
     }
 
     /// Finds a local enum variant declaration by its arena/owner/slot ID.
     pub fn variant(&self, id: VariantId) -> Option<&Declaration> {
-        self.targets.get(&DeclarationKey::Variant(id))
+        self.source
+            .as_ref()?
+            .records
+            .targets
+            .get(&DeclarationKey::Variant(id))
     }
 
     /// Borrows canonical foreign type/variant declaration projections.
@@ -804,34 +1024,28 @@ impl Declarations {
         &self.imported_types
     }
 
-    /// Return the authored enclosing owner when a named local has an ambiguous
-    /// same-name sibling. Only declarations in this analysis participate; stale
-    /// entries in the append-only definition context do not create ambiguity.
-    pub fn ambiguous_local_owner(&self, name: ResolvedName) -> Option<DefinitionId> {
-        let id = *self.definition(name)?;
-        let view = self.definitions.resolve(id).ok()?;
-        let member = view.last()?;
-        if member.kind != DefinitionKind::Function {
+    /// Returns the authored enclosing owner when a named local has an ambiguous sibling.
+    pub fn ambiguous_local_owner(&self, name: ResolvedName) -> Option<&DefinitionId> {
+        let id = self.definition(name)?;
+        let owner = id.parent()?;
+        if id.kind() != Some(DefinitionKind::Function)
+            || !matches!(
+                owner.kind(),
+                Some(
+                    DefinitionKind::Function
+                        | DefinitionKind::Method
+                        | DefinitionKind::Const
+                        | DefinitionKind::Static
+                )
+            )
+        {
             return None;
         }
-        let owner = self.definitions.parent(id).ok()??;
-        let parent = self.definitions.resolve(owner).ok()?.last()?;
-        if !matches!(
-            parent.kind,
-            DefinitionKind::Function
-                | DefinitionKind::Method
-                | DefinitionKind::Const
-                | DefinitionKind::Static
-        ) {
-            return None;
-        }
-        let duplicate =
-            self.definitions
-                .lookup_child(owner, DefinitionKind::Function, member.name, 1)?;
-        self.definition_target(&duplicate).map(|_| owner)
+        self.member(owner, DefinitionKind::Function, id.name()?, 1)?;
+        Some(owner)
     }
 
-    /// Resolves a selected name to its canonical definition ID in this table.
+    /// Resolves a selected name to its canonical definition ID.
     pub fn definition(&self, name: ResolvedName) -> Option<&DefinitionId> {
         match &self.target(name)?.id {
             DeclarationId::Definition(id) => Some(id),
@@ -841,7 +1055,13 @@ impl Declarations {
 
     /// Finds a local name target for a definition identity; field/member-only keys return `None`.
     pub fn definition_target(&self, id: &DefinitionId) -> Option<ResolvedName> {
-        match self.identities.get(&DeclarationId::Definition(*id))? {
+        match self
+            .source
+            .as_ref()?
+            .records
+            .identities
+            .get(&DeclarationId::Definition(id.clone()))?
+        {
             DeclarationKey::Name(name) => Some(*name),
             _ => None,
         }
@@ -853,7 +1073,7 @@ impl Declarations {
             return None;
         };
         Some(GenericParameterType {
-            owner: *owner,
+            owner: owner.clone(),
             position: *position,
             name: declaration.name.clone(),
         })
@@ -878,7 +1098,7 @@ impl Declarations {
                     return None;
                 };
                 (declared_owner == owner).then(|| GenericParameterType {
-                    owner: *owner,
+                    owner: owner.clone(),
                     position: *position,
                     name: declaration.name.clone(),
                 })
@@ -890,41 +1110,44 @@ impl Declarations {
 
     /// Finds declaration metadata for a resolved name, including eligible local/imported variants.
     pub fn target(&self, name: ResolvedName) -> Option<&Declaration> {
-        self.targets
-            .get(&DeclarationKey::Name(name))
+        let key = DeclarationKey::Name(name);
+        self.bindings
+            .targets
+            .get(&key)
+            .or_else(|| self.source.as_ref()?.records.targets.get(&key))
             .or_else(|| self.resolved_variant(name))
     }
 
     /// Finds a local struct field declaration, or `None` if not recorded.
     pub fn field(&self, field: FieldId) -> Option<&Declaration> {
-        self.targets.get(&DeclarationKey::Field(field))
+        self.source
+            .as_ref()?
+            .records
+            .targets
+            .get(&DeclarationKey::Field(field))
     }
 
     /// Finds the declaration-site record for a local generic-parameter handle.
     pub fn generic_parameter(&self, id: GenericParamId) -> Option<&Declaration> {
-        self.targets.get(&DeclarationKey::GenericParameter(id))
+        self.source
+            .as_ref()?
+            .records
+            .targets
+            .get(&DeclarationKey::GenericParameter(id))
     }
 
     /// A binding from another analysis is rejected, even if its arena slot coincides.
     pub fn get(&self, id: &DeclarationId) -> Option<&Declaration> {
-        self.identities
+        self.bindings
             .get(id)
-            .and_then(|name| self.targets.get(name))
+            .or_else(|| self.source.as_ref()?.records.get(id))
     }
 
     /// Visits stored declaration records in unspecified hash-map order.
     pub fn iter(&self) -> impl Iterator<Item = &Declaration> {
-        self.targets.values()
-    }
-}
-
-impl Declarations {
-    /// Shared definition interning context; publication retains a matching table snapshot.
-    pub(crate) fn context(&self) -> &DefinitionContext {
-        &self.context
-    }
-
-    pub(crate) fn publish_definitions(&mut self, definitions: DefinitionTable) {
-        self.definitions = definitions;
+        self.source
+            .iter()
+            .flat_map(|source| source.records.targets.values())
+            .chain(self.bindings.targets.values())
     }
 }

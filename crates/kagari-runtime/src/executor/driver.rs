@@ -223,9 +223,7 @@ mod tests {
             }],
         };
         let owner = {
-            let bytecode = program
-                .metadata(runtime.host().definitions(), &Default::default())
-                .unwrap();
+            let bytecode = program.build();
             load_bytecode(&mut runtime, "driver", bytecode)
         }
         .unwrap();

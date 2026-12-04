@@ -166,12 +166,11 @@ fn render<'gc>(
                 .map_err(storage_error)?;
             cx.read(enumeration, |value| {
                 let layout = value.layout();
-                let owner = layout.module();
-                let name = owner
-                    .definition_name(layout.layout().declaration)
-                    .ok_or_else(unsupported)?;
-                let variant = owner
-                    .definition_name(layout.variant().declaration)
+                let name = layout.layout().declaration.name().ok_or_else(unsupported)?;
+                let variant = layout
+                    .variant()
+                    .declaration
+                    .name()
                     .ok_or_else(unsupported)?;
                 write!(output, "{name}::{variant}").map_err(|_| unsupported())
             })?;
@@ -212,10 +211,7 @@ fn render<'gc>(
                 let Ty::NativeObject(nominal) = value.applied().ty() else {
                     return Err(unsupported());
                 };
-                let name = value
-                    .owner()
-                    .definition_name(nominal.declaration)
-                    .ok_or_else(unsupported)?;
+                let name = nominal.declaration.name().ok_or_else(unsupported)?;
                 write!(output, "{name}@{object:p}").map_err(|_| unsupported())
             })?;
         }

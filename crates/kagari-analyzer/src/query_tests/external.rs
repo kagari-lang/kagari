@@ -68,9 +68,8 @@ fn score_selects_number_from_an_authored_export() {
     let DeclarationId::Definition(id) = call.declaration else {
         panic!("expected a named function");
     };
-    let path = file.definitions().resolve(id).unwrap().to_name();
     assert_eq!(
-        path,
+        id,
         definition_path(api, &[(DefinitionKind::Function, "number")])
     );
     assert_eq!(call.result, TypeId::Builtin(BuiltinType::I32));

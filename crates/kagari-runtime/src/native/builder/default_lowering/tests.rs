@@ -1,7 +1,7 @@
 use super::{DefaultTemplateSpec, LoweredDefault, lower_default, trait_default_assumptions};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext, table::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::{
     callable::{CallableImplementation, MethodPolicy},
@@ -18,7 +18,6 @@ use kagari_types::{
 use std::{collections::BTreeMap, slice};
 
 struct Fixture {
-    ids: DefinitionContext,
     iterable: DefinitionId,
     iterator: DefinitionId,
     item: DefinitionId,
@@ -28,14 +27,12 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let ids = DefinitionContext::new().unwrap();
-        let iterable = identity(&ids, DefinitionKind::Trait, "Iterable");
-        let iterator = identity(&ids, DefinitionKind::Trait, "Iterator");
-        let item = child(&ids, iterable, DefinitionKind::AssociatedType, "Item");
-        let iter = child(&ids, iterable, DefinitionKind::AssociatedType, "Iter");
-        let iterator_item = child(&ids, iterator, DefinitionKind::AssociatedType, "Item");
+        let iterable = identity(DefinitionKind::Trait, "Iterable");
+        let iterator = identity(DefinitionKind::Trait, "Iterator");
+        let item = child(iterable.clone(), DefinitionKind::AssociatedType, "Item");
+        let iter = child(iterable.clone(), DefinitionKind::AssociatedType, "Iter");
+        let iterator_item = child(iterator.clone(), DefinitionKind::AssociatedType, "Item");
         Self {
-            ids,
             iterable,
             iterator,
             item,
@@ -47,17 +44,17 @@ impl Fixture {
     fn projection(&self, receiver: &Ty, member: DefinitionId) -> Ty {
         projection(
             receiver.clone(),
-            nominal(self.iterable, vec![]),
+            nominal(self.iterable.clone(), vec![]),
             member,
             vec![],
         )
     }
 
     fn iterable(&self, item: Ty, cursor: Option<Ty>) -> NominalTy {
-        let mut interface = nominal(self.iterable, vec![]);
-        interface.associated_types.insert(self.item, item);
+        let mut interface = nominal(self.iterable.clone(), vec![]);
+        interface.associated_types.insert(self.item.clone(), item);
         if let Some(cursor) = cursor {
-            interface.associated_types.insert(self.iter, cursor);
+            interface.associated_types.insert(self.iter.clone(), cursor);
         }
         interface
     }
@@ -69,8 +66,10 @@ impl Fixture {
         cursor: Ty,
     ) -> (Vec<GenericBound>, Vec<NativeCallableRequirement>) {
         let iterable = self.iterable(item.clone(), Some(cursor.clone()));
-        let mut iterator = nominal(self.iterator, vec![]);
-        iterator.associated_types.insert(self.iterator_item, item);
+        let mut iterator = nominal(self.iterator.clone(), vec![]);
+        iterator
+            .associated_types
+            .insert(self.iterator_item.clone(), item);
         (
             vec![
                 bound(receiver.clone(), iterable.clone()),
@@ -92,36 +91,29 @@ impl Fixture {
     ) -> NativeCallableRequirement {
         NativeCallableRequirement {
             receiver,
-            member: child(
-                &self.ids,
-                interface.declaration,
-                DefinitionKind::Method,
-                name,
-            ),
+            member: child(interface.declaration.clone(), DefinitionKind::Method, name),
             interface,
             arguments,
         }
     }
 
     fn lower(&self, spec: DefaultTemplateSpec<'_>) -> LoweredDefault {
-        lower_default(spec, &self.ids.snapshot(), &CancellationToken::default()).unwrap()
+        lower_default(spec, &CancellationToken::default()).unwrap()
     }
 }
 
-fn identity(ids: &DefinitionContext, kind: DefinitionKind, name: &str) -> DefinitionId {
-    let root = ids
-        .intern_root(&ModuleIdentity::new("example", ["defaults"]).unwrap())
-        .unwrap();
-    child(ids, root, kind, name)
+fn identity(kind: DefinitionKind, name: &str) -> DefinitionId {
+    let root = DefinitionId::root(
+        ModuleIdentity::new("example", ["defaults"])
+            .unwrap()
+            .clone(),
+    )
+    .unwrap();
+    child(root, kind, name)
 }
 
-fn child(
-    ids: &DefinitionContext,
-    owner: DefinitionId,
-    kind: DefinitionKind,
-    name: &str,
-) -> DefinitionId {
-    ids.intern_child(owner, kind, name, 0).unwrap()
+fn child(owner: DefinitionId, kind: DefinitionKind, name: &str) -> DefinitionId {
+    owner.child(kind, name, 0).unwrap()
 }
 
 fn nominal(declaration: DefinitionId, arguments: Vec<Ty>) -> NominalTy {
@@ -169,41 +161,43 @@ fn method(name: &str, receiver: Ty, result: Ty) -> FnDecl {
     }
 }
 
-fn assert_bounds(fixture: &Fixture, actual: &[GenericBound], expected: Vec<GenericBound>) {
+fn assert_bounds(_fixture: &Fixture, actual: &[GenericBound], expected: Vec<GenericBound>) {
     assert_eq!(
         actual,
-        GenericBound::normalize(expected, &fixture.ids.snapshot(), &Default::default()).unwrap()
+        GenericBound::normalize(expected, &Default::default()).unwrap()
     );
 }
 
 #[test]
 fn list_hidden_cursor_preserves_requirements_and_concrete_result() {
     let fixture = Fixture::new();
-    let list = identity(&fixture.ids, DefinitionKind::Trait, "List");
-    let ord = identity(&fixture.ids, DefinitionKind::Trait, "Ord");
-    let vec = identity(&fixture.ids, DefinitionKind::NativeType, "Vec");
-    let method_id = child(&fixture.ids, list, DefinitionKind::Method, "sorted_by_key");
-    let template = identity(&fixture.ids, DefinitionKind::Function, "list_sorted_by_key");
-    let receiver = Ty::SelfType(list);
-    let item = parameter(list, 0);
-    let key = parameter(method_id, 0);
+    let list = identity(DefinitionKind::Trait, "List");
+    let ord = identity(DefinitionKind::Trait, "Ord");
+    let vec = identity(DefinitionKind::NativeType, "Vec");
+    let method_id = child(list.clone(), DefinitionKind::Method, "sorted_by_key");
+    let template = identity(DefinitionKind::Function, "list_sorted_by_key");
+    let receiver = Ty::SelfType(list.clone());
+    let item = parameter(list.clone(), 0);
+    let key = parameter(method_id.clone(), 0);
     let cursor = projection(
         receiver.clone(),
         fixture.iterable(item.clone(), None),
-        fixture.iter,
+        fixture.iter.clone(),
         vec![],
     );
     let arguments = vec![receiver.clone(), item.clone(), key.clone(), cursor.clone()];
     let mut method = method(
         "sorted_by_key",
         receiver.clone(),
-        Ty::Trait(nominal(list, vec![item.clone()])),
+        Ty::Trait(nominal(list.clone(), vec![item.clone()])),
     );
     method.generic_params.push(GenericParam {
         owner: method_id,
         position: 0,
     });
-    method.bounds.push(bound(key.clone(), nominal(ord, vec![])));
+    method
+        .bounds
+        .push(bound(key.clone(), nominal(ord.clone(), vec![])));
     method.params.push(Param {
         name: "key".into(),
         mutable: false,
@@ -213,20 +207,20 @@ fn list_hidden_cursor_preserves_requirements_and_concrete_result() {
         },
     });
     let (mut assumptions, source_calls) = fixture.source(receiver.clone(), item.clone(), cursor);
-    assumptions.push(bound(receiver, nominal(list, vec![item.clone()])));
-    let mut requirements = vec![fixture.call(key, nominal(ord, vec![]), "cmp", vec![])];
+    assumptions.push(bound(receiver, nominal(list.clone(), vec![item.clone()])));
+    let mut requirements = vec![fixture.call(key, nominal(ord.clone(), vec![]), "cmp", vec![])];
     requirements.extend(source_calls);
-    let concrete_result = Ty::NativeObject(nominal(vec, vec![item]));
+    let concrete_result = Ty::NativeObject(nominal(vec.clone(), vec![item]));
     let original = method.clone();
     let lowered = fixture.lower(DefaultTemplateSpec {
         method: &method,
-        template,
+        template: template.clone(),
         arguments: &arguments,
         assumptions: &assumptions,
         requirements: &requirements,
         concrete_result: Some(&concrete_result),
     });
-    let p = |index| parameter(template, index);
+    let p = |index| parameter(template.clone(), index);
     assert_eq!(method, original);
     let ScriptExpr::Call {
         callee,
@@ -245,11 +239,11 @@ fn list_hidden_cursor_preserves_requirements_and_concrete_result() {
             .map(|parameter| ScriptExpr::Name(parameter.name.clone()))
             .collect::<Vec<_>>()
     );
-    assert_eq!(**callee, ScriptExpr::Definition(template));
+    assert_eq!(**callee, ScriptExpr::Definition(template.clone()));
     assert_eq!(lowered.template.name, "list_sorted_by_key");
     assert_eq!(
         lowered.template.implementation,
-        CallableImplementation::Native(template)
+        CallableImplementation::Native(template.clone())
     );
     assert_eq!(
         lowered
@@ -271,7 +265,7 @@ fn list_hidden_cursor_preserves_requirements_and_concrete_result() {
     );
     assert_eq!(
         lowered.template.return_type,
-        Ty::Trait(nominal(list, vec![p(1)]))
+        Ty::Trait(nominal(list.clone(), vec![p(1)]))
     );
     assert_eq!(
         lowered.concrete_result,
@@ -293,7 +287,7 @@ fn list_hidden_cursor_preserves_requirements_and_concrete_result() {
     let (mut expected_bounds, expected_calls) = fixture.source(p(0), p(1), p(3));
     expected_bounds.extend([
         bound(p(0), nominal(list, vec![p(1)])),
-        bound(p(2), nominal(ord, vec![])),
+        bound(p(2), nominal(ord.clone(), vec![])),
     ]);
     assert_bounds(&fixture, &lowered.template.bounds, expected_bounds);
     let mut expected = vec![fixture.call(p(2), nominal(ord, vec![]), "cmp", vec![])];
@@ -305,32 +299,27 @@ fn list_hidden_cursor_preserves_requirements_and_concrete_result() {
 fn paired_iterables_keep_distinct_receivers_items_and_cursors() {
     for paired in ["zip", "chain"] {
         let fixture = Fixture::new();
-        let template = identity(&fixture.ids, DefinitionKind::Function, paired);
-        let method_id = child(
-            &fixture.ids,
-            fixture.iterable,
-            DefinitionKind::Method,
-            paired,
-        );
-        let adapter = identity(&fixture.ids, DefinitionKind::NativeType, "Adapter");
-        let left = Ty::SelfType(fixture.iterable);
-        let item = fixture.projection(&left, fixture.item);
-        let right = parameter(method_id, 0);
+        let template = identity(DefinitionKind::Function, paired);
+        let method_id = child(fixture.iterable.clone(), DefinitionKind::Method, paired);
+        let adapter = identity(DefinitionKind::NativeType, "Adapter");
+        let left = Ty::SelfType(fixture.iterable.clone());
+        let item = fixture.projection(&left, fixture.item.clone());
+        let right = parameter(method_id.clone(), 0);
         let right_item = if paired == "zip" {
-            fixture.projection(&right, fixture.item)
+            fixture.projection(&right, fixture.item.clone())
         } else {
             item.clone()
         };
-        let left_cursor = fixture.projection(&left, fixture.iter);
+        let left_cursor = fixture.projection(&left, fixture.iter.clone());
         let right_cursor = if paired == "chain" {
             projection(
                 right.clone(),
                 fixture.iterable(item.clone(), None),
-                fixture.iter,
+                fixture.iter.clone(),
                 vec![],
             )
         } else {
-            fixture.projection(&right, fixture.iter)
+            fixture.projection(&right, fixture.iter.clone())
         };
         let mut arguments = vec![left.clone(), item.clone(), right.clone()];
         if paired == "zip" {
@@ -340,7 +329,10 @@ fn paired_iterables_keep_distinct_receivers_items_and_cursors() {
         let mut method = method(
             paired,
             left.clone(),
-            Ty::NativeObject(nominal(adapter, vec![item.clone(), right_item.clone()])),
+            Ty::NativeObject(nominal(
+                adapter.clone(),
+                vec![item.clone(), right_item.clone()],
+            )),
         );
         method.generic_params.push(GenericParam {
             owner: method_id,
@@ -354,7 +346,7 @@ fn paired_iterables_keep_distinct_receivers_items_and_cursors() {
         method.bounds.push(bound(
             right.clone(),
             if paired == "zip" {
-                nominal(fixture.iterable, vec![])
+                nominal(fixture.iterable.clone(), vec![])
             } else {
                 fixture.iterable(item.clone(), None)
             },
@@ -365,13 +357,13 @@ fn paired_iterables_keep_distinct_receivers_items_and_cursors() {
         requirements.extend(right_calls);
         let lowered = fixture.lower(DefaultTemplateSpec {
             method: &method,
-            template,
+            template: template.clone(),
             arguments: &arguments,
             assumptions: &assumptions,
             requirements: &requirements,
             concrete_result: None,
         });
-        let p = |index| parameter(template, index);
+        let p = |index| parameter(template.clone(), index);
         let (right_item, left_cursor, right_cursor) = if paired == "zip" {
             (3, 4, 5)
         } else {
@@ -383,7 +375,7 @@ fn paired_iterables_keep_distinct_receivers_items_and_cursors() {
         expected_bounds.push(bound(
             p(2),
             if paired == "zip" {
-                nominal(fixture.iterable, vec![])
+                nominal(fixture.iterable.clone(), vec![])
             } else {
                 fixture.iterable(p(1), None)
             },
@@ -406,7 +398,7 @@ fn paired_iterables_keep_distinct_receivers_items_and_cursors() {
                 .map(|parameter| ScriptExpr::Name(parameter.name.clone()))
                 .collect::<Vec<_>>()
         );
-        assert_eq!(**callee, ScriptExpr::Definition(template));
+        assert_eq!(**callee, ScriptExpr::Definition(template.clone()));
         assert_eq!(lowered.template.generic_params.len(), arguments.len());
         assert_eq!(lowered.template.params[1].ty, p(2));
         assert_eq!(
@@ -431,14 +423,14 @@ fn destination_defaults_keep_only_the_destination_requirement() {
         ("product", "Product", "product"),
     ] {
         let fixture = Fixture::new();
-        let destination = identity(&fixture.ids, DefinitionKind::Trait, protocol);
-        let template = identity(&fixture.ids, DefinitionKind::Function, name);
-        let method_id = child(&fixture.ids, fixture.iterable, DefinitionKind::Method, name);
-        let receiver = Ty::SelfType(fixture.iterable);
-        let item = fixture.projection(&receiver, fixture.item);
-        let result = parameter(method_id, 0);
+        let destination = identity(DefinitionKind::Trait, protocol);
+        let template = identity(DefinitionKind::Function, name);
+        let method_id = child(fixture.iterable.clone(), DefinitionKind::Method, name);
+        let receiver = Ty::SelfType(fixture.iterable.clone());
+        let item = fixture.projection(&receiver, fixture.item.clone());
+        let result = parameter(method_id.clone(), 0);
         let arguments = vec![receiver.clone(), item.clone(), result.clone()];
-        let interface = nominal(destination, vec![item.clone()]);
+        let interface = nominal(destination.clone(), vec![item.clone()]);
         let mut method = method(name, receiver.clone(), result.clone());
         method.generic_params.push(GenericParam {
             owner: method_id,
@@ -449,13 +441,13 @@ fn destination_defaults_keep_only_the_destination_requirement() {
         let requirements = vec![fixture.call(result, interface, operation, vec![receiver])];
         let lowered = fixture.lower(DefaultTemplateSpec {
             method: &method,
-            template,
+            template: template.clone(),
             arguments: &arguments,
             assumptions: &assumptions,
             requirements: &requirements,
             concrete_result: None,
         });
-        let p = |index| parameter(template, index);
+        let p = |index| parameter(template.clone(), index);
         let ScriptExpr::Call {
             callee,
             type_arguments,
@@ -473,14 +465,14 @@ fn destination_defaults_keep_only_the_destination_requirement() {
                 .map(|parameter| ScriptExpr::Name(parameter.name.clone()))
                 .collect::<Vec<_>>()
         );
-        assert_eq!(**callee, ScriptExpr::Definition(template));
+        assert_eq!(**callee, ScriptExpr::Definition(template.clone()));
         assert_eq!(lowered.template.generic_params.len(), 3);
         assert_eq!(lowered.template.return_type, p(2));
         assert_eq!(
             lowered.requirements,
             vec![fixture.call(
                 p(2),
-                nominal(destination, vec![p(1)]),
+                nominal(destination.clone(), vec![p(1)]),
                 operation,
                 vec![p(0)]
             )]
@@ -499,28 +491,18 @@ fn destination_defaults_keep_only_the_destination_requirement() {
 #[test]
 fn ordinary_assumptions_preserve_symbolic_outputs_without_recursive_equalities() {
     let fixture = Fixture::new();
-    let owner = identity(&fixture.ids, DefinitionKind::Trait, "Source");
-    let output = child(
-        &fixture.ids,
-        owner,
-        DefinitionKind::AssociatedType,
-        "Output",
-    );
-    let unbounded = child(
-        &fixture.ids,
-        owner,
-        DefinitionKind::AssociatedType,
-        "Unbounded",
-    );
-    let method_id = child(&fixture.ids, owner, DefinitionKind::Method, "get");
-    let template = identity(&fixture.ids, DefinitionKind::Function, "source_get");
-    let receiver = Ty::SelfType(owner);
-    let item = parameter(owner, 0);
-    let extra = parameter(method_id, 0);
+    let owner = identity(DefinitionKind::Trait, "Source");
+    let output = child(owner.clone(), DefinitionKind::AssociatedType, "Output");
+    let unbounded = child(owner.clone(), DefinitionKind::AssociatedType, "Unbounded");
+    let method_id = child(owner.clone(), DefinitionKind::Method, "get");
+    let template = identity(DefinitionKind::Function, "source_get");
+    let receiver = Ty::SelfType(owner.clone());
+    let item = parameter(owner.clone(), 0);
+    let extra = parameter(method_id.clone(), 0);
     let output_ty = projection(
         receiver.clone(),
-        nominal(owner, vec![item.clone()]),
-        output,
+        nominal(owner.clone(), vec![item.clone()]),
+        output.clone(),
         vec![],
     );
     let mut method = method(
@@ -532,18 +514,21 @@ fn ordinary_assumptions_preserve_symbolic_outputs_without_recursive_equalities()
         owner: method_id,
         position: 0,
     });
-    let trait_bound = bound(item.clone(), nominal(fixture.iterable, vec![]));
+    let trait_bound = bound(item.clone(), nominal(fixture.iterable.clone(), vec![]));
     let declaration = TraitDef {
         name: "Source".into(),
-        generic_params: vec![GenericParam { owner, position: 0 }],
+        generic_params: vec![GenericParam {
+            owner: owner.clone(),
+            position: 0,
+        }],
         bounds: vec![trait_bound.clone()],
         methods: vec![method.clone()],
-        supertraits: vec![nominal(fixture.iterable, vec![])],
+        supertraits: vec![nominal(fixture.iterable.clone(), vec![])],
         associated_consts: vec![],
         conversion_adapter: None,
         associated_types: vec![
             AssociatedTypeDef {
-                declaration: output,
+                declaration: output.clone(),
                 generic_params: vec![],
                 parameter_bounds: vec![],
                 bounds: vec![fixture.iterable(item.clone(), None)],
@@ -556,23 +541,23 @@ fn ordinary_assumptions_preserve_symbolic_outputs_without_recursive_equalities()
             },
         ],
     };
-    let assumptions = trait_default_assumptions(owner, &declaration);
+    let assumptions = trait_default_assumptions(owner.clone(), &declaration);
     assert_eq!(assumptions.len(), 3);
     assert_eq!(assumptions[0], trait_bound);
     assert_eq!(
         assumptions[2],
-        bound(receiver.clone(), nominal(owner, vec![item.clone()]))
+        bound(receiver.clone(), nominal(owner.clone(), vec![item.clone()]))
     );
     let lowered = fixture.lower(DefaultTemplateSpec {
         method: &method,
-        template,
+        template: template.clone(),
         arguments: &[receiver, item, extra],
         assumptions: &assumptions,
         requirements: &[],
         concrete_result: None,
     });
-    let p = |index| parameter(template, index);
-    let output = projection(p(0), nominal(owner, vec![p(1)]), output, vec![]);
+    let p = |index| parameter(template.clone(), index);
+    let output = projection(p(0), nominal(owner.clone(), vec![p(1)]), output, vec![]);
     assert_eq!(
         lowered.template.return_type,
         Ty::Tuple(vec![output.clone(), p(2)])
@@ -581,7 +566,7 @@ fn ordinary_assumptions_preserve_symbolic_outputs_without_recursive_equalities()
         &fixture,
         &lowered.template.bounds,
         vec![
-            bound(p(1), nominal(fixture.iterable, vec![])),
+            bound(p(1), nominal(fixture.iterable.clone(), vec![])),
             bound(output, fixture.iterable(p(1), None)),
             bound(p(0), nominal(owner, vec![p(1)])),
         ],
@@ -591,21 +576,21 @@ fn ordinary_assumptions_preserve_symbolic_outputs_without_recursive_equalities()
 #[test]
 fn nested_projection_keys_are_order_independent_and_keep_application_arguments() {
     let fixture = Fixture::new();
-    let template = identity(&fixture.ids, DefinitionKind::Function, "nested");
-    let receiver = Ty::SelfType(fixture.iterable);
-    let inner = fixture.projection(&receiver, fixture.item);
-    let middle = fixture.projection(&inner, fixture.item);
-    let outer = fixture.projection(&middle, fixture.iter);
+    let template = identity(DefinitionKind::Function, "nested");
+    let receiver = Ty::SelfType(fixture.iterable.clone());
+    let inner = fixture.projection(&receiver, fixture.item.clone());
+    let middle = fixture.projection(&inner, fixture.item.clone());
+    let outer = fixture.projection(&middle, fixture.iter.clone());
     let applied = projection(
         receiver.clone(),
-        nominal(fixture.iterable, vec![inner.clone()]),
-        fixture.iter,
+        nominal(fixture.iterable.clone(), vec![inner.clone()]),
+        fixture.iter.clone(),
         vec![middle.clone()],
     );
     let unlifted = projection(
         receiver.clone(),
-        nominal(fixture.iterable, vec![inner.clone()]),
-        fixture.iter,
+        nominal(fixture.iterable.clone(), vec![inner.clone()]),
+        fixture.iter.clone(),
         vec![Ty::Builtin(BuiltinType::Bool)],
     );
     let method = method(
@@ -616,13 +601,13 @@ fn nested_projection_keys_are_order_independent_and_keep_application_arguments()
     let arguments = vec![outer, applied, middle, inner, receiver];
     let lowered = fixture.lower(DefaultTemplateSpec {
         method: &method,
-        template,
+        template: template.clone(),
         arguments: &arguments,
         assumptions: &[],
         requirements: &[],
         concrete_result: None,
     });
-    let p = |index| parameter(template, index);
+    let p = |index| parameter(template.clone(), index);
     let ScriptExpr::Call {
         callee,
         type_arguments,
@@ -640,7 +625,7 @@ fn nested_projection_keys_are_order_independent_and_keep_application_arguments()
             .map(|parameter| ScriptExpr::Name(parameter.name.clone()))
             .collect::<Vec<_>>()
     );
-    assert_eq!(**callee, ScriptExpr::Definition(template));
+    assert_eq!(**callee, ScriptExpr::Definition(template.clone()));
     assert_eq!(
         lowered.template.return_type,
         Ty::Tuple(vec![
@@ -648,8 +633,8 @@ fn nested_projection_keys_are_order_independent_and_keep_application_arguments()
             p(1),
             projection(
                 p(4),
-                nominal(fixture.iterable, vec![p(3)]),
-                fixture.iter,
+                nominal(fixture.iterable.clone(), vec![p(3)]),
+                fixture.iter.clone(),
                 vec![Ty::Builtin(BuiltinType::Bool)]
             )
         ])
@@ -659,15 +644,10 @@ fn nested_projection_keys_are_order_independent_and_keep_application_arguments()
 #[test]
 fn projection_keys_distinguish_interface_and_member_arguments() {
     let fixture = Fixture::new();
-    let template = identity(&fixture.ids, DefinitionKind::Function, "applied_outputs");
-    let family = identity(&fixture.ids, DefinitionKind::Trait, "Family");
-    let output = child(
-        &fixture.ids,
-        family,
-        DefinitionKind::AssociatedType,
-        "Output",
-    );
-    let receiver = Ty::SelfType(family);
+    let template = identity(DefinitionKind::Function, "applied_outputs");
+    let family = identity(DefinitionKind::Trait, "Family");
+    let output = child(family.clone(), DefinitionKind::AssociatedType, "Output");
+    let receiver = Ty::SelfType(family.clone());
     let integer = Ty::Builtin(BuiltinType::I32);
     let boolean = Ty::Builtin(BuiltinType::Bool);
     let mut arguments = vec![receiver.clone()];
@@ -678,8 +658,8 @@ fn projection_keys_distinguish_interface_and_member_arguments() {
     ] {
         arguments.push(projection(
             receiver.clone(),
-            nominal(family, vec![interface_argument]),
-            output,
+            nominal(family.clone(), vec![interface_argument]),
+            output.clone(),
             vec![member_argument],
         ));
     }
@@ -690,7 +670,7 @@ fn projection_keys_distinguish_interface_and_member_arguments() {
     );
     let lowered = fixture.lower(DefaultTemplateSpec {
         method: &method,
-        template,
+        template: template.clone(),
         arguments: &arguments,
         assumptions: &[],
         requirements: &[],
@@ -713,12 +693,12 @@ fn projection_keys_distinguish_interface_and_member_arguments() {
             .map(|parameter| ScriptExpr::Name(parameter.name.clone()))
             .collect::<Vec<_>>()
     );
-    assert_eq!(**callee, ScriptExpr::Definition(template));
+    assert_eq!(**callee, ScriptExpr::Definition(template.clone()));
     assert_eq!(
         lowered.template.return_type,
         Ty::Tuple(
             (1..4)
-                .map(|position| parameter(template, position))
+                .map(|position| parameter(template.clone(), position))
                 .collect()
         )
     );
@@ -727,24 +707,25 @@ fn projection_keys_distinguish_interface_and_member_arguments() {
 #[test]
 fn duplicate_lifts_including_refined_and_normalized_projection_aliases_are_rejected() {
     let fixture = Fixture::new();
-    let template = identity(&fixture.ids, DefinitionKind::Function, "duplicates");
-    let receiver = Ty::SelfType(fixture.iterable);
-    let item = fixture.projection(&receiver, fixture.item);
-    let cursor = fixture.projection(&receiver, fixture.iter);
+    let template = identity(DefinitionKind::Function, "duplicates");
+    let receiver = Ty::SelfType(fixture.iterable.clone());
+    let item = fixture.projection(&receiver, fixture.item.clone());
+    let cursor = fixture.projection(&receiver, fixture.iter.clone());
     let refined_cursor = projection(
         receiver.clone(),
         fixture.iterable(item.clone(), None),
-        fixture.iter,
+        fixture.iter.clone(),
         vec![],
     );
     let method = method("duplicates", receiver.clone(), item.clone());
-    let nested = fixture.projection(&item, fixture.iter);
-    let already_normalized = fixture.projection(&parameter(template, 1), fixture.iter);
+    let nested = fixture.projection(&item, fixture.iter.clone());
+    let already_normalized =
+        fixture.projection(&parameter(template.clone(), 1), fixture.iter.clone());
     for arguments in [
         vec![receiver.clone(), receiver.clone()],
         vec![
-            parameter(fixture.iterable, 0),
-            parameter(fixture.iterable, 0),
+            parameter(fixture.iterable.clone(), 0),
+            parameter(fixture.iterable.clone(), 0),
         ],
         vec![receiver.clone(), cursor.clone(), cursor.clone()],
         vec![receiver.clone(), item.clone(), cursor, refined_cursor],
@@ -755,13 +736,12 @@ fn duplicate_lifts_including_refined_and_normalized_projection_aliases_are_rejec
             lower_default(
                 DefaultTemplateSpec {
                     method: &method,
-                    template,
+                    template: template.clone(),
                     arguments: &arguments,
                     assumptions: &[],
                     requirements: &[],
                     concrete_result: None,
                 },
-                &fixture.ids.snapshot(),
                 &Default::default()
             )
             .is_err()
@@ -770,105 +750,45 @@ fn duplicate_lifts_including_refined_and_normalized_projection_aliases_are_rejec
 }
 
 #[test]
-fn lowering_rejects_foreign_and_stale_ids_even_when_substitution_would_hide_them() {
+fn lowering_rejects_non_function_template_identity() {
     let fixture = Fixture::new();
-    let foreign = Fixture::new();
-    let template = identity(&fixture.ids, DefinitionKind::Function, "scoped");
-    let receiver = Ty::SelfType(fixture.iterable);
+    let receiver = Ty::SelfType(fixture.iterable.clone());
     let method = method("scoped", receiver.clone(), receiver.clone());
-    for arguments in [
-        vec![Ty::SelfType(foreign.iterable)],
-        vec![fixture.projection(&receiver, foreign.item)],
-    ] {
-        assert!(
-            lower_default(
-                DefaultTemplateSpec {
-                    method: &method,
-                    template,
-                    arguments: &arguments,
-                    assumptions: &[],
-                    requirements: &[],
-                    concrete_result: None,
-                },
-                &fixture.ids.snapshot(),
-                &Default::default()
-            )
-            .is_err()
-        );
-    }
-    let mut requirement = fixture.call(
-        receiver.clone(),
-        nominal(fixture.iterable, vec![]),
-        "iter",
-        vec![],
-    );
-    requirement.member = child(
-        &foreign.ids,
-        foreign.iterable,
-        DefinitionKind::Method,
-        "iter",
-    );
     assert!(
         lower_default(
             DefaultTemplateSpec {
                 method: &method,
-                template,
+                template: fixture.iterable.clone(),
                 arguments: slice::from_ref(&receiver),
                 assumptions: &[],
-                requirements: &[requirement],
+                requirements: &[],
                 concrete_result: None,
             },
-            &fixture.ids.snapshot(),
             &Default::default()
         )
-        .is_err()
+        .unwrap_err()
+        .0
+        .contains("template identity must name a function")
     );
-    let stale = fixture.ids.snapshot();
-    let later = identity(&fixture.ids, DefinitionKind::Function, "later");
-    for (definitions, template) in [
-        (stale, later),
-        (fixture.ids.snapshot(), fixture.iterable),
-        (
-            fixture.ids.snapshot(),
-            identity(&foreign.ids, DefinitionKind::Function, "scoped"),
-        ),
-    ] {
-        assert!(
-            lower_default(
-                DefaultTemplateSpec {
-                    method: &method,
-                    template,
-                    arguments: slice::from_ref(&receiver),
-                    assumptions: &[],
-                    requirements: &[],
-                    concrete_result: None,
-                },
-                &definitions,
-                &Default::default()
-            )
-            .is_err()
-        );
-    }
 }
 
 #[test]
 fn lowering_is_bounded_and_cancellable() {
     let fixture = Fixture::new();
-    let template = identity(&fixture.ids, DefinitionKind::Function, "bounded");
-    let receiver = Ty::SelfType(fixture.iterable);
+    let template = identity(DefinitionKind::Function, "bounded");
+    let receiver = Ty::SelfType(fixture.iterable.clone());
     let mut method = method("bounded", receiver.clone(), receiver.clone());
     let cancel = CancellationToken::default();
     cancel.cancel();
     let error = lower_default(
         DefaultTemplateSpec {
             method: &method,
-            template,
+            template: template.clone(),
             arguments: slice::from_ref(&receiver),
             assumptions: &[],
             requirements: &[],
             concrete_result: None,
         },
-        &fixture.ids.snapshot(),
         &cancel,
     )
     .unwrap_err();
@@ -878,13 +798,12 @@ fn lowering_is_bounded_and_cancellable() {
         lower_default(
             DefaultTemplateSpec {
                 method: &method,
-                template,
+                template: template.clone(),
                 arguments: &oversized,
                 assumptions: &[],
                 requirements: &[],
                 concrete_result: None,
             },
-            &fixture.ids.snapshot(),
             &Default::default()
         )
         .is_err()
@@ -902,7 +821,6 @@ fn lowering_is_bounded_and_cancellable() {
                 requirements: &[],
                 concrete_result: None,
             },
-            &fixture.ids.snapshot(),
             &Default::default()
         )
         .is_err()

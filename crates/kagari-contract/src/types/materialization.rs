@@ -1,13 +1,11 @@
 //! Ordinary inherited method materialization from a canonical declaration and applied impl.
 
+use crate::types::identity::last_segment;
 use crate::{
     types::{ConcreteFunctionIdentity, InterfaceTable, named::FunctionOrigin},
     updates::SourceRecord,
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, table::DefinitionTable},
-};
+use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_types::{
     callable::CallableImplementation,
     declaration::{NativeDeclaration, Param, requirement::NativeCallableRequirement},
@@ -27,7 +25,6 @@ pub fn native(
     source: &NativeDeclaration,
     table: &InterfaceTable,
     origin: &FunctionOrigin,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<NativeDeclaration, TypeTransformError> {
     let invalid = TypeTransformError::InvalidContract;
@@ -36,8 +33,8 @@ pub fn native(
     };
     if source.path_operation.is_some()
         || source.declaration != origin.authored
-        || definitions.parent(origin.authored).ok() != Some(Some(interface.declaration))
-        || definitions.parent(origin.placement).ok() != Some(Some(table.declaration))
+        || (origin.authored).parent() != Some(&interface.declaration)
+        || (origin.placement).parent() != Some(&table.declaration)
         || !matches!(
             source.function.implementation,
             CallableImplementation::Native(_)
@@ -45,11 +42,7 @@ pub fn native(
     {
         return Err(invalid);
     }
-    let name = definitions
-        .resolve(origin.placement)
-        .map_err(|_| invalid)?
-        .last()
-        .ok_or(invalid)?;
+    let name = last_segment(&origin.placement).ok_or(invalid)?;
     if name.kind != DefinitionKind::Method
         || name.name != source.function.name
         || name.occurrence != 0
@@ -62,7 +55,7 @@ pub fn native(
         .iter()
         .filter(|parameter| parameter.owner == source.declaration)
         .map(|parameter| GenericParam {
-            owner: origin.placement,
+            owner: origin.placement.clone(),
             position: parameter.position,
         })
         .collect::<Vec<_>>();
@@ -137,11 +130,7 @@ pub fn native(
             })
         })
         .collect::<Result<Vec<_>, TypeTransformError>>()?;
-    function.bounds = GenericBound::normalize(
-        table.bounds.iter().cloned().chain(bounds),
-        definitions,
-        cancel,
-    )?;
+    function.bounds = GenericBound::normalize(table.bounds.iter().cloned().chain(bounds), cancel)?;
     let requirements = source
         .callable_requirements
         .iter()
@@ -152,7 +141,7 @@ pub fn native(
             Ok(NativeCallableRequirement {
                 receiver: apply(&required.receiver)?,
                 interface,
-                member: required.member,
+                member: required.member.clone(),
                 arguments: required
                     .arguments
                     .iter()
@@ -163,7 +152,7 @@ pub fn native(
         .collect::<Result<_, TypeTransformError>>()?;
     Ok(NativeDeclaration {
         path_operation: None,
-        declaration: origin.placement,
+        declaration: origin.placement.clone(),
         function,
         concrete_result: source.concrete_result.as_ref().map(apply).transpose()?,
         callable_requirements: requirements,
@@ -184,7 +173,7 @@ pub fn script_bodies<'a>(
         for body in &source.bodies {
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
             if authored
-                .insert(body, source.declaration)
+                .insert(body, source.declaration.clone())
                 .is_some_and(|previous| previous != source.declaration)
             {
                 return Err(TypeTransformError::InvalidContract);
@@ -195,7 +184,7 @@ pub fn script_bodies<'a>(
     for identity in functions {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
         placed
-            .entry(identity.declaration)
+            .entry(identity.declaration.clone())
             .or_default()
             .push(identity);
     }

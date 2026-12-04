@@ -3,7 +3,7 @@ use crate::{
     function::MirModule,
     instruction::{CallTarget, Instruction},
 };
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionTable};
+use kagari_common::cancellation::CancellationToken;
 use kagari_contract::{
     exports::ProgramExports, representation::semantic_representation, types::PublicItem,
 };
@@ -13,12 +13,11 @@ use std::{collections::HashSet, slice};
 pub(crate) fn valid(
     modules: &[MirModule],
     exports: &ProgramExports,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> bool {
     modules
         .iter()
-        .all(|module| valid_module(module, Some((modules, exports)), definitions, cancel))
+        .all(|module| valid_module(module, Some((modules, exports)), cancel))
 }
 
 /// Standalone module verification checks owned entries and local authority. Imported
@@ -26,7 +25,6 @@ pub(crate) fn valid(
 pub(crate) fn valid_module(
     module: &MirModule,
     program: Option<(&[MirModule], &ProgramExports)>,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> bool {
     let modules = program.map_or_else(|| slice::from_ref(module), |(modules, _)| modules);
@@ -35,9 +33,9 @@ pub(crate) fn valid_module(
     for descriptor in &module.module_slots {
         let contract = &descriptor.contract;
         if cancel.check().is_err()
-            || !contract.valid(definitions, cancel)
+            || !contract.valid(cancel)
             || !contract.accessible_from(&module.identity)
-            || !seen.insert(contract.declaration)
+            || !seen.insert(&contract.declaration)
         {
             return false;
         }
@@ -60,7 +58,7 @@ pub(crate) fn valid_module(
         let Some(initializer) = owner.functions.get(descriptor.initializer.index()) else {
             return false;
         };
-        if !contract.accepts_initializer_identity(initializer.instance.declaration, definitions)
+        if !contract.accepts_initializer_identity(initializer.instance.declaration.clone())
             || !initializer.params.is_empty()
             || initializer.effects.may_suspend
             || initializer.semantic.generic.is_some()
@@ -93,18 +91,16 @@ pub(crate) fn valid_module(
             if public != usize::from(contract.visibility == Visibility::Public) {
                 return false;
             }
-            let id = initializer.instance.declaration;
+            let id = &initializer.instance.declaration;
             if program.is_some_and(|(_, exports)| {
-                exports.entry == Some(id)
+                exports.entry.as_ref() == Some(id)
                     || exports
                         .namespaces
                         .values()
-                        .any(|namespace| namespace.functions.values().any(|entry| *entry == id))
+                        .any(|namespace| namespace.functions.values().any(|entry| entry == id))
             }) || module.abi.public_items.iter().any(|item| {
                 matches!(item, PublicItem::Function(value) if value.name == initializer.name
-                || definitions.resolve(id).is_ok_and(|view| {
-                    view.last().is_some_and(|part| part.name == value.name)
-                }))
+                || id.name() == Some(value.name.as_str()))
             }) {
                 return false;
             }

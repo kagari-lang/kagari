@@ -18,7 +18,7 @@ use kagari_bytecode::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, definition::DefinitionId as DeclarationName, table::DefinitionId},
+    identity::{ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
 use kagari_contract::{
@@ -60,7 +60,7 @@ pub(super) fn validate_batch(update: &Update) -> CompileResult<()> {
 }
 
 struct FunctionEdit<'a> {
-    declaration: DeclarationName,
+    declaration: DefinitionId,
     range: Span,
     text: &'a str,
 }
@@ -68,7 +68,7 @@ struct FunctionEdit<'a> {
 /// Expected extents are derived only after resolving a checked authored declaration.
 /// They validate candidate syntax; callers cannot submit them as edit authority.
 struct ExpectedFunction {
-    declaration: DeclarationName,
+    declaration: DefinitionId,
     physical_module: ModuleIdentity,
     inserted: Span,
 }
@@ -124,16 +124,12 @@ pub(super) fn check_candidate(
                         "source update target is not a script function definition",
                     ));
                 }
-                if !declarations.insert(record.declaration) {
+                if !declarations.insert(record.declaration.clone()) {
                     return Err(source_error(
                         "duplicate function update target (including public aliases)",
                     ));
                 }
-                let declaration = package
-                    .definitions()
-                    .resolve(record.declaration)
-                    .map_err(|error| source_error(error.to_string()))?
-                    .to_name();
+                let declaration = record.declaration.clone();
                 let file = authored_document(captured, package, &record, declaration.module())?;
                 let edits = documents.entry(file.id()).or_default();
                 if edits.whole.is_some() {
@@ -384,13 +380,8 @@ fn validate_functions(
         }
     })?;
     let mut declarations = BTreeMap::new();
-    for record in &index.records().declarations {
-        let path = index
-            .definitions()
-            .resolve(record.declaration)
-            .map_err(|error| source_error(error.to_string()))?
-            .to_name();
-        declarations.insert(path, record);
+    for record in &index.declarations {
+        declarations.insert(&record.declaration, record);
     }
     for expected in expected {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
@@ -405,7 +396,7 @@ fn validate_functions(
                 "replacement must be one complete script function definition",
             ));
         }
-        let document = &index.records().documents[record.document];
+        let document = &index.documents[record.document];
         let physical = checked
             .inputs()
             .sources()
@@ -455,8 +446,7 @@ mod tests {
 
     fn edit(range: Span, text: &str) -> FunctionEdit<'_> {
         FunctionEdit {
-            declaration: DeclarationName::root(ModuleIdentity::single_file("preflight.kgr"))
-                .unwrap(),
+            declaration: DefinitionId::root(ModuleIdentity::single_file("preflight.kgr")).unwrap(),
             range,
             text,
         }

@@ -63,23 +63,14 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
         "{:?}",
         file.result().diagnostics()
     );
-    let authoring_catalog = file.to_unverified(&Default::default()).unwrap();
-    let definitions = authoring_catalog.definitions();
-    let catalog = &authoring_catalog.records().facts().aggregates;
+    let authoring_catalog = file.to_unverified();
+    let catalog = &authoring_catalog.facts().aggregates;
     let implementation = catalog
         .implementations()
-        .find(|item| {
-            definitions.resolve(item.id).unwrap().module()
-                == file.result().facts().lowered.source.module_identity()
-        })
+        .find(|item| item.id.module() == file.result().facts().lowered.source.module_identity())
         .unwrap();
     assert!(implementation.methods.is_empty());
-    assert_eq!(
-        catalog
-            .implementation_methods(definitions, implementation)
-            .len(),
-        3
-    );
+    assert_eq!(catalog.implementation_methods(implementation).len(), 3);
     assert!(
         file.result()
             .facts()
@@ -253,10 +244,10 @@ fn adding_a_script_default_satisfies_old_impls_without_changing_method_identity(
         "{:?}",
         after.result().diagnostics()
     );
-    let authoring_before = before.to_unverified(&Default::default()).unwrap();
-    let before = &authoring_before.records().facts().aggregates;
-    let authoring_after = after.to_unverified(&Default::default()).unwrap();
-    let after = &authoring_after.records().facts().aggregates;
+    let authoring_before = before.to_unverified();
+    let before = &authoring_before.facts().aggregates;
+    let authoring_after = after.to_unverified();
+    let after = &authoring_after.facts().aggregates;
     let a = before
         .traits()
         .find(|item| item.declaration.name == "Action")
@@ -285,8 +276,8 @@ fn method_catalog_preserves_checked_bounds_beside_an_invalid_constraint() {
         file.result().diagnostics()[0].kind.code(),
         "KG_TYPE_UNKNOWN_TRAIT"
     );
-    let authoring_facts = file.to_unverified(&Default::default()).unwrap();
-    let facts = authoring_facts.records().facts();
+    let authoring_facts = file.to_unverified();
+    let facts = authoring_facts.facts();
     let method = &facts
         .aggregates
         .traits()
@@ -349,7 +340,7 @@ fn imported_method_contract_edits_invalidate_consumers_and_preserve_old_snapshot
             &Default::default(),
         )
         .unwrap();
-    let DeclarationId::Definition(owner) = declarations
+    let DeclarationId::Definition(ref owner) = declarations
         .file(root)
         .unwrap()
         .declarations()
@@ -363,7 +354,7 @@ fn imported_method_contract_edits_invalidate_consumers_and_preserve_old_snapshot
     let body = db
         .body(
             with_standard_sources(sources.snapshot()),
-            &owner,
+            owner,
             &Default::default(),
         )
         .unwrap()
@@ -395,7 +386,7 @@ fn imported_method_contract_edits_invalidate_consumers_and_preserve_old_snapshot
     let refreshed = db
         .body(
             with_standard_sources(sources.snapshot()),
-            &owner,
+            owner,
             &Default::default(),
         )
         .unwrap()
@@ -412,7 +403,7 @@ fn imported_method_contract_edits_invalidate_consumers_and_preserve_old_snapshot
     let invalidated = db
         .body(
             with_standard_sources(sources.snapshot()),
-            &owner,
+            owner,
             &Default::default(),
         )
         .unwrap()
@@ -432,26 +423,23 @@ fn imported_method_contract_edits_invalidate_consumers_and_preserve_old_snapshot
             &Default::default(),
         )
         .unwrap();
-    let query = invalidated.definitions().resolve(owner).unwrap().to_name();
+    let query = owner.clone();
     let fresh_owner = fresh_declarations
         .file(root)
         .unwrap()
         .declarations()
-        .definitions()
-        .lookup(&query)
+        .canonical_source_name(&query)
         .unwrap();
     let fresh = fresh_db
         .body(
             with_standard_sources(sources.snapshot()),
-            &fresh_owner,
+            fresh_owner,
             &Default::default(),
         )
         .unwrap()
         .unwrap();
     invalidated.type_table().assert_same_source_facts(
-        invalidated.definitions(),
         fresh.type_table(),
-        fresh.definitions(),
         invalidated.lowered().module.nodes.arena(),
         fresh.lowered().module.nodes.arena(),
     );

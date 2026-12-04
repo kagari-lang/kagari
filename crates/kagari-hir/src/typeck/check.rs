@@ -41,7 +41,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::table::{DefinitionId, DefinitionTable},
+    identity::definition::DefinitionId,
     span::Span,
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind, Severity, TypePosition};
@@ -137,7 +137,10 @@ pub(crate) fn check_signatures(
         }))
     {
         cancel.check()?;
-        let id = *declarations.definition(target).expect("type declaration");
+        let id = declarations
+            .definition(target)
+            .expect("type declaration")
+            .clone();
         type_bounds.insert(
             id,
             constraints::owner_bounds(
@@ -410,7 +413,7 @@ pub(crate) fn check_signatures(
 /// Raw signature facts remain available for source queries and incremental rebasing.
 pub(crate) fn prepare_body_signatures(
     signatures: &ModuleSignatures,
-    declarations: &Declarations,
+    _declarations: &Declarations,
     aggregates: &AggregateCatalog,
     cancel: &CancellationToken,
 ) -> Result<Arc<BodySignatures>, Cancelled> {
@@ -420,20 +423,16 @@ pub(crate) fn prepare_body_signatures(
         cancel.check()?;
         for param in &mut function.params {
             cancel.check()?;
-            param.ty = aggregates.normalize_type(declarations.definitions(), &param.ty);
+            param.ty = aggregates.normalize_type(&param.ty);
         }
-        function.return_type =
-            aggregates.normalize_type(declarations.definitions(), &function.return_type);
+        function.return_type = aggregates.normalize_type(&function.return_type);
     }
     let statics = signatures
         .statics
         .iter()
         .map(|(id, ty)| {
             cancel.check()?;
-            Ok((
-                *id,
-                aggregates.normalize_type(declarations.definitions(), ty),
-            ))
+            Ok((*id, aggregates.normalize_type(ty)))
         })
         .collect::<Result<_, Cancelled>>()?;
     cancel.check()?;
@@ -530,7 +529,6 @@ pub(crate) fn check_bodies_controlled(
                 }
                 applications::validate(
                     applications::ApplicationContext {
-                        definitions: declarations.definitions(),
                         catalog: aggregates,
                         receiver: None,
                     },
@@ -753,9 +751,9 @@ pub(crate) fn check_bodies_controlled(
                     .and_then(|item| declarations.definition(ResolvedName::Trait(item.id)))
                     .and_then(|id| aggregates.trait_(id))
                 {
-                    let receiver = TypeId::SelfType(contract.id);
+                    let receiver = TypeId::SelfType(contract.id.clone());
                     let applied = NominalType {
-                        declaration: contract.id,
+                        declaration: contract.id.clone(),
                         arguments: contract
                             .generic_params
                             .iter()
@@ -832,8 +830,8 @@ pub(crate) fn check_bodies_controlled(
                     diagnostics.push(
                         Diagnostic::error(DiagnosticKind::ReturnTypeMismatch {
                             function_name: typed_function.name.clone(),
-                            expected: display_type_id(declarations.definitions(), &body_output),
-                            found: display_type_id(declarations.definitions(), &body_ty),
+                            expected: display_type_id(&body_output),
+                            found: display_type_id(&body_ty),
                         })
                         .with_span(
                             lowered.module.functions[function.id.index()]
@@ -988,7 +986,6 @@ impl MethodSignatureView for MethodSignature {
 
 /// Receiver, owner substitution and diagnostic site used to compare one implementation method.
 pub(super) struct MethodComparison<'a> {
-    pub definitions: &'a DefinitionTable,
     pub trait_name: &'a str,
     pub method_name: &'a str,
     pub trait_bounds: &'a GenericBounds,
@@ -1047,12 +1044,8 @@ pub(super) fn compare_method_contract(
                 .map(|(expected, actual)| (expected.clone(), TypeId::Generic(actual.clone()))),
         )
         .collect();
-    substitution.insert_receiver(*comparison.trait_owner, comparison.receiver.clone());
-    let normalize = |ty: TypeId| {
-        comparison
-            .catalog
-            .normalize_type(comparison.definitions, &ty)
-    };
+    substitution.insert_receiver(comparison.trait_owner.clone(), comparison.receiver.clone());
+    let normalize = |ty: TypeId| comparison.catalog.normalize_type(&ty);
     // Method contracts exclude the enclosing trait/impl's applicability bounds.
     // Substitute both halves of each remaining predicate, including constraints
     // on Self or on an applied type rather than just method-owned binders.
@@ -1099,8 +1092,8 @@ pub(super) fn compare_method_contract(
         if expected_ty != normalize(actual_param.ty.clone()) {
             diagnostics.push(mismatch(format!(
                 "parameter `{name}` expected `{}`, found `{}`",
-                display_type_id(comparison.definitions, &expected_ty),
-                display_type_id(comparison.definitions, &actual_param.ty)
+                display_type_id(&expected_ty),
+                display_type_id(&actual_param.ty)
             )));
         }
     }
@@ -1114,8 +1107,8 @@ pub(super) fn compare_method_contract(
     if expected_return != normalize(actual.return_type.clone()) {
         diagnostics.push(mismatch(format!(
             "return type expected `{}`, found `{}`",
-            display_type_id(comparison.definitions, &expected_return),
-            display_type_id(comparison.definitions, &actual.return_type)
+            display_type_id(&expected_return),
+            display_type_id(&actual.return_type)
         )));
     }
 }

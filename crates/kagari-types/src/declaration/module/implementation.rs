@@ -1,4 +1,4 @@
-//! Native implementation construction and checking share the scoped method projection.
+//! Native implementation construction and checking share the method projection.
 use crate::{
     callable::CallableImplementation,
     declaration::{
@@ -17,25 +17,16 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity,
-        map::DefinitionContext,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use std::collections::{BTreeMap, HashSet};
 
 impl ImplDecl {
-    fn check_orphan(
-        &self,
-        module: &ModuleIdentity,
-        definitions: &DefinitionTable,
-    ) -> Result<(), DeclarationError> {
+    fn check_orphan(&self, module: &ModuleIdentity) -> Result<(), DeclarationError> {
         if let Some(interface) = &self.trait_type
             && let Some(reason) = trait_impl_orphan_error(
                 module,
-                definitions,
-                interface.declaration,
+                &interface.declaration,
                 &self.for_type,
                 &interface.arguments,
             )
@@ -57,27 +48,13 @@ impl ModuleDecl {
         contract: &TraitDef,
         mut implementation: ImplDecl,
         bindings: &[(&str, DefinitionId)],
-        context: &DefinitionContext,
     ) -> Result<(), DeclarationError> {
-        let invalid = |error| DeclarationError(format!("invalid native identities: {error}"));
-        let definitions = self.collect_definitions(context)?;
-        implementation.check_orphan(&self.identity, &definitions)?;
-        let root = definitions
-            .lookup_root(&self.identity)
-            .ok_or_else(|| DeclarationError("missing module identity".into()))?;
-        let occurrence = u32::try_from(self.implementations.len())
-            .map_err(|_| DeclarationError("too many implementations".into()))?;
-        let owner = context
-            .intern_child(root, DefinitionKind::Impl, "", occurrence)
-            .map_err(invalid)?;
-        for method in &contract.methods {
-            context
-                .intern_child(owner, DefinitionKind::Method, &method.name, 0)
-                .map_err(invalid)?;
+        if !self.declaration_count_valid() {
+            return Err(DeclarationError("too many native declarations".into()));
         }
-        let definitions = context.snapshot();
-        let mut projected =
-            implementation_methods(contract, &implementation, owner, bindings, &definitions)?;
+        implementation.check_orphan(&self.identity)?;
+        let owner = self.implementation_id(self.implementations.len())?;
+        let mut projected = implementation_methods(contract, &implementation, &owner, bindings)?;
         let mut authored_methods = BTreeMap::new();
         for method in implementation.methods.drain(..) {
             if authored_methods
@@ -108,9 +85,9 @@ impl ModuleDecl {
             .trait_type
             .as_ref()
             .expect("checked trait implementation");
-        for method in &contract.methods {
-            let source = Self::method_id(trait_type.declaration, &method.name, &definitions)?;
-            let target = Self::method_id(owner, &method.name, &definitions)?;
+        for method in &implementation.methods {
+            let source = Self::method_id(&trait_type.declaration, &method.name)?;
+            let target = Self::method_id(&owner, &method.name)?;
             if let Some(doc) = self.documentation.get(&source).cloned() {
                 self.documentation.entry(target).or_insert(doc);
             }
@@ -119,21 +96,18 @@ impl ModuleDecl {
         Ok(())
     }
 
-    pub(super) fn validate_implementations(
-        &self,
-        definitions: &DefinitionTable,
-    ) -> Result<(), DeclarationError> {
+    pub(super) fn validate_implementations(&self) -> Result<(), DeclarationError> {
         let contracts = self
             .traits
             .iter()
             .map(|contract| {
                 Ok((
-                    self.definition(DefinitionKind::Trait, &contract.name, definitions)?,
+                    self.definition(DefinitionKind::Trait, &contract.name)?,
                     contract,
                 ))
             })
             .collect::<Result<_, DeclarationError>>()?;
-        self.check_implementations(&contracts, false, definitions)
+        self.check_implementations(&contracts, false)
     }
 
     /// Validate method contracts against a complete installed native catalog.
@@ -142,16 +116,14 @@ impl ModuleDecl {
     pub fn validate_trait_implementations(
         &self,
         contracts: &BTreeMap<DefinitionId, &TraitDef>,
-        definitions: &DefinitionTable,
     ) -> Result<(), DeclarationError> {
-        self.check_implementations(contracts, true, definitions)
+        self.check_implementations(contracts, true)
     }
 
     fn check_implementations(
         &self,
         contracts: &BTreeMap<DefinitionId, &TraitDef>,
         require_external: bool,
-        definitions: &DefinitionTable,
     ) -> Result<(), DeclarationError> {
         let invalid =
             || DeclarationError("trait implementation differs from its registered contract".into());
@@ -159,30 +131,23 @@ impl ModuleDecl {
             let Some(trait_type) = &implementation.trait_type else {
                 continue;
             };
-            implementation.check_orphan(&self.identity, definitions)?;
-            let owner = self.implementation_id(index, definitions)?;
-            if is_library_forwarding_trait(definitions, trait_type.declaration)
+            implementation.check_orphan(&self.identity)?;
+            let owner = self.implementation_id(index)?;
+            if is_library_forwarding_trait(&trait_type.declaration)
                 && !(library_forwarding_header_valid(
-                    definitions,
-                    owner,
+                    &owner,
                     &implementation.generic_params,
                     &implementation.for_type,
                     trait_type,
                     &implementation.bounds,
-                ) && self.forwarding_body_valid(implementation, owner, definitions))
+                ) && self.forwarding_body_valid(implementation, &owner))
             {
                 return Err(DeclarationError(
                     "invalid library conversion forwarding implementation".into(),
                 ));
             }
             let Some(contract) = contracts.get(&trait_type.declaration) else {
-                if !require_external
-                    && definitions
-                        .resolve(trait_type.declaration)
-                        .map_err(|_| invalid())?
-                        .module()
-                        != &self.identity
-                {
+                if !require_external && trait_type.declaration.module() != &self.identity {
                     continue;
                 }
                 return Err(invalid());
@@ -191,20 +156,17 @@ impl ModuleDecl {
                 .methods
                 .iter()
                 .map(|method| {
-                    let binding = match method.implementation {
-                        CallableImplementation::Native(binding) => binding,
+                    let binding = match &method.implementation {
+                        CallableImplementation::Native(binding) => binding.clone(),
                         // Reuse signature projection without inventing a native
                         // entry for the source body. Restore Script before comparison.
-                        CallableImplementation::Script => {
-                            Self::method_id(owner, &method.name, definitions)?
-                        }
+                        CallableImplementation::Script => Self::method_id(&owner, &method.name)?,
                         _ => return Err(invalid()),
                     };
                     Ok((method.name.as_str(), binding))
                 })
                 .collect::<Result<Vec<_>, DeclarationError>>()?;
-            let mut expected =
-                implementation_methods(contract, implementation, owner, &bindings, definitions)?;
+            let mut expected = implementation_methods(contract, implementation, &owner, &bindings)?;
             if expected.len() != implementation.methods.len()
                 || !expected
                     .iter_mut()
@@ -217,32 +179,23 @@ impl ModuleDecl {
                 TypeSubstitution::for_owner(&trait_type.declaration, &trait_type.arguments);
             substitution.bind_receiver(&trait_type.declaration, &implementation.for_type);
             for parent in &contract.supertraits {
-                if definitions
-                    .resolve(parent.declaration)
-                    .map_err(|_| invalid())?
-                    .module()
-                    != &self.identity
-                {
+                if parent.declaration.module() != &self.identity {
                     continue;
                 }
                 let cancel = CancellationToken::default();
                 let parent = resolve_associated_outputs(
                     &Ty::Trait(parent.clone()),
                     trait_type,
-                    &Ty::SelfType(trait_type.declaration),
+                    &Ty::SelfType(trait_type.declaration.clone()),
                     &cancel,
                 )
                 .map_err(|_| invalid())?;
                 let parent = substitution
                     .apply(&parent, &cancel)
                     .map_err(|_| invalid())?;
-                let required =
-                    self.normalized(&parent, &implementation.generic_params, definitions)?;
-                let target = self.normalized(
-                    &implementation.for_type,
-                    &implementation.generic_params,
-                    definitions,
-                )?;
+                let required = self.normalized(&parent, &implementation.generic_params)?;
+                let target =
+                    self.normalized(&implementation.for_type, &implementation.generic_params)?;
                 let mut found = false;
                 for candidate in &self.implementations {
                     let Some(candidate_trait) = &candidate.trait_type else {
@@ -251,7 +204,6 @@ impl ModuleDecl {
                     let available = self.normalized(
                         &Ty::Trait(candidate_trait.clone()),
                         &candidate.generic_params,
-                        definitions,
                     )?;
                     let parent_matches = matches!((&available, &required),
                         (Ty::Trait(available), Ty::Trait(required))
@@ -260,11 +212,8 @@ impl ModuleDecl {
                             && required.associated_types.iter().all(|(member, output)|
                                 available.associated_types.get(member) == Some(output)));
                     if parent_matches
-                        && self.normalized(
-                            &candidate.for_type,
-                            &candidate.generic_params,
-                            definitions,
-                        )? == target
+                        && self.normalized(&candidate.for_type, &candidate.generic_params)?
+                            == target
                     {
                         found = true;
                         break;
@@ -281,12 +230,7 @@ impl ModuleDecl {
     }
 
     // The header check has established a single destination bound and exact output.
-    fn forwarding_body_valid(
-        &self,
-        implementation: &ImplDecl,
-        owner: DefinitionId,
-        definitions: &DefinitionTable,
-    ) -> bool {
+    fn forwarding_body_valid(&self, implementation: &ImplDecl, owner: &DefinitionId) -> bool {
         let fallible = implementation
             .trait_type
             .as_ref()
@@ -297,26 +241,24 @@ impl ModuleDecl {
         };
         method.name == name
             && method.implementation == CallableImplementation::Script
-            && definitions
-                .lookup_child(owner, DefinitionKind::Method, name, 0)
+            && Self::method_id(owner, name)
+                .ok()
                 .and_then(|id| self.script_bodies.get(&id))
                 .is_some_and(|body| {
-                    forwarding_expression(definitions, &implementation.bounds[0], fallible).as_ref()
+                    forwarding_expression(&implementation.bounds[0], fallible).as_ref()
                         == Some(body)
                 })
     }
 
-    fn normalized(
-        &self,
-        ty: &Ty,
-        parameters: &[GenericParam],
-        definitions: &DefinitionTable,
-    ) -> Result<Ty, DeclarationError> {
-        let owner = self.implementation_id(0, definitions)?;
+    fn normalized(&self, ty: &Ty, parameters: &[GenericParam]) -> Result<Ty, DeclarationError> {
+        let owner = self.implementation_id(0)?;
         let arguments = parameters
             .iter()
             .enumerate()
-            .map(|(position, _)| Ty::Parameter { owner, position })
+            .map(|(position, _)| Ty::Parameter {
+                owner: owner.clone(),
+                position,
+            })
             .collect::<Vec<_>>();
         let mut substitution = TypeSubstitution::default();
         for (parameter, argument) in parameters.iter().zip(&arguments) {
@@ -346,9 +288,8 @@ fn method_matches(expected: &mut FnDecl, actual: &FnDecl) -> bool {
 fn implementation_methods(
     contract: &TraitDef,
     implementation: &ImplDecl,
-    owner: DefinitionId,
+    owner: &DefinitionId,
     bindings: &[(&str, DefinitionId)],
-    definitions: &DefinitionTable,
 ) -> Result<Vec<FnDecl>, DeclarationError> {
     let trait_type = implementation
         .trait_type
@@ -356,9 +297,8 @@ fn implementation_methods(
         .ok_or_else(|| DeclarationError("missing trait implementation target".into()))?;
     if !trait_valid(
         contract,
-        trait_type.declaration,
+        &trait_type.declaration,
         &CancellationToken::default(),
-        definitions,
     ) {
         return Err(DeclarationError("invalid native trait contract".into()));
     }
@@ -397,13 +337,13 @@ fn implementation_methods(
             }
             return Err(DeclarationError(format!("missing method {}", method.name)));
         };
-        let method_owner = ModuleDecl::method_id(owner, &method.name, definitions)?;
+        let method_owner = ModuleDecl::method_id(owner, &method.name)?;
         let own_parameters = method
             .generic_params
             .iter()
             .enumerate()
             .map(|(position, _)| GenericParam {
-                owner: method_owner,
+                owner: method_owner.clone(),
                 position,
             })
             .collect::<Vec<_>>();
@@ -425,7 +365,7 @@ fn implementation_methods(
                 .map_err(|error| DeclarationError(format!("invalid associated output: {error:?}")))
         };
         let mut method = method.clone();
-        method.implementation = CallableImplementation::Native(binding.1);
+        method.implementation = CallableImplementation::Native(binding.1.clone());
         method.generic_params = implementation.generic_params.clone();
         method.generic_params.extend(own_parameters);
         method.bounds = method

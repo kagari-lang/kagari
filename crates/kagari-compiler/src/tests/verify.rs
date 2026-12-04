@@ -9,10 +9,7 @@ use kagari_bytecode::{
     program::{ModuleRef, verify_program},
     verifier::BytecodeVerificationError,
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{map::DefinitionContext, metadata::DefinitionMetadata},
-};
+use kagari_common::cancellation::CancellationToken;
 use kagari_contract::{
     contracts::ContractError,
     effects::EffectSet,
@@ -36,25 +33,21 @@ use kagari_types::{
 };
 use std::slice;
 
-fn raw(context: &DefinitionContext, source: &str) -> MirModule {
-    common::adopt(
-        context,
-        lower_root(&common::program_ok(source), &Default::default())
-            .unwrap()
-            .into_unverified(),
-    )
+fn raw(source: &str) -> MirModule {
+    lower_root(&common::program_ok(source), &Default::default())
+        .unwrap()
+        .into_unverified()
 }
 
 #[test]
 fn integer_constants_must_match_semantic_range_and_representation() {
-    let context = DefinitionContext::new().unwrap();
     for (source, invalid) in [
         ("fn main() -> i8 { 1i8 }", ConstantOperand::I32(128)),
         ("fn main() -> u8 { 1u8 }", ConstantOperand::I64(256)),
         ("fn main() -> u8 { 1u8 }", ConstantOperand::I64(-1)),
         ("fn main() -> u64 { 1u64 }", ConstantOperand::I64(1)),
     ] {
-        let mut bytecode = common::adopt_bytecode(&context, common::bytecode_ok(source));
+        let mut bytecode = common::bytecode_ok(source);
         let mut replaced = false;
         let module = &mut bytecode.modules[bytecode.root.index()];
         for function in &mut module.functions {
@@ -67,7 +60,7 @@ fn integer_constants_must_match_semantic_range_and_representation() {
         }
         assert!(replaced, "{source}");
         assert!(
-            verify_program(&bytecode, &context.snapshot(), &Default::default()).is_err(),
+            verify_program(&bytecode, &Default::default()).is_err(),
             "{source}"
         );
     }
@@ -75,21 +68,17 @@ fn integer_constants_must_match_semantic_range_and_representation() {
 
 #[test]
 fn unused_public_enum_templates_validate_parameter_ownership_and_position() {
-    let context = DefinitionContext::new().unwrap();
-    let mut original = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok("pub enum Packet<T> { Data(T) } fn main() {}"),
-    );
+    let mut original = common::bytecode_ok("pub enum Packet<T> { Data(T) } fn main() {}");
     let module = &mut original.modules[original.root.index()];
     let PublicItem::Type(template) = &module.public_items[0] else {
         unreachable!()
     };
-    let declaration = template.generic_params[0].owner;
+    let declaration = &template.generic_params[0].owner.clone();
     // Rule out layout matching as the reason for rejecting a bad binder.
     module
         .enumerations
-        .retain(|layout| layout.declaration != declaration);
-    verify_program(&original, &context.snapshot(), &Default::default()).unwrap();
+        .retain(|layout| &layout.declaration != declaration);
+    verify_program(&original, &Default::default()).unwrap();
     for foreign_owner in [false, true] {
         let mut bytecode = original.clone();
         let PublicItem::Type(template) =
@@ -101,14 +90,14 @@ fn unused_public_enum_templates_validate_parameter_ownership_and_position() {
             unreachable!()
         };
         if foreign_owner {
-            common::edit_definition(&context, owner, |module, _| {
+            common::edit_definition(owner, |module, _| {
                 *module = module.child("foreign").unwrap()
             });
         } else {
             *position = 1;
         }
         assert_eq!(
-            verify_program(&bytecode, &context.snapshot(), &Default::default()),
+            verify_program(&bytecode, &Default::default()),
             Err(BytecodeVerificationError::InvalidPublicAbi)
         );
     }
@@ -116,18 +105,17 @@ fn unused_public_enum_templates_validate_parameter_ownership_and_position() {
 
 #[test]
 fn layout_templates_require_scoped_instruction_arguments() {
-    let context = DefinitionContext::new().unwrap();
     for source in [
         "struct Cell<T> { val value: T } fn main() { val c = Cell { value: 1 }; }",
         "enum Packet<T> { Data(T) } fn main() { val p = Packet::Data(1); }",
     ] {
-        let mut bytecode = common::adopt_bytecode(&context, common::bytecode_ok(source));
+        let mut bytecode = common::bytecode_ok(source);
         if let Some(layout) = bytecode.modules[bytecode.root.index()]
             .structures
             .first_mut()
         {
             layout.arguments[0] = kagari_types::ty::Ty::Parameter {
-                owner: layout.declaration,
+                owner: layout.declaration.clone(),
                 position: 0,
             };
         } else {
@@ -135,17 +123,10 @@ fn layout_templates_require_scoped_instruction_arguments() {
             let layout = member
                 .enumerations
                 .iter_mut()
-                .find(|layout| {
-                    *context
-                        .snapshot()
-                        .resolve(layout.declaration)
-                        .unwrap()
-                        .module()
-                        == member.identity
-                })
+                .find(|layout| *layout.declaration.module() == member.identity)
                 .unwrap();
             layout.arguments[0] = kagari_types::ty::Ty::Parameter {
-                owner: layout.declaration,
+                owner: layout.declaration.clone(),
                 position: 0,
             };
         }
@@ -158,14 +139,7 @@ fn layout_templates_require_scoped_instruction_arguments() {
                 member
                     .enumerations
                     .iter()
-                    .find(|layout| {
-                        *context
-                            .snapshot()
-                            .resolve(layout.declaration)
-                            .unwrap()
-                            .module()
-                            == member.identity
-                    })
+                    .find(|layout| *layout.declaration.module() == member.identity)
                     .map(|layout| layout.arguments[0].clone())
             })
             .unwrap();
@@ -187,32 +161,23 @@ fn layout_templates_require_scoped_instruction_arguments() {
             }
         }
         assert!(changed);
-        assert!(verify_program(&bytecode, &context.snapshot(), &Default::default()).is_err());
+        assert!(verify_program(&bytecode, &Default::default()).is_err());
     }
 }
 
 #[test]
 fn applied_nominal_abi_preserves_arguments_and_cannot_bind_to_a_bare_layout() {
-    let context = DefinitionContext::new().unwrap();
-
     let source = "pub struct Point {} pub enum Event { Data(Point) } fn main() -> Event { Event::Data(Point {}) }";
-    let mut module = raw(&context, source);
+    let mut module = raw(source);
     let enumeration = module
         .enumerations
         .iter()
-        .position(|layout| {
-            *context
-                .snapshot()
-                .resolve(layout.declaration)
-                .unwrap()
-                .module()
-                == module.identity
-        })
+        .position(|layout| *layout.declaration.module() == module.identity)
         .unwrap();
-    let declaration = module.structures[0].declaration;
+    let declaration = module.structures[0].declaration.clone();
     let nominal = NominalType {
         associated_types: Default::default(),
-        declaration,
+        declaration: declaration.clone(),
         arguments: vec![TypeId::Array(Box::new(TypeId::Builtin(BuiltinType::I32)))],
     };
     let encoded = lower_type(&TypeId::Struct(nominal));
@@ -222,65 +187,41 @@ fn applied_nominal_abi_preserves_arguments_and_cannot_bind_to_a_bare_layout() {
         arguments: vec![Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)))],
     });
     assert_eq!(encoded, expected);
-    let portable = PortableTypes::encode(
-        &context.snapshot(),
-        slice::from_ref(&encoded),
-        &Default::default(),
-    )
-    .unwrap();
+    let portable = PortableTypes::encode(slice::from_ref(&encoded), &Default::default()).unwrap();
     let bytes = bincode::serialize(&portable).unwrap();
     let decoded = bincode::deserialize::<PortableTypes>(&bytes)
         .unwrap()
         .decode(&Default::default())
         .unwrap();
-    let decoded = common::adopt(
-        &context,
-        DefinitionMetadata::checked(decoded.definitions, decoded.types, &Default::default())
-            .unwrap(),
-    );
     assert_eq!(decoded.as_slice(), slice::from_ref(&encoded));
     let bare = &module.enumerations[enumeration].variants[0].payload[0];
     assert_ne!(
         ArtifactFingerprint::of_serialized(&portable),
         ArtifactFingerprint::of_serialized(
-            &PortableTypes::encode(
-                &context.snapshot(),
-                slice::from_ref(bare),
-                &Default::default()
-            )
-            .unwrap()
+            &PortableTypes::encode(slice::from_ref(bare), &Default::default()).unwrap()
         )
     );
     module.enumerations[enumeration].variants[0].payload[0] = encoded.clone();
-    assert_eq!(reject(&context, module), Error::InvalidEnumLayout);
-    let mut bytecode = common::adopt_bytecode(&context, common::bytecode_ok(source));
+    assert_eq!(reject(module), Error::InvalidEnumLayout);
+    let mut bytecode = common::bytecode_ok(source);
     let member = &mut bytecode.modules[bytecode.root.index()];
     member
         .enumerations
         .iter_mut()
-        .find(|layout| {
-            *context
-                .snapshot()
-                .resolve(layout.declaration)
-                .unwrap()
-                .module()
-                == member.identity
-        })
+        .find(|layout| *layout.declaration.module() == member.identity)
         .unwrap()
         .variants[0]
         .payload[0] = encoded;
     assert_eq!(
-        verify_program(&bytecode, &context.snapshot(), &Default::default()).unwrap_err(),
+        verify_program(&bytecode, &Default::default()).unwrap_err(),
         BytecodeVerificationError::InvalidEnumLayout
     );
 }
 
 #[test]
 fn enum_layouts_and_constructor_operands_are_validated_before_execution() {
-    let context = DefinitionContext::new().unwrap();
     let source = "enum Event { Data(i32), Unused(i32) } fn main() -> Event { Event::Data(7) }";
-    let mut public =
-        common::adopt_bytecode(&context, common::bytecode_ok(&format!("pub {source}")));
+    let mut public = common::bytecode_ok(&format!("pub {source}"));
     let kagari_contract::types::PublicItem::Type(ty) =
         &mut public.modules[public.root.index()].public_items[0]
     else {
@@ -288,41 +229,31 @@ fn enum_layouts_and_constructor_operands_are_validated_before_execution() {
     };
     ty.variants[0].payload.clear();
     assert_eq!(
-        verify_program(&public, &context.snapshot(), &Default::default()).unwrap_err(),
+        verify_program(&public, &Default::default()).unwrap_err(),
         BytecodeVerificationError::InvalidEnumLayout
     );
-    let mut module = raw(&context, &format!("pub {source}"));
+    let mut module = raw(&format!("pub {source}"));
     let enumeration = module
         .enumerations
         .iter()
-        .position(|layout| {
-            *context
-                .snapshot()
-                .resolve(layout.declaration)
-                .unwrap()
-                .module()
-                == module.identity
-        })
+        .position(|layout| *layout.declaration.module() == module.identity)
         .unwrap();
     common::edit_definition(
-        &context,
         &mut module.enumerations[enumeration].variants[0].declaration,
         |_, segments| segments[0].name = "Other",
     );
-    assert_eq!(reject(&context, module), Error::InvalidEnumLayout);
-    let mut module = raw(&context, &format!("pub {source}"));
-    let mut absent = module.enumerations[enumeration].declaration;
-    common::edit_definition(&context, &mut absent, |_, segments| {
-        segments[0].name = "Absent"
-    });
+    assert_eq!(reject(module), Error::InvalidEnumLayout);
+    let mut module = raw(&format!("pub {source}"));
+    let mut absent = module.enumerations[enumeration].declaration.clone();
+    common::edit_definition(&mut absent, |_, segments| segments[0].name = "Absent");
     module.enumerations[enumeration].variants[0].payload[0] =
         kagari_types::ty::Ty::Enum(kagari_types::ty::NominalTy {
             associated_types: Default::default(),
-            declaration: absent,
+            declaration: absent.clone(),
             arguments: Vec::new(),
         });
-    assert_eq!(reject(&context, module), Error::InvalidEnumLayout);
-    let mut module = raw(&context, &format!("pub {source}"));
+    assert_eq!(reject(module), Error::InvalidEnumLayout);
+    let mut module = raw(&format!("pub {source}"));
     for instruction in module
         .functions
         .iter_mut()
@@ -333,8 +264,8 @@ fn enum_layouts_and_constructor_operands_are_validated_before_execution() {
             *variant = 99;
         }
     }
-    assert_eq!(reject(&context, module), Error::InvalidEnumInitializer);
-    let good = common::adopt_bytecode(&context, common::bytecode_ok(source));
+    assert_eq!(reject(module), Error::InvalidEnumInitializer);
+    let good = common::bytecode_ok(source);
     for mode in 0..3 {
         let mut bad = good.clone();
         for instruction in &mut bad.modules[bad.root.index()].functions[0].instructions {
@@ -352,7 +283,7 @@ fn enum_layouts_and_constructor_operands_are_validated_before_execution() {
                 }
             }
         }
-        assert!(verify_program(&bad, &context.snapshot(), &Default::default()).is_err());
+        assert!(verify_program(&bad, &Default::default()).is_err());
     }
     let second = kagari_bytecode::module::BytecodeModule {
         identity: kagari_common::identity::ModuleIdentity::single_file("second.kgr"),
@@ -360,21 +291,20 @@ fn enum_layouts_and_constructor_operands_are_validated_before_execution() {
         dependencies: vec![good.root],
         ..Default::default()
     };
-    context.intern_root(&second.identity).unwrap();
     let mut program = good;
     let second_slot = program.modules.len();
     program.modules[program.root.index()]
         .dependencies
         .push(ModuleRef::new(second_slot));
     program.modules.push(second);
-    verify_program(&program, &context.snapshot(), &Default::default()).unwrap();
+    verify_program(&program, &Default::default()).unwrap();
     // Keep local constructor operands valid so the conflicting dependency layout
     // reaches shared proof preparation, even for a never-constructed variant.
     program.modules[second_slot].enumerations[enumeration].variants[1]
         .payload
         .clear();
     assert_eq!(
-        verify_program(&program, &context.snapshot(), &Default::default()).unwrap_err(),
+        verify_program(&program, &Default::default()).unwrap_err(),
         BytecodeVerificationError::InvalidHostInterface(
             "trait output or host bound has no unique valid implementation".into()
         )
@@ -383,27 +313,23 @@ fn enum_layouts_and_constructor_operands_are_validated_before_execution() {
 
 #[test]
 fn conflicting_native_contracts_cannot_be_hidden_by_import_interning() {
-    let context = DefinitionContext::new().unwrap();
     let checked = common::mir_ok_with_io(include_str!(
         "../../tests/fixtures/native-print-contract-conflict.kgr"
     ));
-    let mut program = checked
-        .into_unverified()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+    let mut program = checked.into_unverified();
     let root = program
         .modules
         .iter_mut()
         .find(|module| module.identity == program.root)
         .unwrap();
-    let marker = root
+    let marker = &root
         .abi
         .trait_contracts
         .iter()
         .find(|contract| contract.abi.name == "Marker")
         .expect("declared marker trait")
-        .declaration;
+        .declaration
+        .clone();
     let mut calls = root
         .functions
         .iter_mut()
@@ -421,52 +347,49 @@ fn conflicting_native_contracts_cannot_be_hidden_by_import_interning() {
     calls.next().unwrap().requirements.push(GenericBound {
         ty: Ty::Builtin(BuiltinType::I32),
         constraints: vec![NominalTy {
-            declaration: marker,
+            declaration: marker.clone(),
             arguments: vec![],
             associated_types: Default::default(),
         }],
     });
     // The added bound has a real declaration and an implementation for i32;
     // its local shape is valid, but the provider never declared this requirement.
-    common::verify_edited(&context, root.clone()).unwrap();
+    common::verify_edited(root.clone()).unwrap();
     assert!(matches!(
-        verify_mir_program(program, &context, &Default::default())
+        verify_mir_program(program, &Default::default())
             .unwrap_err()
             .kind,
         ProgramErrorKind::InvalidGraph,
     ));
 }
 
-fn reject(context: &DefinitionContext, module: MirModule) -> Error {
-    common::verify_edited(context, module).unwrap_err().kind
+fn reject(module: MirModule) -> Error {
+    common::verify_edited(module).unwrap_err().kind
 }
 
 #[test]
 fn layouts_reject_duplicate_owners_and_foreign_declarations() {
-    let context = DefinitionContext::new().unwrap();
     let source = "pub struct P { var value: i32 } fn main() -> i32 { P { value: 42 }.value }";
-    let mut module = raw(&context, source);
+    let mut module = raw(source);
     module.structures.push(module.structures[0].clone());
-    assert_eq!(reject(&context, module), Error::InvalidStructLayout);
-    let mut module = raw(&context, source);
+    assert_eq!(reject(module), Error::InvalidStructLayout);
+    let mut module = raw(source);
     common::edit_definition(
-        &context,
         &mut module.structures[0].fields[0].declaration,
         |module, _| *module = module.child("other").unwrap(),
     );
-    assert_eq!(reject(&context, module), Error::InvalidStructLayout);
-    let mut module = raw(&context, source);
+    assert_eq!(reject(module), Error::InvalidStructLayout);
+    let mut module = raw(source);
     let duplicate = module.structures[0].fields[0].clone();
     module.structures[0].fields.push(duplicate);
-    assert_eq!(reject(&context, module), Error::InvalidStructLayout);
+    assert_eq!(reject(module), Error::InvalidStructLayout);
 }
 
 #[test]
 fn struct_initializers_require_every_slot_once_and_the_declared_representation() {
-    let context = DefinitionContext::new().unwrap();
     let source = "struct P { var number: i32, val flag: bool } fn main() -> P { P { flag: true, number: 42 } }";
     for invalid in [0, 1, 2] {
-        let mut module = raw(&context, source);
+        let mut module = raw(source);
         for instruction in module
             .functions
             .iter_mut()
@@ -483,9 +406,9 @@ fn struct_initializers_require_every_slot_once_and_the_declared_representation()
                 }
             }
         }
-        assert_eq!(reject(&context, module), Error::InvalidStructInitializer);
+        assert_eq!(reject(module), Error::InvalidStructInitializer);
     }
-    let mut module = raw(&context, source);
+    let mut module = raw(source);
     for instruction in module
         .functions
         .iter_mut()
@@ -499,7 +422,7 @@ fn struct_initializers_require_every_slot_once_and_the_declared_representation()
         }
     }
     assert!(matches!(
-        reject(&context, module),
+        reject(module),
         Error::Contract(ContractError::TypeMismatch {
             context: "struct field initializer",
             ..
@@ -509,13 +432,12 @@ fn struct_initializers_require_every_slot_once_and_the_declared_representation()
 
 #[test]
 fn field_operands_require_an_existing_owner_slot_type_and_write_permission() {
-    let context = DefinitionContext::new().unwrap();
     let source = "struct P { var number: i32, val flag: bool } fn main() -> i32 { val p = P { number: 1, flag: true }; p.number = 42; p.number }";
-    let mut module = raw(&context, source);
+    let mut module = raw(source);
     module.structures[0].fields[0].mutable = false;
     module.abi.private_types[0].definition.fields[0].mutable = false;
-    assert_eq!(reject(&context, module), Error::ReadOnlyField);
-    let mut module = raw(&context, source);
+    assert_eq!(reject(module), Error::ReadOnlyField);
+    let mut module = raw(source);
     for instruction in module
         .functions
         .iter_mut()
@@ -526,8 +448,8 @@ fn field_operands_require_an_existing_owner_slot_type_and_write_permission() {
             field.slot = 999;
         }
     }
-    assert_eq!(reject(&context, module), Error::InvalidField);
-    let mut module = raw(&context, source);
+    assert_eq!(reject(module), Error::InvalidField);
+    let mut module = raw(source);
     for instruction in module
         .functions
         .iter_mut()
@@ -535,13 +457,13 @@ fn field_operands_require_an_existing_owner_slot_type_and_write_permission() {
         .flat_map(|b| &mut b.instructions)
     {
         if let Instruction::ReadAggregateField { field, .. } = instruction {
-            common::edit_definition(&context, &mut field.owner.declaration, |module, _| {
+            common::edit_definition(&mut field.owner.declaration, |module, _| {
                 *module = module.child("different").unwrap()
             });
         }
     }
-    assert_eq!(reject(&context, module), Error::InvalidField);
-    let mut module = raw(&context, source);
+    assert_eq!(reject(module), Error::InvalidField);
+    let mut module = raw(source);
     for instruction in module
         .functions
         .iter_mut()
@@ -553,7 +475,7 @@ fn field_operands_require_an_existing_owner_slot_type_and_write_permission() {
         }
     }
     assert!(matches!(
-        reject(&context, module),
+        reject(module),
         Error::Contract(ContractError::TypeMismatch {
             context: "field read",
             ..
@@ -563,51 +485,40 @@ fn field_operands_require_an_existing_owner_slot_type_and_write_permission() {
 
 #[test]
 fn rejects_missing_call_and_duplicate_instance_identity_before_bytecode() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = raw(
-        &context,
-        "fn f(x: i32) -> i32 { x } fn main() -> i32 { f(7) }",
-    );
+    let mut module = raw("fn f(x: i32) -> i32 { x } fn main() -> i32 { f(7) }");
     for instruction in &mut module.functions[1].blocks[0].instructions {
         if let Instruction::Call { callee, .. } = instruction {
             *callee = CallTarget::Function(InstanceId::new(999));
         }
     }
-    assert_eq!(
-        reject(&context, module),
-        Error::InvalidCall(InstanceId::new(999))
-    );
-    let mut module = raw(&context, "fn a() {} fn b() {}");
+    assert_eq!(reject(module), Error::InvalidCall(InstanceId::new(999)));
+    let mut module = raw("fn a() {} fn b() {}");
     module.functions[1].instance = module.functions[0].instance.clone();
-    assert_eq!(reject(&context, module), Error::InvalidInstance);
-    let mut module = raw(&context, "fn a() {} fn b() {}");
+    assert_eq!(reject(module), Error::InvalidInstance);
+    let mut module = raw("fn a() {} fn b() {}");
     module.functions[1].id = module.functions[0].id;
-    assert_eq!(reject(&context, module), Error::InvalidInstance);
+    assert_eq!(reject(module), Error::InvalidInstance);
 }
 
 #[test]
 fn checks_call_arity_and_return_contracts() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = raw(
-        &context,
-        "fn f(x: i32) -> i32 { x } fn main() -> i32 { f(7) }",
-    );
+    let mut module = raw("fn f(x: i32) -> i32 { x } fn main() -> i32 { f(7) }");
     for instruction in &mut module.functions[1].blocks[0].instructions {
         if let Instruction::Call { args, .. } = instruction {
             args.clear();
         }
     }
     assert_eq!(
-        reject(&context, module),
+        reject(module),
         Error::CallArity {
             expected: 1,
             found: 0
         }
     );
-    let mut module = raw(&context, "fn main() -> i32 { 7 }");
+    let mut module = raw("fn main() -> i32 { 7 }");
     module.functions[0].blocks[0].terminator = Some(Terminator::Return(None));
     assert!(matches!(
-        reject(&context, module),
+        reject(module),
         Error::Contract(ContractError::TypeMismatch {
             context: "return value",
             ..
@@ -617,35 +528,30 @@ fn checks_call_arity_and_return_contracts() {
 
 #[test]
 fn checks_block_termination_targets_and_debug_alignment() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = raw(&context, "fn main() {}");
+    let mut module = raw("fn main() {}");
     module.functions[0].blocks[0].terminator = None;
-    assert_eq!(reject(&context, module), Error::MissingTerminator);
-    let mut module = raw(&context, "fn main() {}");
+    assert_eq!(reject(module), Error::MissingTerminator);
+    let mut module = raw("fn main() {}");
     module.functions[0].blocks[0].terminator = Some(Terminator::Jump(BlockId::new(9)));
-    assert_eq!(
-        reject(&context, module),
-        Error::InvalidBlock(BlockId::new(9))
-    );
-    let mut module = raw(&context, "fn main() {}");
+    assert_eq!(reject(module), Error::InvalidBlock(BlockId::new(9)));
+    let mut module = raw("fn main() {}");
     module.functions[0].blocks[0].instruction_spans.clear();
-    assert_eq!(reject(&context, module), Error::InvalidDebugMetadata);
-    let mut module = raw(&context, "fn main() -> i32 { val value = 1; value }");
+    assert_eq!(reject(module), Error::InvalidDebugMetadata);
+    let mut module = raw("fn main() -> i32 { val value = 1; value }");
     module.functions[0].blocks[0].instruction_scopes.clear();
-    assert_eq!(reject(&context, module), Error::InvalidDebugMetadata);
-    let mut module = raw(&context, "fn main() -> i32 { val value = 1; value }");
+    assert_eq!(reject(module), Error::InvalidDebugMetadata);
+    let mut module = raw("fn main() -> i32 { val value = 1; value }");
     module.functions[0].debug.lexical_scopes[1].parent = Some(99);
-    assert_eq!(reject(&context, module), Error::InvalidDebugMetadata);
+    assert_eq!(reject(module), Error::InvalidDebugMetadata);
 }
 
 #[test]
 fn temporary_annotations_cannot_forge_their_storage_type() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = raw(&context, "fn main() -> i32 { 7 }");
+    let mut module = raw("fn main() -> i32 { 7 }");
     if let Instruction::LoadConst { dst, .. } = &mut module.functions[0].blocks[0].instructions[0] {
         dst.ty = ValueType::Bool;
     }
-    let error = common::verify_edited(&context, module).unwrap_err();
+    let error = common::verify_edited(module).unwrap_err();
     assert_eq!(error.instruction, Some(0));
     assert!(error.span.is_some());
     assert!(matches!(
@@ -659,10 +565,9 @@ fn temporary_annotations_cannot_forge_their_storage_type() {
 
 #[test]
 fn requires_initialization_on_every_predecessor() {
-    let context = DefinitionContext::new().unwrap();
     let source = "fn choose(flag: bool) -> i32 { if flag { 1 } else { 2 } }";
-    let valid = raw(&context, source);
-    common::verify_edited(&context, valid.clone()).unwrap();
+    let valid = raw(source);
+    common::verify_edited(valid.clone()).unwrap();
     let mut module = valid;
     let branch = &mut module.functions[0].blocks[1];
     let index = branch
@@ -673,12 +578,9 @@ fn requires_initialization_on_every_predecessor() {
     branch.instructions.remove(index);
     branch.instruction_spans.remove(index);
     branch.instruction_scopes.remove(index);
-    assert!(matches!(
-        reject(&context, module),
-        Error::UninitializedTemp(_)
-    ));
+    assert!(matches!(reject(module), Error::UninitializedTemp(_)));
 
-    let mut module = raw(&context, "fn main() -> i32 { val x = 7; x }");
+    let mut module = raw("fn main() -> i32 { val x = 7; x }");
     let block = &mut module.functions[0].blocks[0];
     let index = block
         .instructions
@@ -688,19 +590,12 @@ fn requires_initialization_on_every_predecessor() {
     block.instructions.remove(index);
     block.instruction_spans.remove(index);
     block.instruction_scopes.remove(index);
-    assert_eq!(
-        reject(&context, module),
-        Error::UninitializedLocal(LocalId::new(0))
-    );
+    assert_eq!(reject(module), Error::UninitializedLocal(LocalId::new(0)));
 }
 
 #[test]
 fn a_loop_backedge_does_not_initialize_the_first_iteration() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = raw(
-        &context,
-        "fn main() -> i32 { var n = 0; while n < 3 { n += 1; } n }",
-    );
+    let mut module = raw("fn main() -> i32 { var n = 0; while n < 3 { n += 1; } n }");
     let entry = &mut module.functions[0].blocks[0];
     let index = entry
         .instructions
@@ -710,16 +605,12 @@ fn a_loop_backedge_does_not_initialize_the_first_iteration() {
     entry.instructions.remove(index);
     entry.instruction_spans.remove(index);
     entry.instruction_scopes.remove(index);
-    assert_eq!(
-        reject(&context, module),
-        Error::UninitializedLocal(LocalId::new(0))
-    );
+    assert_eq!(reject(module), Error::UninitializedLocal(LocalId::new(0)));
 }
 
 #[test]
 fn rejects_use_before_definition_within_a_block() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = raw(&context, "fn main() -> i32 { 7 }");
+    let mut module = raw("fn main() -> i32 { 7 }");
     module.functions[0].blocks[0].instructions[0] = Instruction::Move {
         dst: MirValue {
             temp: TempId::new(0),
@@ -730,22 +621,18 @@ fn rejects_use_before_definition_within_a_block() {
             ty: ValueType::I32,
         },
     };
-    assert_eq!(
-        reject(&context, module),
-        Error::UninitializedTemp(TempId::new(0))
-    );
+    assert_eq!(reject(module), Error::UninitializedTemp(TempId::new(0)));
 }
 
 #[test]
 fn validates_effects_parameter_layout_and_encoding_limits() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = raw(&context, "fn main() -> i32 { 1 + 2 }");
+    let mut module = raw("fn main() -> i32 { 1 + 2 }");
     module.functions[0].effects = EffectSet::default();
-    assert_eq!(reject(&context, module), Error::MissingEffects);
-    let mut module = raw(&context, "fn f(x: i32, y: i32) -> i32 { x }");
+    assert_eq!(reject(module), Error::MissingEffects);
+    let mut module = raw("fn f(x: i32, y: i32) -> i32 { x }");
     module.functions[0].params[0].local = LocalId::new(1);
-    assert_eq!(reject(&context, module), Error::InvalidParameterLayout);
-    let mut module = raw(&context, "fn main() {}");
+    assert_eq!(reject(module), Error::InvalidParameterLayout);
+    let mut module = raw("fn main() {}");
     module.functions[0].temps.resize(
         usize::from(u16::MAX) + 1,
         MirTemp {
@@ -753,7 +640,7 @@ fn validates_effects_parameter_layout_and_encoding_limits() {
         },
     );
     assert_eq!(
-        reject(&context, module),
+        reject(module),
         Error::Limit {
             resource: "temporaries",
             limit: u16::MAX as usize
@@ -763,28 +650,24 @@ fn validates_effects_parameter_layout_and_encoding_limits() {
 
 #[test]
 fn ir_and_bytecode_share_numeric_operation_contracts() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = raw(&context, "fn main() -> bool { true == false }");
+    let mut module = raw("fn main() -> bool { true == false }");
     for instruction in &mut module.functions[0].blocks[0].instructions {
         if let Instruction::Binary { op, .. } = instruction {
             *op = BinaryOp::Add;
         }
     }
     assert!(matches!(
-        reject(&context, module),
+        reject(module),
         Error::Contract(ContractError::InvalidOperation { .. })
     ));
-    let mut bytecode = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok("fn main() -> bool { true == false }"),
-    );
+    let mut bytecode = common::bytecode_ok("fn main() -> bool { true == false }");
     for instruction in &mut bytecode.modules[bytecode.root.index()].functions[0].instructions {
         if let BytecodeInstruction::Binary { op, .. } = instruction {
             *op = KagaribytecodeBinaryOp::Add;
         }
     }
     assert!(matches!(
-        verify_program(&bytecode, &context.snapshot(), &Default::default()),
+        verify_program(&bytecode, &Default::default()),
         Err(BytecodeVerificationError::InvalidOperation { .. })
     ));
 }
@@ -792,15 +675,14 @@ fn ir_and_bytecode_share_numeric_operation_contracts() {
 /* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn native_contracts_apply_before_bytecode_emission() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = raw(&context, "fn main(value: Vec<i32>) { value.push(1); }");
+    let mut module = raw("fn main(value: Vec<i32>) { value.push(1); }");
     for instruction in &mut module.functions[0].blocks[0].instructions {
         if let Instruction::Call { args, .. } = instruction {
             args.clear();
         }
     }
     assert!(matches!(
-        reject(&context, module),
+        reject(module),
         Error::Contract(ContractError::InvalidOperation {
             reason: "native call arity mismatch",
         })
@@ -810,8 +692,7 @@ fn native_contracts_apply_before_bytecode_emission() {
 
 #[test]
 fn readonly_path_modification_is_rejected_before_effects_or_flow() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = raw(&context, "fn main() -> i32 { 7 }");
+    let mut module = raw("fn main() -> i32 { 7 }");
     let value = MirValue {
         temp: TempId::new(0),
         ty: ValueType::I32,
@@ -836,13 +717,12 @@ fn readonly_path_modification_is_rejected_before_effects_or_flow() {
     block
         .instruction_scopes
         .push(block.terminator_scope.unwrap());
-    assert_eq!(reject(&context, module), Error::ReadOnlyPath);
+    assert_eq!(reject(module), Error::ReadOnlyPath);
 }
 
 #[test]
 fn verification_bounds_the_flow_matrix_before_allocating_it() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = raw(&context, "fn main() {}");
+    let mut module = raw("fn main() {}");
     let function = &mut module.functions[0];
     function.temps.resize(
         u16::MAX as usize,
@@ -853,7 +733,7 @@ fn verification_bounds_the_flow_matrix_before_allocating_it() {
     let block = function.blocks[0].clone();
     function.blocks.resize(8193, block);
     assert_eq!(
-        reject(&context, module),
+        reject(module),
         Error::Limit {
             resource: "definite-initialization state bytes",
             limit: 64 * 1024 * 1024
@@ -863,50 +743,42 @@ fn verification_bounds_the_flow_matrix_before_allocating_it() {
 
 #[test]
 fn verification_observes_cancellation_even_for_empty_modules() {
-    let context = DefinitionContext::new().unwrap();
-    let module = raw(&context, "");
+    let module = raw("");
     let cancel = CancellationToken::default();
     cancel.cancel();
     assert_eq!(
-        verify_mir(
-            DefinitionMetadata::checked(context.snapshot(), module, &Default::default()).unwrap(),
-            &cancel
-        )
-        .unwrap_err()
-        .kind,
+        verify_mir(module, &cancel).unwrap_err().kind,
         Error::Cancelled
     );
 }
 
 #[test]
 fn unused_public_aggregate_templates_reject_malformed_member_shapes() {
-    let context = DefinitionContext::new().unwrap();
-
     for source in [
         "pub struct Box<T> { val value: T } fn main() {}",
         "pub enum Box<T> { Value(T) } fn main() {}",
     ] {
-        let mut original = raw(&context, source);
+        let mut original = raw(source);
         let PublicItem::Type(template) = &original.abi.public_items[0] else {
             unreachable!()
         };
-        let declaration = template.generic_params[0].owner;
+        let declaration = &template.generic_params[0].owner.clone();
         assert!(
             original
                 .structures
                 .iter()
-                .all(|layout| layout.declaration != declaration)
+                .all(|layout| &layout.declaration != declaration)
         );
         // A declaration-only product must validate the shape independently of layouts.
         original
             .enumerations
-            .retain(|layout| layout.declaration != declaration);
-        common::verify_edited(&context, original.clone()).unwrap();
-        let mut bytecode = common::adopt_bytecode(&context, common::bytecode_ok(source));
+            .retain(|layout| &layout.declaration != declaration);
+        common::verify_edited(original.clone()).unwrap();
+        let mut bytecode = common::bytecode_ok(source);
         bytecode.modules[bytecode.root.index()]
             .enumerations
-            .retain(|layout| layout.declaration != declaration);
-        verify_program(&bytecode, &context.snapshot(), &Default::default()).unwrap();
+            .retain(|layout| &layout.declaration != declaration);
+        verify_program(&bytecode, &Default::default()).unwrap();
         for mutation in 0..5 {
             let mut invalid = original.clone();
             let PublicItem::Type(template) = &mut invalid.abi.public_items[0] else {
@@ -942,11 +814,11 @@ fn unused_public_aggregate_templates_reject_malformed_member_shapes() {
             invalid_bytecode.modules[invalid_bytecode.root.index()].public_items =
                 invalid.abi.public_items.clone();
             assert_eq!(
-                common::verify_edited(&context, invalid).unwrap_err().kind,
+                common::verify_edited(invalid).unwrap_err().kind,
                 Error::InvalidPublicAbi
             );
             assert_eq!(
-                verify_program(&invalid_bytecode, &context.snapshot(), &Default::default()),
+                verify_program(&invalid_bytecode, &Default::default()),
                 Err(BytecodeVerificationError::InvalidPublicAbi)
             );
         }
@@ -955,8 +827,6 @@ fn unused_public_aggregate_templates_reject_malformed_member_shapes() {
 
 #[test]
 fn public_layout_matching_observes_cancellation_including_empty_inputs() {
-    let context = DefinitionContext::new().unwrap();
-
     let mut source = String::new();
     for index in 0..128 {
         source.push_str(&format!(
@@ -964,7 +834,7 @@ fn public_layout_matching_observes_cancellation_including_empty_inputs() {
         ));
     }
     source.push_str("fn main() { val s = S127 { value: 42 }; val e = E127::Data(true); }");
-    let module = raw(&context, &source);
+    let module = raw(&source);
     let cancel = CancellationToken::default();
     assert_eq!(
         struct_abi_matches(
@@ -972,7 +842,6 @@ fn public_layout_matching_observes_cancellation_including_empty_inputs() {
             &module.identity,
             &module.abi.public_items,
             &cancel,
-            &context.snapshot()
         ),
         Ok(true)
     );
@@ -982,7 +851,6 @@ fn public_layout_matching_observes_cancellation_including_empty_inputs() {
             &module.identity,
             &module.abi.public_items,
             &cancel,
-            &context.snapshot()
         ),
         Ok(true)
     );
@@ -999,7 +867,6 @@ fn public_layout_matching_observes_cancellation_including_empty_inputs() {
                 &module.identity,
                 items,
                 &cancel,
-                &context.snapshot()
             ),
             Err(kagari_common::cancellation::Cancelled)
         );
@@ -1009,18 +876,12 @@ fn public_layout_matching_observes_cancellation_including_empty_inputs() {
                 &module.identity,
                 items,
                 &cancel,
-                &context.snapshot()
             ),
             Err(kagari_common::cancellation::Cancelled)
         );
     }
     assert_eq!(
-        verify_mir(
-            DefinitionMetadata::checked(context.snapshot(), module, &Default::default()).unwrap(),
-            &cancel
-        )
-        .unwrap_err()
-        .kind,
+        verify_mir(module, &cancel).unwrap_err().kind,
         Error::Cancelled
     );
 }

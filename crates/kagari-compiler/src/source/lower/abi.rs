@@ -14,7 +14,6 @@ mod traits;
 mod type_definitions;
 
 use crate::source::lower::{MirLoweringError, statics::static_contract};
-use kagari_common::identity::{mapping::DefinitionMappingError, table::DefinitionTable};
 use kagari_contract::types::{
     InterfaceTable, ModuleContract, PublicItem, inherent::InherentTable, materialization,
     named::FunctionOrigin,
@@ -47,7 +46,7 @@ use kagari_types::{
 };
 
 // Versioned scalar encoding; float bits and UTF-8 byte length are explicit.
-fn const_abi_value(value: &ScalarValue, definitions: &DefinitionTable) -> String {
+fn const_abi_value(value: &ScalarValue) -> String {
     match value {
         ScalarValue::Unit => "const-v1:unit".to_owned(),
         ScalarValue::Bool(value) => format!("const-v1:bool:{}", u8::from(*value)),
@@ -58,7 +57,7 @@ fn const_abi_value(value: &ScalarValue, definitions: &DefinitionTable) -> String
         ScalarValue::Integer { value, ty } => {
             format!(
                 "const-v2:{}:{value}",
-                TypeId::Builtin(ty.builtin_type()).display_name(definitions)
+                TypeId::Builtin(ty.builtin_type()).display_name()
             )
         }
         ScalarValue::F32(value) => format!("const-v1:f32:{:08x}", value.to_bits()),
@@ -73,7 +72,6 @@ pub(crate) fn collect_module_abi(
 ) -> Result<ModuleContract, MirLoweringError> {
     let headers = module.headers();
     let environment = module.environment();
-    let definitions = environment.definitions();
     let catalog = environment.aggregates();
     let mut public_items = Vec::new();
     let mut private_types = Vec::new();
@@ -96,7 +94,7 @@ pub(crate) fn collect_module_abi(
                     public_items.push(PublicItem::Const(ConstDef {
                         name: item.name.clone(),
                         ty: abi_type(module, constant.ty),
-                        value: const_abi_value(constant.value, definitions),
+                        value: const_abi_value(constant.value),
                     }));
                 }
             }
@@ -149,10 +147,10 @@ pub(crate) fn collect_module_abi(
                 .collect::<Vec<_>>();
             if !methods.is_empty() {
                 public_items.push(PublicItem::InherentTable(Box::new(InherentTable {
-                    declaration: input.declaration,
-                    name: input.receiver.display_name(definitions),
+                    declaration: input.declaration.clone(),
+                    name: input.receiver.display_name(),
                     generic_params: abi_parameters(&input.generic_params),
-                    bounds: checked_bounds(catalog, definitions, &input.bounds),
+                    bounds: checked_bounds(catalog, &input.bounds),
                     for_type: abi_type(module, input.receiver),
                     methods,
                 })));
@@ -167,10 +165,7 @@ pub(crate) fn collect_module_abi(
     let native_declarations = native_declarations(module).collect::<Vec<_>>();
     for native in &native_declarations {
         if native.function.host_policy.is_none() && requires_host_policy(&native.function) {
-            let path = definitions
-                .resolve(native.declaration)
-                .map_err(DefinitionMappingError::from)?
-                .to_name();
+            let path = native.declaration.clone();
             return Err(MirLoweringError::MissingHostPassingPolicy(path));
         }
     }
@@ -188,7 +183,6 @@ pub(crate) fn collect_module_abi(
 
 fn implementation_table(module: &CheckedModule<'_>, header: &Impl) -> InterfaceTable {
     let environment = module.environment();
-    let definitions = environment.definitions();
     let catalog = environment.aggregates();
     let input = module
         .implementation(header.id)
@@ -204,9 +198,9 @@ fn implementation_table(module: &CheckedModule<'_>, header: &Impl) -> InterfaceT
             .associated_type_families
             .iter()
             .map(|(id, family)| AssociatedTypeFamily {
-                declaration: *id,
+                declaration: id.clone(),
                 generic_params: abi_parameters(&family.inputs.parameters),
-                bounds: checked_bounds(catalog, definitions, &family.inputs.bounds),
+                bounds: checked_bounds(catalog, &family.inputs.bounds),
                 value: abi_type(module, &family.value),
             })
             .collect(),
@@ -220,22 +214,20 @@ fn implementation_table(module: &CheckedModule<'_>, header: &Impl) -> InterfaceT
                 ConstDef {
                     name: member.name.clone(),
                     ty: lower_type(constant.ty),
-                    value: const_abi_value(constant.value, definitions),
+                    value: const_abi_value(constant.value),
                 }
             })
             .collect(),
         bridge: None,
-        declaration: input.declaration,
+        declaration: input.declaration.clone(),
         name: format!(
             "{} as {}",
-            input.receiver.display_name(definitions),
-            trait_type.display_name(definitions)
+            input.receiver.display_name(),
+            trait_type.display_name()
         ),
         generic_params: abi_parameters(&input.generic_params),
-        bounds: checked_bounds(catalog, definitions, &input.bounds),
-        trait_type: lower_type(
-            &trait_type.map_children(|ty| catalog.canonical_value_type(definitions, ty)),
-        ),
+        bounds: checked_bounds(catalog, &input.bounds),
+        trait_type: lower_type(&trait_type.map_children(|ty| catalog.canonical_value_type(ty))),
         for_type: abi_type(module, input.receiver),
         methods: implementation_methods_abi(module, header),
     }
@@ -273,16 +265,13 @@ fn implementation_methods_abi(module: &CheckedModule<'_>, item: &Impl) -> Vec<Fn
     let defaults = module
         .environment()
         .aggregates()
-        .implementation_methods(
-            module.environment().declarations().definitions(),
-            implementation,
-        )
+        .implementation_methods(implementation)
         .into_iter()
         .filter_map(|target| {
             module
                 .environment()
                 .aggregates()
-                .default_method(module.environment().declarations().definitions(), &target)
+                .default_method(&target)
                 .map(|(implementation, method)| (target, implementation, method))
         })
         .collect::<Vec<_>>();
@@ -297,7 +286,7 @@ fn implementation_methods_abi(module: &CheckedModule<'_>, item: &Impl) -> Vec<Fn
             (
                 param.clone(),
                 TypeId::Generic(GenericParameterType {
-                    owner: target,
+                    owner: target.clone(),
                     position,
                     name: param.name.clone(),
                 }),
@@ -311,9 +300,12 @@ fn implementation_methods_abi(module: &CheckedModule<'_>, item: &Impl) -> Vec<Fn
             .chain(own)
             .collect();
         let apply = |ty: &TypeId| {
-            ty.with_associated_types(&implementation.trait_type, &TypeId::SelfType(method.owner))
-                .with_self(&method.owner, &implementation.for_type)
-                .instantiate(&substitution)
+            ty.with_associated_types(
+                &implementation.trait_type,
+                &TypeId::SelfType(method.owner.clone()),
+            )
+            .with_self(&method.owner, &implementation.for_type)
+            .instantiate(&substitution)
         };
         let normalize = |ty: &TypeId| abi_type(module, &apply(ty));
         let bounds = method
@@ -330,40 +322,37 @@ fn implementation_methods_abi(module: &CheckedModule<'_>, item: &Impl) -> Vec<Fn
                             .is_some_and(|inherited| inherited.contains(constraint))
                     })
                     .map(|constraint| {
-                        let TypeId::Trait(ty) = module.environment().aggregates().normalize_type(
-                            module.environment().declarations().definitions(),
-                            &apply(&TypeId::Trait(constraint.clone())),
-                        ) else {
+                        let TypeId::Trait(ty) = module
+                            .environment()
+                            .aggregates()
+                            .normalize_type(&apply(&TypeId::Trait(constraint.clone())))
+                        else {
                             unreachable!("trait bound");
                         };
-                        constraint_abi(
-                            module.environment().aggregates(),
-                            module.environment().declarations().definitions(),
-                            ty,
-                        )
+                        constraint_abi(module.environment().aggregates(), ty)
                     })
                     .collect(),
             })
             .collect();
         result.push(FnDecl {
             host_policy: module
-                .admitted_native_declaration(method.id)
+                .admitted_native_declaration(&method.id)
                 .and_then(|native| native.function.host_policy.clone()),
             method_policy: MethodPolicy::default(),
             name: method.name.clone(),
             implementation: match method.default.clone().expect("selected default method") {
                 MethodDefault::Script => CallableImplementation::Script,
-                MethodDefault::Native(_) => CallableImplementation::Native(method.id),
+                MethodDefault::Native(_) => CallableImplementation::Native(method.id.clone()),
             },
             generic_params: method_params
                 .iter()
                 .enumerate()
                 .map(|(position, _)| GenericParam {
-                    owner: target,
+                    owner: target.clone(),
                     position,
                 })
                 .collect(),
-            bounds: canonical_bounds(module.environment().declarations().definitions(), bounds),
+            bounds: canonical_bounds(bounds),
             params: method
                 .params
                 .iter()
@@ -386,24 +375,22 @@ fn function_abi(module: &CheckedModule<'_>, function: &Function) -> Option<FnDec
     if let Some(native) = module.admitted_native_declaration(declaration) {
         return Some(native.function.clone());
     }
-    if let Some(method) = environment.aggregates().trait_method(&declaration) {
+    if let Some(method) = environment.aggregates().trait_method(declaration) {
         return Some(traits::declared_method(module, method));
     }
     Some(FnDecl {
         host_policy: None,
         method_policy: MethodPolicy::default(),
         name: typed.name.clone(),
-        implementation: match typed.implementation.clone() {
+        implementation: match &typed.implementation {
             FunctionImplementation::Required => CallableImplementation::Required,
             FunctionImplementation::Script => CallableImplementation::Script,
-            FunctionImplementation::Native(_) => CallableImplementation::Native(declaration),
+            FunctionImplementation::Native(_) => {
+                CallableImplementation::Native(declaration.clone())
+            }
         },
         generic_params: abi_parameters(&typed.generic_params),
-        bounds: checked_bounds(
-            environment.aggregates(),
-            environment.definitions(),
-            &typed.bounds,
-        ),
+        bounds: checked_bounds(environment.aggregates(), &typed.bounds),
         params: typed
             .params
             .iter()
@@ -435,7 +422,7 @@ fn declared_native_functions<'a>(
         let function = function_abi(module, function)?;
         Some(NativeDeclaration {
             path_operation: None,
-            declaration,
+            declaration: declaration.clone(),
             function,
             concrete_result: None,
             callable_requirements: Vec::new(),
@@ -464,24 +451,18 @@ pub(crate) fn native_declarations<'a>(
                 continue;
             };
             let source = module
-                .admitted_native_declaration(method.id)
+                .admitted_native_declaration(&method.id)
                 .cloned()
                 .unwrap_or_else(|| NativeDeclaration {
                     path_operation: None,
-                    declaration: method.id,
+                    declaration: method.id.clone(),
                     function: traits::declared_method(module, method),
                     concrete_result: None,
                     callable_requirements: Vec::new(),
                 });
             result.push(
-                materialization::native(
-                    &source,
-                    &table,
-                    origin,
-                    environment.definitions(),
-                    &Default::default(),
-                )
-                .expect("checked Native materialization"),
+                materialization::native(&source, &table, origin, &Default::default())
+                    .expect("checked Native materialization"),
             );
         }
     }
@@ -501,15 +482,15 @@ fn implementation_origins(module: &CheckedModule<'_>, header: &Impl) -> Vec<Func
         .expect("checked impl");
     environment
         .aggregates()
-        .implementation_methods(environment.definitions(), signature)
+        .implementation_methods(signature)
         .into_iter()
         .filter_map(|placement| {
             environment
                 .aggregates()
-                .default_method(environment.definitions(), &placement)
+                .default_method(&placement)
                 .map(|(_, method)| FunctionOrigin {
                     placement,
-                    authored: method.id,
+                    authored: method.id.clone(),
                 })
         })
         .collect()
@@ -518,12 +499,9 @@ fn implementation_origins(module: &CheckedModule<'_>, header: &Impl) -> Vec<Func
 fn abi_type(module: &CheckedModule<'_>, ty: &TypeId) -> Ty {
     let environment = module.environment();
     lower_type(
-        &environment.aggregates().canonical_value_type(
-            environment.definitions(),
-            &environment
-                .aggregates()
-                .normalize_type(environment.definitions(), ty),
-        ),
+        &environment
+            .aggregates()
+            .canonical_value_type(&environment.aggregates().normalize_type(ty)),
     )
 }
 
@@ -544,7 +522,7 @@ fn method_abi(
 ) -> Option<FnDecl> {
     let mut method = function_abi(module, function)?;
     let environment = module.environment();
-    let guaranteed = checked_bounds(environment.aggregates(), environment.definitions(), bounds);
+    let guaranteed = checked_bounds(environment.aggregates(), bounds);
     method.remove_enclosing_scope(&abi_parameters(outer), &guaranteed);
     Some(method)
 }
@@ -553,43 +531,37 @@ fn abi_parameters(params: &[GenericParameterType]) -> Vec<GenericParam> {
     params
         .iter()
         .map(|param| GenericParam {
-            owner: param.owner,
+            owner: param.owner.clone(),
             position: param.position,
         })
         .collect()
 }
 
-fn constraint_abi(
-    catalog: &AggregateCatalog,
-    definitions: &DefinitionTable,
-    target: NominalType,
-) -> NominalTy {
-    lower_nominal_type(&catalog.canonical_interface_application(definitions, &target))
+fn constraint_abi(catalog: &AggregateCatalog, target: NominalType) -> NominalTy {
+    lower_nominal_type(&catalog.canonical_interface_application(&target))
 }
 
 pub(super) fn checked_bounds(
     catalog: &AggregateCatalog,
-    definitions: &DefinitionTable,
     bounds: &GenericBounds,
 ) -> Vec<GenericBound> {
     canonical_bounds(
-        definitions,
         bounds
             .iter()
             .map(|(param, targets)| GenericBound {
-                ty: lower_type(&catalog.canonical_value_type(definitions, param)),
+                ty: lower_type(&catalog.canonical_value_type(param)),
                 constraints: targets
                     .iter()
                     .cloned()
-                    .map(|target| constraint_abi(catalog, definitions, target))
+                    .map(|target| constraint_abi(catalog, target))
                     .collect(),
             })
             .collect(),
     )
 }
 
-fn canonical_bounds(definitions: &DefinitionTable, bounds: Vec<GenericBound>) -> Vec<GenericBound> {
-    GenericBound::normalize(bounds, definitions, &Default::default())
+fn canonical_bounds(bounds: Vec<GenericBound>) -> Vec<GenericBound> {
+    GenericBound::normalize(bounds, &Default::default())
         .expect("checked ABI bound identities and type limits")
         .into_iter()
         .filter(|bound| !bound.constraints.is_empty())

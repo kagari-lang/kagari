@@ -3,7 +3,8 @@
 Status: implemented from baseline `da562ee3a`; CI and the test failures below
 remain open. The [module-loading specification](spec/module-loading.md#module-identity-and-package-roots)
 owns the path limits; [architecture](architecture.md#definition-identity-ownership)
-owns the distinction between shared portable identities and table-local handles.
+owns the current distinction between declaration names, membership and file-local references.
+The table-specific design below describes the original migration, not the current in-memory identity model.
 Owner crate: `kagari-common`. This document specifies the in-memory layout,
 public API, wire-compatibility contract, migration phases and acceptance gates
 for replacing the current `String`/`Vec<String>` representations of
@@ -85,7 +86,7 @@ Concrete defects in this layout:
    [artifact.rs](../crates/kagari-bytecode/src/artifact.rs) had to wrap both
    fields in `Box<ModuleIdentity>` to keep error enum size down.
 2. **Double wrapping in `DefinitionTable`**:
-   [table.rs](../crates/kagari-common/src/identity/table.rs) stores
+   [the former table](https://github.com/kagari-lang/kagari/blob/da562ee3a/crates/kagari-common/src/identity/table.rs) stores
    `Vec<Arc<ModuleIdentity>>` and `HashMap<Arc<ModuleIdentity>, u32>`, adding
    an extra `Arc` indirection on top of the inner heap allocations.
 3. **Exposed mutable fields**: `pub package` and `pub path` lock in the
@@ -363,7 +364,7 @@ single contiguous byte comparison.
 ## 5. Serde and Wire Compatibility Contract
 
 Existing `bincode` artifacts, portable definition tables
-([wire.rs](../crates/kagari-common/src/identity/table/wire.rs)), and any
+([wire.rs](../crates/kagari-common/src/identity/wire.rs)), and any
 JSON/TOML consumers MUST observe the same wire format and segment-count preflight
 as before. Offsets are not serialized. The new decoder additionally rejects paths
 whose combined segment text exceeds 65,535 UTF-8 bytes; previously such paths
@@ -416,13 +417,13 @@ Note: `bounded_vec` in `decode_limits.rs` remains used by `DefinitionPath` and
 
 ### `DefinitionTable` updates
 
-- [table.rs](../crates/kagari-common/src/identity/table.rs):
+- [Historical table](https://github.com/kagari-lang/kagari/blob/50e284f22/crates/kagari-common/src/identity/table.rs):
   - Change `TableData::modules` from `Vec<Arc<ModuleIdentity>>` to
     `Vec<ModuleIdentity>`.
   - Change `TableData::module_indices` from `HashMap<Arc<ModuleIdentity>, u32>`
     to `HashMap<ModuleIdentity, u32>`.
   - In `intern_root_record`, store `module.clone()` directly (no `Arc::new`).
-- [table/module.rs](../crates/kagari-common/src/identity/table/module.rs):
+- [Historical module helpers](https://github.com/kagari-lang/kagari/blob/50e284f22/crates/kagari-common/src/identity/table/module.rs):
   - Generalize `lookup_module_path` to:
     ```rust
     pub fn lookup_module_path<S: AsRef<str>>(

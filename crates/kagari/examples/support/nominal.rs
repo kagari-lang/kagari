@@ -1,7 +1,5 @@
 //! Adapt derived codecs to ordinary authored records instead of generating declarations.
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_runtime::{
     error::RuntimeError,
     frame::types::arguments::TypeArgument,
@@ -20,8 +18,8 @@ pub trait AuthoredNominal {
     const NAME: &'static str;
     const KIND: DefinitionKind;
 
-    fn path() -> DeclarationName {
-        DeclarationName::root(ModuleIdentity::new("game", [Self::MODULE]).unwrap())
+    fn path() -> DefinitionId {
+        DefinitionId::root(ModuleIdentity::new("game", [Self::MODULE]).unwrap())
             .unwrap()
             .child(Self::KIND, Self::NAME, 0)
             .unwrap()
@@ -47,7 +45,7 @@ impl<T: AuthoredNominal> KagariType for Authored<T> {
         if nominal.is_some_and(|nominal| {
             nominal.arguments.is_empty()
                 && nominal.associated_types.is_empty()
-                && expected.definitions().lookup(&T::path()) == Some(nominal.declaration)
+                && nominal.declaration == T::path()
         }) {
             Ok(())
         } else {

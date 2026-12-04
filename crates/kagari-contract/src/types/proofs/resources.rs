@@ -3,10 +3,7 @@ use crate::{
     layout::EnumLayout,
     types::proofs::{ProofCatalog, implementation::Implementation},
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::{
     declaration::{NativeDeclaration, TraitDef},
     ty::substitution::TypeTransformError,
@@ -40,11 +37,10 @@ pub struct ProgramProofs<'a> {
 impl<'a> ProgramProofs<'a> {
     pub fn new(
         modules: Vec<ProofModule<'a>>,
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
     ) -> Result<Self, TypeTransformError> {
         let count = modules.len();
-        let catalog = ProofCatalog::prepare(modules, definitions, cancel)?;
+        let catalog = ProofCatalog::prepare(modules, cancel)?;
         Ok(Self {
             catalog,
             modules: count,
@@ -67,7 +63,6 @@ impl<'a> ProgramProofs<'a> {
         }
         let scope: Arc<[bool]> = visible.into();
         let catalog = ProofCatalog {
-            definitions: self.catalog.definitions.clone(),
             implementations: self.catalog.implementations.scoped(scope.clone()),
             construction_bridges: self.catalog.construction_bridges.scoped(scope.clone()),
             enumerations: self.catalog.enumerations.scoped(scope.clone()),

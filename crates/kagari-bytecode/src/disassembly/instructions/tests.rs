@@ -14,10 +14,7 @@ use crate::{
     module::{BytecodeFunction, BytecodeModule, InterfaceTableRecord},
     program::{BytecodeProgram, ModuleRef},
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity,
-    table::{DefinitionId, DefinitionTable, DefinitionTableBuilder},
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::{
     ids::FunctionRef,
     native_import::NativeImport,
@@ -32,7 +29,6 @@ use kagari_types::{
 use std::io::{self, Write};
 
 struct Fixture {
-    definitions: DefinitionTable,
     program: BytecodeProgram,
     declaration: DefinitionId,
     interface: DefinitionId,
@@ -42,21 +38,14 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let mut definitions = DefinitionTableBuilder::new().unwrap();
         let identity = ModuleIdentity::new("fixture", ["app"]).unwrap();
-        let root = definitions.intern_root(&identity).unwrap();
-        let declaration = definitions
-            .intern_child(root, DefinitionKind::Function, "entry", 0)
+        let root = DefinitionId::root(identity.clone()).unwrap();
+        let declaration = root.child(DefinitionKind::Function, "entry", 0).unwrap();
+        let interface = root.child(DefinitionKind::Trait, "Interface", 0).unwrap();
+        let member = interface
+            .child(DefinitionKind::Method, "method", 0)
             .unwrap();
-        let interface = definitions
-            .intern_child(root, DefinitionKind::Trait, "Interface", 0)
-            .unwrap();
-        let member = definitions
-            .intern_child(interface, DefinitionKind::Method, "method", 0)
-            .unwrap();
-        let table = definitions
-            .intern_child(root, DefinitionKind::Impl, "table", 0)
-            .unwrap();
+        let table = root.child(DefinitionKind::Impl, "table", 0).unwrap();
         let signature = Signature {
             params: vec![Ty::Builtin(BuiltinType::U16)],
             result: Ty::Builtin(BuiltinType::Bool),
@@ -70,7 +59,7 @@ impl Fixture {
             bounds: vec![],
             params: vec![Param {
                 name: "self".into(),
-                ty: Ty::SelfType(interface),
+                ty: Ty::SelfType(interface.clone()),
                 mutable: false,
             }],
             return_type: signature.result.clone(),
@@ -95,7 +84,7 @@ impl Fixture {
                 BytecodeModule {
                     identity,
                     trait_contracts: vec![TraitContract {
-                        declaration: interface,
+                        declaration: interface.clone(),
                         abi: TraitDef {
                             associated_consts: vec![],
                             name: "Interface".into(),
@@ -112,12 +101,12 @@ impl Fixture {
                         associated_type_families: vec![],
                         associated_consts: vec![],
                         bridge: None,
-                        declaration: table,
+                        declaration: table.clone(),
                         name: "table".into(),
                         generic_params: vec![],
                         bounds: vec![],
                         trait_type: Ty::Trait(NominalTy {
-                            declaration: interface,
+                            declaration: interface.clone(),
                             arguments: vec![t()],
                             associated_types: Default::default(),
                         }),
@@ -126,19 +115,19 @@ impl Fixture {
                     }))],
                     interface_tables: vec![InterfaceTableRecord {
                         view: None,
-                        declaration: table,
+                        declaration: table.clone(),
                         arguments: vec![t()],
                         methods: vec![],
                         parents: vec![],
                     }],
                     native_declarations: vec![NativeDeclaration {
                         path_operation: None,
-                        declaration,
+                        declaration: declaration.clone(),
                         concrete_result: None,
                         callable_requirements: vec![],
                         function: FnDecl {
                             name: "entry".into(),
-                            implementation: CallableImplementation::Native(declaration),
+                            implementation: CallableImplementation::Native(declaration.clone()),
                             params: vec![Param {
                                 name: "input".into(),
                                 ty: signature.params[0].clone(),
@@ -152,17 +141,17 @@ impl Fixture {
                         result_adapter: None,
                         generic: None,
                         instance: ConcreteFunctionIdentity {
-                            declaration,
+                            declaration: declaration.clone(),
                             arguments: vec![t()],
                         },
-                        binding: declaration,
+                        binding: declaration.clone(),
                         signature,
                         requirements: vec![],
                         callables: vec![],
                     }],
                     functions: vec![BytecodeFunction {
                         identity: Some(ConcreteFunctionIdentity {
-                            declaration,
+                            declaration: declaration.clone(),
                             arguments: vec![t()],
                         }),
                         name: "not_the_portable_name".into(),
@@ -175,7 +164,6 @@ impl Fixture {
             exports: Default::default(),
         };
         Self {
-            definitions: definitions.freeze(),
             program,
             declaration,
             interface,
@@ -184,15 +172,13 @@ impl Fixture {
         }
     }
 
-    fn context(&self) -> DisplayContext<'_> {
-        DisplayContext {
-            definitions: &self.definitions,
-        }
+    fn context(&self) -> DisplayContext {
+        DisplayContext
     }
 
     fn nominal(&self) -> NominalTy {
         NominalTy {
-            declaration: self.interface,
+            declaration: self.interface.clone(),
             arguments: vec![t()],
             associated_types: Default::default(),
         }
@@ -200,7 +186,7 @@ impl Fixture {
 
     fn render(&self, instruction: &BytecodeInstruction) -> String {
         let mut output = Vec::new();
-        let resolution = Resolution::new(&self.program, &self.definitions);
+        let resolution = Resolution::new(&self.program);
         write_instruction(&mut output, &self.context(), &resolution, 1, instruction).unwrap();
         let output = String::from_utf8(output).unwrap();
         assert!(!output.ends_with('\n'));
@@ -397,7 +383,7 @@ fn data_movement_aggregate_path_and_control_flow_operands_are_complete() {
                 value: r(1),
                 source: fixture.nominal(),
                 target: NominalTy {
-                    declaration: fixture.interface,
+                    declaration: fixture.interface.clone(),
                     arguments: vec![],
                     associated_types: Default::default(),
                 },
@@ -589,7 +575,7 @@ impl Write for FailAfter {
 
 fn assert_streaming_failures(fixture: &Fixture, instruction: &BytecodeInstruction) {
     let expected = fixture.render(instruction);
-    let resolution = Resolution::new(&fixture.program, &fixture.definitions);
+    let resolution = Resolution::new(&fixture.program);
     for remaining in 0..expected.len() {
         let mut writer = FailAfter {
             remaining,
@@ -617,7 +603,7 @@ fn output_is_append_only_and_stops_at_each_possible_write_failure() {
     write_instruction(
         &mut output,
         &fixture.context(),
-        &Resolution::new(&fixture.program, &fixture.definitions),
+        &Resolution::new(&fixture.program),
         1,
         &instruction,
     )

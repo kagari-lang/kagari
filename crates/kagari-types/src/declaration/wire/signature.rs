@@ -7,14 +7,13 @@ use crate::{
         wire::leaf::{CallableImplementationRecord, NominalTyRecord},
     },
     decode_limits,
-    ty::{GenericBound, GenericParam, wire::WireType},
+    ty::{GenericBound, GenericParam, identity::wire_error, wire::WireType},
 };
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
-        wire::PortableDefinitionRef,
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -33,10 +32,10 @@ impl GenericParamRecord {
         value: &GenericParam,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
-            owner: encoding.reference(value.owner)?,
+            owner: encoding.reference(&value.owner).map_err(wire_error)?,
             position: value.position,
         })
     }
@@ -47,10 +46,10 @@ impl GenericParamRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<GenericParam, DefinitionMappingError> {
+    ) -> Result<GenericParam, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(GenericParam {
-            owner: decoding.resolve(self.owner)?,
+            owner: decoding.resolve(self.owner).map_err(wire_error)?,
             position: self.position,
         })
     }
@@ -71,7 +70,7 @@ impl GenericBoundRecord {
         value: &GenericBound,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             ty: WireType::encode(&value.ty, encoding, cancel)?,
@@ -89,7 +88,7 @@ impl GenericBoundRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<GenericBound, DefinitionMappingError> {
+    ) -> Result<GenericBound, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(GenericBound {
             ty: self.ty.decode(decoding, cancel)?,
@@ -125,7 +124,7 @@ impl FnDeclRecord {
         value: &FnDecl,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             method_policy: value.method_policy,
@@ -161,7 +160,7 @@ impl FnDeclRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<FnDecl, DefinitionMappingError> {
+    ) -> Result<FnDecl, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(FnDecl {
             host_policy: self.host_policy,
@@ -203,7 +202,7 @@ impl ParamRecord {
         value: &Param,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             name: value.name.clone(),
@@ -218,7 +217,7 @@ impl ParamRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<Param, DefinitionMappingError> {
+    ) -> Result<Param, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Param {
             name: self.name,

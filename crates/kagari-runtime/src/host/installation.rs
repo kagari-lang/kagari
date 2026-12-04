@@ -8,10 +8,7 @@ use crate::{
     metadata::TypeId,
     native::registry::NativeRegistry,
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{map::DefinitionContext, metadata::DefinitionMetadata, table::DefinitionId},
-};
+use kagari_common::identity::definition::DefinitionId;
 use kagari_types::declaration::host::PathAccess;
 use std::collections::HashMap;
 
@@ -54,13 +51,9 @@ impl HostRegistry {
     /// Construct runtime-local identity and roots around checked installation facts.
     /// An empty registry has no facts to validate; installed maps are copied directly
     /// without first initializing and replacing four empty randomized maps.
-    pub(crate) fn new(
-        definitions: DefinitionContext,
-        prepared: Option<&PreparedHostTypes>,
-    ) -> Self {
+    pub(crate) fn new(prepared: Option<&PreparedHostTypes>) -> Self {
         let prepared = prepared.cloned().unwrap_or_default();
         Self {
-            definitions,
             owner: HostRegistryId::default(),
             next_path_descriptor_id: prepared.next_path_descriptor_id,
             type_declarations: prepared.declarations,
@@ -95,16 +88,15 @@ impl HostRegistry {
                 ));
             }
         }
-        let mut staged = Self::new(self.definitions.clone(), None);
+        let mut staged = Self::new(None);
         staged.registered_types = types;
         staged.type_declarations = declarations;
         staged.path_descriptors = self.path_descriptors.clone();
         staged.path_adapters = self.path_adapters.clone();
         staged.next_path_descriptor_id = self.next_path_descriptor_id;
         let metadata = registry.metadata.runtime_registry();
-        let definitions = registry.catalog.definitions();
-        for (root, paths) in registry.catalog.paths.entries() {
-            let adapters = registry.path_bindings.get_id(root).ok_or_else(|| {
+        for (root, paths) in registry.catalog.paths.iter() {
+            let adapters = registry.path_bindings.get(root).ok_or_else(|| {
                 RuntimeError::metadata_conflict("manual path owner has no installed bindings")
             })?;
             if paths.len() != adapters.len() {
@@ -121,13 +113,7 @@ impl HostRegistry {
                 {
                     continue;
                 }
-                let declaration = DefinitionMetadata::checked(
-                    definitions.clone(),
-                    path.clone(),
-                    &CancellationToken::default(),
-                )
-                .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
-                let id = staged.register_path(&declaration, &metadata)?;
+                let id = staged.register_path(path, &metadata)?;
                 staged.register_path_adapter(id, adapter.clone())?;
             }
         }

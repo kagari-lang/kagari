@@ -8,7 +8,6 @@ use crate::{
         AnalysisDatabase,
         declarations::{DeclarationSnapshot, FileDeclarations},
         error::AnalysisError,
-        ownership,
     },
     collections::HashMap,
     declarations::Declarations,
@@ -31,10 +30,7 @@ use crate::{
     },
 };
 
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{metadata::DefinitionMetadata, table::DefinitionTable},
-};
+use kagari_common::cancellation::CancellationToken;
 use kagari_source::{
     diagnostic::Diagnostic,
     identity::{FileId, Revision},
@@ -98,7 +94,6 @@ pub struct SignatureSnapshot {
     pub(super) declarations: DeclarationSnapshot,
     pub(super) files: Arc<BTreeMap<FileId, Arc<FileSignatures>>>,
     aggregates: Arc<AggregateCatalog>,
-    definitions: DefinitionTable,
 }
 
 impl SignatureSnapshot {
@@ -132,7 +127,6 @@ impl SignatureSnapshot {
             let aggregates = aggregates.for_module(
                 file.source().module_identity(),
                 self.module_graph(),
-                &self.definitions,
                 cancel,
             )?;
             let mut imported_functions =
@@ -287,13 +281,15 @@ impl AnalysisDatabase {
             imported_types.insert(*id, catalog.bindings(file.names(), cancel)?);
         }
         let mut files = BTreeMap::new();
+        let mut budget = declarations.graph.catalog.remaining_declarations;
         for (id, declaration) in declarations.files.iter() {
             cancel.check()?;
             let imported = imported_types.remove(id).expect("declared type bindings");
-            let prepared = declaration
-                .declared
-                .clone()
-                .check_signatures(imported, cancel)?;
+            let prepared =
+                declaration
+                    .declared
+                    .clone()
+                    .check_signatures(imported, &mut budget, cancel)?;
             let mut diagnostics = declaration
                 .diagnostics()
                 .iter()
@@ -301,13 +297,6 @@ impl AnalysisDatabase {
                 .collect::<DiagnosticBuffer>();
             diagnostics.extend(prepared.record.signatures.diagnostics().iter().cloned());
 
-            let metadata =
-                DefinitionMetadata::checked(self.definitions.snapshot(), prepared, cancel)?;
-            let definitions = metadata.definitions().clone();
-            let mut prepared = metadata.into_records();
-            Arc::make_mut(&mut prepared.record)
-                .declarations
-                .publish_definitions(definitions);
             let result = Arc::new(FileSignatures {
                 declaration: declaration.clone(),
                 prepared,
@@ -329,19 +318,13 @@ impl AnalysisDatabase {
             let visible = aggregates.for_module(
                 file.source().module_identity(),
                 &declarations.graph,
-                &self.definitions.snapshot(),
                 cancel,
             )?;
             let prepared = &file.prepared;
             if let Some(signatures) = prepared.completed_signatures(&visible, cancel)? {
-                let signatures = ownership::scope(signatures.as_ref(), &self.definitions, cancel)?
-                    .into_records();
                 let file = Arc::make_mut(file);
                 let record = Arc::make_mut(&mut file.prepared.record);
-                record.signatures = Arc::new(signatures);
-                record
-                    .declarations
-                    .publish_definitions(self.definitions.snapshot());
+                record.signatures = signatures;
                 let mut diagnostics: DiagnosticBuffer =
                     file.declaration.diagnostics().iter().cloned().collect();
                 diagnostics.extend(record.signatures.diagnostics().iter().cloned());
@@ -349,20 +332,11 @@ impl AnalysisDatabase {
             }
         }
         cancel.check()?;
-        let aggregates = ownership::scope(&aggregates, &self.definitions, cancel)?.into_records();
         cancel.check()?;
         Ok(SignatureSnapshot {
             declarations,
             files: Arc::new(files),
             aggregates: Arc::new(aggregates),
-            definitions: self.definitions.snapshot(),
         })
-    }
-}
-
-impl FileSignatures {
-    /// Borrows the table owning scoped IDs in these signature facts.
-    pub fn definitions(&self) -> &DefinitionTable {
-        self.prepared.record.declarations.definitions()
     }
 }

@@ -13,7 +13,7 @@ use kagari_types::{
 };
 use std::io::{self, Write};
 
-pub(super) fn arguments(context: &DisplayContext<'_>, types: &[Ty]) -> String {
+pub(super) fn arguments(context: &DisplayContext, types: &[Ty]) -> String {
     format!(
         "[{}]",
         types
@@ -24,47 +24,38 @@ pub(super) fn arguments(context: &DisplayContext<'_>, types: &[Ty]) -> String {
     )
 }
 
-pub(super) fn instance(
-    context: &DisplayContext<'_>,
-    identity: &ConcreteFunctionIdentity,
-) -> String {
+pub(super) fn instance(context: &DisplayContext, identity: &ConcreteFunctionIdentity) -> String {
     let ConcreteFunctionIdentity {
         declaration,
         arguments: types,
     } = identity;
     format!(
         "{} arguments={}",
-        context.definition(*declaration),
+        context.definition(declaration),
         arguments(context, types)
     )
 }
 
-pub(super) fn nominal(context: &DisplayContext<'_>, ty: &NominalTy) -> String {
+pub(super) fn nominal(context: &DisplayContext, ty: &NominalTy) -> String {
     let NominalTy {
         declaration,
         arguments: types,
         associated_types,
     } = ty;
-    let mut bindings: Vec<_> = associated_types.iter().collect();
-    bindings.sort_by(|(left, _), (right, _)| {
-        context
-            .definitions
-            .compare(**left, **right)
-            .expect("verified associated identities")
-    });
+    let bindings = associated_types.iter();
     let bindings = bindings
         .into_iter()
-        .map(|(member, ty)| format!("{} = {}", context.definition(*member), context.ty(ty)))
+        .map(|(member, ty)| format!("{} = {}", context.definition(member), context.ty(ty)))
         .collect::<Vec<_>>()
         .join(", ");
     format!(
         "{} arguments={} associated=[{bindings}]",
-        context.definition(*declaration),
+        context.definition(declaration),
         arguments(context, types)
     )
 }
 
-pub(super) fn signature(context: &DisplayContext<'_>, signature: &Signature) -> String {
+pub(super) fn signature(context: &DisplayContext, signature: &Signature) -> String {
     let Signature { params, result } = signature;
     format!(
         "params={} -> {}",
@@ -81,21 +72,18 @@ pub(super) fn access(access: Option<ReferenceAccess>) -> &'static str {
     }
 }
 
-pub(super) fn implementation(
-    context: &DisplayContext<'_>,
-    value: &CallableImplementation,
-) -> String {
+pub(super) fn implementation(context: &DisplayContext, value: &CallableImplementation) -> String {
     match value {
         CallableImplementation::Required => "required".into(),
         CallableImplementation::Script => "script".into(),
         CallableImplementation::Native(binding) => {
-            format!("native {}", context.definition(*binding))
+            format!("native {}", context.definition(binding))
         }
     }
 }
 
 pub(super) fn requirement(
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     required: &NativeCallableRequirement,
 ) -> String {
     let NativeCallableRequirement {
@@ -108,14 +96,14 @@ pub(super) fn requirement(
         "receiver={} interface=({}) member={} arguments={}",
         context.ty(receiver),
         nominal(context, interface),
-        context.definition(*member),
+        context.definition(member),
         arguments(context, types)
     )
 }
 
 pub(super) fn parameters(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     prefix: &str,
     parameters: &[GenericParam],
 ) -> io::Result<()> {
@@ -124,7 +112,7 @@ pub(super) fn parameters(
         writeln!(
             writer,
             "{prefix}parameter#{index} owner={} position={position}",
-            context.definition(*owner)
+            context.definition(owner)
         )?;
     }
     Ok(())
@@ -132,7 +120,7 @@ pub(super) fn parameters(
 
 pub(super) fn bounds(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     prefix: &str,
     bounds: &[GenericBound],
 ) -> io::Result<()> {
@@ -164,7 +152,7 @@ pub(super) fn table_reference(
 
 pub(super) fn operations(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     resolution: &Resolution<'_>,
     prefix: &str,
     operations: &[OperationWitness],

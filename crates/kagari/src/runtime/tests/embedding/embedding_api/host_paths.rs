@@ -17,9 +17,7 @@ use kagari_bytecode::{
     },
     program::ModuleRef,
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::{
     exports::ProgramExports,
     ids::FunctionRef,
@@ -71,29 +69,19 @@ fn embedding_host_path_module(path_access: PathAccess) -> NativeModule {
         })
         .unwrap();
     player
-        .field(
-            DefinitionMetadata::checked(
-                DefinitionContext::new().unwrap().snapshot(),
-                FieldDef {
-                    name: "hp".into(),
-                    ty: Ty::Builtin(BuiltinType::I32),
-                    visibility: Visibility::Public,
-                    mutable: true,
-                    host_policy: Some(HostFieldPolicy {
-                        readable: true,
-                        path_access: PathAccess::ReadWrite,
-                    }),
-                },
-                &Default::default(),
-            )
-            .unwrap(),
-        )
+        .field(FieldDef {
+            name: "hp".into(),
+            ty: Ty::Builtin(BuiltinType::I32),
+            visibility: Visibility::Public,
+            mutable: true,
+            host_policy: Some(HostFieldPolicy {
+                readable: true,
+                path_access: PathAccess::ReadWrite,
+            }),
+        })
         .unwrap();
     let player = player.finish().unwrap();
-    let hp = player
-        .definitions()
-        .lookup_child(player.id(), DefinitionKind::Field, "hp", 0)
-        .unwrap();
+    let hp = player.id().child(DefinitionKind::Field, "hp", 0).unwrap();
     let other_access = if path_access == PathAccess::ReadWrite {
         PathAccess::ReadOnly
     } else {
@@ -101,19 +89,12 @@ fn embedding_host_path_module(path_access: PathAccess) -> NativeModule {
     };
     for access in [path_access, other_access] {
         let path = builder
-            .define_path(
-                DefinitionMetadata::checked(
-                    player.definitions().clone(),
-                    HostPathDeclaration {
-                        root: player.id(),
-                        segments: vec![HostPathSegmentDeclaration::Field(hp)],
-                        access,
-                        schema_epoch: 0,
-                    },
-                    &Default::default(),
-                )
-                .unwrap(),
-            )
+            .define_path(HostPathDeclaration {
+                root: player.id(),
+                segments: vec![HostPathSegmentDeclaration::Field(hp.clone())],
+                access,
+                schema_epoch: 0,
+            })
             .unwrap();
         let mut adapter = HostPathAdapter::new().with_read(|_, _| Ok(ValueView::from(10_i32)));
         if access == PathAccess::ReadWrite {
@@ -173,18 +154,11 @@ fn host_path_artifact(
     registers: Vec<ValueType>,
     return_type: ValueType,
     constants: Vec<ConstantOperand>,
-) -> DefinitionMetadata<BytecodeArtifact> {
-    let definitions = DefinitionContext::new().unwrap();
-    let provider = embedding_host_path_module(contract.access)
-        .to_declaration()
-        .import_into(&definitions, &Default::default())
-        .unwrap();
-    let module = provider.records();
-    let make = module
-        .native_declarations(provider.definitions())
-        .unwrap()
-        .remove(0);
-    let CallableImplementation::Native(binding) = make.function.implementation else {
+) -> BytecodeArtifact {
+    let provider = embedding_host_path_module(contract.access).to_declaration();
+    let module = &provider;
+    let make = module.native_declarations().unwrap().remove(0);
+    let CallableImplementation::Native(binding) = &make.function.implementation else {
         panic!("native fixture entry")
     };
     let import = NativeImport {
@@ -192,10 +166,10 @@ fn host_path_artifact(
         result_adapter: None,
         generic: None,
         instance: ConcreteFunctionIdentity {
-            declaration: make.declaration,
+            declaration: make.declaration.clone(),
             arguments: vec![],
         },
-        binding,
+        binding: binding.clone(),
         signature: Signature {
             params: vec![],
             result: make.function.return_type.clone(),
@@ -205,23 +179,21 @@ fn host_path_artifact(
     };
     let path = module.paths[0].clone();
     let schema = TypeDeclaration {
-        declaration: path.root,
+        declaration: path.root.clone(),
         definition: module.types[0].clone(),
     };
     assert_eq!(
-        path.contract(std::slice::from_ref(&schema), provider.definitions())
+        path.contract(std::slice::from_ref(&schema))
             .unwrap()
-            .fingerprint(provider.definitions())
+            .fingerprint()
             .unwrap(),
         contract.abi_fingerprint.0
     );
     let identity = ModuleIdentity::single_file(source_name);
-    let root = definitions.intern_root(&identity).unwrap();
-    let main = definitions
-        .intern_child(root, DefinitionKind::Function, "main", 0)
-        .unwrap();
+    let root = DefinitionId::root(identity.clone()).unwrap();
+    let main = root.child(DefinitionKind::Function, "main", 0).unwrap();
     let instance = ConcreteFunctionIdentity {
-        declaration: main,
+        declaration: main.clone(),
         arguments: vec![],
     };
     let mut metadata = FunctionMetadata {
@@ -240,10 +212,10 @@ fn host_path_artifact(
             metadata
                 .semantic
                 .slots
-                .insert(index, Ty::Host(schema.declaration));
+                .insert(index, Ty::Host(schema.declaration.clone()));
         }
     }
-    let artifact = KbcArtifact::from_program(
+    KbcArtifact::from_program(
         ProgramFixture {
             exports: ProgramExports {
                 entry: Some(main),
@@ -321,7 +293,7 @@ fn host_path_artifact(
                     source_name: "native:game".into(),
                     external_types: vec![schema],
                     named_declarations: vec![NamedDeclaration {
-                        declaration: make.declaration,
+                        declaration: make.declaration.clone(),
                         visibility: Visibility::Public,
                         ambiguous_local_body: None,
                         contract: NamedContract::Function(make.function.clone()),
@@ -335,13 +307,11 @@ fn host_path_artifact(
                 },
             ],
         }
-        .build(&definitions),
+        .build(),
         ArtifactBuildOptions::default(),
-        &definitions,
         &Default::default(),
     )
-    .unwrap();
-    DefinitionMetadata::checked(definitions.snapshot(), artifact, &Default::default()).unwrap()
+    .unwrap()
 }
 
 #[test]

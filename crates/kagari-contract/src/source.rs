@@ -2,12 +2,12 @@
 //!
 //! These editable records are not a verification seal. The bytecode owner validates
 //! them against the complete executable inventory before exposing source queries.
-//! Declaration IDs belong to the enclosing `DefinitionMetadata`; ranges are diagnostic
+//! Definition IDs name authored declarations; ranges are diagnostic
 //! locations, never installation-scoped authority to update a declaration.
 
 mod limits;
 pub mod manifest;
-mod mapping;
+mod references;
 pub mod wire;
 
 #[cfg(test)]
@@ -21,8 +21,8 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         ModuleIdentity,
-        mapping::{DefinitionMappingError, check_cancel},
-        table::DefinitionId,
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, check_cancel},
     },
     span::Span,
 };
@@ -126,62 +126,62 @@ impl SourcePackage {
     pub fn validate_limits(
         &self,
         cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
         let mut records = self
             .documents
             .len()
             .checked_add(self.declarations.len())
             .and_then(|n| n.checked_add(self.executables.len()))
-            .ok_or(DefinitionMappingError::LimitExceeded)?;
+            .ok_or(DefinitionReferenceError::LimitExceeded)?;
         if records > MAX_TABLE_RECORDS {
-            return Err(DefinitionMappingError::LimitExceeded);
+            return Err(DefinitionReferenceError::LimitExceeded);
         }
         let mut bytes = records
             .checked_mul(64)
-            .ok_or(DefinitionMappingError::LimitExceeded)?;
+            .ok_or(DefinitionReferenceError::LimitExceeded)?;
         for document in &self.documents {
             check_cancel(cancel)?;
             records = records
                 .checked_add(document.modules.len())
-                .ok_or(DefinitionMappingError::LimitExceeded)?;
+                .ok_or(DefinitionReferenceError::LimitExceeded)?;
             if document.modules.len() > MAX_NESTED_RECORDS || records > MAX_TABLE_RECORDS {
-                return Err(DefinitionMappingError::LimitExceeded);
+                return Err(DefinitionReferenceError::LimitExceeded);
             }
             for module in &document.modules {
                 check_cancel(cancel)?;
                 if !module.within_path_limit() {
-                    return Err(DefinitionMappingError::LimitExceeded);
+                    return Err(DefinitionReferenceError::LimitExceeded);
                 }
                 bytes = bytes
                     .checked_add(64)
                     .and_then(|n| n.checked_add(module.package().as_str().len()))
-                    .ok_or(DefinitionMappingError::LimitExceeded)?;
+                    .ok_or(DefinitionReferenceError::LimitExceeded)?;
                 for part in module.segments() {
                     bytes = bytes
                         .checked_add(8)
                         .and_then(|n| n.checked_add(part.len()))
-                        .ok_or(DefinitionMappingError::LimitExceeded)?;
+                        .ok_or(DefinitionReferenceError::LimitExceeded)?;
                 }
             }
             bytes = bytes
                 .checked_add(document.uri.len())
                 .and_then(|n| n.checked_add(document.text.len()))
-                .ok_or(DefinitionMappingError::LimitExceeded)?;
+                .ok_or(DefinitionReferenceError::LimitExceeded)?;
             if bytes > MAX_SOURCE_BYTES {
-                return Err(DefinitionMappingError::LimitExceeded);
+                return Err(DefinitionReferenceError::LimitExceeded);
             }
         }
         let mut nodes = records;
         for executable in &self.executables {
             check_cancel(cancel)?;
             if executable.target.arguments.len() > MAX_NESTED_RECORDS {
-                return Err(DefinitionMappingError::LimitExceeded);
+                return Err(DefinitionReferenceError::LimitExceeded);
             }
             limits::charge_types(&executable.target.arguments, &mut bytes, &mut nodes, cancel)?;
         }
         if bytes > MAX_SOURCE_BYTES {
-            return Err(DefinitionMappingError::LimitExceeded);
+            return Err(DefinitionReferenceError::LimitExceeded);
         }
         Ok(())
     }
@@ -199,7 +199,7 @@ pub fn text_fingerprint(text: &str) -> u64 {
 pub fn checked_text_fingerprint(
     text: &str,
     cancel: &CancellationToken,
-) -> Result<u64, DefinitionMappingError> {
+) -> Result<u64, DefinitionReferenceError> {
     check_cancel(cancel)?;
     let mut hash = hash_bytes(0xcbf29ce484222325, b"kagari-exact-source-v1\0");
     for chunk in text.as_bytes().chunks(16 * 1024) {

@@ -21,9 +21,7 @@ use kagari_bytecode::{
         updates::{self, EvidenceInputs},
     },
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_contract::types::PublicItem;
 use kagari_hir::analysis::AnalysisDatabase;
@@ -88,7 +86,7 @@ fn compile_registered(
     module: &NativeModule,
     source: &str,
     provider_source: &str,
-) -> DefinitionMetadata<BytecodeProgram> {
+) -> BytecodeProgram {
     authored::compile("regression.kgr", source, &[(module, provider_source)]).into_unverified()
 }
 
@@ -97,13 +95,13 @@ fn run(module: NativeModule, source: &str, provider_source: &str) -> i32 {
     run_decoded(&module, bytecode)
 }
 
-fn run_decoded(module: &NativeModule, bytecode: DefinitionMetadata<BytecodeProgram>) -> i32 {
+fn run_decoded(module: &NativeModule, bytecode: BytecodeProgram) -> i32 {
     let mut runtime = Runtime::default();
     module.install(&mut runtime).unwrap();
     execute(&mut runtime, round_trip_bytecode(bytecode))
 }
 
-fn execute(runtime: &mut Runtime, bytecode: DefinitionMetadata<BytecodeProgram>) -> i32 {
+fn execute(runtime: &mut Runtime, bytecode: BytecodeProgram) -> i32 {
     let loaded = load_bytecode(runtime, "regression", bytecode).unwrap();
     let selected = runtime.select_program(&loaded).unwrap();
     let (owner, entry) = selected.entry_function().unwrap();
@@ -169,24 +167,18 @@ fn authored_default_and_override_keep_distinct_argument_order() {
 #[test]
 fn explicit_definition_calls_the_module_helper_even_when_a_parameter_shadows_it() {
     let (catalog, mut declaration) = module();
-    let context = catalog.types.context();
-    let root = context.intern_root(&declaration.identity).unwrap();
-    let helper = context
-        .intern_child(root, DefinitionKind::Function, "helper", 0)
-        .unwrap();
-    let run_id = context
-        .intern_child(root, DefinitionKind::Function, "run", 0)
-        .unwrap();
-    let identity = context
-        .intern_child(root, DefinitionKind::Function, "identity", 0)
-        .unwrap();
+
+    let root = DefinitionId::root(declaration.identity.clone()).unwrap();
+    let helper = root.child(DefinitionKind::Function, "helper", 0).unwrap();
+    let run_id = root.child(DefinitionKind::Function, "run", 0).unwrap();
+    let identity = root.child(DefinitionKind::Function, "identity", 0).unwrap();
     let generic = GenericParam {
-        owner: identity,
+        owner: identity.clone(),
         position: 0,
     };
     let mut identity_function = function(
         "identity",
-        CallableImplementation::Native(identity),
+        CallableImplementation::Native(identity.clone()),
         vec![parameter("value", generic.as_type())],
         generic.as_type(),
     );
@@ -194,11 +186,11 @@ fn explicit_definition_calls_the_module_helper_even_when_a_parameter_shadows_it(
     declaration.functions.push(identity_function);
     declaration.functions.push(function(
         "helper",
-        CallableImplementation::Native(helper),
+        CallableImplementation::Native(helper.clone()),
         vec![],
         scalar(),
     ));
-    declaration.private_functions.insert(helper);
+    declaration.private_functions.insert(helper.clone());
     declaration.functions.push(function(
         "run",
         CallableImplementation::Script,
@@ -214,10 +206,10 @@ fn explicit_definition_calls_the_module_helper_even_when_a_parameter_shadows_it(
     declaration.script_bodies.insert(
         run_id,
         ScriptExpr::Call {
-            callee: Box::new(ScriptExpr::Definition(identity)),
+            callee: Box::new(ScriptExpr::Definition(identity.clone())),
             type_arguments: vec![],
             arguments: vec![ScriptExpr::Call {
-                callee: Box::new(ScriptExpr::Definition(helper)),
+                callee: Box::new(ScriptExpr::Definition(helper.clone())),
                 type_arguments: vec![],
                 arguments: vec![],
             }],
@@ -256,24 +248,23 @@ fn explicit_definition_calls_the_module_helper_even_when_a_parameter_shadows_it(
 #[test]
 fn inherited_generic_native_defaults_execute_direct_and_interface_calls() {
     let (catalog, mut declaration) = module();
-    let context = catalog.types.context();
-    let root = context.intern_root(&declaration.identity).unwrap();
-    let owner = context
-        .intern_child(root, DefinitionKind::Trait, "Echo", 0)
-        .unwrap();
-    let method = context
-        .intern_child(owner, DefinitionKind::Method, "echo", 0)
-        .unwrap();
-    let trait_parameter = GenericParam { owner, position: 0 };
+
+    let root = DefinitionId::root(declaration.identity.clone()).unwrap();
+    let owner = root.child(DefinitionKind::Trait, "Echo", 0).unwrap();
+    let method = owner.child(DefinitionKind::Method, "echo", 0).unwrap();
+    let trait_parameter = GenericParam {
+        owner: owner.clone(),
+        position: 0,
+    };
     let method_parameter = GenericParam {
-        owner: method,
+        owner: method.clone(),
         position: 0,
     };
     let mut echo = function(
         "echo",
-        CallableImplementation::Native(method),
+        CallableImplementation::Native(method.clone()),
         vec![
-            parameter("self", Ty::SelfType(owner)),
+            parameter("self", Ty::SelfType(owner.clone())),
             parameter("unused", trait_parameter.as_type()),
             parameter("value", method_parameter.as_type()),
         ],
@@ -330,25 +321,19 @@ fn inherited_generic_native_defaults_execute_direct_and_interface_calls() {
 #[test]
 fn native_callback_executes_an_omitted_native_default_requirement() {
     let (catalog, mut declaration) = module();
-    let context = catalog.types.context();
-    let root = context.intern_root(&declaration.identity).unwrap();
-    let owner = context
-        .intern_child(root, DefinitionKind::Trait, "Read", 0)
-        .unwrap();
-    let method = context
-        .intern_child(owner, DefinitionKind::Method, "read", 0)
-        .unwrap();
-    let invoke = context
-        .intern_child(root, DefinitionKind::Function, "invoke", 0)
-        .unwrap();
+
+    let root = DefinitionId::root(declaration.identity.clone()).unwrap();
+    let owner = root.child(DefinitionKind::Trait, "Read", 0).unwrap();
+    let method = owner.child(DefinitionKind::Method, "read", 0).unwrap();
+    let invoke = root.child(DefinitionKind::Function, "invoke", 0).unwrap();
     declaration.traits.push(TraitDef {
         name: "Read".into(),
         generic_params: vec![],
         bounds: vec![],
         methods: vec![function(
             "read",
-            CallableImplementation::Native(method),
-            vec![parameter("self", Ty::SelfType(owner))],
+            CallableImplementation::Native(method.clone()),
+            vec![parameter("self", Ty::SelfType(owner.clone()))],
             scalar(),
         )],
         supertraits: vec![],
@@ -370,29 +355,28 @@ fn native_callback_executes_an_omitted_native_default_requirement() {
     });
     declaration.functions.push(function(
         "invoke",
-        CallableImplementation::Native(invoke),
+        CallableImplementation::Native(invoke.clone()),
         vec![parameter("value", scalar())],
         scalar(),
     ));
     declaration.callable_requirements.insert(
-        invoke,
+        invoke.clone(),
         vec![NativeCallableRequirement {
             receiver: scalar(),
             interface,
-            member: method,
+            member: method.clone(),
             arguments: vec![],
         }],
     );
-    let definitions = declaration.collect_definitions(context).unwrap();
+
     let native = declaration
-        .native_declarations(&definitions)
+        .native_declarations()
         .unwrap()
         .into_iter()
         .find(|entry| entry.declaration == invoke)
         .unwrap();
-    let native = DefinitionMetadata::checked(definitions, native, &Default::default()).unwrap();
-    let token = SelectedCall::from_declaration(&native, &native.records().callable_requirements[0])
-        .unwrap();
+
+    let token = SelectedCall::from_declaration(&native, &native.callable_requirements[0]).unwrap();
     let binding = NativeBinding::declared(&native, move |cx, (value,): (i32,)| {
         let selected = cx.selected_method::<(i32,), i32>(&token)?;
         selected.call(cx, (value,))
@@ -431,21 +415,19 @@ fn native_callback_executes_an_omitted_native_default_requirement() {
 fn native_associated_method_keeps_its_non_receiver_first_argument() {
     for inherited in [false, true] {
         let (catalog, mut declaration) = module();
-        let context = catalog.types.context();
-        let root = context.intern_root(&declaration.identity).unwrap();
-        let owner = context
-            .intern_child(root, DefinitionKind::Trait, "Make", 0)
+
+        let root = DefinitionId::root(declaration.identity.clone()).unwrap();
+        let owner = root.child(DefinitionKind::Trait, "Make", 0).unwrap();
+        let method = owner.child(DefinitionKind::Method, "make", 0).unwrap();
+        let implementation = root.child(DefinitionKind::Impl, "", 0).unwrap();
+        let explicit = implementation
+            .child(DefinitionKind::Method, "make", 0)
             .unwrap();
-        let method = context
-            .intern_child(owner, DefinitionKind::Method, "make", 0)
-            .unwrap();
-        let implementation = context
-            .intern_child(root, DefinitionKind::Impl, "", 0)
-            .unwrap();
-        let explicit = context
-            .intern_child(implementation, DefinitionKind::Method, "make", 0)
-            .unwrap();
-        let target = if inherited { method } else { explicit };
+        let target = if inherited {
+            method.clone()
+        } else {
+            explicit.clone()
+        };
         let params = vec![parameter("value", Ty::Builtin(BuiltinType::Bool))];
         declaration.traits.push(TraitDef {
             name: "Make".into(),
@@ -526,19 +508,17 @@ fn native_associated_method_keeps_its_non_receiver_first_argument() {
     }
 }
 
-fn assert_inherited_body_authenticated(
-    module: &NativeModule,
-    bytecode: &DefinitionMetadata<BytecodeProgram>,
-) {
-    let mut forged = bytecode.records().clone();
+fn assert_inherited_body_authenticated(module: &NativeModule, bytecode: &BytecodeProgram) {
+    let mut forged = bytecode.clone();
     let placement = forged
         .modules
         .iter()
         .flat_map(|owner| &owner.public_items)
         .find_map(|item| match item {
-            PublicItem::InterfaceTable(table) => {
-                table.method_origins.first().map(|origin| origin.placement)
-            }
+            PublicItem::InterfaceTable(table) => table
+                .method_origins
+                .first()
+                .map(|origin| origin.placement.clone()),
             _ => None,
         })
         .unwrap();
@@ -594,15 +574,12 @@ fn assert_inherited_body_authenticated(
                 .map(|body| (body.requirement.origin.clone(), body.classification.clone()))
                 .collect(),
         },
-        bytecode.definitions(),
         &Default::default(),
     )
     .unwrap();
-    let forged =
-        DefinitionMetadata::checked(bytecode.definitions().clone(), forged, &Default::default())
-            .unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let verified = VerifiedProgram::new(forged, &context)
+    let forged = forged;
+
+    let verified = VerifiedProgram::new(forged, &Default::default())
         .expect("forgery is internally valid, including its fresh instruction evidence");
     let mut recipient = Runtime::default();
     module.install(&mut recipient).unwrap();
@@ -618,59 +595,49 @@ fn assert_inherited_body_authenticated(
 #[test]
 fn source_free_inherited_script_rejects_a_same_signature_replacement() {
     let (catalog, mut declaration) = module();
-    let context = catalog.types.context();
-    let root = context.intern_root(&declaration.identity).unwrap();
-    let owner = context
-        .intern_child(root, DefinitionKind::Trait, "Read", 0)
+
+    let root = DefinitionId::root(declaration.identity.clone()).unwrap();
+    let owner = root.child(DefinitionKind::Trait, "Read", 0).unwrap();
+    let method = owner.child(DefinitionKind::Method, "read", 0).unwrap();
+    let helper = root.child(DefinitionKind::Function, "helper", 0).unwrap();
+    let item = owner
+        .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
-    let method = context
-        .intern_child(owner, DefinitionKind::Method, "read", 0)
-        .unwrap();
-    let helper = context
-        .intern_child(root, DefinitionKind::Function, "helper", 0)
-        .unwrap();
-    let item = context
-        .intern_child(owner, DefinitionKind::AssociatedType, "Item", 0)
-        .unwrap();
-    let item_method = context
-        .intern_child(owner, DefinitionKind::Method, "item", 0)
-        .unwrap();
-    let identity = context
-        .intern_child(root, DefinitionKind::Function, "identity", 0)
-        .unwrap();
+    let item_method = owner.child(DefinitionKind::Method, "item", 0).unwrap();
+    let identity = root.child(DefinitionKind::Function, "identity", 0).unwrap();
     let helper_item = GenericParam {
-        owner: helper,
+        owner: helper.clone(),
         position: 0,
     };
     let helper_method = GenericParam {
-        owner: helper,
+        owner: helper.clone(),
         position: 1,
     };
     let read_parameter = GenericParam {
-        owner: method,
+        owner: method.clone(),
         position: 0,
     };
     let item_parameter = GenericParam {
-        owner: item_method,
+        owner: item_method.clone(),
         position: 0,
     };
     let identity_parameter = GenericParam {
-        owner: identity,
+        owner: identity.clone(),
         position: 0,
     };
     let projection = Ty::Projection {
-        receiver: Box::new(Ty::SelfType(owner)),
+        receiver: Box::new(Ty::SelfType(owner.clone())),
         interface: Box::new(NominalTy {
-            declaration: owner,
+            declaration: owner.clone(),
             arguments: vec![],
             associated_types: Default::default(),
         }),
-        member: item,
+        member: item.clone(),
         arguments: vec![],
     };
     let mut helper_function = function(
         "helper",
-        CallableImplementation::Native(helper),
+        CallableImplementation::Native(helper.clone()),
         vec![parameter("value", helper_method.as_type())],
         scalar(),
     );
@@ -678,18 +645,20 @@ fn source_free_inherited_script_rejects_a_same_signature_replacement() {
     declaration.functions.push(helper_function);
     let mut identity_function = function(
         "identity",
-        CallableImplementation::Native(identity),
+        CallableImplementation::Native(identity.clone()),
         vec![parameter("value", identity_parameter.as_type())],
         identity_parameter.as_type(),
     );
     identity_function.generic_params.push(identity_parameter);
     declaration.functions.push(identity_function);
-    declaration.private_functions.extend([helper, identity]);
+    declaration
+        .private_functions
+        .extend([helper.clone(), identity.clone()]);
     let mut item_function = function(
         "item",
         CallableImplementation::Script,
         vec![
-            parameter("self", Ty::SelfType(owner)),
+            parameter("self", Ty::SelfType(owner.clone())),
             parameter("value", projection.clone()),
             parameter("other", item_parameter.as_type()),
         ],
@@ -699,7 +668,7 @@ fn source_free_inherited_script_rejects_a_same_signature_replacement() {
     declaration.script_bodies.insert(
         item_method,
         ScriptExpr::Call {
-            callee: Box::new(ScriptExpr::Definition(identity)),
+            callee: Box::new(ScriptExpr::Definition(identity.clone())),
             type_arguments: vec![],
             arguments: vec![ScriptExpr::Name("value".into())],
         },
@@ -708,7 +677,7 @@ fn source_free_inherited_script_rejects_a_same_signature_replacement() {
         "read",
         CallableImplementation::Script,
         vec![
-            parameter("self", Ty::SelfType(owner)),
+            parameter("self", Ty::SelfType(owner.clone())),
             parameter("value", read_parameter.as_type()),
         ],
         scalar(),
@@ -721,7 +690,7 @@ fn source_free_inherited_script_rejects_a_same_signature_replacement() {
         bounds: vec![],
         supertraits: vec![],
         associated_types: vec![AssociatedTypeDef {
-            declaration: item,
+            declaration: item.clone(),
             generic_params: vec![],
             parameter_bounds: vec![],
             bounds: vec![],
@@ -732,7 +701,7 @@ fn source_free_inherited_script_rejects_a_same_signature_replacement() {
     declaration.script_bodies.insert(
         method,
         ScriptExpr::Call {
-            callee: Box::new(ScriptExpr::Definition(helper)),
+            callee: Box::new(ScriptExpr::Definition(helper.clone())),
             type_arguments: vec![projection, read_parameter.as_type()],
             arguments: vec![ScriptExpr::Name("value".into())],
         },

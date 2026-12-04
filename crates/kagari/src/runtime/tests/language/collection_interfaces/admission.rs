@@ -14,11 +14,6 @@ fn iterator_view_adaptation_rejects_forged_output_types() {
             Default::default(),
         )
         .unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let artifact = artifact
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
     for wrong_result in [false, true] {
         let mut program = artifact.program.clone();
         let target = program
@@ -49,7 +44,7 @@ fn iterator_view_adaptation_rejects_forged_output_types() {
             *iterator.associated_types.values_mut().next().unwrap() = Ty::Builtin(BuiltinType::I64);
         }
         assert!(
-            KbcArtifact::from_program(program, Default::default(), &context, &Default::default())
+            KbcArtifact::from_program(program, Default::default(), &Default::default())
                 .is_err(),
             "forged iterator output (wrong result category: {wrong_result})"
         );

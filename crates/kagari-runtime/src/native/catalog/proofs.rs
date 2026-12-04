@@ -1,4 +1,4 @@
-//! Linked proofs borrow scoped native declarations directly from their catalog.
+//! Linked proofs borrow exact native declarations directly from their catalog.
 use crate::{error::RuntimeError, native::catalog::DeclarationCatalog};
 use kagari_common::cancellation::CancellationToken;
 use kagari_contract::types::proofs::{ProofCatalog, implementation::Implementation};
@@ -21,14 +21,10 @@ impl DeclarationCatalog {
             .values()
             .chain(templates)
             .collect::<Vec<_>>();
-        let implementations = self
-            .implementations
-            .entries()
-            .filter(|(_, implementation)| implementation.trait_type.is_some())
-            .collect::<Vec<_>>();
         let catalog = ProofCatalog::new(
-            implementations
+            self.implementations
                 .iter()
+                .filter(|(_, implementation)| implementation.trait_type.is_some())
                 .map(|(declaration, implementation)| Implementation::Native {
                     declaration,
                     implementation,
@@ -36,9 +32,10 @@ impl DeclarationCatalog {
                 .chain(self.source_impls.values().map(Implementation::Interface))
                 .collect(),
             [],
-            self.traits.entries(),
+            self.traits
+                .iter()
+                .map(|(id, contract)| (id.clone(), contract)),
             declarations.iter().copied(),
-            &self.definitions(),
             cancel,
         )
         .map_err(|_| {

@@ -1,15 +1,15 @@
 //! Canonical fingerprints for shared schemas and typed path member contracts.
 use crate::{
     declaration::{TypeDeclaration, TypeDef, wire::declarations::TypeDeclarationRecord},
-    ty::{Ty, wire::WireType},
+    ty::{Ty, identity::wire_error, wire::WireType},
 };
 use bincode::{DefaultOptions, Options};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::DefinitionMappingError,
-        scoped::DefinitionReferences,
-        table::{DefinitionId, DefinitionTable},
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
+        wire::PortableDefinitionTable,
     },
 };
 use serde::Serialize;
@@ -22,24 +22,23 @@ use std::{
 /// Runtime slots, Rust layout and pointer identities never participate. Returns
 /// identity, bounded shape, cancellation or encoding errors.
 pub fn schema(
-    owner: DefinitionId,
+    owner: &DefinitionId,
     definition: &TypeDef,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
-) -> Result<u64, DefinitionMappingError> {
+) -> Result<u64, DefinitionReferenceError> {
     let declaration = TypeDeclaration {
-        declaration: owner,
+        declaration: owner.clone(),
         definition: definition.clone(),
     };
     let mut references = BTreeSet::new();
     declaration.visit_definition_ids(
         &mut |id| {
-            references.insert(*id);
+            references.insert(id.clone());
             Ok(())
         },
         cancel,
     )?;
-    let encoding = definitions.encode(references)?;
+    let encoding = PortableDefinitionTable::encode(&references).map_err(wire_error)?;
     let record = TypeDeclarationRecord::encode(&declaration, &encoding, cancel)?;
     canonical(&(record, encoding.table))
 }
@@ -48,53 +47,48 @@ pub fn schema(
 /// The owner and remaining schema facts retain the field's nominal provenance.
 /// Returns the schema errors above or an invalid field slot.
 pub fn field(
-    owner: DefinitionId,
+    owner: &DefinitionId,
     definition: &TypeDef,
     slot: usize,
     ty: &Ty,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
-) -> Result<u64, DefinitionMappingError> {
+) -> Result<u64, DefinitionReferenceError> {
     let mut selected = definition
         .fields
         .get(slot)
         .cloned()
-        .ok_or(DefinitionMappingError::InvalidContract)?;
+        .ok_or(DefinitionReferenceError::InvalidContract)?;
     selected.ty = ty.clone();
     let mut declaration = definition.clone();
     declaration.fields = vec![selected];
-    schema(owner, &declaration, definitions, cancel)
+    schema(owner, &declaration, cancel)
 }
 
 /// Fingerprint a semantic value type without substituting a storage-specific DSL.
-/// All references use the same canonical scoped encoding as declaration schemas.
-pub fn value(
-    ty: &Ty,
-    definitions: &DefinitionTable,
-    cancel: &CancellationToken,
-) -> Result<u64, DefinitionMappingError> {
+/// All references use the same canonical encoding as declaration schemas.
+pub fn value(ty: &Ty, cancel: &CancellationToken) -> Result<u64, DefinitionReferenceError> {
     let mut references = BTreeSet::new();
     ty.visit_definition_ids(
         &mut |id| {
-            references.insert(*id);
+            references.insert(id.clone());
             Ok(())
         },
         cancel,
     )?;
-    let encoding = definitions.encode(references)?;
+    let encoding = PortableDefinitionTable::encode(&references).map_err(wire_error)?;
     let record = WireType::encode(ty, &encoding, cancel)?;
     canonical(&(record, encoding.table))
 }
 
-fn canonical(value: &impl Serialize) -> Result<u64, DefinitionMappingError> {
+fn canonical(value: &impl Serialize) -> Result<u64, DefinitionReferenceError> {
     let mut sink = Fingerprint(0xcbf29ce484222325);
     sink.write_all(b"kagari-canonical-v2")
-        .map_err(|_| DefinitionMappingError::InvalidContract)?;
+        .map_err(|_| DefinitionReferenceError::InvalidContract)?;
     DefaultOptions::new()
         .with_fixint_encoding()
         .with_little_endian()
         .serialize_into(&mut sink, value)
-        .map_err(|_| DefinitionMappingError::InvalidContract)?;
+        .map_err(|_| DefinitionReferenceError::InvalidContract)?;
     Ok(sink.0)
 }
 

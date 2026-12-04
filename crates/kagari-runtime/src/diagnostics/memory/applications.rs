@@ -15,16 +15,12 @@ use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
     program::BytecodeProgram,
 };
-use kagari_common::identity::metadata::DefinitionMetadata;
+
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 const SOURCE: &str = include_str!("../../../tests/fixtures/metadata/applications.kgr");
 
-fn method_lifecycle(
-    code: &DefinitionMetadata<BytecodeProgram>,
-    count: usize,
-    prepare: bool,
-) -> (Phases, Counts) {
+fn method_lifecycle(code: &BytecodeProgram, count: usize, prepare: bool) -> (Phases, Counts) {
     allocations::measure(|| {
         let mut runtime = Runtime::default();
         let program = load_bytecode(&mut runtime, "memory", code.clone()).unwrap();
@@ -38,13 +34,13 @@ fn method_lifecycle(
                 table
                     .methods
                     .iter()
-                    .any(|method| loaded.definition_name(method.method) == Some("forward"))
+                    .any(|method| method.method.name() == Some("forward"))
             })
             .unwrap();
         let slot = definition
             .methods
             .iter()
-            .position(|method| loaded.definition_name(method.method) == Some("forward"))
+            .position(|method| method.method.name() == Some("forward"))
             .unwrap();
         runtime.collect_garbage().unwrap();
         let baseline = runtime.gc_stats();
@@ -97,11 +93,7 @@ fn method_lifecycle(
     })
 }
 
-fn shared_lifecycle(
-    code: &DefinitionMetadata<BytecodeProgram>,
-    count: usize,
-    prepare: bool,
-) -> (Phases, Counts) {
+fn shared_lifecycle(code: &BytecodeProgram, count: usize, prepare: bool) -> (Phases, Counts) {
     allocations::measure(|| {
         let mut runtime = Runtime::default();
         let program = load_bytecode(&mut runtime, "memory", code.clone()).unwrap();
@@ -144,12 +136,8 @@ fn shared_lifecycle(
                 runtime
                     .alloc_environment(
                         input_source.execution,
-                        EnvironmentRecord::new(
-                            &runtime.definition_context().snapshot(),
-                            body.parameters.clone(),
-                            arguments,
-                        )
-                        .unwrap(),
+                        EnvironmentRecord::new(&loaded, body.parameters.clone(), arguments)
+                            .unwrap(),
                         &[MetadataSource::Revision {
                             owner: &loaded,
                             source: RevisionSource::Current,
@@ -209,11 +197,7 @@ fn shared_lifecycle(
     })
 }
 
-fn witness_lifecycle(
-    code: &DefinitionMetadata<BytecodeProgram>,
-    count: usize,
-    prepare: bool,
-) -> (Phases, Counts) {
+fn witness_lifecycle(code: &BytecodeProgram, count: usize, prepare: bool) -> (Phases, Counts) {
     allocations::measure(|| {
         let mut runtime = Runtime::default();
         let program = load_bytecode(&mut runtime, "memory", code.clone()).unwrap();
@@ -240,12 +224,7 @@ fn witness_lifecycle(
                 runtime
                     .alloc_environment(
                         input_source.execution,
-                        EnvironmentRecord::new(
-                            &runtime.definition_context().snapshot(),
-                            vec![],
-                            vec![],
-                        )
-                        .unwrap(),
+                        EnvironmentRecord::new(&loaded, vec![], vec![]).unwrap(),
                         &[MetadataSource::Revision {
                             owner: &loaded,
                             source: RevisionSource::Current,

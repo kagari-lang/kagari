@@ -1,7 +1,9 @@
 //! Bounded public-path traversal over verified export namespaces.
 
 use crate::exports::{ExportNamespace, ProgramExports, TypeExport};
-use kagari_common::identity::{MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity, table::DefinitionId};
+use kagari_common::identity::{
+    MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity, definition::DefinitionId,
+};
 
 /// The namespace requested at the final segment, independent of other names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,7 +17,7 @@ pub enum PublicPathKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicPathTarget<'a> {
     Module(&'a ModuleIdentity),
-    Function(DefinitionId),
+    Function(&'a DefinitionId),
     Type(&'a TypeExport),
 }
 
@@ -107,7 +109,6 @@ fn leaf<'a>(
         PublicPathKind::Function => namespace
             .functions
             .get(name)
-            .copied()
             .map(PublicPathTarget::Function),
         PublicPathKind::Type => namespace.types.get(name).map(PublicPathTarget::Type),
     };
@@ -126,7 +127,7 @@ fn leaf<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kagari_common::identity::{DefinitionKind, map::DefinitionContext};
+    use kagari_common::identity::DefinitionKind;
     use kagari_types::{scalar::BuiltinType, ty::Ty};
 
     fn graph() -> (ProgramExports, ModuleIdentity, ModuleIdentity) {
@@ -233,28 +234,21 @@ mod tests {
     #[test]
     fn requested_namespace_and_graph_failures_are_distinct() {
         let (mut graph, root, users) = graph();
-        let definitions = DefinitionContext::new().unwrap();
-        let function = definitions
-            .intern_child(
-                definitions.intern_root(&root).unwrap(),
-                DefinitionKind::Function,
-                "api",
-                0,
-            )
-            .unwrap();
-        graph
-            .namespaces
-            .get_mut(&root)
+        let function = DefinitionId::root(root.clone())
             .unwrap()
-            .functions
-            .extend([("api".into(), function), ("Count".into(), function)]);
+            .child(DefinitionKind::Function, "api", 0)
+            .unwrap();
+        graph.namespaces.get_mut(&root).unwrap().functions.extend([
+            ("api".into(), function.clone()),
+            ("Count".into(), function.clone()),
+        ]);
         assert_eq!(
             graph.resolve_public_path(&root, "api", PublicPathKind::Module),
             Ok(PublicPathTarget::Module(&users))
         );
         assert_eq!(
             graph.resolve_public_path(&root, "api", PublicPathKind::Function),
-            Ok(PublicPathTarget::Function(function))
+            Ok(PublicPathTarget::Function(&function))
         );
         assert_eq!(graph.function(&root, "api"), Some(function));
         for path in ["api::", "absent::bad-name", "users", "missing"] {

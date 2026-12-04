@@ -1,13 +1,15 @@
 //! Carry preselected interface links into the executable product.
 use crate::bytecode::BytecodeLoweringError;
-use kagari_bytecode::{module::BytecodeModule, trait_bounds::views};
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionTable};
+use kagari_bytecode::{
+    module::BytecodeModule, trait_bounds::views, verifier::BytecodeVerificationError,
+};
+use kagari_common::cancellation::CancellationToken;
+use kagari_types::ty::substitution::TypeTransformError;
 
 pub(super) fn populate(
     modules: &mut [BytecodeModule],
-    definitions: &DefinitionTable,
+    cancel: &CancellationToken,
 ) -> Result<(), BytecodeLoweringError> {
-    let cancel = CancellationToken::default();
     let closure: Vec<_> = modules.iter().collect();
     let mut links = vec![];
     for (owner, module) in modules.iter().enumerate() {
@@ -15,8 +17,12 @@ pub(super) fn populate(
             links.push((
                 owner,
                 index,
-                views::links(module, table, &closure, &cancel, definitions)
-                    .map_err(|_| BytecodeLoweringError::InvalidNativeInterface)?,
+                views::links(module, table, &closure, cancel).map_err(|error| match error {
+                    TypeTransformError::Cancelled => {
+                        BytecodeLoweringError::Verification(BytecodeVerificationError::Cancelled)
+                    }
+                    _ => BytecodeLoweringError::InvalidNativeInterface,
+                })?,
             ));
         }
     }

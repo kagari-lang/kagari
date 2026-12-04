@@ -19,9 +19,7 @@ use crate::{
     types::{NominalType, TypeId, TypeSubstitution},
 };
 
-use kagari_common::{
-    cancellation::CancellationToken, identity::table::DefinitionTable, span::Span,
-};
+use kagari_common::{cancellation::CancellationToken, span::Span};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{language::Protocol, range::RangeKind};
 
@@ -34,7 +32,6 @@ const REQUIREMENT_LIMITS: ImplementationSearchLimits = ImplementationSearchLimit
 
 /// Checked declaration sources and their retained identity scope for application validation.
 pub(super) struct ApplicationContext<'a> {
-    pub definitions: &'a DefinitionTable,
     pub catalog: &'a AggregateCatalog,
     /// Concrete receiver of the root impl application; nested trait values keep their own Self.
     pub receiver: Option<&'a TypeId>,
@@ -52,7 +49,7 @@ pub(super) fn validate(
         if cancel.check().is_ok() {
             diagnostics.push(
                 Diagnostic::error(DiagnosticKind::StandardConstraintNotSatisfied {
-                    type_name: ty.display_name(context.definitions),
+                    type_name: ty.display_name(),
                     constraint: "well-formed type application".into(),
                     reason: reason.into(),
                 })
@@ -202,11 +199,7 @@ pub(super) fn validate_requirements(
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) -> Result<(), ImplementationSearchError> {
-    let ApplicationContext {
-        definitions,
-        catalog,
-        ..
-    } = context;
+    let ApplicationContext { catalog, .. } = context;
     let expanded = catalog.expanded_bounds(bounds, cancel)?;
     let bounds = &expanded;
     let search = ImplementationSearchContext {
@@ -236,7 +229,7 @@ pub(super) fn validate_requirements(
             // duplicate the unresolved-type diagnostic from their owning position.
             if matches!(actual, TypeId::Unknown | TypeId::Error)
                 || actual.is_unresolved()
-                    && Protocol::from_definition(&constraint.declaration, definitions).is_none()
+                    && Protocol::from_definition(&constraint.declaration).is_none()
             {
                 continue;
             }
@@ -267,11 +260,11 @@ fn check_requirement(
 ) -> Result<(), ImplementationSearchError> {
     if !context
         .catalog
-        .proves_requirement(context.definitions, required, actual, search)?
+        .proves_requirement(required, actual, search)?
     {
         diagnostics.push(
             Diagnostic::error(DiagnosticKind::GenericBoundNotSatisfied {
-                type_name: actual.display_name(context.definitions),
+                type_name: actual.display_name(),
                 trait_name: context
                     .catalog
                     .trait_(&required.declaration)
@@ -294,11 +287,7 @@ fn validate_outputs(
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) -> Result<(), ImplementationSearchError> {
-    let ApplicationContext {
-        definitions,
-        catalog,
-        receiver,
-    } = context;
+    let ApplicationContext { catalog, receiver } = context;
     let contract = catalog
         .trait_(&instance.declaration)
         .expect("validated trait");
@@ -309,9 +298,9 @@ fn validate_outputs(
         .zip(instance.arguments.iter().cloned())
         .collect();
     if let Some(receiver) = receiver {
-        substitution.insert_receiver(instance.declaration, receiver.clone());
+        substitution.insert_receiver(instance.declaration.clone(), receiver.clone());
     }
-    let self_type = TypeId::SelfType(instance.declaration);
+    let self_type = TypeId::SelfType(instance.declaration.clone());
     let search = ImplementationSearchContext {
         assumptions: bounds,
         limits: ImplementationSearchLimits {
@@ -330,20 +319,14 @@ fn validate_outputs(
             else {
                 unreachable!()
             };
-            let satisfied = catalog.proves_requirement(definitions, &required, actual, search)?;
+            let satisfied = catalog.proves_requirement(&required, actual, search)?;
             if !satisfied && !actual.is_unresolved() {
                 diagnostics.push(
                     Diagnostic::error(DiagnosticKind::InvalidAssociatedType {
-                        name: definitions
-                            .resolve(*member)
-                            .expect("scoped associated member")
-                            .last()
-                            .expect("associated member")
-                            .name
-                            .to_owned(),
+                        name: member.name().expect("named declaration").to_owned(),
                         reason: format!(
                             "type `{}` does not satisfy its declared bound",
-                            actual.display_name(definitions)
+                            actual.display_name()
                         ),
                     })
                     .with_span(span),
@@ -362,11 +345,7 @@ fn validate_inner(
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) -> Result<(), ImplementationSearchError> {
-    let ApplicationContext {
-        definitions,
-        catalog,
-        receiver,
-    } = context;
+    let ApplicationContext { catalog, receiver } = context;
     let expanded = catalog.expanded_bounds(bounds, cancel)?;
     let bounds = &expanded;
     let search = ImplementationSearchContext {
@@ -390,7 +369,7 @@ fn validate_inner(
         {
             diagnostics.push(
                 Diagnostic::error(DiagnosticKind::StandardConstraintNotSatisfied {
-                    type_name: element.display_name(definitions),
+                    type_name: element.display_name(),
                     constraint: "integer range endpoint".into(),
                     reason: "range endpoints must have a builtin integer type".into(),
                 })
@@ -413,10 +392,9 @@ fn validate_inner(
                     .cloned()
                     .zip(interface.arguments.iter().cloned())
                     .collect();
-                substitution.insert_receiver(contract.id, receiver.as_ref().clone());
+                substitution.insert_receiver(contract.id.clone(), receiver.as_ref().clone());
                 validate_requirements(
                     ApplicationContext {
-                        definitions,
                         catalog,
                         receiver: Some(receiver),
                     },
@@ -429,7 +407,6 @@ fn validate_inner(
                 )?;
                 validate_outputs(
                     ApplicationContext {
-                        definitions,
                         catalog,
                         receiver: Some(receiver),
                     },
@@ -452,30 +429,20 @@ fn validate_inner(
                         let actual = parameter.instantiate(&substitution);
                         for constraint in constraints {
                             let required = constraint.instantiate(&substitution);
-                            let satisfied = catalog.proves_requirement(
-                                definitions,
-                                &required,
-                                &actual,
-                                search,
-                            )?;
+                            let satisfied =
+                                catalog.proves_requirement(&required, &actual, search)?;
                             if !satisfied && !actual.is_unresolved() {
-                                diagnostics.push(Diagnostic::error(DiagnosticKind::InvalidAssociatedType { name: definitions.resolve(*member).expect("scoped associated member").last().expect("associated member").name.to_owned(), reason: "generic associated type input does not satisfy its bound".into() }).with_span(span));
+                                diagnostics.push(Diagnostic::error(DiagnosticKind::InvalidAssociatedType { name: member.name().expect("named declaration").to_owned(), reason: "generic associated type input does not satisfy its bound".into() }).with_span(span));
                             }
                         }
                     }
                 }
                 if !receiver.is_unresolved()
-                    && !catalog.proves_requirement(definitions, interface, receiver, search)?
+                    && !catalog.proves_requirement(interface, receiver, search)?
                 {
                     diagnostics.push(
                         Diagnostic::error(DiagnosticKind::InvalidAssociatedType {
-                            name: definitions
-                                .resolve(*member)
-                                .expect("scoped associated member")
-                                .last()
-                                .expect("associated member")
-                                .name
-                                .to_owned(),
+                            name: member.name().expect("named declaration").to_owned(),
                             reason:
                                 "projection receiver must satisfy its declaring trait and bounds"
                                     .into(),
@@ -514,14 +481,11 @@ fn validate_inner(
                         .zip(instance.arguments.iter().cloned())
                         .collect();
                     if let Some(receiver) = receiver {
-                        substitution.insert_receiver(instance.declaration, receiver.clone());
+                        substitution
+                            .insert_receiver(instance.declaration.clone(), receiver.clone());
                     }
                     validate_requirements(
-                        ApplicationContext {
-                            definitions,
-                            catalog,
-                            receiver,
-                        },
+                        ApplicationContext { catalog, receiver },
                         required,
                         &substitution,
                         bounds,
@@ -532,11 +496,7 @@ fn validate_inner(
                 }
                 if let TypeId::Trait(_) = ty {
                     validate_outputs(
-                        ApplicationContext {
-                            definitions,
-                            catalog,
-                            receiver,
-                        },
+                        ApplicationContext { catalog, receiver },
                         instance,
                         bounds,
                         span,
@@ -568,7 +528,6 @@ pub(crate) fn validate_signatures(
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) {
-    let definitions = declarations.definitions();
     predicates::check(
         &lowered.module,
         declarations,
@@ -598,19 +557,18 @@ pub(crate) fn validate_signatures(
             || lowered.module.static_item(item.id).origin.diagnostic_span(),
             |ty| lowered.module.type_ref(ty).origin.diagnostic_span(),
         );
-        let normalized = catalog.normalize_type(definitions, ty);
+        let normalized = catalog.normalize_type(ty);
         if !ty.is_unresolved() && !normalized.is_concrete() {
             diagnostics.push(
                 Diagnostic::error(DiagnosticKind::UnknownTypeAnnotation {
-                    type_name: normalized.display_name(definitions),
+                    type_name: normalized.display_name(),
                 })
                 .with_span(span),
             );
         }
-        interfaces::validate_type(definitions, &normalized, catalog, span, diagnostics, cancel);
+        interfaces::validate_type(&normalized, catalog, span, diagnostics, cancel);
         validate(
             ApplicationContext {
-                definitions,
                 catalog,
                 receiver: None,
             },
@@ -627,7 +585,6 @@ pub(crate) fn validate_signatures(
         }
         for parameter in &function.params {
             interfaces::validate_type(
-                definitions,
                 &parameter.ty,
                 catalog,
                 lowered.module.parameter(parameter.id).binding_span(),
@@ -636,7 +593,6 @@ pub(crate) fn validate_signatures(
             );
             validate(
                 ApplicationContext {
-                    definitions,
                     catalog,
                     receiver: None,
                 },
@@ -648,7 +604,6 @@ pub(crate) fn validate_signatures(
             );
         }
         interfaces::validate_type(
-            definitions,
             &function.return_type,
             catalog,
             lowered.module.functions[function.id.index()]
@@ -659,7 +614,6 @@ pub(crate) fn validate_signatures(
         );
         validate(
             ApplicationContext {
-                definitions,
                 catalog,
                 receiver: None,
             },
@@ -700,7 +654,6 @@ pub(crate) fn validate_signatures(
         );
         validate(
             ApplicationContext {
-                definitions,
                 catalog,
                 receiver: Some(receiver),
             },
@@ -747,7 +700,6 @@ pub(crate) fn validate_signatures(
                 method,
                 actual,
                 &MethodComparison {
-                    definitions,
                     trait_name: &contract.declaration.name,
                     method_name: &method.name,
                     trait_bounds: &contract.bounds,
@@ -783,15 +735,16 @@ pub(crate) fn validate_signatures(
     let identity = lowered.source.module_identity();
     for (_, bounds, fields) in catalog
         .structures()
-        .map(|s| (s.id, &s.bounds, &s.fields))
-        .chain(catalog.native_types().map(|s| (s.id, &s.bounds, &s.fields)))
-        .filter(|(id, _, _)| {
-            definitions.resolve(*id).expect("scoped aggregate").module() == identity
-        })
+        .map(|s| (s.id.clone(), &s.bounds, &s.fields))
+        .chain(
+            catalog
+                .native_types()
+                .map(|s| (s.id.clone(), &s.bounds, &s.fields)),
+        )
+        .filter(|(id, _, _)| id.module() == identity)
     {
         for field in fields {
             interfaces::validate_type(
-                definitions,
                 &field.ty,
                 catalog,
                 field.declaration.diagnostic_span(),
@@ -800,7 +753,6 @@ pub(crate) fn validate_signatures(
             );
             validate(
                 ApplicationContext {
-                    definitions,
                     catalog,
                     receiver: None,
                 },
@@ -812,17 +764,10 @@ pub(crate) fn validate_signatures(
             );
         }
     }
-    for enumeration in catalog.enumerations().filter(|s| {
-        definitions
-            .resolve(s.id)
-            .expect("scoped aggregate")
-            .module()
-            == identity
-    }) {
+    for enumeration in catalog.enumerations().filter(|s| s.id.module() == identity) {
         for variant in &enumeration.variants {
             for payload in &variant.payload {
                 interfaces::validate_type(
-                    definitions,
                     payload,
                     catalog,
                     variant.declaration.diagnostic_span(),
@@ -831,7 +776,6 @@ pub(crate) fn validate_signatures(
                 );
                 validate(
                     ApplicationContext {
-                        definitions,
                         catalog,
                         receiver: None,
                     },
@@ -849,12 +793,11 @@ pub(crate) fn validate_signatures(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kagari_common::{cancellation::CancellationToken, identity::map::DefinitionContext};
+    use kagari_common::cancellation::CancellationToken;
     use kagari_types::scalar::BuiltinType;
 
     #[test]
     fn deep_container_validation_uses_explicit_stack_and_honors_cancellation() {
-        let definitions = DefinitionContext::new().unwrap().snapshot();
         let mut ty = TypeId::Range(
             Box::new(TypeId::Builtin(BuiltinType::F32)),
             kagari_types::range::RangeKind::Exclusive,
@@ -868,7 +811,6 @@ mod tests {
         cancelled.cancel();
         validate(
             ApplicationContext {
-                definitions: &definitions,
                 catalog: &catalog,
                 receiver: None,
             },
@@ -881,7 +823,6 @@ mod tests {
         let cancelled_count = diagnostics.len();
         validate(
             ApplicationContext {
-                definitions: &definitions,
                 catalog: &catalog,
                 receiver: None,
             },

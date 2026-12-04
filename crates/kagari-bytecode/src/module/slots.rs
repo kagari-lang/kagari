@@ -3,9 +3,8 @@ use crate::module::BytecodeSemanticSlots;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMapper, DefinitionMappingError, check_cancel, map_entries},
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::DefinitionId,
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
 use kagari_types::ty::{
@@ -55,7 +54,6 @@ impl TypeShape {
                     pending.push((result, depth + 1));
                 }
                 Ty::Range(item, _) | Ty::Array(item) => pending.push((item, depth + 1)),
-
                 Ty::Struct(value)
                 | Ty::NativeObject(value)
                 | Ty::Enum(value)
@@ -94,50 +92,12 @@ impl TypeShape {
     }
 }
 
-impl RemapDefinitions for BytecodeSemanticSlots {
-    fn remap_definitions(
-        &self,
-        mapper: &mut DefinitionMapper<'_>,
-    ) -> Result<Self, DefinitionMappingError> {
-        mapper.check()?;
-        Ok(BytecodeSemanticSlots {
-            generic: self
-                .generic
-                .as_ref()
-                .map(|value| (value).remap_definitions(mapper))
-                .transpose()?,
-            protocol_adapter: self
-                .protocol_adapter
-                .as_ref()
-                .map(|value| (value).remap_definitions(mapper))
-                .transpose()?,
-            params: map_entries(
-                self.params.len(),
-                self.params
-                    .iter()
-                    .map(|(key, value)| Ok((*(key), (value).remap_definitions(mapper)?))),
-            )?,
-            result: self
-                .result
-                .as_ref()
-                .map(|value| (value).remap_definitions(mapper))
-                .transpose()?,
-            slots: map_entries(
-                self.slots.len(),
-                self.slots
-                    .iter()
-                    .map(|(key, value)| Ok((*(key), (value).remap_definitions(mapper)?))),
-            )?,
-        })
-    }
-}
-
 impl DefinitionReferences for BytecodeSemanticSlots {
     fn visit_definition_ids(
         &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionMappingError>,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
         cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
         if let Some(value0) = self.generic.as_ref() {
             (value0).visit_definition_ids(visit, cancel)?;

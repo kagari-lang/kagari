@@ -5,10 +5,7 @@ use crate::{
     source::{lower::instances::MirLoweringOptions, program::lower_program_to_mir},
 };
 use kagari_bytecode::artifact::{ArtifactCompatibility, KbcArtifact};
-use kagari_common::{
-    identity::{ModuleIdentity, map::DefinitionContext},
-    span::Span,
-};
+use kagari_common::{identity::ModuleIdentity, span::Span};
 use kagari_contract::{source::ExecutableOrigin, updates::BodyClassification};
 use kagari_core_source::include_foundation;
 use kagari_hir::{analysis::AnalysisDatabase, program::CheckedProgram};
@@ -41,25 +38,17 @@ fn source_attachment_requires_an_original_manifest() {
 
     let mut stripped = complete.program().clone();
     stripped.update_evidence.source_manifest = None;
-    let stripped = VerifiedBytecodeProgram::from_metadata(
-        DefinitionMetadata::checked(complete.definitions().clone(), stripped, &cancel).unwrap(),
-        &cancel,
-    )
-    .unwrap();
+    let stripped = VerifiedBytecodeProgram::new(stripped, &cancel).unwrap();
     assert!(matches!(
         build_source_package(&admitted, &stripped, &cancel),
         Err(SourcePackageError::MissingManifest)
     ));
     let artifact = KbcArtifact::from_verified(stripped, Default::default(), &cancel).unwrap();
     assert!(KbcArtifact::with_source_package(artifact.clone(), &package, &cancel).is_err());
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
-    let context = DefinitionContext::new().unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let decoded = KbcArtifact::from_bytes(&bytes)
         .unwrap()
-        .import_into(&context, &cancel)
-        .unwrap()
-        .into_records()
-        .into_verified(&ArtifactCompatibility::default(), &context, &cancel)
+        .into_verified(&ArtifactCompatibility::default(), &cancel)
         .unwrap();
     assert!(
         decoded
@@ -82,16 +71,12 @@ fn executable_source_anchors_reject_same_document_definition_swaps() {
     let artifact =
         KbcArtifact::from_verified(bytecode.clone(), Default::default(), &cancel).unwrap();
     let artifact = KbcArtifact::with_source_package(artifact, &package, &cancel).unwrap();
-    assert!(artifact.records().debug.is_none());
-    assert!(artifact.records().portable_mir.is_none());
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
-    let fresh = DefinitionContext::new().unwrap();
+    assert!(artifact.debug.is_none());
+    assert!(artifact.portable_mir.is_none());
+    let bytes = artifact.to_bytes().unwrap();
     let loaded = KbcArtifact::from_bytes(&bytes)
         .unwrap()
-        .import_into(&fresh, &cancel)
-        .unwrap()
-        .into_records()
-        .into_verified(&ArtifactCompatibility::default(), &fresh, &cancel)
+        .into_verified(&ArtifactCompatibility::default(), &cancel)
         .unwrap();
     let (loaded_program, _, loaded_package) = loaded.into_parts();
     let loaded_package = loaded_package.unwrap();
@@ -110,9 +95,7 @@ fn executable_source_anchors_reject_same_document_definition_swaps() {
                     record.fingerprint = a.fingerprint;
                 }
             }
-            let forged =
-                DefinitionMetadata::checked(package.definitions().clone(), records, &cancel)
-                    .unwrap();
+            let forged = records;
             assert!(
                 matches!(
                     VerifiedSourcePackage::validate(forged, bytecode, &cancel),
@@ -124,7 +107,7 @@ fn executable_source_anchors_reject_same_document_definition_swaps() {
     }
     // An attacker can re-encode the unsealed envelope, including its payload hash.
     // Executable-owned anchors must still reject a forged attachment on admission.
-    let mut forged = artifact.records().clone();
+    let mut forged = artifact.clone();
     let a = named(&package, "a");
     let b = named(&package, "b");
     let declarations = &mut forged.source.as_mut().unwrap().declarations;
@@ -134,16 +117,11 @@ fn executable_source_anchors_reject_same_document_definition_swaps() {
         .unwrap();
     record.range = b.range;
     record.fingerprint = b.fingerprint;
-    let bytes = forged.to_bytes(artifact.definitions()).unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let forged = KbcArtifact::from_bytes(&bytes)
-        .unwrap()
-        .import_into(&context, &cancel)
-        .unwrap();
+    let bytes = forged.to_bytes().unwrap();
+    let forged = KbcArtifact::from_bytes(&bytes).unwrap();
     assert!(
         forged
-            .into_records()
-            .into_verified(&ArtifactCompatibility::default(), &context, &cancel)
+            .into_verified(&ArtifactCompatibility::default(), &cancel)
             .is_err()
     );
 }
@@ -235,15 +213,7 @@ fn equal_display_and_text_keep_distinct_module_origins_and_inline_coordinates() 
             .declarations
             .iter()
             .find(|record| {
-                record.document as usize == index
-                    && package
-                        .definitions()
-                        .resolve(record.declaration)
-                        .unwrap()
-                        .last()
-                        .unwrap()
-                        .name
-                        == "hidden"
+                record.document as usize == index && record.declaration.name().unwrap() == "hidden"
             })
             .unwrap();
         assert_eq!(hidden.range.start, shared.find("fn hidden").unwrap());
@@ -253,13 +223,7 @@ fn equal_display_and_text_keep_distinct_module_origins_and_inline_coordinates() 
         package.records().documents[a_doc].fingerprint,
         package.records().documents[b_doc].fingerprint
     );
-    let validate = |records| {
-        VerifiedSourcePackage::validate(
-            DefinitionMetadata::checked(package.definitions().clone(), records, &cancel).unwrap(),
-            &bytecode,
-            &cancel,
-        )
-    };
+    let validate = |records| VerifiedSourcePackage::validate(records, &bytecode, &cancel);
     // Identical bytes and valid offsets cannot transfer a declaration to another module's document.
     let mut swapped = package.records().clone();
     swapped
@@ -291,14 +255,10 @@ fn equal_display_and_text_keep_distinct_module_origins_and_inline_coordinates() 
     ));
     let artifact = KbcArtifact::from_verified(bytecode, Default::default(), &cancel).unwrap();
     let artifact = KbcArtifact::with_source_package(artifact, &package, &cancel).unwrap();
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
-    let context = DefinitionContext::new().unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let loaded = KbcArtifact::from_bytes(&bytes)
         .unwrap()
-        .import_into(&context, &cancel)
-        .unwrap()
-        .into_records()
-        .into_verified(&ArtifactCompatibility::default(), &context, &cancel)
+        .into_verified(&ArtifactCompatibility::default(), &cancel)
         .unwrap();
     assert_eq!(
         loaded.source_package().unwrap().records().documents,
@@ -346,7 +306,7 @@ fn intrinsic_helpers_have_no_fabricated_authored_owner_and_round_trip() {
                 .iter()
                 .flat_map(|module| &module.native_imports)
                 .any(|native| native.instance == record.target
-                    && Some(native.binding) == record.native_binding)
+                    && Some(native.binding.clone()) == record.native_binding)
         );
     }
     let mut wrong_binding = package.records().clone();
@@ -355,14 +315,9 @@ fn intrinsic_helpers_have_no_fabricated_authored_owner_and_round_trip() {
         .iter_mut()
         .find(|record| record.origin == ExecutableOrigin::Native)
         .unwrap()
-        .native_binding = Some(named(&package, "first").declaration);
+        .native_binding = Some(named(&package, "first").declaration.clone());
     assert!(matches!(
-        VerifiedSourcePackage::validate(
-            DefinitionMetadata::checked(package.definitions().clone(), wrong_binding, &cancel)
-                .unwrap(),
-            &bytecode,
-            &cancel
-        ),
+        VerifiedSourcePackage::validate(wrong_binding, &bytecode, &cancel),
         Err(SourcePackageError::OriginMismatch)
     ));
     // Intrinsic origin is checked evidence, not permission to point at the requesting
@@ -373,25 +328,17 @@ fn intrinsic_helpers_have_no_fabricated_authored_owner_and_round_trip() {
         .iter_mut()
         .find(|record| record.origin == ExecutableOrigin::Intrinsic)
         .unwrap()
-        .authored = Some(named(&package, "first").declaration);
+        .authored = Some(named(&package, "first").declaration.clone());
     assert!(matches!(
-        VerifiedSourcePackage::validate(
-            DefinitionMetadata::checked(package.definitions().clone(), forged, &cancel).unwrap(),
-            &bytecode,
-            &cancel
-        ),
+        VerifiedSourcePackage::validate(forged, &bytecode, &cancel),
         Err(SourcePackageError::OriginMismatch)
     ));
     let artifact = KbcArtifact::from_verified(bytecode, Default::default(), &cancel).unwrap();
     let artifact = KbcArtifact::with_source_package(artifact, &package, &cancel).unwrap();
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
-    let context = DefinitionContext::new().unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let loaded = KbcArtifact::from_bytes(&bytes)
         .unwrap()
-        .import_into(&context, &cancel)
-        .unwrap()
-        .into_records()
-        .into_verified(&ArtifactCompatibility::default(), &context, &cancel)
+        .into_verified(&ArtifactCompatibility::default(), &cancel)
         .unwrap();
     let (_, _, source) = loaded.into_parts();
     let source = source.unwrap();
@@ -437,7 +384,7 @@ fn source_local_adapters_keep_authored_owner_and_cannot_claim_intrinsic_origin()
         .unwrap();
     assert_eq!(
         adapter.authored,
-        Some(named(&source, "convert").declaration)
+        Some(named(&source, "convert").declaration.clone())
     );
     assert_eq!(
         text(&source, named(&source, "convert")),
@@ -452,11 +399,7 @@ fn source_local_adapters_keep_authored_owner_and_cannot_claim_intrinsic_origin()
     record.origin = ExecutableOrigin::Intrinsic;
     record.authored = None;
     assert!(matches!(
-        VerifiedSourcePackage::validate(
-            DefinitionMetadata::checked(source.definitions().clone(), forged, &cancel).unwrap(),
-            &bytecode,
-            &cancel
-        ),
+        VerifiedSourcePackage::validate(forged, &bytecode, &cancel),
         Err(SourcePackageError::OriginMismatch)
     ));
     // Even editing the executable certificate cannot make a source-local helper
@@ -469,13 +412,7 @@ fn source_local_adapters_keep_authored_owner_and_cannot_claim_intrinsic_origin()
         .find(|body| body.requirement.origin == adapter.target)
         .unwrap()
         .classification = BodyClassification::IntrinsicAdapter(adapter.target.clone());
-    assert!(
-        VerifiedBytecodeProgram::from_metadata(
-            DefinitionMetadata::checked(bytecode.definitions().clone(), program, &cancel).unwrap(),
-            &cancel
-        )
-        .is_err()
-    );
+    assert!(VerifiedBytecodeProgram::new(program, &cancel).is_err());
 }
 
 #[test]
@@ -510,13 +447,8 @@ fn foreign_defaults_and_materialized_generic_applications_keep_authored_owner() 
         "fn again(self) -> i32 { self.read() }"
     );
     assert!(package.records().executables.iter().any(|record| {
-        record.authored == Some(again.declaration)
-            && package
-                .definitions()
-                .resolve(record.target.declaration)
-                .unwrap()
-                .module()
-                .path_eq(&["root"])
+        record.authored == Some(again.declaration.clone())
+            && record.target.declaration.module().path_eq(&["root"])
     }));
     assert!(
         package
@@ -524,7 +456,7 @@ fn foreign_defaults_and_materialized_generic_applications_keep_authored_owner() 
             .executables
             .iter()
             .any(
-                |record| record.authored == Some(named(&package, "identity").declaration)
+                |record| record.authored == Some(named(&package, "identity").declaration.clone())
                     && !record.target.arguments.is_empty()
             )
     );
@@ -545,14 +477,7 @@ fn named<'a>(package: &'a VerifiedSourcePackage, name: &str) -> &'a AuthoredDecl
         .records()
         .declarations
         .iter()
-        .find(|record| {
-            package
-                .definitions()
-                .resolve(record.declaration)
-                .unwrap()
-                .last()
-                .is_some_and(|part| part.name == name)
-        })
+        .find(|record| record.declaration.name() == Some(name))
         .unwrap_or_else(|| panic!("missing {name}"))
 }
 
@@ -588,10 +513,8 @@ fn exact_definitions_keep_private_unused_generic_local_inline_unicode_and_crlf()
         source.find("fn hidden").unwrap()
     );
     assert!(
-        package
-            .definitions()
-            .resolve(named(&package, "hidden").declaration)
-            .unwrap()
+        named(&package, "hidden")
+            .declaration
             .module()
             .path_eq(&["inner"])
     );
@@ -616,24 +539,20 @@ fn generated_origins_and_source_only_artifact_round_trip() {
                 .executables
                 .iter()
                 .any(|record| record.origin == origin
-                    && record.authored == Some(named(&package, owner).declaration)),
+                    && record.authored == Some(named(&package, owner).declaration.clone())),
             "missing {origin:?}"
         );
     }
     let cancel = CancellationToken::default();
     let artifact = KbcArtifact::from_verified(bytecode, Default::default(), &cancel).unwrap();
-    assert!(artifact.records().source.is_none());
+    assert!(artifact.source.is_none());
     let artifact = KbcArtifact::with_source_package(artifact, &package, &cancel).unwrap();
-    assert!(artifact.records().debug.is_none());
-    assert!(artifact.records().portable_mir.is_none());
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    assert!(artifact.debug.is_none());
+    assert!(artifact.portable_mir.is_none());
+    let bytes = artifact.to_bytes().unwrap();
     let decoded = KbcArtifact::from_bytes(&bytes).unwrap();
-    let context = DefinitionContext::new().unwrap();
     let decoded = decoded
-        .import_into(&context, &cancel)
-        .unwrap()
-        .into_records()
-        .into_verified(&ArtifactCompatibility::default(), &context, &cancel)
+        .into_verified(&ArtifactCompatibility::default(), &cancel)
         .unwrap();
     let (_, mir, retained) = decoded.into_parts();
     assert!(mir.is_none());
@@ -651,13 +570,7 @@ fn rejects_mismatched_products_ranges_documents_and_origin_forgery() {
     let package =
         build_source_package(&compilation(&checked), &bytecode, &Default::default()).unwrap();
     let cancel = CancellationToken::default();
-    let validate = |records| {
-        VerifiedSourcePackage::validate(
-            DefinitionMetadata::checked(package.definitions().clone(), records, &cancel).unwrap(),
-            &bytecode,
-            &cancel,
-        )
-    };
+    let validate = |records| VerifiedSourcePackage::validate(records, &bytecode, &cancel);
     let main = package
         .records()
         .declarations

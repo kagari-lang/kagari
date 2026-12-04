@@ -1,19 +1,9 @@
-//! Typed registration inputs retain scoped IDs and an immutable root-level owner.
+//! Typed registration inputs use exact declaration names without granting authority.
 use crate::{
     error::RuntimeError,
     native::binding::{Codec, NativeResult},
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{
-        DefinitionKind,
-        map::DefinitionContext,
-        mapping::DefinitionMapper,
-        metadata::DefinitionMetadata,
-        scoped::RemapDefinitions,
-        table::{DefinitionId, DefinitionTable},
-    },
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_types::{
     declaration::{
         TraitDef, TypeDef, TypeDefKind, module::ModuleDecl, native::NativeTypeConstructor,
@@ -22,10 +12,7 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
-use std::{
-    collections::{BTreeMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 pub(super) fn constructor_type(
     constructor: NativeTypeConstructor,
@@ -43,34 +30,19 @@ pub(super) fn constructor_type(
     })
 }
 
-/// A semantic type input. Only this outer handle retains a table; nested nodes use IDs.
-/// Identity-free scalar/composite values need no identity table allocation.
+/// A semantic type input. An exact name does not establish declaration membership.
 #[derive(Debug, Clone)]
 pub struct Type {
     ty: Ty,
-    definitions: Option<DefinitionTable>,
 }
 
 impl Type {
-    /// Retain a checked identity scope, without granting semantic verification.
-    pub(crate) fn from_semantic(ty: Ty, definitions: &DefinitionTable) -> NativeResult<Self> {
-        DefinitionMetadata::checked(
-            definitions.clone(),
-            ty.clone(),
-            &CancellationToken::default(),
-        )
-        .map_err(conflict)?;
-        Ok(Self {
-            ty,
-            definitions: Some(definitions.clone()),
-        })
+    pub(crate) fn from_semantic(ty: Ty) -> Self {
+        Self { ty }
     }
 
     pub fn scalar(kind: BuiltinType) -> Self {
-        Self {
-            ty: Ty::Builtin(kind),
-            definitions: None,
-        }
+        Self::from_semantic(Ty::Builtin(kind))
     }
 
     pub fn unit() -> Self {
@@ -105,7 +77,7 @@ impl Type {
         Self::scalar(BuiltinType::F64)
     }
 
-    /// A builtin fixed-length array; element identity and scope are retained.
+    /// A builtin fixed-length array; the element type is retained.
     pub fn array(element: Type) -> NativeResult<Self> {
         Self::assemble(vec![element], |mut types| {
             Ok(Ty::Array(Box::new(types.pop().expect("array element"))))
@@ -132,78 +104,15 @@ impl Type {
         &self.ty
     }
 
-    /// None denotes an identity-free type, not an alternate identity representation.
-    pub fn definitions(&self) -> Option<&DefinitionTable> {
-        self.definitions.as_ref()
-    }
-
-    /// Import this type for a structured signature, retaining the writer's identity
-    /// prefix even when the original declaration was built in another scope.
-    pub fn in_context(&self, context: &DefinitionContext) -> NativeResult<DefinitionMetadata<Ty>> {
-        let ty = self.adopt(context)?;
-        DefinitionMetadata::checked(context.snapshot(), ty, &CancellationToken::default())
-            .map_err(conflict)
-    }
-
-    pub(crate) fn adopt(&self, context: &DefinitionContext) -> NativeResult<Ty> {
-        match &self.definitions {
-            None => Ok(self.ty.clone()),
-            Some(definitions) if definitions.id() == context.snapshot().id() => Ok(self.ty.clone()),
-            Some(definitions) => DefinitionMetadata::checked(
-                definitions.clone(),
-                self.ty.clone(),
-                &CancellationToken::default(),
-            )
-            .and_then(|input| input.import_into(context, &CancellationToken::default()))
-            .map(|input| input.into_records())
-            .map_err(conflict),
-        }
-    }
-
     pub(crate) fn same_type(&self, other: &Self) -> bool {
-        Self::compose(vec![self.clone(), other.clone()])
-            .is_ok_and(|(_, types)| types[0] == types[1])
-    }
-
-    fn compose(inputs: Vec<Self>) -> NativeResult<(Option<DefinitionTable>, Vec<Ty>)> {
-        let mut definitions: Option<DefinitionTable> = None;
-        let mut foreign = false;
-        for input in &inputs {
-            if let Some(scope) = &input.definitions {
-                match &definitions {
-                    None => definitions = Some(scope.clone()),
-                    Some(current) if current.id() != scope.id() => foreign = true,
-                    Some(current) if current.len() < scope.len() => {
-                        definitions = Some(scope.clone())
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if foreign {
-            let context = DefinitionContext::new().map_err(conflict)?;
-            let types = inputs
-                .iter()
-                .map(|input| input.adopt(&context))
-                .collect::<NativeResult<_>>()?;
-            Ok((Some(context.snapshot()), types))
-        } else {
-            Ok((
-                definitions,
-                inputs.into_iter().map(|input| input.ty).collect(),
-            ))
-        }
+        self.ty == other.ty
     }
 
     fn assemble(
         inputs: Vec<Self>,
         build: impl FnOnce(Vec<Ty>) -> NativeResult<Ty>,
     ) -> NativeResult<Self> {
-        let (definitions, types) = Self::compose(inputs)?;
-        Ok(Self {
-            ty: build(types)?,
-            definitions,
-        })
+        build(inputs.into_iter().map(|input| input.ty).collect()).map(Self::from_semantic)
     }
 }
 
@@ -221,7 +130,6 @@ impl ParameterRef {
 #[derive(Debug, Clone)]
 pub struct TypeRef {
     pub(crate) id: DefinitionId,
-    pub(crate) definitions: DefinitionTable,
     pub(crate) declaration: Arc<TypeDef>,
     pub(crate) parameter_names: Vec<String>,
 }
@@ -229,32 +137,26 @@ pub struct TypeRef {
 impl TypeRef {
     /// Obtain a reference from its defining module without constructing a runtime.
     /// A later assembly checks applications against the definitions actually selected.
-    pub fn from_module(owner: &DefinitionMetadata<ModuleDecl>, name: &str) -> NativeResult<Self> {
-        let mut matches = owner.records().types.iter().filter(|ty| ty.name == name);
+    pub fn from_module(owner: &ModuleDecl, name: &str) -> NativeResult<Self> {
+        let mut matches = owner.types.iter().filter(|ty| ty.name == name);
         let ty = matches
             .next()
-            .ok_or_else(|| conflict(format!("{}: no type {name}", owner.records().identity)))?;
-        if matches.next().is_some() || owner.records().traits.iter().any(|t| t.name == name) {
+            .ok_or_else(|| conflict(format!("{}: no type {name}", owner.identity)))?;
+        if matches.next().is_some() || owner.traits.iter().any(|t| t.name == name) {
             return Err(conflict(format!(
                 "{}: ambiguous type {name}",
-                owner.records().identity
+                owner.identity
             )));
         }
         let id = owner
-            .records()
-            .definition(ty.kind.definition_kind(), name, owner.definitions())
+            .definition(ty.kind.definition_kind(), name)
             .map_err(conflict)?;
-        Ok(Self::from_record(id, owner.definitions().clone(), ty))
+        Ok(Self::from_record(id, ty))
     }
 
-    pub(crate) fn from_record(
-        id: DefinitionId,
-        definitions: DefinitionTable,
-        ty: &TypeDef,
-    ) -> Self {
+    pub(crate) fn from_record(id: DefinitionId, ty: &TypeDef) -> Self {
         Self {
             id,
-            definitions,
             parameter_names: (0..ty.generic_params.len())
                 .map(|i| format!("T{i}"))
                 .collect(),
@@ -262,83 +164,48 @@ impl TypeRef {
         }
     }
 
-    pub(crate) fn adopt(&self, context: &DefinitionContext) -> NativeResult<Self> {
-        let (id, declaration, _) = adopt_reference(
-            self.id,
-            &self.definitions,
-            self.declaration.as_ref(),
-            context,
-        )?;
-        for variant in &declaration.variants {
-            context
-                .intern_child(id, DefinitionKind::Variant, &variant.name, 0)
-                .map_err(conflict)?;
-        }
-        Ok(Self {
-            id,
-            definitions: context.snapshot(),
-            declaration: Arc::new(declaration),
-            parameter_names: self.parameter_names.clone(),
-        })
-    }
-
     pub fn id(&self) -> DefinitionId {
-        self.id
-    }
-
-    pub fn definitions(&self) -> &DefinitionTable {
-        &self.definitions
+        self.id.clone()
     }
 
     pub fn codec(&self) -> Codec {
         match self.declaration.kind {
             TypeDefKind::Enum | TypeDefKind::Host(_) | TypeDefKind::Native(_) => Codec::Value,
             _ => Codec::Object {
-                declaration: self.id,
-                definitions: self.definitions.clone(),
+                declaration: self.id.clone(),
             },
         }
     }
 
     pub fn apply(&self, arguments: impl IntoIterator<Item = Type>) -> NativeResult<Type> {
-        let arguments = arguments.into_iter().collect::<Vec<_>>();
+        let arguments = arguments
+            .into_iter()
+            .map(|argument| argument.ty)
+            .collect::<Vec<_>>();
         if arguments.len() != self.declaration.generic_params.len() {
             return Err(conflict("native type argument count"));
         }
         if let TypeDefKind::Native(constructor) = self.declaration.kind {
-            return Type::assemble(arguments, |arguments| {
-                constructor_type(constructor, arguments)
-            });
+            return constructor_type(constructor, arguments).map(Type::from_semantic);
         }
+        let empty = arguments.is_empty();
         let nominal = NominalTy {
-            declaration: self.id,
-            arguments: vec![],
+            declaration: self.id.clone(),
+            arguments,
             associated_types: BTreeMap::new(),
         };
-        let root = match self.declaration.kind {
+        let ty = match self.declaration.kind {
             TypeDefKind::Struct => Ty::Struct(nominal),
             TypeDefKind::Enum => Ty::Enum(nominal),
             TypeDefKind::NativeStorage(_) => Ty::NativeObject(nominal),
-            TypeDefKind::Host(_) if arguments.is_empty() => Ty::Host(self.id),
+            TypeDefKind::Host(_) if empty => Ty::Host(self.id.clone()),
             TypeDefKind::Host(_) => return Err(conflict("external identities cannot be generic")),
             _ => return Err(conflict("unsupported authoring type kind")),
         };
-        let mut inputs = vec![Type::from_semantic(root, &self.definitions)?];
-        inputs.extend(arguments);
-        Type::assemble(inputs, |mut inputs| {
-            let mut result = inputs.remove(0);
-            match &mut result {
-                Ty::Struct(nominal) | Ty::Enum(nominal) | Ty::NativeObject(nominal) => {
-                    nominal.arguments = inputs
-                }
-                Ty::Host(_) if inputs.is_empty() => {}
-                _ => unreachable!("nominal input"),
-            }
-            Ok(result)
-        })
+        Ok(Type::from_semantic(ty))
     }
 
-    /// Member lookup preserves the enum declaration's retained identity scope.
+    /// Resolve a declared member of this enum.
     pub fn variant(&self, name: &str) -> NativeResult<VariantRef> {
         if self.declaration.kind != TypeDefKind::Enum
             || !self
@@ -350,8 +217,7 @@ impl TypeRef {
             return Err(conflict("unknown enum variant"));
         }
         Ok(VariantRef {
-            id: ModuleDecl::variant_id(self.id, name, &self.definitions).map_err(conflict)?,
-            definitions: self.definitions.clone(),
+            id: ModuleDecl::variant_id(&self.id, name).map_err(conflict)?,
         })
     }
 }
@@ -360,16 +226,11 @@ impl TypeRef {
 #[derive(Debug, Clone)]
 pub struct VariantRef {
     pub(crate) id: DefinitionId,
-    pub(crate) definitions: DefinitionTable,
 }
 
 impl VariantRef {
     pub fn id(&self) -> DefinitionId {
-        self.id
-    }
-
-    pub fn definitions(&self) -> &DefinitionTable {
-        &self.definitions
+        self.id.clone()
     }
 }
 
@@ -393,50 +254,18 @@ impl From<TypeRef> for Receiver {
 #[derive(Debug, Clone)]
 pub struct TraitRef {
     pub(crate) id: DefinitionId,
-    pub(crate) definitions: DefinitionTable,
     pub(crate) contract: Arc<TraitDef>,
 }
 
 impl TraitRef {
-    pub(crate) fn adopt(&self, context: &DefinitionContext) -> NativeResult<Self> {
-        let (id, contract, _) =
-            adopt_reference(self.id, &self.definitions, self.contract.as_ref(), context)?;
-        for method in &contract.methods {
-            context
-                .intern_child(id, DefinitionKind::Method, &method.name, 0)
-                .map_err(conflict)?;
-        }
-        Ok(Self {
-            id,
-            definitions: context.snapshot(),
-            contract: Arc::new(contract),
-        })
-    }
-
     pub fn apply(&self, arguments: impl IntoIterator<Item = Type>) -> NativeResult<AppliedTrait> {
-        let mut inputs = vec![Type::from_semantic(
-            Ty::Trait(NominalTy {
-                declaration: self.id,
-                arguments: vec![],
-                associated_types: BTreeMap::new(),
-            }),
-            &self.definitions,
-        )?];
-        inputs.extend(arguments);
-        let applied = Type::assemble(inputs, |mut inputs| {
-            let Ty::Trait(mut nominal) = inputs.remove(0) else {
-                unreachable!("trait input")
-            };
-            nominal.arguments = inputs;
-            Ok(Ty::Trait(nominal))
-        })?;
-        let Ty::Trait(ty) = applied.ty else {
-            unreachable!("trait input")
-        };
         Ok(AppliedTrait {
             contract: self.clone(),
-            ty,
-            definitions: applied.definitions.expect("nominal scope"),
+            ty: NominalTy {
+                declaration: self.id.clone(),
+                arguments: arguments.into_iter().map(|argument| argument.ty).collect(),
+                associated_types: BTreeMap::new(),
+            },
         })
     }
 
@@ -451,23 +280,18 @@ impl TraitRef {
         }
         Ok(MethodRef {
             owner: self.clone(),
-            id: ModuleDecl::method_id(self.id, name, &self.definitions).map_err(conflict)?,
+            id: ModuleDecl::method_id(&self.id, name).map_err(conflict)?,
         })
     }
 
     pub fn receiver(&self) -> Type {
         Type {
-            ty: Ty::SelfType(self.id),
-            definitions: Some(self.definitions.clone()),
+            ty: Ty::SelfType(self.id.clone()),
         }
     }
 
     pub fn id(&self) -> DefinitionId {
-        self.id
-    }
-
-    pub fn definitions(&self) -> &DefinitionTable {
-        &self.definitions
+        self.id.clone()
     }
 }
 
@@ -475,16 +299,15 @@ impl TraitRef {
 pub struct AppliedTrait {
     pub(crate) contract: TraitRef,
     pub(crate) ty: NominalTy,
-    pub(crate) definitions: DefinitionTable,
 }
 
 impl AppliedTrait {
     pub fn associated(mut self, name: &str, ty: Type) -> NativeResult<Self> {
         let id = self
             .contract
-            .definitions
-            .lookup_child(self.contract.id, DefinitionKind::AssociatedType, name, 0)
-            .ok_or_else(|| conflict("unknown associated type"))?;
+            .id
+            .child(DefinitionKind::AssociatedType, name, 0)
+            .map_err(conflict)?;
         if !self
             .contract
             .contract
@@ -494,32 +317,15 @@ impl AppliedTrait {
         {
             return Err(conflict("unknown associated type"));
         }
-        let member = Type::from_semantic(Ty::SelfType(id), &self.contract.definitions)?;
-        let applied = Type::assemble(vec![self.ty(), ty, member], |mut inputs| {
-            let Ty::SelfType(id) = inputs.pop().expect("member") else {
-                unreachable!("member input")
-            };
-            let value = inputs.pop().expect("associated output");
-            let Ty::Trait(mut nominal) = inputs.pop().expect("trait") else {
-                unreachable!("trait input")
-            };
-            if nominal.associated_types.insert(id, value).is_some() {
-                return Err(conflict("duplicate associated type"));
-            }
-            Ok(Ty::Trait(nominal))
-        })?;
-        let Ty::Trait(ty) = applied.ty else {
-            unreachable!("trait input")
-        };
-        self.ty = ty;
-        self.definitions = applied.definitions.expect("nominal scope");
+        if self.ty.associated_types.insert(id, ty.ty).is_some() {
+            return Err(conflict("duplicate associated type"));
+        }
         Ok(self)
     }
 
     pub fn ty(&self) -> Type {
         Type {
             ty: Ty::Trait(self.ty.clone()),
-            definitions: Some(self.definitions.clone()),
         }
     }
 }
@@ -532,72 +338,21 @@ pub struct MethodRef {
 
 impl MethodRef {
     pub fn id(&self) -> DefinitionId {
-        self.id
-    }
-
-    pub fn definitions(&self) -> &DefinitionTable {
-        &self.owner.definitions
+        self.id.clone()
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct FunctionRef {
     pub(crate) id: DefinitionId,
-    pub(crate) definitions: DefinitionTable,
 }
 
 impl FunctionRef {
     pub fn id(&self) -> DefinitionId {
-        self.id
-    }
-
-    pub fn definitions(&self) -> &DefinitionTable {
-        &self.definitions
-    }
-}
-
-pub(crate) fn same_definition(
-    left: DefinitionId,
-    left_scope: &DefinitionTable,
-    right: DefinitionId,
-    right_scope: &DefinitionTable,
-) -> bool {
-    match (left_scope.resolve(left), right_scope.resolve(right)) {
-        (Ok(left), Ok(right)) => {
-            left.module() == right.module() && left.segments().eq(right.segments())
-        }
-        _ => false,
+        self.id.clone()
     }
 }
 
 fn conflict(error: impl ToString) -> RuntimeError {
     RuntimeError::metadata_conflict(error.to_string())
-}
-
-fn adopt_reference<T: RemapDefinitions>(
-    id: DefinitionId,
-    definitions: &DefinitionTable,
-    record: &T,
-    context: &DefinitionContext,
-) -> NativeResult<(DefinitionId, T, DefinitionTable)> {
-    let cancel = CancellationToken::default();
-    let mut ids = HashSet::from([id]);
-    record
-        .visit_definition_ids(
-            &mut |id| {
-                ids.insert(*id);
-                Ok(())
-            },
-            &cancel,
-        )
-        .map_err(conflict)?;
-    let remap = context.import(definitions, ids).map_err(conflict)?;
-    let record = record
-        .remap_definitions(&mut DefinitionMapper::new(
-            &mut |id| remap.map(*id).map_err(Into::into),
-            &context.snapshot(),
-            &cancel,
-        ))
-        .map_err(conflict)?;
-    Ok((remap.map(id).map_err(conflict)?, record, context.snapshot()))
 }

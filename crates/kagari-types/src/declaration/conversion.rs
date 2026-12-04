@@ -8,9 +8,8 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind,
-        mapping::{DefinitionMapper, DefinitionMappingError, check_cancel},
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::{DefinitionId, DefinitionTable},
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
 
@@ -22,26 +21,12 @@ pub struct ConversionAdapter {
     pub result: DefinitionId,
 }
 
-impl RemapDefinitions for ConversionAdapter {
-    fn remap_definitions(
-        &self,
-        mapper: &mut DefinitionMapper<'_>,
-    ) -> Result<Self, DefinitionMappingError> {
-        mapper.check()?;
-        Ok(Self {
-            method: mapper.reference(&self.method)?,
-            error: mapper.reference(&self.error)?,
-            result: mapper.reference(&self.result)?,
-        })
-    }
-}
-
 impl DefinitionReferences for ConversionAdapter {
     fn visit_definition_ids(
         &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionMappingError>,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
         cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
         visit(&self.method)?;
         visit(&self.error)?;
@@ -51,12 +36,7 @@ impl DefinitionReferences for ConversionAdapter {
 
 impl ConversionAdapter {
     /// Validate the adapter's local declaration shape before linked proofs use it.
-    pub fn valid_in(
-        &self,
-        owner: &DefinitionId,
-        contract: &TraitDef,
-        definitions: &DefinitionTable,
-    ) -> bool {
+    pub fn valid_in(&self, owner: &DefinitionId, contract: &TraitDef) -> bool {
         let ([parameter], [method], [error]) = (
             contract.generic_params.as_slice(),
             contract.methods.as_slice(),
@@ -66,27 +46,30 @@ impl ConversionAdapter {
         };
         if !contract.associated_consts.is_empty()
             || method.name.is_empty()
-            || definitions.lookup_child(*owner, DefinitionKind::Method, &method.name, 0)
-                != Some(self.method)
+            || owner
+                .child(DefinitionKind::Method, &method.name, 0)
+                .ok()
+                .as_ref()
+                != Some(&self.method)
             || error.declaration != self.error
             || !error.generic_params.is_empty()
         {
             return false;
         }
         let input = parameter.as_type();
-        let this = Ty::SelfType(*owner);
+        let this = Ty::SelfType(owner.clone());
         let output = Ty::Enum(NominalTy {
-            declaration: self.result,
+            declaration: self.result.clone(),
             arguments: vec![
                 this.clone(),
                 Ty::Projection {
                     receiver: Box::new(this),
                     interface: Box::new(NominalTy {
-                        declaration: *owner,
+                        declaration: owner.clone(),
                         arguments: vec![input.clone()],
                         associated_types: Default::default(),
                     }),
-                    member: self.error,
+                    member: self.error.clone(),
                     arguments: vec![],
                 },
             ],
@@ -99,24 +82,20 @@ impl ConversionAdapter {
     }
 }
 
-/// Recognize the scoped `core::convert::{Into, TryInto}` identities, not their spellings.
+/// Recognize the exact `core::convert::{Into, TryInto}` identities, not their spellings.
 /// This identifies reserved impl headers; it does not provide an implementation proof.
-pub fn is_library_forwarding_trait(definitions: &DefinitionTable, id: DefinitionId) -> bool {
-    let Some(root) = definitions.lookup_root(&Protocol::From.module()) else {
-        return false;
-    };
-    ["Into", "TryInto"]
-        .iter()
-        .any(|name| definitions.lookup_child(root, DefinitionKind::Trait, name, 0) == Some(id))
+pub fn is_library_forwarding_trait(id: &DefinitionId) -> bool {
+    id.module().package() == "kagari-core"
+        && id.module().path_eq(&["convert"])
+        && id.depth() == 1
+        && id.kind() == Some(DefinitionKind::Trait)
+        && id.occurrence() == Some(0)
+        && matches!(id.name(), Some("Into" | "TryInto"))
 }
 
 /// Required expression of a validated library blanket. The destination bound,
 /// not executable metadata, selects the forward operation.
-pub fn forwarding_expression(
-    definitions: &DefinitionTable,
-    bound: &GenericBound,
-    fallible: bool,
-) -> Option<ScriptExpr> {
+pub fn forwarding_expression(bound: &GenericBound, fallible: bool) -> Option<ScriptExpr> {
     let [forward] = bound.constraints.as_slice() else {
         return None;
     };
@@ -125,12 +104,10 @@ pub fn forwarding_expression(
         callee: Box::new(ScriptExpr::TraitMethod {
             receiver: bound.ty.clone(),
             interface: forward.clone(),
-            member: definitions.lookup_child(
-                forward.declaration,
-                DefinitionKind::Method,
-                target,
-                0,
-            )?,
+            member: forward
+                .declaration
+                .child(DefinitionKind::Method, target, 0)
+                .ok()?,
         }),
         arguments: vec![ScriptExpr::Name("self".into())],
         type_arguments: vec![],
@@ -141,19 +118,18 @@ pub fn forwarding_expression(
 /// the exact destination bound (and, for `TryInto`, projected `Error`) qualifies.
 /// Unrelated traits return false; their implementations use ordinary admission.
 pub fn library_forwarding_header_valid(
-    definitions: &DefinitionTable,
-    owner: DefinitionId,
+    owner: &DefinitionId,
     parameters: &[GenericParam],
     receiver: &Ty,
     interface: &NominalTy,
     bounds: &[GenericBound],
 ) -> bool {
-    let Some(root) = definitions.lookup_root(&Protocol::From.module()) else {
+    let Ok(root) = DefinitionId::root(Protocol::From.module()) else {
         return false;
     };
-    let library_trait = |name| definitions.lookup_child(root, DefinitionKind::Trait, name, 0);
-    let fallible = library_trait("TryInto") == Some(interface.declaration);
-    if !fallible && library_trait("Into") != Some(interface.declaration) {
+    let library_trait = |name| root.child(DefinitionKind::Trait, name, 0).ok();
+    let fallible = library_trait("TryInto").as_ref() == Some(&interface.declaration);
+    if !fallible && library_trait("Into").as_ref() != Some(&interface.declaration) {
         return false;
     }
     let Some(forward) = library_trait(if fallible { "TryFrom" } else { "From" }) else {
@@ -166,14 +142,12 @@ pub fn library_forwarding_header_valid(
     let [required] = bound.constraints.as_slice() else {
         return false;
     };
-    if definitions.parent(owner) != Ok(Some(root))
-        || !definitions.resolve(owner).is_ok_and(|view| {
-            view.last()
-                .is_some_and(|part| part.kind == DefinitionKind::Impl && part.name.is_empty())
-        })
-        || source.owner != owner
+    if owner.parent() != Some(&root)
+        || owner.kind() != Some(DefinitionKind::Impl)
+        || owner.name() != Some("")
+        || &source.owner != owner
         || source.position != 0
-        || destination.owner != owner
+        || &destination.owner != owner
         || destination.position != 1
         || receiver != &source.as_type()
         || interface.arguments.as_slice() != [destination.as_type()]
@@ -187,8 +161,8 @@ pub fn library_forwarding_header_valid(
     if !fallible {
         return interface.associated_types.is_empty();
     }
-    let error = |id| definitions.lookup_child(id, DefinitionKind::AssociatedType, "Error", 0);
-    let (Some(output), Some(member)) = (error(interface.declaration), error(forward)) else {
+    let error = |id: &DefinitionId| id.child(DefinitionKind::AssociatedType, "Error", 0).ok();
+    let (Some(output), Some(member)) = (error(&interface.declaration), error(&forward)) else {
         return false;
     };
     interface.associated_types.len() == 1

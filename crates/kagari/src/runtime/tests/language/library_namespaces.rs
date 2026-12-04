@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 
 mod prelude;
 
-/// Prepare a distinct installation for tests that compare providers or definition contexts.
+/// Prepare a distinct installation for tests that compare providers or installation ownership.
 pub(super) fn standard_engine(config: EngineConfig) -> KagariEngine {
     let mut builder = KagariEngine::builder().unwrap();
     builder.config(config);
@@ -105,7 +105,7 @@ fn reexports_preserve_trait_type_and_constructor_identity_in_artifacts() {
         )
         .unwrap();
     let artifact =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
+        BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap())
             .unwrap();
     let program =
         Program::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();

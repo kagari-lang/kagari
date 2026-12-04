@@ -7,7 +7,7 @@ use crate::source::lower::{
     instances::{MirLoweringOptions, bridge_identities::BridgeIdentities},
     module_contract,
 };
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::{
     callable::{
         construction::evidence::{
@@ -38,30 +38,30 @@ fn inventory(module: &CheckedProgram) -> Vec<NamedDeclaration> {
     let input = compilation(module);
     module_contract(input.module(input.root()).unwrap(), &Default::default())
         .unwrap()
-        .into_records()
         .named_declarations
 }
 
 fn named(module: &CheckedProgram, name: &str) -> DefinitionId {
     let input = compilation(module);
-    let contract = module_contract(input.module(input.root()).unwrap(), &Default::default())
-        .unwrap()
-        .into_records();
+    let contract =
+        module_contract(input.module(input.root()).unwrap(), &Default::default()).unwrap();
     contract
         .named_declarations
         .iter()
-        .map(|item| item.declaration)
-        .chain(contract.private_types.iter().map(|item| item.declaration))
-        .chain(contract.trait_contracts.iter().map(|item| item.declaration))
-        .find(|id| {
-            module
-                .root()
-                .definitions()
-                .resolve(*id)
-                .unwrap()
-                .last()
-                .is_some_and(|part| part.name == name)
-        })
+        .map(|item| item.declaration.clone())
+        .chain(
+            contract
+                .private_types
+                .iter()
+                .map(|item| item.declaration.clone()),
+        )
+        .chain(
+            contract
+                .trait_contracts
+                .iter()
+                .map(|item| item.declaration.clone()),
+        )
+        .find(|id| id.name() == Some(name))
         .unwrap_or_else(|| panic!("missing checked declaration {name}"))
 }
 
@@ -70,7 +70,6 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
     let checked = checked(include_str!(
         "../../../../tests/fixtures/updates/demand-products.kgr"
     ));
-    let definitions = checked.root().definitions();
     let i32_ty = Ty::Builtin(BuiltinType::I32);
     let i64_ty = Ty::Builtin(BuiltinType::I64);
     let nominal = |declaration, arguments| NominalTy {
@@ -88,7 +87,7 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
     };
     let shared_id = named(&checked, "shared");
     let shared = ConcreteFunctionIdentity {
-        declaration: shared_id,
+        declaration: shared_id.clone(),
         arguments: vec![],
     };
     let construction = ConcreteFunctionIdentity {
@@ -152,12 +151,7 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
     let cancel = CancellationToken::default();
     let mut budget = Budget::new(Default::default(), &cancel).unwrap();
     let initial = lower_root(&checked, &Default::default()).unwrap();
-    let proofs = proof_catalog(
-        slice::from_ref(&initial),
-        &checked.root().definition_context().snapshot(),
-        &cancel,
-    )
-    .unwrap();
+    let proofs = proof_catalog(slice::from_ref(&initial), &cancel).unwrap();
     let batch = expand_requests(&envelope, &coverage, &proofs, &mut budget).unwrap();
     assert_eq!(batch.functions.as_slice(), slice::from_ref(&function));
     assert_eq!(
@@ -173,24 +167,17 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
         slice::from_ref(&construction)
     );
     assert_eq!(batch.layouts.as_slice(), slice::from_ref(&layout));
-    let context = checked.root().definition_context();
     let input = compilation(&checked);
     let module = input.module(input.root()).unwrap();
     let owner = input.root();
     let mut queue = RequestQueue::new(&input);
     assert!(
         queue
-            .apply(
-                batch,
-                module.environment().aggregates(),
-                definitions,
-                owner,
-                &cancel
-            )
+            .apply(batch, module.environment().aggregates(), owner, &cancel)
             .unwrap()
     );
     let options = MirLoweringOptions::default();
-    let inputs = ModuleLoweringInputs::new(&input, &context);
+    let inputs = ModuleLoweringInputs::new(&input);
     let mut bridges = BridgeIdentities::default();
     let mut state = ModuleLowering::initialize(module, &inputs, &options, &mut bridges).unwrap();
     state
@@ -233,12 +220,10 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
         .functions
         .iter()
         .find(|body| {
-            context
-                .snapshot()
-                .resolve(body.instance.declaration)
-                .unwrap()
-                .last()
-                .is_some_and(|part| part.name == "read")
+            body.instance
+                .declaration
+                .name()
+                .is_some_and(|name| name == "read")
         })
         .unwrap();
     assert_eq!(read.instance.arguments, [i32_ty]);
@@ -272,47 +257,34 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
 }
 
 #[test]
-fn requests_reject_unadmitted_modules_and_same_named_foreign_declarations() {
+fn requests_route_exact_names_only_to_admitted_modules() {
     let program = checked("fn main() -> i32 { 1 }");
     let input = compilation(&program);
     let mut queue = RequestQueue::new(&input);
-    let context = input.definition_context();
-    let foreign = DefinitionContext::new().unwrap();
-    let define_main = |context: &DefinitionContext, module: &ModuleIdentity| {
-        let root = context.intern_root(module).unwrap();
-        context
-            .intern_child(root, DefinitionKind::Function, "main", 0)
-            .unwrap()
+    let define_main = |module: &ModuleIdentity| {
+        let root = DefinitionId::root(module.clone()).unwrap();
+        root.child(DefinitionKind::Function, "main", 0).unwrap()
     };
     let outside = ModuleIdentity::new("outside", ["not_admitted"]).unwrap();
     let request = |declaration| ConcreteFunctionIdentity {
         declaration,
         arguments: vec![],
     };
-    let outside_id = define_main(&context, &outside);
-    let definitions = context.snapshot();
-    assert_eq!(definitions.resolve(outside_id).unwrap().module(), &outside);
+    let outside_id = define_main(&outside);
+    assert_eq!(outside_id.module(), &outside);
     assert!(input.module(&outside).is_none());
     assert!(matches!(
-        queue.function(request(outside_id), &definitions),
+        queue.function(request(outside_id)),
         Err(MirLoweringError::MissingBinding("requested output module"))
     ));
 
-    let foreign_id = define_main(&foreign, input.root());
-    let foreign_definitions = foreign.snapshot();
-    assert_eq!(
-        foreign_definitions.resolve(foreign_id).unwrap().module(),
-        input.root()
-    );
-    for table in [&definitions, &foreign_definitions] {
-        assert!(matches!(
-            queue.function(request(foreign_id), table),
-            Err(MirLoweringError::Identity(
-                DefinitionMappingError::Identity(DefinitionTableError::ForeignTable)
-            ))
-        ));
-    }
     assert!(!queue.has_pending());
+    let declaration = named(&program, "main");
+    let independently_named = define_main(input.root());
+    assert_eq!(declaration, independently_named);
+    assert!(queue.function(request(declaration)).unwrap());
+    assert!(!queue.function(request(independently_named)).unwrap());
+    assert!(queue.has_pending());
 }
 
 #[test]
@@ -323,20 +295,16 @@ fn shared_receiver_and_method_binder_identity_remains_exact() {
     let method = inventory(&checked)
         .into_iter()
         .find(|record| {
-            let path = checked
-                .root()
-                .definitions()
-                .resolve(record.declaration)
-                .unwrap();
+            let path = &record.declaration.clone();
             path.segments()
-                .next()
+                .first()
                 .is_some_and(|part| part.kind == DefinitionKind::Impl)
-                && path.last().is_some_and(|part| part.name == "read")
+                && path.name().is_some_and(|name| name == "read")
         })
         .unwrap()
         .declaration;
     let identity = ConcreteFunctionIdentity {
-        declaration: method,
+        declaration: method.clone(),
         arguments: vec![Ty::Builtin(BuiltinType::I32)],
     };
     let requests = DemandRequests {
@@ -346,11 +314,10 @@ fn shared_receiver_and_method_binder_identity_remains_exact() {
         }],
         ..Default::default()
     };
-    let context = checked.root().definition_context();
     let input = compilation(&checked);
     let module = input.module(input.root()).unwrap();
     let options = MirLoweringOptions::default();
-    let inputs = ModuleLoweringInputs::new(&input, &context);
+    let inputs = ModuleLoweringInputs::new(&input);
     let mut bridges = BridgeIdentities::default();
     let mut state = ModuleLowering::initialize(module, &inputs, &options, &mut bridges).unwrap();
     state
@@ -384,27 +351,18 @@ fn retained_impl_members_follow_semantic_headers_after_reordering() {
     );
     let old = named(&before, "keep");
     let new = named(&after, "keep");
-    assert_ne!(
-        before.root().definitions().resolve(old).unwrap().to_name(),
-        after.root().definitions().resolve(new).unwrap().to_name()
-    );
-    let history = DefinitionMetadata::checked(
-        before.root().definitions().clone(),
-        DemandEnvelope {
-            requirements: vec![CallRequirement::Direct(ConcreteFunctionIdentity {
-                declaration: old,
-                arguments: vec![Ty::Builtin(BuiltinType::I32)],
-            })],
-            ..Default::default()
-        },
-        &Default::default(),
-    )
-    .unwrap();
+    assert_ne!(old.clone(), new.clone());
+    let history = DemandEnvelope {
+        requirements: vec![CallRequirement::Direct(ConcreteFunctionIdentity {
+            declaration: old,
+            arguments: vec![Ty::Builtin(BuiltinType::I32)],
+        })],
+        ..Default::default()
+    };
     let imported = import_retained(
         &history,
         &inventory(&before),
         &inventory(&after),
-        &after.root().definition_context(),
         &Default::default(),
     )
     .unwrap();
@@ -417,7 +375,6 @@ fn retained_impl_members_follow_semantic_headers_after_reordering() {
             &history,
             &inventory(&before),
             &inventory(&changed),
-            &changed.root().definition_context(),
             &Default::default()
         )
         .is_err()

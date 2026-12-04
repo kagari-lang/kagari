@@ -12,7 +12,7 @@ use crate::{
     test_support::update_programs::{bytecode, source_code, source_free_reload_results},
 };
 use kagari_bytecode::{instruction::BytecodeInstruction, module::CallableTarget};
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
+
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use rstest::rstest;
@@ -87,7 +87,7 @@ fn member_counts_distinguish_local_and_whole_program_leases() {
 }
 
 #[test]
-fn public_paths_remain_rooted_and_generation_pinned_after_identity_import() {
+fn public_paths_remain_rooted_and_generation_pinned_across_publication() {
     let original = code(7);
     let target = original.exported_function("damage").unwrap();
     assert_eq!(original.exported_function("again::damage"), Some(target));
@@ -103,11 +103,7 @@ fn public_paths_remain_rooted_and_generation_pinned_after_identity_import() {
         .load_verified_program("exports", original.clone())
         .unwrap();
     let foreign = second.select_program(&foreign_program).unwrap();
-    assert_eq!(loaded.definitions().id(), foreign.definitions().id());
-    assert_ne!(
-        loaded.identity_admission().target().id(),
-        foreign.identity_admission().target().id()
-    );
+    assert_ne!(loaded.publication_token(), foreign.publication_token());
     assert!(
         loaded
             .verified_program()
@@ -121,11 +117,9 @@ fn public_paths_remain_rooted_and_generation_pinned_after_identity_import() {
             .identity
             .as_ref()
             .unwrap()
-            .declaration;
-        assert_eq!(
-            owner.definitions().resolve(declaration).unwrap().module(),
-            &owner.bytecode.identity
-        );
+            .declaration
+            .clone();
+        assert_eq!(declaration.module(), &owner.bytecode.identity);
         assert!(root.exported_function("hidden::calculate").is_none());
         assert!(owner.exported_function("secret").is_none());
         assert!(owner.exported_function("calculate").is_none());
@@ -218,7 +212,7 @@ const RELATIVE_BINDINGS: &str = r#"
 "#;
 
 fn relative_binding_code(source: &str) -> VerifiedProgram {
-    let (definitions, mut code) = bytecode(source, None).into_parts();
+    let mut code = bytecode(source, None);
     let root = code.modules[code.root.index()].identity.clone();
     let slotless = root.child("slotless").unwrap();
     let api = code.exports.namespaces[&root].modules["api"].clone();
@@ -234,8 +228,8 @@ fn relative_binding_code(source: &str) -> VerifiedProgram {
         .unwrap()
         .modules
         .insert("slotless".into(), slotless);
-    let metadata = DefinitionMetadata::checked(definitions, code, &Default::default()).unwrap();
-    VerifiedProgram::new(metadata, &DefinitionContext::new().unwrap()).unwrap()
+    let metadata = code;
+    VerifiedProgram::new(metadata, &Default::default()).unwrap()
 }
 
 fn relative_binding_fixture() -> (Runtime, InstalledProgram) {
@@ -351,11 +345,7 @@ fn relative_object_aliases_share_exact_layout_and_reject_unsupported_leaves_with
     let Ty::Struct(nominal) = closed.type_argument().ty() else {
         panic!("closed object alias");
     };
-    let declaration = closed
-        .owner()
-        .definition(nominal.declaration)
-        .unwrap()
-        .to_name();
+    let declaration = nominal.declaration.clone();
     let advanced = runtime
         .bind_type_declaration(&api, &declaration, &arguments)
         .unwrap();
@@ -686,7 +676,8 @@ fn assert_private_contract_baseline(loaded: &ExecutableModule) {
         .iter()
         .find(|item| item.definition.name == "Secret")
         .unwrap()
-        .declaration;
+        .declaration
+        .clone();
     // The enum's declaration layout is retained; the fixture needs no concrete instance.
     let mut layouts = root
         .enumerations
@@ -695,7 +686,7 @@ fn assert_private_contract_baseline(loaded: &ExecutableModule) {
     assert_eq!(
         layouts.next().unwrap().arguments,
         [Ty::Parameter {
-            owner: secret,
+            owner: secret.clone(),
             position: 0
         }],
     );

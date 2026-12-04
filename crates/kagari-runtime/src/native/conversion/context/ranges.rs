@@ -68,11 +68,10 @@ impl<'runtime> ConversionContext<'runtime> {
                 .scope()
                 .downcast::<RangeValue>(value.object().ok_or(GcError::Representation)?)?;
             let range_value = slots.scope().read(object, |range| *range);
-            let selected =
-                match range_value.bound(bound.definitions(), range.ty(), bound.ty(), upper) {
-                    Ok(selected) => selected,
-                    Err(error) => return Ok(Err(RuntimeError::from(error))),
-                };
+            let selected = match range_value.bound(range.ty(), bound.ty(), upper) {
+                Ok(selected) => selected,
+                Err(error) => return Ok(Err(RuntimeError::from(error))),
+            };
             // All range endpoints are scalar; no managed source publication is
             // required, and the immutable descriptor is no longer borrowed.
             let selected = match selected {
@@ -106,12 +105,7 @@ impl<'runtime> ConversionContext<'runtime> {
                 if !is_index_bound(layout) {
                     return None;
                 }
-                match (
-                    layout
-                        .module()
-                        .definition_name(layout.variant().declaration),
-                    object.len(),
-                ) {
+                match (layout.variant().declaration.name(), object.len()) {
                     (Some("Unbounded"), 0) => Some(IndexBoundMember::Unbounded),
                     (Some("Included"), 1) => Some(IndexBoundMember::Included),
                     (Some("Excluded"), 1) => Some(IndexBoundMember::Excluded),
@@ -141,11 +135,7 @@ fn invalid() -> RuntimeError {
 }
 
 fn is_index_bound(layout: &EnumVariantRef) -> bool {
-    if !binding::matches(
-        &layout.layout().declaration,
-        &binding::bound_declaration(),
-        layout.module().definitions(),
-    ) {
+    if !binding::matches(&layout.layout().declaration, &binding::bound_declaration()) {
         return false;
     }
     if layout.layout().arguments.len() != 1 {

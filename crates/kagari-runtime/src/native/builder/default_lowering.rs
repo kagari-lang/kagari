@@ -1,11 +1,7 @@
 //! Semantic native-default lowering without adapter preparation or publication.
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind,
-        scoped::DefinitionReferences,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, definition::DefinitionId, references::DefinitionReferences},
 };
 use kagari_types::{
     callable::{CallableImplementation, Signature},
@@ -26,7 +22,7 @@ use std::{
     fmt,
 };
 
-/// Inputs to one private default template, all in the supplied definition scope.
+/// Inputs to one private default template, under exact declaration binders.
 ///
 /// Types remain in the authored trait/method scope. Each ordered `arguments` entry
 /// lifts a distinct `SelfType`, `Parameter`, or `Projection` to a template parameter.
@@ -81,13 +77,13 @@ pub(crate) fn default_template_name(owner: &str, method: &str) -> String {
 
 /// Collect the assumptions inherited by an ordinary trait default.
 ///
-/// `owner` names `declaration` in the caller's definition table. Its receiver bound
+/// `owner` names `declaration` by exact identity. Its receiver bound
 /// supplies parent-trait and associated-output evidence during later checking.
 /// Associated output bounds remain projections; no recursive output-equals-itself
 /// equality is introduced. The caller passes these assumptions to `lower_default`,
 /// which validates their scope, size and cancellation before returning a template.
 pub fn trait_default_assumptions(owner: DefinitionId, declaration: &TraitDef) -> Vec<GenericBound> {
-    let receiver = Ty::SelfType(owner);
+    let receiver = Ty::SelfType(owner.clone());
     let interface = NominalTy {
         declaration: owner,
         arguments: declaration
@@ -104,7 +100,7 @@ pub fn trait_default_assumptions(owner: DefinitionId, declaration: &TraitDef) ->
                 ty: Ty::Projection {
                     receiver: Box::new(receiver.clone()),
                     interface: Box::new(interface.clone()),
-                    member: output.declaration,
+                    member: output.declaration.clone(),
                     arguments: vec![],
                 },
                 constraints: output.bounds.clone(),
@@ -120,8 +116,8 @@ pub fn trait_default_assumptions(owner: DefinitionId, declaration: &TraitDef) ->
 
 /// Lift an authored default into an ordinary private native function.
 ///
-/// All IDs must belong to `definitions`, including IDs in types eliminated by
-/// substitution. Foreign/stale IDs, non-function template identities, unsupported
+/// Input shapes are checked before substitution, including types eliminated by it.
+/// Non-function template identities, unsupported
 /// or duplicate lifts, excessive shapes and cancellation return an error without
 /// mutating the inputs. Nested projection keys are normalized independently of
 /// argument order. Callable requirements retain their original order and count.
@@ -131,19 +127,22 @@ pub fn trait_default_assumptions(owner: DefinitionId, declaration: &TraitDef) ->
 /// check the implementation against `binding_signature()` before installation.
 pub fn lower_default(
     spec: DefaultTemplateSpec<'_>,
-    definitions: &DefinitionTable,
+
     cancel: &CancellationToken,
 ) -> Result<LoweredDefault, DeclarationError> {
-    validate_inputs(&spec, definitions, cancel)?;
-    let segment = definitions
-        .resolve(spec.template)
-        .map_err(invalid)?
-        .last()
-        .filter(|segment| segment.kind == DefinitionKind::Function)
+    validate_inputs(&spec, cancel)?;
+    let name = spec
+        .template
+        .name()
+        .filter(|_| {
+            spec.template.depth() == 1
+                && spec.template.kind() == Some(DefinitionKind::Function)
+                && spec.template.occurrence() == Some(0)
+        })
         .ok_or_else(|| invalid("template identity must name a function"))?;
     let parameters: Vec<_> = (0..spec.arguments.len())
         .map(|position| GenericParam {
-            owner: spec.template,
+            owner: spec.template.clone(),
             position,
         })
         .collect();
@@ -156,7 +155,7 @@ pub fn lower_default(
             .map_err(|_| transform_error(TypeTransformError::Cancelled))?;
         match argument {
             Ty::SelfType(owner) => {
-                if !receivers.insert(*owner) {
+                if !receivers.insert(owner.clone()) {
                     return Err(invalid("duplicate receiver lift"));
                 }
                 substitution.bind_receiver(owner, ty);
@@ -195,11 +194,10 @@ pub fn lower_default(
         });
     }
     let mut template = spec.method.clone();
-    template.name = segment.name.to_owned();
-    template.implementation = CallableImplementation::Native(spec.template);
+    template.name = name.to_owned();
+    template.implementation = CallableImplementation::Native(spec.template.clone());
     template.generic_params = parameters;
-    template.bounds =
-        GenericBound::normalize(bounds, definitions, cancel).map_err(transform_error)?;
+    template.bounds = GenericBound::normalize(bounds, cancel).map_err(transform_error)?;
     for parameter in &mut template.params {
         if parameter.name == "self" {
             parameter.name = "__receiver".into();
@@ -216,7 +214,7 @@ pub fn lower_default(
             Ok(NativeCallableRequirement {
                 receiver: lowering.ty(&requirement.receiver)?,
                 interface: lowering.nominal(&requirement.interface)?,
-                member: requirement.member,
+                member: requirement.member.clone(),
                 arguments: requirement
                     .arguments
                     .iter()
@@ -253,7 +251,7 @@ pub fn lower_default(
 
 fn validate_inputs(
     spec: &DefaultTemplateSpec<'_>,
-    definitions: &DefinitionTable,
+
     cancel: &CancellationToken,
 ) -> Result<(), DeclarationError> {
     cancel
@@ -270,20 +268,20 @@ fn validate_inputs(
     ] {
         check_count(count)?;
     }
-    check_scope(spec.method, definitions, cancel)?;
+    check_input(spec.method, cancel)?;
     for argument in spec.arguments {
-        check_scope(argument, definitions, cancel)?;
+        check_input(argument, cancel)?;
     }
     for bound in spec.assumptions.iter().chain(&spec.method.bounds) {
         check_count(bound.constraints.len())?;
-        check_scope(bound, definitions, cancel)?;
+        check_input(bound, cancel)?;
     }
     for requirement in spec.requirements {
         check_count(requirement.arguments.len())?;
-        check_scope(requirement, definitions, cancel)?;
+        check_input(requirement, cancel)?;
     }
     if let Some(ty) = spec.concrete_result {
-        check_scope(ty, definitions, cancel)?;
+        check_input(ty, cancel)?;
     }
     Ok(())
 }
@@ -296,16 +294,13 @@ fn check_count(count: usize) -> Result<(), DeclarationError> {
     }
 }
 
-fn check_scope(
+fn check_input(
     value: &impl DefinitionReferences,
-    definitions: &DefinitionTable,
+
     cancel: &CancellationToken,
 ) -> Result<(), DeclarationError> {
     value
-        .visit_definition_ids(
-            &mut |id| definitions.resolve(*id).map(|_| ()).map_err(Into::into),
-            cancel,
-        )
+        .visit_definition_ids(&mut |_| Ok(()), cancel)
         .map_err(invalid)
 }
 
@@ -344,7 +339,7 @@ impl ProjectionKey {
     fn new(interface: &NominalTy, receiver: &Ty, member: DefinitionId, arguments: &[Ty]) -> Self {
         Self {
             receiver: receiver.clone(),
-            interface: interface.declaration,
+            interface: interface.declaration.clone(),
             interface_arguments: interface.arguments.clone(),
             member,
             member_arguments: arguments.to_vec(),
@@ -358,13 +353,13 @@ impl ProjectionKey {
     ) -> Result<Self, TypeTransformError> {
         Ok(Self {
             receiver: mappings.normalize(&self.receiver, cancel)?,
-            interface: self.interface,
+            interface: self.interface.clone(),
             interface_arguments: self
                 .interface_arguments
                 .iter()
                 .map(|ty| mappings.normalize(ty, cancel))
                 .collect::<Result<_, _>>()?,
-            member: self.member,
+            member: self.member.clone(),
             member_arguments: self
                 .member_arguments
                 .iter()
@@ -430,7 +425,12 @@ impl ProjectionMap {
                 cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
                 Ok(self
                     .0
-                    .get(&ProjectionKey::new(interface, receiver, *member, arguments))
+                    .get(&ProjectionKey::new(
+                        interface,
+                        receiver,
+                        member.clone(),
+                        arguments,
+                    ))
                     .cloned())
             },
             cancel,

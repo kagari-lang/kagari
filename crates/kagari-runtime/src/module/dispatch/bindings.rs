@@ -71,7 +71,7 @@ impl PublicationDispatch {
             let mapping = PublicationMapping::new(
                 self.scope.clone(),
                 self.scope.clone(),
-                record.binders.iter().copied(),
+                record.binders.iter().cloned(),
             )?;
             let initial = Arc::new(PreparedSelection {
                 owner: origin,
@@ -170,7 +170,7 @@ fn prepare_target(
     let mapping = PublicationMapping::new(
         route.scope.clone(),
         dispatch.scope.clone(),
-        record.binders.iter().copied(),
+        record.binders.iter().cloned(),
     )?;
     Ok(Arc::new(PreparedSelection {
         owner: owner.key(),

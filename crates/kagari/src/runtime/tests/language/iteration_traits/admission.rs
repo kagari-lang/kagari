@@ -14,35 +14,18 @@ fn malformed_native_iter_operations_are_rejected_before_execution() {
                 Default::default(),
             )
             .unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let artifact = artifact.import_into(&context, &Default::default()).unwrap();
-    let table = identity::collect(
-        &artifact
-            .records()
-            .program
-            .modules
-            .iter()
-            .collect::<Vec<_>>(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    verify_program(&artifact.records().program, &table, &Default::default()).unwrap();
-    let root = artifact.records().program.root.index();
-    let import = artifact.records().program.modules[root]
+
+    verify_program(&artifact.program, &Default::default()).unwrap();
+    let root = artifact.program.root.index();
+    let import = artifact.program.modules[root]
         .native_imports
         .iter()
         .position(|import| {
-            artifact
-                .definitions()
-                .resolve(import.binding)
-                .unwrap()
-                .last()
-                .is_some_and(|part| part.name == "iter")
+            import.binding.name() == Some("iter")
         })
         .unwrap();
     for corrupt in 0..3 {
-        let mut program = artifact.records().program.clone();
+        let mut program = artifact.program.clone();
         match corrupt {
             0 => {
                 program.modules[root].native_imports[import]
@@ -69,21 +52,17 @@ fn malformed_native_iter_operations_are_rejected_before_execution() {
                 program.modules[root].native_imports[import]
                     .signature
                     .params[0] = Ty::Array(Box::new(Ty::Enum(NominalTy {
-                    declaration: artifact
-                        .definitions()
-                        .lookup(&option_declaration())
-                        .unwrap(),
+                    declaration: option_declaration(),
                     arguments: vec![],
                     associated_types: Default::default(),
                 })))
             }
         }
-        assert!(verify_program(&program, &context.snapshot(), &Default::default()).is_err());
+        assert!(verify_program(&program, &Default::default()).is_err());
         assert!(
             BytecodeArtifact::from_program(
                 program,
                 Default::default(),
-                &context,
                 &Default::default()
             )
             .is_err()

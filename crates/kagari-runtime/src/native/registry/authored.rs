@@ -1,11 +1,11 @@
 //! Installation retains importer-scoped expectations, not providers for authored declarations.
 use crate::{
     error::RuntimeError,
-    module::{VerifiedProgram, admission::DefinitionAdmission},
+    module::VerifiedProgram,
     native::{binding::NativeResult, catalog::DeclarationCatalog, registry::NativeRegistry},
 };
 use kagari_bytecode::module::BytecodeModule;
-use kagari_common::identity::{ModuleIdentity, table::DefinitionId};
+use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_contract::types::{PublicItem, trait_contract, type_contract};
 use std::collections::{BTreeMap, btree_map::Entry};
 
@@ -29,7 +29,7 @@ impl NativeRegistry {
     pub(in crate::native) fn validation_contracts(&self) -> NativeResult<DeclarationCatalog> {
         let mut contracts = self.catalog.clone();
         if !self.authored_requirements.is_empty() {
-            let mut authored = DeclarationCatalog::in_context(self.catalog.types.context().clone());
+            let mut authored = DeclarationCatalog::default();
             for required in self.authored_requirements.values() {
                 authored.merge(required)?;
             }
@@ -41,11 +41,11 @@ impl NativeRegistry {
                     )));
                 }
             }
-            for (id, ty) in authored.types.entries() {
-                contracts.insert_type(id, ty.clone())?;
+            for (id, ty) in authored.types.iter() {
+                contracts.insert_type(id.clone(), ty.clone())?;
             }
-            for (id, tr) in authored.traits.entries() {
-                contracts.insert(id, tr.clone())?;
+            for (id, tr) in authored.traits.iter() {
+                contracts.insert(id.clone(), tr.clone())?;
             }
         }
         if let Some(source) = &self.source_validation {
@@ -64,7 +64,6 @@ pub(super) fn validate(
     required: &DeclarationCatalog,
     importer: &BytecodeModule,
     program: &VerifiedProgram,
-    admission: &DefinitionAdmission,
 ) -> NativeResult<()> {
     let mut reachable = BTreeMap::new();
     let mut pending = importer.dependencies.clone();
@@ -82,63 +81,39 @@ pub(super) fn validate(
             )));
         }
     }
-    let definitions = required.definitions();
-    let source = program.definitions();
-    let resolve = |id: DefinitionId| {
-        let path = definitions
-            .resolve(id)
-            .map_err(|error| RuntimeError::module_validation(error.to_string()))?
-            .to_name();
-        let mismatch = || {
+    let resolve = |id: &DefinitionId| {
+        reachable.get(id.module()).copied().ok_or_else(|| {
             RuntimeError::module_validation(format!(
-                "{} requires the exact public authored contract {path:?}",
+                "{} requires the exact public authored contract {id:?}",
                 importer.identity
             ))
-        };
-        let module = reachable.get(path.module()).copied().ok_or_else(mismatch)?;
-        let id = source.lookup(&path).ok_or_else(mismatch)?;
-        Ok::<_, RuntimeError>((module, id))
+        })
     };
-    for (id, expected) in required.types.entries() {
-        let (owner, id) = resolve(id)?;
-        if type_contract(&owner.identity, &owner.public_items, &id, source)
-            .map(|actual| admission.runtime(actual, &Default::default()))
-            .transpose()?
-            .as_ref()
-            != Some(expected)
-        {
+    for (id, expected) in required.types.iter() {
+        let owner = resolve(id)?;
+        if type_contract(&owner.identity, &owner.public_items, id) != Some(expected) {
             return Err(RuntimeError::module_validation(format!(
                 "{} requires the exact public authored type {}::{}",
                 importer.identity, owner.identity, expected.name
             )));
         }
     }
-    for (id, expected) in required.source_impls.entries() {
-        let (owner, id) = resolve(id)?;
+    for (id, expected) in required.source_impls.iter() {
+        let owner = resolve(id)?;
         let actual = owner.public_items.iter().find_map(|item| match item {
-            PublicItem::InterfaceTable(table) if table.declaration == id => Some(table.as_ref()),
+            PublicItem::InterfaceTable(table) if table.declaration == *id => Some(table.as_ref()),
             _ => None,
         });
-        if actual
-            .map(|table| admission.runtime(table, &Default::default()))
-            .transpose()?
-            .as_ref()
-            != Some(expected)
-        {
+        if actual != Some(expected) {
             return Err(RuntimeError::module_validation(format!(
                 "{} requires the exact authored implementation {} in {}",
                 importer.identity, expected.name, owner.identity
             )));
         }
     }
-    for (id, expected) in required.traits.entries() {
-        let (owner, id) = resolve(id)?;
-        if trait_contract(&owner.identity, &owner.public_items, &[], &id, source)
-            .map(|actual| admission.runtime(actual, &Default::default()))
-            .transpose()?
-            .as_ref()
-            != Some(expected)
-        {
+    for (id, expected) in required.traits.iter() {
+        let owner = resolve(id)?;
+        if trait_contract(&owner.identity, &owner.public_items, &[], id) != Some(expected) {
             return Err(RuntimeError::module_validation(format!(
                 "source trait references differ: {} requires the exact public authored trait {}::{}",
                 importer.identity, owner.identity, expected.name

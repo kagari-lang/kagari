@@ -26,13 +26,7 @@ use crate::native::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity,
-        definition::DefinitionId as DeclarationName,
-        map::DefinitionContext,
-        scoped::DefinitionReferences,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::{
     callable::CallableImplementation,
@@ -73,7 +67,6 @@ impl DraftState {
 /// A recipe's only mutable view. It cannot change its canonical module owner or
 /// inspect incomplete contracts as a checked provider catalog.
 pub struct ModuleDraft<'a> {
-    context: &'a DefinitionContext,
     providers: &'a DeclarationCatalog,
     headers: &'a TypeHeaders,
     state: &'a mut DraftState,
@@ -81,13 +74,11 @@ pub struct ModuleDraft<'a> {
 
 impl<'a> ModuleDraft<'a> {
     pub(crate) fn new(
-        context: &'a DefinitionContext,
         providers: &'a DeclarationCatalog,
         headers: &'a TypeHeaders,
         state: &'a mut DraftState,
     ) -> Self {
         Self {
-            context,
             providers,
             headers,
             state,
@@ -98,18 +89,14 @@ impl<'a> ModuleDraft<'a> {
         &self.state.declaration.identity
     }
 
-    pub fn definitions(&self) -> DefinitionTable {
-        self.context.snapshot()
-    }
-
     pub fn documentation(&mut self, text: impl Into<String>) {
         self.state.declaration.module_documentation = text.into();
     }
 
-    /// Attach Markdown to a local declaration or member identity. Foreign
-    /// scopes and identities owned by another module reject.
+    /// Attach Markdown to a local declaration or member identity. Names owned
+    /// by another module are rejected.
     pub fn document(&mut self, id: DefinitionId, text: impl Into<String>) -> NativeResult<()> {
-        self.check_local(id)?;
+        self.check_local(&id)?;
         self.state.declaration.documentation.insert(id, text.into());
         Ok(())
     }
@@ -123,13 +110,13 @@ impl<'a> ModuleDraft<'a> {
     }
 
     /// Require a module provider, including an empty or export-only owner. Sealing
-    /// checks that the batch or adopted providers actually supply it; interning a
-    /// path alone does not establish ownership. Self-dependencies reject.
+    /// checks that the batch or providers actually supply it. An exact name alone
+    /// does not establish ownership. Self-dependencies reject.
     pub fn dependency(&mut self, owner: ModuleIdentity) -> NativeResult<()> {
         if &owner == self.identity() {
             return Err(conflict("module cannot depend on itself"));
         }
-        self.context.intern_root(&owner).map_err(conflict)?;
+        DefinitionId::root(owner.clone()).map_err(conflict)?;
         self.state.declaration.dependencies.insert(owner);
         Ok(())
     }
@@ -139,21 +126,18 @@ impl<'a> ModuleDraft<'a> {
     pub fn export_declaration(
         &mut self,
         name: ExportName,
-        target: &DeclarationName,
+        target: &DefinitionId,
     ) -> NativeResult<()> {
-        let target = self.context.intern(target).map_err(conflict)?;
+        let target = target.clone();
         self.export(name, target)
     }
 
-    /// Intern a direct local identity, without claiming that it is defined.
+    /// Construct a direct local identity, without claiming that it is defined.
     /// Intended for binder/member records, not reservation inventories.
     pub fn definition(&self, kind: DefinitionKind, name: &str) -> NativeResult<DefinitionId> {
-        let root = self
-            .context
-            .intern_root(self.identity())
-            .map_err(conflict)?;
-        self.context
-            .intern_child(root, kind, name, 0)
+        self.state
+            .declaration
+            .definition(kind, name)
             .map_err(conflict)
     }
 
@@ -163,10 +147,8 @@ impl<'a> ModuleDraft<'a> {
         kind: DefinitionKind,
         name: &str,
     ) -> NativeResult<DefinitionId> {
-        self.check_local(owner)?;
-        self.context
-            .intern_child(owner, kind, name, 0)
-            .map_err(conflict)
+        self.check_local(&owner)?;
+        owner.child(kind, name, 0).map_err(conflict)
     }
 
     /// Select the owner's declared type, including an explicitly published forward
@@ -194,17 +176,16 @@ impl<'a> ModuleDraft<'a> {
                 (ty.declaration.kind, ty.declaration.generic_params.len())
             }
         };
-        let root = self.context.intern_root(owner).map_err(conflict)?;
-        let id = self
-            .context
-            .intern_child(root, kind.definition_kind(), name, 0)
+        let root = DefinitionId::root(owner.clone()).map_err(conflict)?;
+        let id = root
+            .child(kind.definition_kind(), name, 0)
             .map_err(conflict)?;
         Ok(self.retain_reference(id, ReferenceKind::Type(kind), arity))
     }
 
     pub fn reference_trait(
         &mut self,
-        declaration: &DeclarationName,
+        declaration: &DefinitionId,
         arity: usize,
     ) -> NativeResult<DraftReference> {
         if declaration.depth() != 1
@@ -215,7 +196,7 @@ impl<'a> ModuleDraft<'a> {
                 "forward reference category differs from its identity",
             ));
         }
-        let id = self.context.intern(declaration).map_err(conflict)?;
+        let id = declaration.clone();
         Ok(self.retain_reference(id, ReferenceKind::Trait, arity))
     }
 
@@ -225,12 +206,7 @@ impl<'a> ModuleDraft<'a> {
         kind: ReferenceKind,
         arity: usize,
     ) -> DraftReference {
-        let reference = DraftReference {
-            id,
-            definitions: self.definitions(),
-            kind,
-            arity,
-        };
+        let reference = DraftReference { id, kind, arity };
         self.state.references.push(reference.clone());
         reference
     }
@@ -242,7 +218,7 @@ impl<'a> ModuleDraft<'a> {
         name: &str,
         kind: TypeDefKind,
         arity: usize,
-        configure: impl FnOnce(&mut TypeDef, &DefinitionTable) -> NativeResult<()>,
+        configure: impl FnOnce(&mut TypeDef) -> NativeResult<()>,
     ) -> NativeResult<DraftReference> {
         self.check_type_name(name)?;
         let id = self.definition(kind.definition_kind(), name)?;
@@ -251,7 +227,7 @@ impl<'a> ModuleDraft<'a> {
             kind,
             generic_params: (0..arity)
                 .map(|position| GenericParam {
-                    owner: id,
+                    owner: id.clone(),
                     position,
                 })
                 .collect(),
@@ -259,19 +235,19 @@ impl<'a> ModuleDraft<'a> {
             fields: vec![],
             variants: vec![],
         };
-        configure(&mut record, &self.definitions())?;
+        configure(&mut record)?;
         if record.name != name || record.kind != kind || record.generic_params.len() != arity {
             return Err(conflict("type configuration changed its identity or arity"));
         }
-        self.check_scope(&record)?;
+
         self.state.declaration.types.push(record);
         self.state
             .declaration
-            .collect_definitions(self.context)
+            .declared_definitions(&CancellationToken::default())
             .map_err(conflict)?;
         Ok(DraftReference {
             id,
-            definitions: self.definitions(),
+
             kind: ReferenceKind::Type(kind),
             arity,
         })
@@ -287,7 +263,7 @@ impl<'a> ModuleDraft<'a> {
             name,
             TypeDefKind::Native(constructor),
             constructor.arity(),
-            |_, _| Ok(()),
+            |_| Ok(()),
         )
     }
 
@@ -298,7 +274,7 @@ impl<'a> ModuleDraft<'a> {
         &mut self,
         name: &str,
         arity: usize,
-        configure: impl FnOnce(&mut TraitDef, &DefinitionTable) -> NativeResult<()>,
+        configure: impl FnOnce(&mut TraitDef) -> NativeResult<()>,
     ) -> NativeResult<DraftReference> {
         self.check_type_name(name)?;
         let id = self.definition(DefinitionKind::Trait, name)?;
@@ -307,7 +283,7 @@ impl<'a> ModuleDraft<'a> {
             conversion_adapter: None,
             generic_params: (0..arity)
                 .map(|position| GenericParam {
-                    owner: id,
+                    owner: id.clone(),
                     position,
                 })
                 .collect(),
@@ -317,21 +293,21 @@ impl<'a> ModuleDraft<'a> {
             associated_types: vec![],
             associated_consts: vec![],
         };
-        configure(&mut record, &self.definitions())?;
+        configure(&mut record)?;
         if record.name != name || record.generic_params.len() != arity {
             return Err(conflict(
                 "trait configuration changed its identity or arity",
             ));
         }
-        self.check_scope(&record)?;
+
         self.state.declaration.traits.push(record);
         self.state
             .declaration
-            .collect_definitions(self.context)
+            .declared_definitions(&CancellationToken::default())
             .map_err(conflict)?;
         Ok(DraftReference {
             id,
-            definitions: self.definitions(),
+
             kind: ReferenceKind::Trait,
             arity,
         })
@@ -343,13 +319,12 @@ impl<'a> ModuleDraft<'a> {
         owner: DefinitionId,
         declaration: MethodDecl,
     ) -> NativeResult<FnDecl> {
-        self.check_local(owner)?;
-        let receiver = Type::from_semantic(Ty::SelfType(owner), &self.definitions())?;
-        declaration.lower(receiver, self.context)
+        self.check_local(&owner)?;
+        let receiver = Type::from_semantic(Ty::SelfType(owner));
+        declaration.lower(receiver)
     }
 
     pub fn export(&mut self, name: ExportName, target: DefinitionId) -> NativeResult<()> {
-        self.definitions().resolve(target).map_err(conflict)?;
         if self.state.declaration.exports.contains_key(&name) {
             return Err(conflict("duplicate export name"));
         }
@@ -358,17 +333,12 @@ impl<'a> ModuleDraft<'a> {
     }
 
     pub fn export_variants(&mut self, reference: &DraftReference) -> NativeResult<()> {
-        self.check_local(reference.id)?;
+        self.check_local(&reference.id)?;
         if reference.kind != ReferenceKind::Type(TypeDefKind::Enum) {
             return Err(conflict("variant exports require an enum"));
         }
-        let definitions = self.definitions();
-        let name = definitions
-            .resolve(reference.id)
-            .map_err(conflict)?
-            .last()
-            .expect("enum identity")
-            .name;
+
+        let name = reference.id.name().expect("enum identity");
         if !self.state.declaration.variant_exports.insert(name.into()) {
             return Err(conflict("duplicate variant export"));
         }
@@ -380,14 +350,14 @@ impl<'a> ModuleDraft<'a> {
         reference: &DraftReference,
         storage: NativeStorage,
     ) -> NativeResult<()> {
-        self.check_local(reference.id)?;
+        self.check_local(&reference.id)?;
         if reference.kind != ReferenceKind::Type(TypeDefKind::NativeStorage(storage.layout()))
             || !storage.layout().valid_parameters(reference.arity)
             || self.state.storage.contains_key(&reference.id)
         {
             return Err(conflict("storage differs from its local declaration"));
         }
-        self.state.storage.insert(reference.id, storage);
+        self.state.storage.insert(reference.id.clone(), storage);
         Ok(())
     }
 
@@ -414,13 +384,13 @@ impl<'a> ModuleDraft<'a> {
         }
         let id = self.definition(DefinitionKind::Function, &declaration.name)?;
         let documentation = declaration.documentation.take();
-        let mut signature = declaration.lower(CallableImplementation::Native(id), self.context)?;
+        let mut signature = declaration.lower(CallableImplementation::Native(id.clone()))?;
         let mut concrete_results = BTreeMap::new();
         let mut requirements = vec![];
         let mut names = vec![];
         let mut function = FunctionBuilder {
-            id,
-            context: self.context,
+            id: id.clone(),
+
             signature: &mut signature,
             concrete_results: &mut concrete_results,
             requirements: &mut requirements,
@@ -432,8 +402,8 @@ impl<'a> ModuleDraft<'a> {
         if let Some(configure) = configure {
             configure(&mut function)?;
         }
-        normalize_bounds(&mut signature, &self.definitions())?;
-        self.check_scope(&signature)?;
+        normalize_bounds(&mut signature)?;
+
         self.state.declaration.functions.push(signature);
         self.state
             .declaration
@@ -443,16 +413,16 @@ impl<'a> ModuleDraft<'a> {
             self.state
                 .declaration
                 .callable_requirements
-                .insert(id, requirements);
+                .insert(id.clone(), requirements);
         }
         if let Some(text) = documentation {
-            self.state.declaration.documentation.insert(id, text);
+            self.state
+                .declaration
+                .documentation
+                .insert(id.clone(), text);
         }
-        self.state.bindings.insert(id, binding);
-        Ok(FunctionRef {
-            id,
-            definitions: self.definitions(),
-        })
+        self.state.bindings.insert(id.clone(), binding);
+        Ok(FunctionRef { id })
     }
 
     /// Record direct overrides; omitted members keep existing trait defaults.
@@ -483,12 +453,15 @@ impl<'a> ModuleDraft<'a> {
     ) -> NativeResult<()> {
         let owner = self.next_implementation_id()?;
         let parameters = (0..arity)
-            .map(|position| GenericParam { owner, position })
+            .map(|position| GenericParam {
+                owner: owner.clone(),
+                position,
+            })
             .collect::<Vec<_>>();
         let arguments = parameters
             .iter()
-            .map(|parameter| Type::from_semantic(parameter.as_type(), &self.definitions()))
-            .collect::<NativeResult<Vec<_>>>()?;
+            .map(|parameter| Type::from_semantic(parameter.as_type()))
+            .collect::<Vec<_>>();
         let TraitImplementationDefinition {
             implementation,
             overrides,
@@ -499,13 +472,10 @@ impl<'a> ModuleDraft<'a> {
             bounds,
             bindings,
         } = implementation;
-        for bound in &bounds {
-            self.check_scope(bound)?;
-        }
-        let Ty::Trait(interface) = interface.adopt(self.context)? else {
+        let Ty::Trait(interface) = interface.abi().clone() else {
             return Err(conflict("implementation requires a trait application"));
         };
-        let receiver = receiver.adopt(self.context)?;
+        let receiver = receiver.abi().clone();
         let mut names = BTreeSet::new();
         let mut identities = vec![];
         let mut pending = vec![];
@@ -513,20 +483,18 @@ impl<'a> ModuleDraft<'a> {
             if !names.insert(name.clone()) {
                 return Err(conflict("duplicate trait override"));
             }
-            let id = self
-                .context
-                .intern_child(owner, DefinitionKind::Method, &name, 0)
+            let id = owner
+                .child(DefinitionKind::Method, &name, 0)
                 .map_err(conflict)?;
             identities.push(OverrideIntent {
                 name,
-                id,
+                id: id.clone(),
                 body: None,
             });
             pending.push((id, binding));
         }
         for entry in overrides {
             let member = entry.member();
-            member.check_scope(self.context)?;
             if member.kind != DefinitionKind::Method || member.owner.id != interface.declaration {
                 return Err(conflict(
                     "override member belongs to another trait or category",
@@ -536,14 +504,13 @@ impl<'a> ModuleDraft<'a> {
             if !names.insert(name.clone()) {
                 return Err(conflict("duplicate trait override"));
             }
-            let id = self
-                .context
-                .intern_child(owner, DefinitionKind::Method, &name, 0)
+            let id = owner
+                .child(DefinitionKind::Method, &name, 0)
                 .map_err(conflict)?;
             let body = match entry {
                 OverrideDefinition::Native(entry) => {
-                    let (facts, binding) = entry.lower(self.context)?;
-                    pending.push((id, binding));
+                    let (facts, binding) = entry.lower()?;
+                    pending.push((id.clone(), binding));
                     OverrideBody::Native(facts)
                 }
                 OverrideDefinition::Script(_, build) => OverrideBody::Script(build),
@@ -569,32 +536,17 @@ impl<'a> ModuleDraft<'a> {
     }
 
     fn next_implementation_id(&self) -> NativeResult<DefinitionId> {
-        let root = self
-            .context
-            .intern_root(self.identity())
-            .map_err(conflict)?;
-        let occurrence =
-            u32::try_from(self.state.declaration.implementations.len()).map_err(conflict)?;
-        self.context
-            .intern_child(root, DefinitionKind::Impl, "", occurrence)
+        self.state
+            .declaration
+            .implementation_id(self.state.declaration.implementations.len())
             .map_err(conflict)
     }
 
-    fn check_local(&self, id: DefinitionId) -> NativeResult<()> {
-        if self.definitions().resolve(id).map_err(conflict)?.module() != self.identity() {
+    fn check_local(&self, id: &DefinitionId) -> NativeResult<()> {
+        if id.module() != self.identity() {
             return Err(conflict("definition belongs to another module"));
         }
         Ok(())
-    }
-
-    fn check_scope(&self, record: &impl DefinitionReferences) -> NativeResult<()> {
-        let definitions = self.definitions();
-        record
-            .visit_definition_ids(
-                &mut |id| Ok(definitions.resolve(*id).map(|_| ())?),
-                &CancellationToken::default(),
-            )
-            .map_err(conflict)
     }
 
     fn check_type_name(&self, name: &str) -> NativeResult<()> {
@@ -636,9 +588,8 @@ pub struct MethodDraft {
 impl MethodDraft {
     pub fn define(&mut self, definition: MethodDefinition) -> NativeResult<FunctionRef> {
         let mut candidate = InherentMethodsBuilder {
-            context: self.builder.context.clone(),
             catalog: self.builder.catalog.clone(),
-            owner: self.builder.owner,
+            owner: self.builder.owner.clone(),
             receiver: self.builder.receiver.clone(),
             receiver_codec: None,
             methods: BTreeMap::new(),
@@ -670,7 +621,8 @@ impl MethodDraft {
         self.builder
             .concrete_results
             .extend(candidate.concrete_results);
-        self.bindings.insert(reference.id, definition.binding);
+        self.bindings
+            .insert(reference.id.clone(), definition.binding);
         Ok(reference)
     }
 }

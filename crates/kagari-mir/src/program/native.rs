@@ -30,8 +30,7 @@ pub(super) fn validate(
     catalog: &ProofCatalog<'_>,
     cancel: &CancellationToken,
 ) -> Result<bool, TypeTransformError> {
-    let definitions = catalog.definitions();
-    if !bridges::valid(caller, definitions, cancel)? {
+    if !bridges::valid(caller, cancel)? {
         return Ok(false);
     }
     for function in &caller.functions {
@@ -99,11 +98,7 @@ pub(super) fn validate(
                 let body = function.semantic.generic.as_ref();
                 let Some(table) = closure
                     .iter()
-                    .filter(|owner| {
-                        definitions
-                            .resolve(*implementation)
-                            .is_ok_and(|view| view.module() == &owner.identity)
-                    })
+                    .filter(|owner| implementation.module() == &owner.identity)
                     .flat_map(|owner| &owner.abi.public_items)
                     .find_map(|item| match item {
                         PublicItem::InterfaceTable(table)
@@ -112,7 +107,6 @@ pub(super) fn validate(
                             table.instantiate(
                                 arguments,
                                 body.map_or(&[], |body| body.parameters.as_slice()),
-                                definitions,
                             )
                         }
                         _ => None,
@@ -153,7 +147,7 @@ pub(super) fn validate(
         }
         if !function
             .semantic
-            .protocol_adapter_valid(Some(&function.instance), catalog.definitions())
+            .protocol_adapter_valid(Some(&function.instance))
         {
             return Ok(false);
         }
@@ -190,14 +184,13 @@ pub(super) fn validate(
     }
     let mut checked_paths = HashSet::new();
     for import in caller.native_applications() {
-        if !FoundationNative::import_allowed(import, &caller.identity, definitions) {
+        if !FoundationNative::import_allowed(import, &caller.identity) {
             return Ok(false);
         }
-        let Some(owner) = closure.iter().find(|owner| {
-            definitions
-                .resolve(import.instance.declaration)
-                .is_ok_and(|view| view.module() == &owner.identity)
-        }) else {
+        let Some(owner) = closure
+            .iter()
+            .find(|owner| import.instance.declaration.module() == &owner.identity)
+        else {
             return Ok(false);
         };
         let Some(declaration) = owner
@@ -210,16 +203,16 @@ pub(super) fn validate(
         };
         if !import.matches_declaration(declaration, catalog, cancel)?
             || (declaration.path_operation.is_some()
-                && checked_paths.insert(declaration.declaration)
+                && checked_paths.insert(&declaration.declaration)
                 && declaration
-                    .validate_path_operation(&caller.external_types, definitions)
+                    .validate_path_operation(&caller.external_types)
                     .is_err())
         {
             return Ok(false);
         }
-        if let Some(entry) = FoundationNative::for_id(import.binding, definitions)
-            && (!entry.declaration_matches(declaration, definitions)
-                || !entry.schema_matches(&owner.identity, &owner.abi.public_items, definitions))
+        if let Some(entry) = FoundationNative::for_id(&import.binding)
+            && (!entry.declaration_matches(declaration)
+                || !entry.schema_matches(&owner.identity, &owner.abi.public_items))
         {
             return Ok(false);
         }
@@ -228,7 +221,7 @@ pub(super) fn validate(
         let OperationWitness::SharedAdapter(adapter) = operation else {
             continue;
         };
-        let Some((body, required, signature)) = adapter.template(definitions) else {
+        let Some((body, required, signature)) = adapter.template() else {
             return Ok(false);
         };
         let Some(target) = closure
@@ -267,11 +260,7 @@ pub(super) fn validate(
         if callable.implementation == CallableImplementation::Script {
             let Some(target) = closure
                 .iter()
-                .find(|owner| {
-                    definitions
-                        .resolve(callable.instance.declaration)
-                        .is_ok_and(|view| view.module() == &owner.identity)
-                })
+                .find(|owner| callable.instance.declaration.module() == &owner.identity)
                 .and_then(|owner| {
                     owner
                         .functions
@@ -310,7 +299,6 @@ fn native_slots_valid(
     catalog: &ProofCatalog<'_>,
     cancel: &CancellationToken,
 ) -> Result<bool, TypeTransformError> {
-    let definitions = catalog.definitions();
     let base = module
         .abi
         .public_items
@@ -318,7 +306,7 @@ fn native_slots_valid(
         .filter_map(|item| match item {
             PublicItem::InterfaceTable(table) if table.generic_params.is_empty() => {
                 Some(ConcreteFunctionIdentity {
-                    declaration: table.declaration,
+                    declaration: table.declaration.clone(),
                     arguments: vec![],
                 })
             }
@@ -326,12 +314,7 @@ fn native_slots_valid(
         });
     for instance in base.chain(module.interface_instances.iter().cloned()) {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        if definitions
-            .resolve(instance.declaration)
-            .map_err(|_| TypeTransformError::InvalidContract)?
-            .module()
-            != &module.identity
-        {
+        if instance.declaration.module() != &module.identity {
             continue;
         }
         let Some(template) = module.abi.public_items.iter().find_map(|item| match item {
@@ -347,8 +330,7 @@ fn native_slots_valid(
         {
             continue;
         }
-        let Some(table) =
-            template.instantiate(&instance.arguments, &template.generic_params, definitions)
+        let Some(table) = template.instantiate(&instance.arguments, &template.generic_params)
         else {
             return Ok(false);
         };
@@ -356,14 +338,10 @@ fn native_slots_valid(
             if !method.generic_params.is_empty() {
                 continue;
             }
-            let declaration = definitions
-                .lookup_child(
-                    instance.declaration,
-                    DefinitionKind::Method,
-                    &method.name,
-                    0,
-                )
-                .ok_or(TypeTransformError::InvalidContract)?;
+            let declaration = instance
+                .declaration
+                .child(DefinitionKind::Method, &method.name, 0)
+                .map_err(|_| TypeTransformError::InvalidContract)?;
             let signature = Signature {
                 params: method
                     .params
@@ -380,7 +358,7 @@ fn native_slots_valid(
                         declaration,
                         arguments: instance.arguments.clone(),
                     },
-                    *binding,
+                    binding.clone(),
                 ),
                 _ => continue,
             };
@@ -426,9 +404,7 @@ fn native_slots_valid(
                     continue;
                 }
                 let mut valid = true;
-                for bound in
-                    substitution.apply_bounds(&body.bounds, catalog.definitions(), cancel)?
-                {
+                for bound in substitution.apply_bounds(&body.bounds, cancel)? {
                     valid &= catalog.constraints_hold(
                         &bound.ty,
                         &bound.constraints,

@@ -13,17 +13,14 @@ use kagari_bytecode::{
     native_input::PortableMir,
     program::verified::VerifiedBytecodeProgram,
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{ModuleIdentity, map::DefinitionContext},
-};
+use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_contract::updates::UpdateEvidence;
 use kagari_mir::{
     codec::{MIR_FORMAT_VERSION, MIR_MAGIC, MirCodecError, decode_program, encode_program},
     function::MirModule,
     instruction::{Constant, Instruction},
     program::{VerifiedMirProgram, records::MirProgram, updates as mir_updates, verify_program},
-    verify::MirVerificationErrorKind,
+    verify::{MirVerificationErrorKind, verify_mir},
 };
 use std::sync::Arc;
 
@@ -39,8 +36,8 @@ fn assert_same_bytecode(before: &VerifiedMirProgram, after: &VerifiedMirProgram)
         .map(|program| program.into_unverified())
         .unwrap();
     assert_eq!(
-        encode_program_facts(before.records(), before.definitions(), &Default::default()).unwrap(),
-        encode_program_facts(after.records(), after.definitions(), &Default::default()).unwrap()
+        encode_program_facts(&before, &Default::default()).unwrap(),
+        encode_program_facts(&after, &Default::default()).unwrap()
     );
 }
 
@@ -69,29 +66,9 @@ fn portable_program_codec_rebuilds_seals_and_preserves_canonical_lowering() {
         );
         assert_same_bytecode(&original, &decoded);
         for (a, b) in original.modules().iter().zip(decoded.modules()) {
-            assert_eq!(a.definitions().id(), original.definitions().id());
-            assert_eq!(b.definitions().id(), decoded.definitions().id());
             for function in &a.functions {
                 let recreated = &b.functions[function.id.index()];
-                assert_ne!(
-                    function.instance.declaration,
-                    recreated.instance.declaration
-                );
-                assert!(
-                    b.definitions()
-                        .resolve(function.instance.declaration)
-                        .is_err()
-                );
-                assert_eq!(
-                    a.definitions()
-                        .resolve(function.instance.declaration)
-                        .unwrap()
-                        .to_name(),
-                    b.definitions()
-                        .resolve(recreated.instance.declaration)
-                        .unwrap()
-                        .to_name(),
-                );
+                assert_eq!(function.instance, recreated.instance);
                 let facts = b.analysis(function.id).unwrap();
                 assert_eq!(facts.block(function.entry).unwrap().start_offset(), 0);
                 assert_eq!(
@@ -106,25 +83,23 @@ fn portable_program_codec_rebuilds_seals_and_preserves_canonical_lowering() {
             .find(|module| !module.functions.is_empty())
             .unwrap()
             .clone();
-        let declaration = retained.functions[0].instance.declaration;
-        let expected = retained
-            .definitions()
-            .resolve(declaration)
+        let expected = original
+            .modules()
+            .iter()
+            .find(|module| module.identity == retained.identity)
             .unwrap()
-            .to_name();
+            .functions[0]
+            .instance
+            .declaration
+            .clone();
         drop(decoded);
-        assert_eq!(
-            retained
-                .definitions()
-                .resolve(declaration)
-                .unwrap()
-                .to_name(),
-            expected
-        );
+        assert_eq!(retained.functions[0].instance.declaration, expected);
         let cancelled = CancellationToken::default();
         cancelled.cancel();
-        assert!(matches!(retained.to_unverified(&cancelled), Err(error)
-            if error.kind == MirVerificationErrorKind::Cancelled));
+        assert!(
+            matches!(verify_mir(retained.into_unverified(), &cancelled), Err(error)
+            if error.kind == MirVerificationErrorKind::Cancelled)
+        );
     }
 }
 
@@ -142,7 +117,6 @@ fn codec_retains_unicode_origins_without_retaining_source_objects() {
 
 #[test]
 fn codec_rejects_old_versions_trailing_data_truncation_and_cancelled_work() {
-    let context = DefinitionContext::new().unwrap();
     // Exhaust every truncation offset of a small, source-free dependency graph.
     // The compiled stdlib closure is exercised by the semantic roundtrip tests.
     let root = ModuleIdentity::single_file("wire-root");
@@ -177,7 +151,6 @@ fn codec_rejects_old_versions_trailing_data_truncation_and_cancelled_work() {
             ],
             exports: Default::default(),
         },
-        &context,
         &Default::default(),
     )
     .unwrap();
@@ -246,16 +219,13 @@ fn codec_rejects_impossible_module_counts_before_element_decoding() {
 
 #[test]
 fn native_preparation_requires_canonical_semantics_not_independent_valid_payloads() {
-    let context = DefinitionContext::new().unwrap();
     let original = program("pub fn main(x: i32) -> i32 { if x < 42 { x + 1 } else { x - 1 } }");
     let other = program("pub fn main(x: i32) -> i32 { if x < 43 { x + 1 } else { x - 1 } }");
     let wire = encode_program(&original, &Default::default()).unwrap();
     let bytecode = VerifiedBytecodeProgram::new(
         lower_program_to_bytecode(&original, &Default::default())
             .map(|program| program.into_unverified())
-            .map(|metadata| common::adopt_bytecode(&context, metadata))
             .unwrap(),
-        &context,
         &Default::default(),
     )
     .unwrap();
@@ -264,9 +234,7 @@ fn native_preparation_requires_canonical_semantics_not_independent_valid_payload
     let different_bytecode = VerifiedBytecodeProgram::new(
         lower_program_to_bytecode(&other, &Default::default())
             .map(|program| program.into_unverified())
-            .map(|metadata| common::adopt_bytecode(&context, metadata))
             .unwrap(),
-        &context,
         &Default::default(),
     )
     .unwrap();
@@ -286,7 +254,7 @@ fn native_preparation_requires_canonical_semantics_not_independent_valid_payload
             .any(|instruction| matches!(instruction, BytecodeInstruction::BinaryOperands { .. }))
     );
     for change_mapping in 0..3 {
-        let mut changed_origin = common::adopt_bytecode(&context, bytecode.to_unverified());
+        let mut changed_origin = bytecode.to_unverified();
         let module = &mut changed_origin.modules[changed_origin.root.index()];
         match change_mapping {
             0 => module.source_name.push_str("-changed"),
@@ -305,15 +273,15 @@ fn native_preparation_requires_canonical_semantics_not_independent_valid_payload
                 *negated = !*negated;
             }
         }
-        common::project_bytecode(&context, &mut changed_origin);
+        common::project_bytecode(&mut changed_origin);
         let changed_origin =
-            VerifiedBytecodeProgram::new(changed_origin, &context, &Default::default()).unwrap();
+            VerifiedBytecodeProgram::new(changed_origin, &Default::default()).unwrap();
         assert!(matches!(
             verify_native_input(&wire, &changed_origin, &Default::default()),
             Err(NativeInputError::Mismatch)
         ));
     }
-    let mut changed_exports = common::adopt_bytecode(&context, bytecode.to_unverified());
+    let mut changed_exports = bytecode.to_unverified();
     let root = changed_exports.modules[changed_exports.root.index()]
         .identity
         .clone();
@@ -326,18 +294,18 @@ fn native_preparation_requires_canonical_semantics_not_independent_valid_payload
     let declaration = names.remove("main").unwrap();
     names.insert("renamed".into(), declaration);
     let changed_exports =
-        VerifiedBytecodeProgram::new(changed_exports, &context, &Default::default()).unwrap();
+        VerifiedBytecodeProgram::new(changed_exports, &Default::default()).unwrap();
     // Identical bodies and declarations do not permit a different public-path contract.
     assert!(matches!(
         verify_native_input(&wire, &changed_exports, &Default::default()),
         Err(NativeInputError::Mismatch)
     ));
-    let mut forged = common::adopt_bytecode(&context, bytecode.to_unverified());
+    let mut forged = bytecode.to_unverified();
     forged.modules[forged.root.index()].functions[0]
         .instructions
         .clear();
     assert!(matches!(
-        VerifiedBytecodeProgram::new(forged, &context, &Default::default()),
+        VerifiedBytecodeProgram::new(forged, &Default::default()),
         Err(ArtifactValidationError::Bytecode(_))
     ));
     let cancel = CancellationToken::default();
@@ -350,7 +318,6 @@ fn native_preparation_requires_canonical_semantics_not_independent_valid_payload
 
 #[test]
 fn codec_preserves_float_bits_and_constant_pool_identity() {
-    let context = DefinitionContext::new().unwrap();
     for (ty, pairs) in [
         (
             "f32",
@@ -374,7 +341,7 @@ fn codec_preserves_float_bits_and_constant_pool_identity() {
                 "fn main() -> {ty} {{ val a: {ty} = 0.0; val b: {ty} = 1.0; a + b }}"
             ));
             let root = original.root().clone();
-            let mut modules = common::adopt(&context, original.into_unverified());
+            let mut modules = original.into_unverified();
             let mut bits = [first, second].into_iter();
             let slot = modules
                 .modules
@@ -402,18 +369,15 @@ fn codec_preserves_float_bits_and_constant_pool_identity() {
             modules.update_evidence = mir_updates::refresh(
                 &modules.modules,
                 &modules.update_evidence,
-                &context.snapshot(),
                 &Default::default(),
             )
             .unwrap();
-            let original = verify_program(modules, &context, &Default::default()).unwrap();
+            let original = verify_program(modules, &Default::default()).unwrap();
             let wire = encode_program(&original, &Default::default()).unwrap();
             let bytecode = VerifiedBytecodeProgram::new(
                 lower_program_to_bytecode(&original, &Default::default())
                     .map(|program| program.into_unverified())
-                    .map(|metadata| common::adopt_bytecode(&context, metadata))
                     .unwrap(),
-                &context,
                 &Default::default(),
             )
             .unwrap();
@@ -425,7 +389,7 @@ fn codec_preserves_float_bits_and_constant_pool_identity() {
             );
             let decoded = verify_native_input(&wire, &bytecode, &Default::default()).unwrap();
             assert_same_bytecode(&original, &decoded);
-            let mut changed = common::adopt_bytecode(&context, bytecode.to_unverified());
+            let mut changed = bytecode.to_unverified();
             let module = &mut changed.modules[changed.root.index()];
             // Indexed instructions keep their identity while the authoritative
             // pool changes, including NaN payloads and signed zero.
@@ -437,9 +401,8 @@ fn codec_preserves_float_bits_and_constant_pool_identity() {
                     constant => panic!("expected float constant, got {constant:?}"),
                 }
             }
-            common::project_bytecode(&context, &mut changed);
-            let changed =
-                VerifiedBytecodeProgram::new(changed, &context, &Default::default()).unwrap();
+            common::project_bytecode(&mut changed);
+            let changed = VerifiedBytecodeProgram::new(changed, &Default::default()).unwrap();
             assert!(matches!(
                 verify_native_input(&wire, &changed, &Default::default()),
                 Err(NativeInputError::Mismatch)
@@ -450,8 +413,6 @@ fn codec_preserves_float_bits_and_constant_pool_identity() {
 
 #[test]
 fn artifact_integrity_does_not_substitute_for_native_correspondence() {
-    let context = DefinitionContext::new().unwrap();
-
     for (first_source, second_source) in [
         ("fn main() -> i32 { 42 }", "fn main() -> i32 { 43 }"),
         (
@@ -461,20 +422,15 @@ fn artifact_integrity_does_not_substitute_for_native_correspondence() {
     ] {
         let first = program(first_source);
         let second = program(second_source);
-        check_native_correspondence(&context, &first, &second);
+        check_native_correspondence(&first, &second);
     }
 }
 
-fn check_native_correspondence(
-    context: &DefinitionContext,
-    first: &VerifiedMirProgram,
-    second: &VerifiedMirProgram,
-) {
+fn check_native_correspondence(first: &VerifiedMirProgram, second: &VerifiedMirProgram) {
     for (mir, matches) in [(first, true), (second, false)] {
         let artifact = KbcArtifact::from_program(
             lower_program_to_bytecode(first, &Default::default())
                 .map(|program| program.into_unverified())
-                .map(|metadata| common::adopt_bytecode(context, metadata))
                 .unwrap(),
             ArtifactBuildOptions {
                 portable_mir: Some(PortableMir {
@@ -482,15 +438,12 @@ fn check_native_correspondence(
                 }),
                 ..Default::default()
             },
-            context,
             &Default::default(),
         )
         .unwrap();
-        let decoded = KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap())
-            .map(|metadata| common::adopt(context, metadata))
-            .unwrap();
+        let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
         let decoded = decoded
-            .into_verified(&Default::default(), context, &Default::default())
+            .into_verified(&Default::default(), &Default::default())
             .unwrap();
         let result = verify_native_input(
             &decoded.portable_mir().unwrap().bytes,

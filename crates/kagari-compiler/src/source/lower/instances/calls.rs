@@ -1,6 +1,6 @@
 //! Plan ordinary calls into canonical shared entries when caller types are symbolic.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::{identity::table::DefinitionId, span::Span};
+use kagari_common::{identity::definition::DefinitionId, span::Span};
 use kagari_contract::{callable::shared::SharedCall, types::ConcreteFunctionIdentity};
 use kagari_hir::{
     aggregates::traits::MethodDefault,
@@ -64,7 +64,7 @@ impl InstancePlanner<'_> {
         }
 
         let module = self
-            .declaration_module(declaration)
+            .declaration_module(&declaration)
             .ok_or(MirLoweringError::MissingBinding("direct function module"))?;
         if let Some(ResolvedName::Function(id)) = module
             .environment()
@@ -83,14 +83,14 @@ impl InstancePlanner<'_> {
             }
         } else if !self
             .catalog
-            .default_method(&self.definitions(), &declaration)
+            .default_method(&declaration)
             .is_some_and(|(_, method)| method.default == Some(MethodDefault::Script))
         {
             return Err(MirLoweringError::MissingBinding(
                 "direct function declaration",
             ));
         }
-        if self.owns(declaration) {
+        if self.owns(&declaration) {
             Ok(CallTarget::Function(self.enqueue_declaration(
                 &declaration,
                 arguments,
@@ -119,7 +119,7 @@ impl InstancePlanner<'_> {
         span: Span,
     ) -> Result<SharedCall, MirLoweringError> {
         let invalid = || MirLoweringError::MissingBinding("shared function declaration");
-        let module = self.declaration_module(*declaration).ok_or_else(invalid)?;
+        let module = self.declaration_module(declaration).ok_or_else(invalid)?;
         let (parameters, bounds) = if let Some(ResolvedName::Function(id)) = module
             .environment()
             .declarations()
@@ -134,7 +134,7 @@ impl InstancePlanner<'_> {
         } else {
             let (implementation, method) = self
                 .catalog
-                .default_method(&self.definitions(), declaration)
+                .default_method(declaration)
                 .ok_or_else(invalid)?;
             match method.default {
                 Some(MethodDefault::Script) => {}
@@ -151,7 +151,7 @@ impl InstancePlanner<'_> {
                 .cloned()
                 .zip(implementation.trait_type.arguments.iter().cloned())
                 .collect();
-            inherited.insert_receiver(method.owner, implementation.for_type.clone());
+            inherited.insert_receiver(method.owner.clone(), implementation.for_type.clone());
             let mut bounds = implementation.bounds.clone();
             for (ty, constraints) in &method.bounds {
                 let apply = |ty: &TypeId| {
@@ -180,7 +180,7 @@ impl InstancePlanner<'_> {
             .enumerate()
             .map(|(position, parameter)| {
                 TypeId::Generic(GenericParameterType {
-                    owner: *declaration,
+                    owner: declaration.clone(),
                     position,
                     name: parameter.name.clone(),
                 })
@@ -201,12 +201,12 @@ impl InstancePlanner<'_> {
                     import.receiver_access,
                 )
             } else {
-                if self.owns(*declaration) {
+                if self.owns(declaration) {
                     self.enqueue_declaration(declaration, canonical, span)?;
                 }
                 (
                     ConcreteFunctionIdentity {
-                        declaration: *declaration,
+                        declaration: declaration.clone(),
                         arguments: vec![],
                     },
                     CallableImplementation::Script,

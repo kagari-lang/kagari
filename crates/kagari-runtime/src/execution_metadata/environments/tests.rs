@@ -5,6 +5,7 @@ use crate::{
     objects::interfaces::description::InterfaceResultBinding,
     test_support::update_programs as programs,
 };
+use crate::{module::ExecutableModule, test_support::layouts::detached_metadata_owner};
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
     module::CallableTarget,
@@ -12,12 +13,12 @@ use kagari_bytecode::{
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use rstest::rstest;
 
-fn empty(runtime: &Runtime) -> EnvironmentRecord {
-    EnvironmentRecord::new(&runtime.definition_context().snapshot(), vec![], vec![]).unwrap()
+fn empty(owner: &ExecutableModule) -> EnvironmentRecord {
+    EnvironmentRecord::new(owner, vec![], vec![]).unwrap()
 }
 
-fn with_parent(runtime: &Runtime, parent: &AdmittedEnvironment) -> EnvironmentRecord {
-    let mut record = empty(runtime);
+fn with_parent(owner: &ExecutableModule, parent: &AdmittedEnvironment) -> EnvironmentRecord {
+    let mut record = empty(owner);
     record.include(Some(parent.facts().clone())).unwrap();
     record
 }
@@ -25,13 +26,14 @@ fn with_parent(runtime: &Runtime, parent: &AdmittedEnvironment) -> EnvironmentRe
 #[test]
 fn actual_parent_edges_survive_independent_sources_and_only_genuine_host_roots_reopen_them() {
     let mut runtime = Runtime::default();
+    let owner = detached_metadata_owner(&mut runtime);
     let parent_source = runtime.memory.enter_execution(&runtime.resources).unwrap();
-    let record = empty(&runtime);
+    let record = empty(&owner);
     let parent = runtime
         .alloc_environment(parent_source, record, &[])
         .unwrap();
     let child_source = runtime.memory.enter_execution(&runtime.resources).unwrap();
-    let record = with_parent(&runtime, &parent);
+    let record = with_parent(&owner, &parent);
     let child = runtime
         .alloc_environment(
             child_source,
@@ -116,7 +118,7 @@ fn actual_parent_edges_survive_independent_sources_and_only_genuine_host_roots_r
         RuntimeErrorKind::ModuleValidation
     );
     let new_source = runtime.memory.enter_execution(&runtime.resources).unwrap();
-    let record = with_parent(&runtime, &child);
+    let record = with_parent(&owner, &child);
     assert_eq!(
         runtime
             .alloc_environment(
@@ -146,7 +148,7 @@ fn actual_parent_edges_survive_independent_sources_and_only_genuine_host_roots_r
     assert_eq!(copied.facts().id, child.facts().id);
     assert_eq!(runtime.gc_stats().objects, objects);
     assert_eq!(runtime.gc_stats().root_registrations, 1);
-    let record = with_parent(&runtime, &child);
+    let record = with_parent(&owner, &child);
     let grandchild = runtime
         .alloc_environment(
             new_source,
@@ -184,11 +186,12 @@ fn actual_parent_edges_survive_independent_sources_and_only_genuine_host_roots_r
 #[test]
 fn environment_publication_admits_original_sources_before_allocating_or_reusing_storage() {
     let mut runtime = Runtime::default();
+    let owner = detached_metadata_owner(&mut runtime);
     let execution = runtime.memory.enter_execution(&runtime.resources).unwrap();
-    let record = empty(&runtime);
+    let record = empty(&owner);
     let parent = runtime.alloc_environment(execution, record, &[]).unwrap();
     let before = runtime.gc_stats();
-    let record = with_parent(&runtime, &parent);
+    let record = with_parent(&owner, &parent);
     assert_eq!(
         runtime
             .alloc_environment(execution, record, &[])
@@ -218,12 +221,13 @@ fn environment_publication_admits_original_sources_before_allocating_or_reusing_
         before.root_registrations
     );
     let mut foreign = Runtime::default();
+    let foreign_owner = detached_metadata_owner(&mut foreign);
     let foreign_execution = foreign.memory.enter_execution(&foreign.resources).unwrap();
-    let record = empty(&foreign);
+    let record = empty(&foreign_owner);
     let foreign_parent = foreign
         .alloc_environment(foreign_execution, record, &[])
         .unwrap();
-    let record = with_parent(&runtime, &parent);
+    let record = with_parent(&owner, &parent);
     assert_eq!(
         runtime
             .alloc_environment(
@@ -242,7 +246,7 @@ fn environment_publication_admits_original_sources_before_allocating_or_reusing_
         .retire_execution(&runtime.resources, execution)
         .unwrap();
     let replacement_execution = runtime.memory.enter_execution(&runtime.resources).unwrap();
-    let record = empty(&runtime);
+    let record = empty(&owner);
     let replacement = runtime
         .alloc_environment(replacement_execution, record, &[])
         .unwrap();
@@ -257,7 +261,7 @@ fn environment_publication_admits_original_sources_before_allocating_or_reusing_
             .kind(),
         RuntimeErrorKind::ModuleValidation
     );
-    let record = with_parent(&runtime, &parent);
+    let record = with_parent(&owner, &parent);
     let before = runtime.gc_stats().objects;
     assert_eq!(
         runtime
@@ -307,9 +311,11 @@ fn unreachable_environment_objects_contribute_to_runtime_collection_pressure(
     let mut config = RuntimeConfig::default();
     config.gc.collection_threshold = threshold;
     let mut runtime = Runtime::new(config);
+    let owner = detached_metadata_owner(&mut runtime);
+    let initial_cycles = runtime.gc_stats().completed_cycles;
     for _ in 0..64 {
         let execution = runtime.memory.enter_execution(&runtime.resources).unwrap();
-        let record = empty(&runtime);
+        let record = empty(&owner);
         runtime.alloc_environment(execution, record, &[]).unwrap();
         runtime
             .memory
@@ -319,10 +325,10 @@ fn unreachable_environment_objects_contribute_to_runtime_collection_pressure(
     }
     let stats = runtime.gc_stats();
     if threshold.is_some() {
-        assert!(stats.completed_cycles > 0);
+        assert!(stats.completed_cycles > initial_cycles);
         assert!(stats.objects < 64);
     } else {
-        assert_eq!(stats.completed_cycles, 0);
+        assert_eq!(stats.completed_cycles, initial_cycles);
         assert_eq!(stats.objects, 64);
     }
     assert_eq!(stats.root_registrations, 0);
@@ -333,12 +339,13 @@ fn unreachable_environment_objects_contribute_to_runtime_collection_pressure(
 #[test]
 fn an_admitted_environment_handle_cannot_keep_runtime_alive_or_authorize_foreign_access() {
     let mut runtime = Runtime::default();
+    let owner = detached_metadata_owner(&mut runtime);
     let execution = runtime.memory.enter_execution(&runtime.resources).unwrap();
-    let record = empty(&runtime);
+    let record = empty(&owner);
     let environment = runtime.alloc_environment(execution, record, &[]).unwrap();
-    let owner = runtime.resources().lifetime_probe();
+    let probe = runtime.resources().lifetime_probe();
     drop(runtime);
-    assert!(owner.upgrade().is_none());
+    assert!(probe.upgrade().is_none());
     let mut foreign = Runtime::default();
     assert_eq!(
         foreign
@@ -375,7 +382,7 @@ fn transported_environments_keep_lexical_providers_and_retire_with_preparation()
             table
                 .methods
                 .iter()
-                .any(|method| old.definition_name(method.method) == Some("read"))
+                .any(|method| method.method.name() == Some("read"))
         })
         .unwrap();
     let binding = InterfaceResultBinding {
@@ -394,7 +401,7 @@ fn transported_environments_keep_lexical_providers_and_retire_with_preparation()
             }],
         )
         .unwrap();
-    let mut record = empty(&runtime);
+    let mut record = empty(&old);
     record.set_constructions(ConstructionScope::new(&old));
     record.add_receiver(dictionary.record()).unwrap();
     let environment = runtime
@@ -455,7 +462,7 @@ fn transported_environments_keep_lexical_providers_and_retire_with_preparation()
             snapshot.operation_slot(
                 &operation.receiver_identity.transported(&mapping).unwrap(),
                 &mapping
-                    .remap_closed(&operation.interface_key, &Default::default())
+                    .remap_applied(&operation.interface_key, &Default::default())
                     .unwrap(),
                 operation.slot,
             ),
@@ -553,7 +560,7 @@ fn shared_preparation_reuses_protected_environments_and_reconstructs_expired_cac
     let execution = runtime.memory.enter_execution(&runtime.resources).unwrap();
     let types = vec![Ty::Builtin(BuiltinType::I32); parameters.len()];
     let arguments = runtime.resolve_type_arguments(&loaded, &types).unwrap();
-    let mut record = EnvironmentRecord::new(loaded.definitions(), parameters, arguments).unwrap();
+    let mut record = EnvironmentRecord::new(&loaded, parameters, arguments).unwrap();
     record.set_constructions(ConstructionScope::new(&loaded));
     let caller = runtime
         .alloc_environment(

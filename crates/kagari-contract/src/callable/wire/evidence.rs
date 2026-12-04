@@ -16,8 +16,8 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
 use kagari_types::declaration::wire::native::NativeCallableRequirementRecord;
@@ -73,7 +73,7 @@ impl EvidenceRecord {
         value: &OperationWitness,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         Self::encode(EvidenceRef::Operation(value), encoding, cancel)
     }
 
@@ -81,7 +81,7 @@ impl EvidenceRecord {
         value: &ConstructionWitness,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         Self::encode(EvidenceRef::Construction(value), encoding, cancel)
     }
 
@@ -89,7 +89,7 @@ impl EvidenceRecord {
         value: EvidenceRef<'_>,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         value.check_shape(cancel)?;
         let mut pending = vec![value];
         let mut nodes = Vec::new();
@@ -165,10 +165,10 @@ impl EvidenceRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<OperationWitness, DefinitionMappingError> {
+    ) -> Result<OperationWitness, DefinitionReferenceError> {
         match self.decode(decoding, cancel)? {
             Evidence::Operation(value) => Ok(value),
-            _ => Err(DefinitionMappingError::InvalidContract),
+            _ => Err(DefinitionReferenceError::InvalidContract),
         }
     }
 
@@ -176,10 +176,10 @@ impl EvidenceRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<ConstructionWitness, DefinitionMappingError> {
+    ) -> Result<ConstructionWitness, DefinitionReferenceError> {
         match self.decode(decoding, cancel)? {
             Evidence::Construction(value) => Ok(value),
-            _ => Err(DefinitionMappingError::InvalidContract),
+            _ => Err(DefinitionReferenceError::InvalidContract),
         }
     }
 
@@ -187,9 +187,9 @@ impl EvidenceRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<Evidence, DefinitionMappingError> {
+    ) -> Result<Evidence, DefinitionReferenceError> {
         if self.nodes.len() > 4096 {
-            return Err(DefinitionMappingError::LimitExceeded);
+            return Err(DefinitionReferenceError::LimitExceeded);
         }
         let mut pending: Vec<(Evidence, usize)> = Vec::new();
         for node in self.nodes.into_iter().rev() {
@@ -219,7 +219,7 @@ impl EvidenceRecord {
             if operation_count > pending.len()
                 || construction_count > pending.len() - operation_count
             {
-                return Err(DefinitionMappingError::InvalidContract);
+                return Err(DefinitionReferenceError::InvalidContract);
             }
             let mut depth = 0;
             let mut operations = Vec::new();
@@ -227,17 +227,17 @@ impl EvidenceRecord {
             for index in 0..operation_count + construction_count {
                 let (child, child_depth) = pending
                     .pop()
-                    .ok_or(DefinitionMappingError::InvalidContract)?;
+                    .ok_or(DefinitionReferenceError::InvalidContract)?;
                 depth = depth.max(child_depth + 1);
                 if depth > 64 {
-                    return Err(DefinitionMappingError::LimitExceeded);
+                    return Err(DefinitionReferenceError::LimitExceeded);
                 }
                 match child {
                     Evidence::Operation(value) if index < operation_count => operations.push(value),
                     Evidence::Construction(value) if index >= operation_count => {
                         constructions.push(value)
                     }
-                    _ => return Err(DefinitionMappingError::InvalidContract),
+                    _ => return Err(DefinitionReferenceError::InvalidContract),
                 }
             }
             let value =
@@ -282,11 +282,11 @@ impl EvidenceRecord {
             pending.push((value, depth));
         }
         if pending.len() != 1 {
-            return Err(DefinitionMappingError::InvalidContract);
+            return Err(DefinitionReferenceError::InvalidContract);
         }
         Ok(pending
             .pop()
-            .ok_or(DefinitionMappingError::InvalidContract)?
+            .ok_or(DefinitionReferenceError::InvalidContract)?
             .0)
     }
 }

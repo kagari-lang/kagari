@@ -1,7 +1,7 @@
 use crate::source::elaborate::model::{CheckedLocal, ValueBinding};
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
 use kagari_abi::representation::ValueType;
-use kagari_common::{identity::table::DefinitionId, span::Span};
+use kagari_common::{identity::definition::DefinitionId, span::Span};
 use kagari_contract::{
     operations::{BinaryOp, UnaryOp},
     representation::semantic_representation,
@@ -54,13 +54,9 @@ impl FunctionLowerer<'_, '_> {
     ) -> Result<DefinitionId, MirLoweringError> {
         self.planner
             .catalog
-            .trait_(
-                &protocol
-                    .definition(&self.planner.definitions())
-                    .ok_or(MirLoweringError::MissingBinding("protocol identity"))?,
-            )
+            .trait_(&protocol.definition())
             .and_then(|contract| contract.methods.get(slot))
-            .map(|method| method.id)
+            .map(|method| method.id.clone())
             .ok_or(MirLoweringError::MissingBinding("checked protocol method"))
     }
 
@@ -182,7 +178,6 @@ impl FunctionLowerer<'_, '_> {
                 body.types_valid(
                     [&self.planner.encode_type(ty)],
                     &self.planner.options.cancel,
-                    &self.planner.definitions(),
                 )
             })
         {

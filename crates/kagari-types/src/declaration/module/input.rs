@@ -13,17 +13,15 @@ use crate::{
             signature::{FnDeclRecord, GenericBoundRecord, GenericParamRecord},
         },
     },
-    ty::wire::WireType,
+    ty::{identity::wire_error, wire::WireType},
 };
 use bincode::{DefaultOptions, Options};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         ModuleIdentity,
-        mapping::{DefinitionMappingError, check_cancel},
-        scoped::DefinitionReferences,
-        table::{DefinitionTable, wire::DefinitionEncoding},
-        wire::PortableDefinitionRef,
+        references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
+        wire::{DefinitionEncoding, PortableDefinitionRef, PortableDefinitionTable},
     },
 };
 use serde::Serialize;
@@ -73,24 +71,23 @@ impl ModuleDecl {
     /// Returns cancellation, invalid identity/type shape or serialization errors.
     pub fn compiler_input_bytes(
         &self,
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
-    ) -> Result<Vec<u8>, DefinitionMappingError> {
+    ) -> Result<Vec<u8>, DefinitionReferenceError> {
         let mut references = BTreeSet::new();
         self.visit_definition_ids(
             &mut |id| {
-                references.insert(*id);
+                references.insert(id.clone());
                 Ok(())
             },
             cancel,
         )?;
-        let encoding = definitions.encode(references)?;
+        let encoding = PortableDefinitionTable::encode(&references).map_err(wire_error)?;
         let input = ModuleInput::encode(self, &encoding, cancel)?;
         check_cancel(cancel)?;
         let bytes = DefaultOptions::new()
             .with_fixint_encoding()
             .serialize(&(encoding.table, input))
-            .map_err(|_| DefinitionMappingError::InvalidContract)?;
+            .map_err(|_| DefinitionReferenceError::InvalidContract)?;
         check_cancel(cancel)?;
         Ok(bytes)
     }
@@ -101,7 +98,7 @@ impl<'a> ModuleInput<'a> {
         value: &'a ModuleDecl,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         // Exhaustive destructuring requires new owned fields to choose their input policy.
         let ModuleDecl {
             prelude,
@@ -137,11 +134,11 @@ impl<'a> ModuleInput<'a> {
                 .iter()
                 .map(|(id, op)| {
                     Ok((
-                        encoding.reference(*id)?,
+                        encoding.reference(id).map_err(wire_error)?,
                         NativePathOperationRecord::encode(op, encoding, cancel)?,
                     ))
                 })
-                .collect::<Result<_, DefinitionMappingError>>()?,
+                .collect::<Result<_, DefinitionReferenceError>>()?,
             paths: paths
                 .iter()
                 .map(|path| PathDeclarationRecord::encode(path, encoding, cancel))
@@ -155,9 +152,12 @@ impl<'a> ModuleInput<'a> {
                         NameNamespace::Type => 0,
                         NameNamespace::Value => 1,
                     };
-                    Ok(((namespace, name.name.as_str()), encoding.reference(*id)?))
+                    Ok((
+                        (namespace, name.name.as_str()),
+                        encoding.reference(id).map_err(wire_error)?,
+                    ))
                 })
-                .collect::<Result<_, DefinitionMappingError>>()?,
+                .collect::<Result<_, DefinitionReferenceError>>()?,
             traits: traits
                 .iter()
                 .map(|value| TraitDefRecord::encode(value, encoding, cancel))
@@ -174,32 +174,32 @@ impl<'a> ModuleInput<'a> {
                 .iter()
                 .map(|(id, body)| {
                     Ok((
-                        encoding.reference(*id)?,
+                        encoding.reference(id).map_err(wire_error)?,
                         ScriptExprRecord::encode(body, encoding, cancel)?,
                     ))
                 })
-                .collect::<Result<_, DefinitionMappingError>>()?,
+                .collect::<Result<_, DefinitionReferenceError>>()?,
             private_functions: private_functions
                 .iter()
                 .map(|id| {
                     check_cancel(cancel)?;
-                    Ok(encoding.reference(*id)?)
+                    encoding.reference(id).map_err(wire_error)
                 })
-                .collect::<Result<_, DefinitionMappingError>>()?,
+                .collect::<Result<_, DefinitionReferenceError>>()?,
             module_documentation,
             documentation: documentation
                 .iter()
                 .map(|(id, text)| {
                     check_cancel(cancel)?;
-                    Ok((encoding.reference(*id)?, text.as_str()))
+                    Ok((encoding.reference(id).map_err(wire_error)?, text.as_str()))
                 })
-                .collect::<Result<_, DefinitionMappingError>>()?,
+                .collect::<Result<_, DefinitionReferenceError>>()?,
             callable_requirements: callable_requirements
                 .iter()
                 .map(|(id, requirements)| {
                     check_cancel(cancel)?;
                     Ok((
-                        encoding.reference(*id)?,
+                        encoding.reference(id).map_err(wire_error)?,
                         requirements
                             .iter()
                             .map(|value| {
@@ -208,17 +208,17 @@ impl<'a> ModuleInput<'a> {
                             .collect::<Result<_, _>>()?,
                     ))
                 })
-                .collect::<Result<_, DefinitionMappingError>>()?,
+                .collect::<Result<_, DefinitionReferenceError>>()?,
             concrete_results: concrete_results
                 .iter()
                 .map(|(id, ty)| {
                     check_cancel(cancel)?;
                     Ok((
-                        encoding.reference(*id)?,
+                        encoding.reference(id).map_err(wire_error)?,
                         WireType::encode(ty, encoding, cancel)?,
                     ))
                 })
-                .collect::<Result<_, DefinitionMappingError>>()?,
+                .collect::<Result<_, DefinitionReferenceError>>()?,
         })
     }
 }
@@ -228,7 +228,7 @@ impl ImplementationInput {
         value: &ImplDecl,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         let ImplDecl {
             generic_params,
             bounds,
@@ -280,11 +280,13 @@ impl ScriptExprRecord {
         value: &ScriptExpr,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match value {
             ScriptExpr::Name(name) => Self::Name(name.clone()),
-            ScriptExpr::Definition(id) => Self::Definition(encoding.reference(*id)?),
+            ScriptExpr::Definition(id) => {
+                Self::Definition(encoding.reference(id).map_err(wire_error)?)
+            }
             ScriptExpr::TraitMethod {
                 receiver,
                 interface,
@@ -292,7 +294,7 @@ impl ScriptExprRecord {
             } => Self::TraitMethod {
                 receiver: WireType::encode(receiver, encoding, cancel)?,
                 interface: NominalTyRecord::encode(interface, encoding, cancel)?,
-                member: encoding.reference(*member)?,
+                member: encoding.reference(member).map_err(wire_error)?,
             },
             ScriptExpr::Call {
                 callee,
@@ -329,35 +331,28 @@ mod tests {
     use kagari_common::{
         cancellation::CancellationToken,
         identity::{
-            DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
+            DefinitionKind, ModuleIdentity, definition::DefinitionId,
+            references::DefinitionReferenceError,
         },
     };
 
-    fn input(reverse: bool) -> DefinitionMetadata<ModuleDecl> {
-        let context = DefinitionContext::new().unwrap();
+    fn input(reverse: bool) -> ModuleDecl {
         let identity = ModuleIdentity::single_file("provider");
-        let root = context.intern_root(&identity).unwrap();
+        let root = DefinitionId::root(identity.clone()).unwrap();
         let names = if reverse { ["b", "a"] } else { ["a", "b"] };
-        if reverse {
-            context
-                .intern_child(root, DefinitionKind::Function, "unrelated", 0)
-                .unwrap();
-        }
         let mut module = ModuleDecl::new(identity);
         for name in names {
-            let id = context
-                .intern_child(root, DefinitionKind::Function, name, 0)
-                .unwrap();
+            let id = root.child(DefinitionKind::Function, name, 0).unwrap();
             module
                 .documentation
-                .insert(id, format!("documentation for {name}"));
+                .insert(id.clone(), format!("documentation for {name}"));
             module
                 .concrete_results
-                .insert(id, Ty::Builtin(BuiltinType::I32));
+                .insert(id.clone(), Ty::Builtin(BuiltinType::I32));
             module
                 .exports
-                .insert(ExportName::new(NameNamespace::Value, name), id);
-            module.private_functions.insert(id);
+                .insert(ExportName::new(NameNamespace::Value, name), id.clone());
+            module.private_functions.insert(id.clone());
             module.functions.push(FnDecl {
                 host_policy: None,
                 name: name.into(),
@@ -369,23 +364,14 @@ mod tests {
                 return_type: Ty::Builtin(BuiltinType::I32),
             });
         }
-        let script = context
-            .intern_child(root, DefinitionKind::Function, "script", 0)
-            .unwrap();
-        let target = context
-            .snapshot()
-            .lookup_child(root, DefinitionKind::Function, "b", 0)
-            .unwrap();
+        let script = root.child(DefinitionKind::Function, "script", 0).unwrap();
+        let target = root.child(DefinitionKind::Function, "b", 0).unwrap();
         let mut function = module.functions[0].clone();
         function.name = "script".into();
         function.implementation = CallableImplementation::Script;
         module.functions.push(function);
-        let interface = context
-            .intern_child(root, DefinitionKind::Trait, "Transform", 0)
-            .unwrap();
-        let member = context
-            .intern_child(interface, DefinitionKind::Method, "apply", 0)
-            .unwrap();
+        let interface = root.child(DefinitionKind::Trait, "Transform", 0).unwrap();
+        let member = interface.child(DefinitionKind::Method, "apply", 0).unwrap();
         module.script_bodies.insert(
             script,
             ScriptExpr::Call {
@@ -403,48 +389,36 @@ mod tests {
             },
         );
         module.functions.sort_by(|a, b| a.name.cmp(&b.name));
-        DefinitionMetadata::checked(context.snapshot(), module, &Default::default()).unwrap()
+        module
     }
 
     #[test]
     fn native_compiler_input_uses_portable_complete_contracts() {
         let first = input(false);
         let second = input(true);
-        let encode = |value: &ModuleDecl, definitions| {
-            value
-                .compiler_input_bytes(definitions, &Default::default())
-                .unwrap()
-        };
-        let bytes = encode(first.records(), first.definitions());
-        assert_eq!(bytes, encode(second.records(), second.definitions()));
+        let encode = |value: &ModuleDecl| value.compiler_input_bytes(&Default::default()).unwrap();
+        let bytes = encode(&first);
+        assert_eq!(bytes, encode(&second));
         // Concrete selected results are compiler authority absent from a plain
         // source-signature hash. Visibility/export changes must also invalidate.
-        let mut changed = first.records().clone();
+        let mut changed = first.clone();
         *changed.concrete_results.values_mut().next().unwrap() = Ty::Builtin(BuiltinType::I64);
-        assert_ne!(bytes, encode(&changed, first.definitions()));
-        changed = first.records().clone();
+        assert_ne!(bytes, encode(&changed));
+        changed = first.clone();
         *changed.script_bodies.values_mut().next().unwrap() =
             ScriptExpr::Name("different_body".into());
-        assert_ne!(bytes, encode(&changed, first.definitions()));
-        changed = first.records().clone();
+        assert_ne!(bytes, encode(&changed));
+        changed = first.clone();
         changed.private_functions.clear();
-        assert_ne!(bytes, encode(&changed, first.definitions()));
-        changed = first.records().clone();
+        assert_ne!(bytes, encode(&changed));
+        changed = first.clone();
         changed.exports.clear();
-        assert_ne!(bytes, encode(&changed, first.definitions()));
-        assert!(
-            first
-                .records()
-                .compiler_input_bytes(second.definitions(), &Default::default())
-                .is_err()
-        );
+        assert_ne!(bytes, encode(&changed));
         let cancel = CancellationToken::default();
         cancel.cancel();
-        assert!(
-            first
-                .records()
-                .compiler_input_bytes(first.definitions(), &cancel)
-                .is_err()
+        assert_eq!(
+            first.compiler_input_bytes(&cancel),
+            Err(DefinitionReferenceError::Cancelled)
         );
     }
 }

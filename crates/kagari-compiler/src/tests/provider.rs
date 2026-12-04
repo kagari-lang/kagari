@@ -1,7 +1,4 @@
-use kagari_common::identity::{
-    ModuleIdentity, metadata::DefinitionMetadata, scoped::DefinitionReferences,
-    table::DefinitionTable,
-};
+use kagari_common::identity::ModuleIdentity;
 use kagari_hir::{
     analysis::signatures::SignatureSnapshot, compile_input::provider::project_provider_modules,
 };
@@ -59,7 +56,6 @@ pub(crate) fn catalog(
     DeclarationCatalog::from_checked_source(
         providers.into_iter().map(|provider| CheckedSourceModule {
             identity: provider.identity,
-            definitions: provider.definitions,
             types: provider.types,
             traits: provider.traits,
             implementations: provider.implementations,
@@ -103,11 +99,4 @@ pub(crate) fn i32_path(indexed: bool) -> HostPathAdapter {
                 cells.lock().unwrap()[row][column] = next;
             }))
         })
-}
-
-pub(crate) fn scoped<T: DefinitionReferences>(
-    definitions: &DefinitionTable,
-    records: T,
-) -> DefinitionMetadata<T> {
-    DefinitionMetadata::checked(definitions.clone(), records, &Default::default()).unwrap()
 }

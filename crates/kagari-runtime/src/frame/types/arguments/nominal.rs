@@ -134,7 +134,7 @@ impl Runtime {
                 ));
             }
         }
-        let scope = self.prepare_layout_scope(owner, template.declaration, arguments)?;
+        let scope = self.prepare_layout_scope(owner, template.declaration.clone(), arguments)?;
         let types = arguments
             .iter()
             .map(|argument| argument.ty().clone())
@@ -201,7 +201,7 @@ impl Runtime {
             }
             None
         } else {
-            self.prepare_layout_scope(&owner, template.declaration, &arguments)?
+            self.prepare_layout_scope(&owner, template.declaration.clone(), &arguments)?
         };
         let layout = self
             .modules

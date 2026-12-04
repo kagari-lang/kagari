@@ -30,7 +30,7 @@ pub fn update() { STATE = 5; }
             return engine.prepare(&checked, Default::default()).unwrap();
         }
         let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-        let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+        let bytes = artifact.to_bytes().unwrap();
         Compilation::from_artifact(
             KbcArtifact::from_bytes(&bytes).unwrap(),
             &Default::default(),
@@ -83,7 +83,7 @@ fn an_embedding_owned_provider_can_allocate_and_chain_checked_callbacks() {
     let artifact = artifact(
         "fn main() -> i32 { val values = provider::from_fn(2u64, |i| { [21] }); values[0u64][0u64] + values[1u64][0u64] }",
     );
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let program = Program::from_artifact(
         KbcArtifact::from_bytes(&bytes).unwrap(),
         &Default::default(),

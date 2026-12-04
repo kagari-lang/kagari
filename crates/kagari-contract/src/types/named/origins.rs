@@ -1,5 +1,6 @@
 //! Verify explicit imported-local placement against authored callable contracts.
 
+use crate::types::identity::last_segment;
 use crate::{
     decode_limits::{MAX_FUNCTIONS, MAX_TABLE_RECORDS},
     slots::FunctionTypeFacts,
@@ -14,10 +15,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::ty::substitution::TypeTransformError;
 use std::collections::{HashMap, HashSet};
@@ -30,7 +28,6 @@ pub fn validate<'a, S: FunctionTypeFacts + 'a>(
     catalog: &ProofCatalog<'_>,
     origins: &[FunctionOrigin],
     module: &ModuleIdentity,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
     functions: impl IntoIterator<Item = (&'a ConcreteFunctionIdentity, &'a S)>,
     lookup: impl Fn(DefinitionId) -> Option<&'a NamedDeclaration>,
@@ -48,14 +45,13 @@ pub fn validate<'a, S: FunctionTypeFacts + 'a>(
             SignatureScope::Linked(catalog),
             identity,
             semantic,
-            definitions,
             cancel,
             &lookup,
         ) {
             return Err(invalid);
         }
         bodies
-            .entry(identity.declaration)
+            .entry(identity.declaration.clone())
             .or_default()
             .push((identity, semantic));
     }
@@ -63,52 +59,40 @@ pub fn validate<'a, S: FunctionTypeFacts + 'a>(
     for origin in origins {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
         remaining = remaining.checked_sub(1).ok_or(invalid)?;
-        let placement = definitions.resolve(origin.placement).map_err(|_| invalid)?;
-        let authored = definitions.resolve(origin.authored).map_err(|_| invalid)?;
-        let parent = definitions
-            .parent(origin.authored)
-            .map_err(|_| invalid)?
-            .ok_or(invalid)?;
+        let placement = &origin.placement;
+        let authored = &origin.authored;
+        let parent = (origin.authored).parent().ok_or(invalid)?;
         if placement.module() != module
             || authored.module() == module
-            || !seen.insert(origin.placement)
-            || !placement
-                .last()
-                .is_some_and(|part| part.kind == DefinitionKind::Function)
-            || !authored
-                .last()
-                .is_some_and(|part| part.kind == DefinitionKind::Function)
-            || !definitions
-                .resolve(parent)
-                .map_err(|_| invalid)?
-                .last()
-                .is_some_and(|part| {
-                    matches!(
-                        part.kind,
-                        DefinitionKind::Function
-                            | DefinitionKind::Method
-                            | DefinitionKind::Static
-                            | DefinitionKind::Const
-                    )
-                })
+            || !seen.insert(origin.placement.clone())
+            || !last_segment(placement).is_some_and(|part| part.kind == DefinitionKind::Function)
+            || !last_segment(authored).is_some_and(|part| part.kind == DefinitionKind::Function)
+            || !last_segment(parent).is_some_and(|part| {
+                matches!(
+                    part.kind,
+                    DefinitionKind::Function
+                        | DefinitionKind::Method
+                        | DefinitionKind::Static
+                        | DefinitionKind::Const
+                )
+            })
         {
             return Err(invalid);
         }
-        let declaration = lookup(origin.authored).ok_or(invalid)?;
+        let declaration = lookup(origin.authored.clone()).ok_or(invalid)?;
         if !matches!(declaration.contract, NamedContract::Function(_)) {
             return Err(invalid);
         }
         for (identity, semantic) in bodies.get(&origin.placement).ok_or(invalid)? {
             remaining = remaining.checked_sub(1).ok_or(invalid)?;
             let identity = ConcreteFunctionIdentity {
-                declaration: origin.authored,
+                declaration: origin.authored.clone(),
                 arguments: identity.arguments.clone(),
             };
             if !signature_matches_with_lookup(
                 SignatureScope::Linked(catalog),
                 &identity,
                 *semantic,
-                definitions,
                 cancel,
                 &lookup,
             ) {

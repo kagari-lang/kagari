@@ -38,26 +38,21 @@ impl Layouts {
         bridges: &[MirFunction],
     ) -> Result<(), MirLoweringError> {
         let mut pending = VecDeque::new();
-        let definitions = planner.definitions();
         if !self.seeded {
-            // Catalog keys are context-local IDs. Seed the layout queue in exact
-            // definition order so snapshot history cannot change executable slots.
+            // Seed in exact definition order so hash iteration cannot change
+            // executable layout slots.
             let mut structures: Vec<_> = module
                 .environment()
                 .aggregates()
                 .structures()
                 .filter(|s| s.generic_params.is_empty())
                 .collect();
-            structures.sort_by(|left, right| {
-                definitions
-                    .compare(left.id, right.id)
-                    .expect("checked structure identities")
-            });
+            structures.sort_by(|left, right| left.id.cmp(&right.id));
             for structure in structures {
                 pending.push_back((
                     TypeId::Struct(NominalType {
                         associated_types: Default::default(),
-                        declaration: structure.id,
+                        declaration: structure.id.clone(),
                         arguments: Vec::new(),
                     }),
                     structure
@@ -73,21 +68,15 @@ impl Layouts {
                 .enumerations()
                 .filter(|item| {
                     item.generic_params.is_empty()
-                        || definitions
-                            .resolve(item.id)
-                            .is_ok_and(|view| view.module() == module.source().module_identity())
+                        || item.id.module() == module.source().module_identity()
                 })
                 .collect();
-            enumerations.sort_by(|left, right| {
-                definitions
-                    .compare(left.id, right.id)
-                    .expect("checked enum identities")
-            });
+            enumerations.sort_by(|left, right| left.id.cmp(&right.id));
             for enumeration in enumerations {
                 pending.push_back((
                     TypeId::Enum(NominalType {
                         associated_types: Default::default(),
-                        declaration: enumeration.id,
+                        declaration: enumeration.id.clone(),
                         arguments: enumeration
                             .generic_params
                             .iter()
@@ -108,17 +97,13 @@ impl Layouts {
                         .environment()
                         .aggregates()
                         .enumerations()
-                        .filter(|item| {
-                            definitions.resolve(item.id).is_ok_and(|view| {
-                                view.module() == module.source().module_identity()
-                            })
-                        })
+                        .filter(|item| item.id.module() == module.source().module_identity())
                         .flat_map(|enumeration| {
                             enumeration
                                 .generic_params
                                 .iter()
                                 .map(|parameter| GenericParam {
-                                    owner: parameter.owner,
+                                    owner: parameter.owner.clone(),
                                     position: parameter.position,
                                 })
                         }),
@@ -220,12 +205,11 @@ impl Layouts {
                     [&planner.encode_type(&ty)],
                     &self.scope,
                     &planner.options.cancel,
-                    &planner.definitions(),
                 )
             {
                 return Err(MirLoweringError::diagnostic(
                     Diagnostic::error(DiagnosticKind::UnresolvedConcreteType {
-                        type_name: ty.display_name(&planner.definitions()),
+                        type_name: ty.display_name(),
                     })
                     .with_span(span),
                 ));
@@ -257,7 +241,7 @@ impl Layouts {
                 );
                 for parameter in parameters {
                     self.scope.push(GenericParam {
-                        owner: parameter.owner,
+                        owner: parameter.owner.clone(),
                         position: parameter.position,
                     });
                     nominal.arguments.push(TypeId::Generic(parameter));
@@ -297,7 +281,7 @@ impl Layouts {
                         planner.value_type(&ty, &substitution, span)?;
                         fields.push(StructFieldLayout {
                             visibility: field.visibility,
-                            declaration: field.id,
+                            declaration: field.id.clone(),
                             name: field.name.clone(),
                             ty: planner.encode_type(&ty),
                             mutable: field.writeability.is_var(),
@@ -341,7 +325,7 @@ impl Layouts {
                         variants.push(EnumVariantLayout {
                             reports_failure: variant.reports_failure,
                             shape: variant.shape.clone(),
-                            declaration: variant.id,
+                            declaration: variant.id.clone(),
                             payload,
                         });
                         pending.extend(types.into_iter().map(|ty| (ty, span)));
@@ -364,11 +348,7 @@ impl Layouts {
                 TypeId::NativeObject(nominal) | TypeId::Trait(nominal) => {
                     pending.extend(nominal.arguments.into_iter().map(|ty| (ty, span)));
                     let mut associated: Vec<_> = nominal.associated_types.into_iter().collect();
-                    associated.sort_by(|(left, _), (right, _)| {
-                        definitions
-                            .compare(*left, *right)
-                            .expect("checked associated identities")
-                    });
+                    associated.sort_by(|(left, _), (right, _)| left.cmp(right));
                     pending.extend(associated.into_iter().map(|(_, ty)| (ty, span)));
                 }
                 _ => {}

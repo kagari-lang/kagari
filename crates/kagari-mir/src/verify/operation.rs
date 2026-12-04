@@ -41,10 +41,10 @@ pub(super) fn verify(
         && let Some(declaration) = &path.declaration
     {
         let resolved = declaration
-            .contract(&module.external_types, context.definitions)
+            .contract(&module.external_types)
             .map_err(|_| context.error(Error::InvalidHostInterface))?;
         if resolved
-            .fingerprint(context.definitions)
+            .fingerprint()
             .map_err(|_| context.error(Error::InvalidHostInterface))?
             != path.contract_fingerprint
             || path.root_ty != ValueType::HostHandle
@@ -70,18 +70,13 @@ pub(super) fn verify(
         .map_or(&[][..], |body| body.parameters.as_slice());
     if let Some(aggregate) = aggregate
         && (!aggregate.associated_types.is_empty()
-            || !types_in_scope(
-                &aggregate.arguments,
-                parameters,
-                context.cancel,
-                context.definitions,
-            ))
+            || !types_in_scope(&aggregate.arguments, parameters, context.cancel))
     {
         return Err(context.error(Error::InvalidStructInitializer));
     }
     if let Instruction::MakeArray { element, .. } | Instruction::RepeatArray { element, .. } =
         instruction
-        && !types_in_scope([element], parameters, context.cancel, context.definitions)
+        && !types_in_scope([element], parameters, context.cancel)
     {
         context.check_cancel()?;
         return Err(contract(ContractError::InvalidOperation {
@@ -111,15 +106,11 @@ pub(super) fn verify(
             {
                 return Err(invalid());
             }
-            if context
-                .definitions
-                .resolve(nominal.declaration)
-                .is_ok_and(|view| view.module() == &module.identity)
+            if nominal.declaration.module() == &module.identity
                 && type_contract(
                     &module.identity,
                     &module.abi.public_items,
                     &nominal.declaration,
-                    context.definitions,
                 )
                 .is_none_or(|ty| ty.kind != TypeDefKind::NativeStorage(NativeStorageLayout::Future))
             {
@@ -153,16 +144,11 @@ pub(super) fn verify(
             {
                 return Err(invalid());
             }
-            if context
-                .definitions
-                .resolve(nominal.declaration)
-                .is_ok_and(|view| view.module() == &module.identity)
-            {
+            if nominal.declaration.module() == &module.identity {
                 let ty = type_contract(
                     &module.identity,
                     &module.abi.public_items,
                     &nominal.declaration,
-                    context.definitions,
                 );
                 if ty.is_none_or(|ty| {
                     !matches!(
@@ -313,7 +299,6 @@ pub(super) fn verify(
                         .as_ref()
                         .map_or(&[], |body| body.parameters.as_slice()),
                     &Default::default(),
-                    context.definitions,
                 ) {
                     return Err(context.error(Error::UnsupportedCall));
                 }
@@ -338,8 +323,8 @@ pub(super) fn verify(
                     semantic_representation(&call.signature.result),
                 )
                 .map_err(contract)?;
-                if let CallableImplementation::Native(binding) = call.implementation
-                    && FoundationNative::for_id(binding, context.definitions).is_some()
+                if let CallableImplementation::Native(binding) = &call.implementation
+                    && FoundationNative::for_id(binding).is_some()
                 {
                     verify_foundation_call(function, *dst, args, &call.signature)
                         .map_err(contract)?;
@@ -379,18 +364,13 @@ pub(super) fn verify(
                     .map_err(contract)?;
             }
             CallTarget::InterfaceMethod(interface_call) => {
-                if context
-                    .definitions
-                    .resolve(interface_call.interface.declaration)
-                    .is_ok_and(|view| view.module() == &module.identity)
-                {
+                if interface_call.interface.declaration.module() == &module.identity {
                     let (params, return_type) = interface_call
                         .signature_in(
                             &module.identity,
                             &module.abi.public_items,
                             &module.abi.trait_contracts,
                             &Default::default(),
-                            context.definitions,
                         )
                         .ok()
                         .and_then(|signature| {
@@ -401,7 +381,6 @@ pub(super) fn verify(
                                     .as_ref()
                                     .map_or(&[], |body| body.parameters.as_slice()),
                                 &Default::default(),
-                                context.definitions,
                             )
                         })
                         .ok_or_else(|| context.error(Error::InvalidInterfaceTable))?;
@@ -439,10 +418,9 @@ pub(super) fn verify(
                     dst.map(|v| v.ty),
                     import,
                     &args.iter().map(|v| v.ty).collect::<Vec<_>>(),
-                    context.definitions,
                 )
                 .map_err(contract)?;
-                if FoundationNative::for_id(import.binding, context.definitions).is_some() {
+                if FoundationNative::for_id(&import.binding).is_some() {
                     verify_foundation_call(function, *dst, args, &import.signature)
                         .map_err(contract)?;
                 }
@@ -476,12 +454,7 @@ pub(super) fn verify(
             ty,
         } => {
             context.expect(dst.ty, ValueType::HeapObject, "range destination")?;
-            if !range_operands_valid(
-                ty,
-                start.map(|v| v.ty),
-                end.map(|v| v.ty),
-                context.definitions,
-            ) {
+            if !range_operands_valid(ty, start.map(|v| v.ty), end.map(|v| v.ty)) {
                 return Err(contract(ContractError::InvalidOperation {
                     reason: "invalid range operands",
                 }));
@@ -570,7 +543,6 @@ pub(super) fn verify(
                     .as_ref()
                     .map_or(&[], |body| body.parameters.as_slice()),
                 context.cancel,
-                context.definitions,
             ) {
                 return Err(context.error(Error::InvalidInterfaceTable));
             }
@@ -583,7 +555,7 @@ pub(super) fn verify(
             let Some(body) = function.semantic.generic.as_ref() else {
                 return Err(context.error(Error::InvalidInterfaceTable));
             };
-            if !required.structurally_valid(&body.parameters, context.definitions, context.cancel)
+            if !required.structurally_valid(&body.parameters, context.cancel)
                 || function.semantic.registers.get(&value.temp.index()) != Some(&required.receiver)
                 || function.semantic.registers.get(&dst.temp.index())
                     != Some(&Ty::Trait(required.interface.clone()))
@@ -615,13 +587,7 @@ pub(super) fn verify(
                 _ => None,
             });
             let Some(table) = table else {
-                if context
-                    .definitions
-                    .resolve(*implementation)
-                    .map_err(|_| context.error(Error::InvalidInterfaceTable))?
-                    .module()
-                    != &module.identity
-                {
+                if implementation.module() != &module.identity {
                     // The complete program verifier proves imported table identity,
                     // signature and dependency reachability.
                     return Ok(());
@@ -636,7 +602,6 @@ pub(super) fn verify(
                         .generic
                         .as_ref()
                         .map_or(&[], |body| &body.parameters),
-                    context.definitions,
                 )
                 .ok_or_else(|| context.error(Error::InvalidInterfaceTable))?;
             context.expect(

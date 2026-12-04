@@ -2,10 +2,7 @@ use crate::{
     function::MirModule,
     instruction::{CallTarget, ConstructionTarget as MirConstruction, Instruction},
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_contract::{
     callable::witness::OperationWitness,
     types::applications::{
@@ -22,7 +19,6 @@ use kagari_types::{
 pub(super) fn validate<'a>(
     module: &MirModule,
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
     lookup: impl Fn(&DefinitionId) -> Option<&'a TraitDef>,
     nominal: impl Fn(&DefinitionId) -> Option<(TypeDefKind, usize)>,
 ) -> Result<(), TypeTransformError> {
@@ -34,10 +30,9 @@ pub(super) fn validate<'a>(
         &module.abi.private_types,
         &module.abi.named_declarations,
         cancel,
-        definitions,
     )?;
     for declaration in &module.abi.native_declarations {
-        validate_function(&validator, &declaration.function, cancel, definitions)?;
+        validate_function(&validator, &declaration.function, cancel)?;
         for required in &declaration.callable_requirements {
             validator.validate_type(&required.receiver)?;
             validator.trait_application(&required.interface)?;
@@ -46,8 +41,8 @@ pub(super) fn validate<'a>(
     }
     for import in module.native_applications() {
         validator.types(&import.instance.arguments)?;
-        validate_types(&validator, &import.signature.params, cancel, definitions)?;
-        validate_types(&validator, [&import.signature.result], cancel, definitions)?;
+        validate_types(&validator, &import.signature.params, cancel)?;
+        validate_types(&validator, [&import.signature.result], cancel)?;
         validator.bounds(&import.requirements)?;
         for operation in import.callables.iter().flat_map(OperationWitness::walk) {
             let required = operation.requirement();
@@ -61,23 +56,17 @@ pub(super) fn validate<'a>(
             validator.validate_type(&call.requirement.receiver)?;
             validator.trait_application(&call.requirement.interface)?;
             validator.types(&call.requirement.arguments)?;
-            validate_types(&validator, &call.signature.params, cancel, definitions)?;
-            validate_types(&validator, [&call.signature.result], cancel, definitions)?;
+            validate_types(&validator, &call.signature.params, cancel)?;
+            validate_types(&validator, [&call.signature.result], cancel)?;
         }
     }
-    validate_layouts(
-        &validator,
-        &module.structures,
-        &module.enumerations,
-        cancel,
-        definitions,
-    )?;
+    validate_layouts(&validator, &module.structures, &module.enumerations, cancel)?;
     for instance in &module.interface_instances {
         validator.types(&instance.arguments)?;
     }
     for function in &module.functions {
         validator.types(&function.instance.arguments)?;
-        validate_slots(&validator, &function.semantic, cancel, definitions)?;
+        validate_slots(&validator, &function.semantic, cancel)?;
         for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
             match instruction {
@@ -103,13 +92,8 @@ pub(super) fn validate<'a>(
                 } => {
                     validator.types(&contract.instance.arguments)?;
                     validator.types(&contract.arguments)?;
-                    validate_types(&validator, &contract.signature.params, cancel, definitions)?;
-                    validate_types(
-                        &validator,
-                        [&contract.signature.result],
-                        cancel,
-                        definitions,
-                    )?;
+                    validate_types(&validator, &contract.signature.params, cancel)?;
+                    validate_types(&validator, [&contract.signature.result], cancel)?;
                     for operation in contract.operations.iter().flat_map(OperationWitness::walk) {
                         let required = operation.requirement();
                         validator.validate_type(&required.receiver)?;

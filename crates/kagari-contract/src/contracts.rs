@@ -7,7 +7,6 @@ use crate::{
     standard::RuntimePrimitive,
 };
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::table::DefinitionTable;
 
 mod intrinsics;
 
@@ -36,9 +35,8 @@ pub fn verify_native_call(
     dst: Option<ValueType>,
     import: &NativeImport,
     args: &[ValueType],
-    definitions: &DefinitionTable,
 ) -> Result<(), ContractError> {
-    if !import.structurally_valid(definitions) || import.generic.is_some() {
+    if !import.structurally_valid() || import.generic.is_some() {
         return Err(ContractError::InvalidOperation {
             reason: "invalid provider native import",
         });

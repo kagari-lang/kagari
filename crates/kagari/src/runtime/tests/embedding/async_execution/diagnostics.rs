@@ -2,7 +2,6 @@
 use super::{Fixture, lifecycle::providers};
 use crate::{BytecodeArtifact, program::Compilation};
 use kagari_bytecode::{instruction::BytecodeInstruction, module::CallableTarget};
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
 use kagari_runtime::execution::owned::DriveResult;
 use kagari_runtime::{
     error::RuntimeErrorKind,
@@ -30,32 +29,22 @@ fn fixture(stripped: bool) -> Fixture {
             let checked = providers::check(engine, "async-diagnostic.kgr", SOURCE, packages);
             let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
             let artifact = if stripped {
-                let definitions = DefinitionContext::new().unwrap();
-                let mut artifact = artifact
-                    .import_into(&definitions, &Default::default())
-                    .unwrap()
-                    .into_records();
+                let mut artifact = artifact;
                 for module in &mut artifact.program.modules {
                     for function in &mut module.functions {
                         function.metadata.debug = Default::default();
                     }
                 }
-                let artifact = BytecodeArtifact::from_program(
+                BytecodeArtifact::from_program(
                     artifact.program,
                     Default::default(),
-                    &definitions,
                     &Default::default(),
                 )
-                .unwrap();
-                DefinitionMetadata::checked(definitions.snapshot(), artifact, &Default::default())
-                    .unwrap()
+                .unwrap()
             } else {
                 artifact
             };
-            let decoded = BytecodeArtifact::from_bytes(
-                &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-            )
-            .unwrap();
+            let decoded = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
             Compilation::from_artifact(decoded, &Default::default(), &Default::default()).unwrap()
         },
     )

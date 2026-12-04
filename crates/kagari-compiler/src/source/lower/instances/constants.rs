@@ -1,7 +1,7 @@
 //! Select admitted associated constants after applying an instance's type arguments.
 
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::{identity::table::DefinitionId, span::Span};
+use kagari_common::{identity::definition::DefinitionId, span::Span};
 use kagari_hir::{
     aggregates::implementations::ImplementationSearchLimits,
     resolver::resolved::ResolvedName,
@@ -11,7 +11,7 @@ use kagari_hir::{
 
 impl InstancePlanner<'_> {
     pub fn constant(&self, declaration: &DefinitionId) -> Option<ScalarValue> {
-        let module = self.declaration_module(*declaration)?;
+        let module = self.declaration_module(declaration)?;
         let ResolvedName::Const(id) = module
             .environment()
             .declarations()
@@ -51,7 +51,6 @@ impl InstancePlanner<'_> {
         let (implementation, _) = self
             .catalog
             .concrete_interface_implementation(
-                &self.definitions(),
                 interface,
                 &types[0],
                 bounds,

@@ -1,15 +1,13 @@
 //! Candidate-only assembly: retained bodies and bridge recipes are never regenerated.
 
 use crate::source::lower::{
-    LoweredModule, MirLoweringError, ModuleLowering, ModuleLoweringInputs, host,
-    instances::MirLoweringOptions, verification_error,
+    MirLoweringError, ModuleLowering, ModuleLoweringInputs, ModuleSnapshot, host,
+    instances::MirLoweringOptions,
 };
-use kagari_common::identity::metadata::DefinitionMetadata;
-use kagari_contract::types::identity;
-use kagari_mir::{function::MirModule, ids::InstanceId, verify::verify_mir};
+use kagari_mir::{function::MirModule, ids::InstanceId};
 
 impl ModuleLowering<'_> {
-    /// Copy unoptimized products and independently verify a fresh module candidate.
+    /// Copy unoptimized products before the candidate completes executable dependencies.
     ///
     /// Call only after successful processing and after rechecking all module-prefix
     /// allowances. Optimization may consume this snapshot, never the retained
@@ -19,7 +17,7 @@ impl ModuleLowering<'_> {
         &self,
         inputs: &ModuleLoweringInputs<'_>,
         available: &MirLoweringOptions,
-    ) -> Result<LoweredModule, MirLoweringError> {
+    ) -> Result<ModuleSnapshot, MirLoweringError> {
         self.check_budget(available)?;
         if !self.ready
             || self.functions.len() != self.instances.instances.len()
@@ -62,18 +60,8 @@ impl ModuleLowering<'_> {
         };
         mir.external_types =
             host::collect(inputs, &self.instances.host_types, &mir, &available.cancel)?;
-        identity::collect(
-            &mir.identity,
-            &mir.abi.public_items,
-            &mir.abi.trait_contracts,
-            inputs.context,
-            &available.cancel,
-        )?;
-        let metadata =
-            DefinitionMetadata::checked(inputs.context.snapshot(), mir, &available.cancel)?;
-        let module = verify_mir(metadata, &available.cancel).map_err(verification_error)?;
-        Ok(LoweredModule {
-            module,
+        Ok(ModuleSnapshot {
+            module: mir,
             classifications: products.classifications.to_vec(),
             source_bodies: products.source_bodies.to_vec(),
         })

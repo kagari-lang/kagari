@@ -10,7 +10,7 @@ use crate::{
         types::{FunctionRef, Type},
     },
 };
-use kagari_common::identity::{DefinitionKind, map::DefinitionContext, table::DefinitionId};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_types::{
     callable::CallableImplementation,
     declaration::{FnDecl, requirement::NativeCallableRequirement},
@@ -19,7 +19,6 @@ use kagari_types::{
 use std::collections::BTreeMap;
 
 pub struct InherentMethodsBuilder {
-    pub(crate) context: DefinitionContext,
     pub(crate) catalog: DeclarationCatalog,
     pub(crate) owner: DefinitionId,
     pub(crate) receiver: Type,
@@ -35,10 +34,10 @@ pub struct InherentMethodsBuilder {
 impl InherentMethodsBuilder {
     pub fn define_method(&mut self, mut declaration: MethodDecl) -> NativeResult<FunctionRef> {
         let documentation = declaration.signature.documentation.take();
-        let mut signature = declaration.lower(self.receiver.clone(), &self.context)?;
+        let mut signature = declaration.lower(self.receiver.clone())?;
         let id = self
-            .context
-            .intern_child(self.owner, DefinitionKind::Method, &signature.name, 0)
+            .owner
+            .child(DefinitionKind::Method, &signature.name, 0)
             .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
         if self.methods.contains_key(&id) {
             return Err(RuntimeError::metadata_conflict(
@@ -46,14 +45,11 @@ impl InherentMethodsBuilder {
             ));
         }
         if let Some(text) = documentation {
-            self.documentation.insert(id, text);
+            self.documentation.insert(id.clone(), text);
         }
-        signature.implementation = CallableImplementation::Native(id);
-        self.methods.insert(id, signature);
-        Ok(FunctionRef {
-            id,
-            definitions: self.context.snapshot(),
-        })
+        signature.implementation = CallableImplementation::Native(id.clone());
+        self.methods.insert(id.clone(), signature);
+        Ok(FunctionRef { id })
     }
 
     /// Configure method-local parameters, bounds and selected callable requirements.
@@ -66,14 +62,14 @@ impl InherentMethodsBuilder {
             RuntimeError::metadata_conflict("unknown inherent method declaration")
         })?;
         let result = configure(&mut FunctionBuilder {
-            id: method.id,
-            context: &self.context,
+            id: method.id.clone(),
+
             concrete_results: &mut self.concrete_results,
             signature,
-            requirements: self.requirements.entry(method.id).or_default(),
-            names: self.method_parameters.entry(method.id).or_default(),
+            requirements: self.requirements.entry(method.id.clone()).or_default(),
+            names: self.method_parameters.entry(method.id.clone()).or_default(),
         })?;
-        normalize_bounds(signature, &self.context.snapshot())?;
+        normalize_bounds(signature)?;
         Ok(result)
     }
 

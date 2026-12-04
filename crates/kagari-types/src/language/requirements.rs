@@ -1,5 +1,5 @@
 //! Declaration requirements of source-owned operations. Callers establish public
-//! membership and reachability; IDs here always belong to the declaration's table.
+//! membership and reachability independently of these shape checks.
 use super::{Protocol, binding, iteration};
 use crate::{
     callable::{CallableImplementation, MethodPolicy},
@@ -7,23 +7,15 @@ use crate::{
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 
 pub(super) fn required_method(
-    owner: DefinitionId,
-    table: &DefinitionTable,
     method: &FnDecl,
     name: &str,
     params: &[(&str, Ty)],
     result: &Ty,
 ) -> bool {
     method.name == name
-        && table
-            .lookup_child(owner, DefinitionKind::Method, name, 0)
-            .is_some()
         && method.implementation == CallableImplementation::Required
         && method.method_policy == MethodPolicy::default()
         && method.host_policy.is_none()
@@ -56,33 +48,33 @@ pub fn companions(module: &ModuleIdentity) -> &'static [&'static str] {
 }
 
 /// Exact portable header for arithmetic, propagation, and ordinary core conversions.
-pub fn trait_shape_valid(owner: DefinitionId, actual: &TraitDef, table: &DefinitionTable) -> bool {
-    check(owner, actual, table) == Some(true)
+pub fn trait_shape_valid(owner: &DefinitionId, actual: &TraitDef) -> bool {
+    check(owner, actual) == Some(true)
 }
 
-fn check(owner: DefinitionId, actual: &TraitDef, table: &DefinitionTable) -> Option<bool> {
-    let view = table.resolve(owner).ok()?;
+fn check(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
     let name = actual.name.as_str();
-    let role = Protocol::from_definition(&owner, table);
-    if table.lookup_child(
-        table.lookup_root(view.module())?,
-        DefinitionKind::Trait,
-        name,
-        0,
-    ) != Some(owner)
+    let role = Protocol::from_definition(owner);
+    if owner.depth() != 1
+        || owner.kind() != Some(DefinitionKind::Trait)
+        || owner.name() != Some(name)
+        || owner.occurrence() != Some(0)
         || !(role.is_some_and(Protocol::source_operation)
-            || companions(view.module()).contains(&name))
+            || companions(owner.module()).contains(&name))
     {
         return None;
     }
-    if view.module() == &Protocol::Iterator.module() {
-        return iteration::valid(owner, actual, table);
+    if owner.module() == &Protocol::Iterator.module() {
+        return iteration::valid(owner, actual);
     }
     let generic = !matches!(
         name,
         "Try" | "Neg" | "Not" | "Default" | "Debug" | "Display" | "Hash" | "FromStr"
     );
-    let param = GenericParam { owner, position: 0 };
+    let param = GenericParam {
+        owner: owner.clone(),
+        position: 0,
+    };
     let argument = param.as_type();
     if actual
         .generic_params
@@ -96,16 +88,16 @@ fn check(owner: DefinitionId, actual: &TraitDef, table: &DefinitionTable) -> Opt
         return None;
     }
     let interface = NominalTy {
-        declaration: owner,
+        declaration: owner.clone(),
         arguments: generic.then(|| argument.clone()).into_iter().collect(),
         associated_types: Default::default(),
     };
-    let this = Ty::SelfType(owner);
+    let this = Ty::SelfType(owner.clone());
     let projection = |name| {
         Some(Ty::Projection {
             receiver: Box::new(this.clone()),
             interface: Box::new(interface.clone()),
-            member: table.lookup_child(owner, DefinitionKind::AssociatedType, name, 0)?,
+            member: owner.child(DefinitionKind::AssociatedType, name, 0).ok()?,
             arguments: vec![],
         })
     };
@@ -119,8 +111,11 @@ fn check(owner: DefinitionId, actual: &TraitDef, table: &DefinitionTable) -> Opt
     if actual.associated_types.len() != associated.len()
         || !associated.iter().all(|name| {
             actual.associated_types.iter().any(|a| {
-                table.lookup_child(owner, DefinitionKind::AssociatedType, name, 0)
-                    == Some(a.declaration)
+                owner
+                    .child(DefinitionKind::AssociatedType, name, 0)
+                    .ok()
+                    .as_ref()
+                    == Some(&a.declaration)
                     && a.generic_params.is_empty()
                     && a.parameter_bounds.is_empty()
                     && a.bounds.is_empty()
@@ -133,18 +128,18 @@ fn check(owner: DefinitionId, actual: &TraitDef, table: &DefinitionTable) -> Opt
         actual
             .methods
             .get(slot)
-            .is_some_and(|m| required_method(owner, table, m, name, params, result))
+            .is_some_and(|m| required_method(m, name, params, result))
     };
     if name == "Try" {
         let residual = projection("Residual")?;
         let output = projection("Output")?;
         let parent = NominalTy {
-            declaration: Protocol::FromResidual.definition(table)?,
+            declaration: Protocol::FromResidual.definition(),
             arguments: vec![residual.clone()],
             associated_types: Default::default(),
         };
         let flow = Ty::Enum(NominalTy {
-            declaration: table.lookup(&binding::control_flow_declaration())?,
+            declaration: binding::control_flow_declaration(),
             arguments: vec![residual, output.clone()],
             associated_types: Default::default(),
         });
@@ -160,7 +155,7 @@ fn check(owner: DefinitionId, actual: &TraitDef, table: &DefinitionTable) -> Opt
     }
     if name == "RangeBounds" {
         let bound = Ty::Enum(NominalTy {
-            declaration: table.lookup(&binding::bound_declaration())?,
+            declaration: binding::bound_declaration(),
             arguments: vec![argument],
             associated_types: Default::default(),
         });
@@ -186,7 +181,7 @@ fn check(owner: DefinitionId, actual: &TraitDef, table: &DefinitionTable) -> Opt
         "FromStr" => (
             "from_str",
             vec![("text", Ty::Builtin(BuiltinType::String))],
-            binding::result(table, this.clone(), projection("Err")?)?,
+            binding::result(this.clone(), projection("Err")?),
         ),
         "Default" => ("default", vec![], this),
         "From" => ("from", vec![("value", argument)], this),
@@ -194,9 +189,7 @@ fn check(owner: DefinitionId, actual: &TraitDef, table: &DefinitionTable) -> Opt
         "Into" => ("into", vec![("self", this)], argument),
         "TryFrom" => {
             let adapter = actual.conversion_adapter.as_ref()?;
-            if !adapter.valid_in(&owner, actual, table)
-                || table.lookup(&binding::result_declaration()) != Some(adapter.result)
-            {
+            if !adapter.valid_in(owner, actual) || binding::result_declaration() != adapter.result {
                 return None;
             }
             (
@@ -208,7 +201,7 @@ fn check(owner: DefinitionId, actual: &TraitDef, table: &DefinitionTable) -> Opt
         "TryInto" => (
             "try_into",
             vec![("self", this.clone())],
-            binding::result(table, argument, projection("Error")?)?,
+            binding::result(argument, projection("Error")?),
         ),
         _ if role.is_some_and(Protocol::operator) => {
             let (selector, operand) = match role? {

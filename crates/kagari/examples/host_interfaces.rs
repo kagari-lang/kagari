@@ -16,13 +16,10 @@ use kagari::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_contract::types::PublicItem;
 use kagari_runtime::{
-    error::RuntimeError,
     host::{HostError, HostObjectId, HostSchemaEpoch},
     module::entry::ProgramEntry,
     native::{assembly::authoring::PendingBinding, host, installation::source::HostRegistrations},
@@ -41,11 +38,8 @@ const READER: &str = include_str!("host_interfaces/reader.kgr");
 const COUNTER: HostObjectId = HostObjectId(7);
 
 fn counter_registration(owner: &ModuleIdentity) -> HostRegistrations {
-    let definitions = DefinitionContext::new().unwrap();
-    let root = definitions.intern_root(owner).unwrap();
-    let declaration = definitions
-        .intern_child(root, DefinitionKind::HostType, "Counter", 0)
-        .unwrap();
+    let root = DefinitionId::root(owner.clone()).unwrap();
+    let declaration = root.child(DefinitionKind::HostType, "Counter", 0).unwrap();
     let schema = TypeDeclaration {
         declaration,
         definition: TypeDef {
@@ -62,10 +56,7 @@ fn counter_registration(owner: &ModuleIdentity) -> HostRegistrations {
         },
     };
     HostRegistrations {
-        types: vec![
-            DefinitionMetadata::checked(definitions.snapshot(), schema, &Default::default())
-                .unwrap(),
-        ],
+        types: vec![schema],
         paths: vec![],
     }
 }
@@ -122,16 +113,11 @@ fn counter_bindings(declaration: &ModuleDecl) -> NativeBindings<'_> {
         bindings
             .bind_contract(
                 target,
-                move |signature, _| {
-                    DefinitionMetadata::checked(
-                        signature.definitions().clone(),
-                        NativeCallableContract {
-                            host_policy: Some(policy),
-                            ..Default::default()
-                        },
-                        &Default::default(),
-                    )
-                    .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))
+                move |_, _| {
+                    Ok(NativeCallableContract {
+                        host_policy: Some(policy),
+                        ..Default::default()
+                    })
                 },
                 PendingBinding::implementation(callback),
             )
@@ -191,7 +177,7 @@ fn emit(
             },
         )
         .unwrap();
-    artifact.records().to_bytes(artifact.definitions()).unwrap()
+    artifact.to_bytes().unwrap()
 }
 
 fn decode(bytes: &[u8], cancel: &CancellationToken) -> Program {
@@ -201,11 +187,7 @@ fn decode(bytes: &[u8], cancel: &CancellationToken) -> Program {
     program
 }
 
-fn reader_contract(
-    program: &Program,
-    owner: &ModuleIdentity,
-    definitions: &DefinitionContext,
-) -> PublicItem {
+fn reader_contract(program: &Program, owner: &ModuleIdentity) -> PublicItem {
     let bytecode = program.bytecode();
     let module = bytecode
         .modules()
@@ -217,15 +199,7 @@ fn reader_contract(
         .iter()
         .find(|item| matches!(item, PublicItem::Trait(trait_) if trait_.name == "Reader"))
         .unwrap();
-    DefinitionMetadata::checked(
-        bytecode.definitions().clone(),
-        reader.clone(),
-        &Default::default(),
-    )
-    .unwrap()
-    .import_into(definitions, &Default::default())
-    .unwrap()
-    .into_records()
+    reader.clone()
 }
 
 fn main() {
@@ -275,12 +249,11 @@ fn main() {
         packages,
         &cancel,
     );
-    // Decode independently and compare the verified contracts in one definition scope.
-    let definitions = DefinitionContext::new().unwrap();
+    // Decode independently and compare the verified contracts by their canonical names.
     let program = decode(&bytes, &cancel);
     assert_eq!(
-        reader_contract(&program, &reader, &definitions),
-        reader_contract(&decode(&pinned, &cancel), &reader, &definitions)
+        reader_contract(&program, &reader),
+        reader_contract(&decode(&pinned, &cancel), &reader)
     );
 
     // The consumer uses a fresh installation, not the engine that emitted the application.

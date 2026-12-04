@@ -65,7 +65,7 @@ fn source_free_authored_future_runs_without_providers() {
                 Default::default(),
             )
             .unwrap();
-        artifact.records().to_bytes(artifact.definitions()).unwrap()
+        artifact.to_bytes().unwrap()
     };
     let artifact = BytecodeArtifact::from_bytes(&bytes).unwrap();
     let program =
@@ -122,11 +122,7 @@ fn source_free_structured_pair_contract() {
             )
             .unwrap();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(
-            &path,
-            artifact.records().to_bytes(artifact.definitions()).unwrap(),
-        )
-        .unwrap();
+        fs::write(&path, artifact.to_bytes().unwrap()).unwrap();
     }
     let bytes = fs::read(path).expect("emit async_pairs with the stdlib feature first");
     let artifact = BytecodeArtifact::from_bytes(&bytes).unwrap();

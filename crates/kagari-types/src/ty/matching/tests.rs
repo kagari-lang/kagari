@@ -7,30 +7,26 @@ use crate::{
         substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES},
     },
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, table::DefinitionId,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use std::slice::from_ref;
 
 const INT: Ty = Ty::Builtin(BuiltinType::I32);
 const BOOL: Ty = Ty::Builtin(BuiltinType::Bool);
 
 fn definitions() -> (DefinitionId, DefinitionId) {
-    let context = DefinitionContext::new().unwrap();
-    let root = context
-        .intern_root(&ModuleIdentity::single_file("overlap.kgr"))
-        .unwrap();
-    let interface = context
-        .intern_child(root, DefinitionKind::Trait, "Traits", 0)
-        .unwrap();
-    let item = context
-        .intern_child(interface, DefinitionKind::AssociatedType, "Item", 0)
+    let root = DefinitionId::root(ModuleIdentity::single_file("overlap.kgr")).unwrap();
+    let interface = root.child(DefinitionKind::Trait, "Traits", 0).unwrap();
+    let item = interface
+        .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
     (interface, item)
 }
 
-fn parameter(owner: DefinitionId, position: usize) -> Ty {
-    Ty::Parameter { owner, position }
+fn parameter(owner: &DefinitionId, position: usize) -> Ty {
+    Ty::Parameter {
+        owner: owner.clone(),
+        position,
+    }
 }
 
 fn check(left: (&Ty, &[Ty]), right: (&Ty, &[Ty]), expected: bool) {
@@ -42,12 +38,12 @@ fn check(left: (&Ty, &[Ty]), right: (&Ty, &[Ty]), expected: bool) {
 #[test]
 fn impl_headers_overlap_scopes_and_shares_nested_bindings() {
     let (owner, other) = definitions();
-    let t = parameter(owner, 0);
+    let t = parameter(&owner, 0);
     // The same ID on opposite sides can denote different concrete types.
     check((&t, &[BOOL]), (&INT, from_ref(&t)), true);
     check((&t, from_ref(&t)), (&INT, &[BOOL]), false);
     check(
-        (&t, &[parameter(owner, 1), parameter(other, 0)]),
+        (&t, &[parameter(&owner, 1), parameter(&other, 0)]),
         (&INT, &[BOOL, BOOL]),
         true,
     );
@@ -67,14 +63,18 @@ fn impl_headers_overlap_scopes_and_shares_nested_bindings() {
 #[test]
 fn impl_headers_overlap_distinguishes_rigid_structure() {
     let (declaration, item) = definitions();
-    let t = parameter(declaration, 0);
+    let t = parameter(&declaration, 0);
     let nominal = NominalTy {
         declaration,
         arguments: vec![t.clone()],
         associated_types: Default::default(),
     };
     check((&INT, &[]), (&INT, from_ref(&t)), false);
-    check((&Ty::Host(item), &[]), (&Ty::SelfType(item), &[]), false);
+    check(
+        (&Ty::Host(item.clone()), &[]),
+        (&Ty::SelfType(item.clone()), &[]),
+        false,
+    );
     check(
         (&Ty::Struct(nominal.clone()), &[]),
         (&Ty::NativeObject(nominal.clone()), &[]),
@@ -84,7 +84,7 @@ fn impl_headers_overlap_distinguishes_rigid_structure() {
         (&Ty::Enum(nominal.clone()), &[]),
         (
             &Ty::Enum(NominalTy {
-                declaration: item,
+                declaration: item.clone(),
                 ..nominal.clone()
             }),
             &[],
@@ -93,7 +93,7 @@ fn impl_headers_overlap_distinguishes_rigid_structure() {
     );
     let trait_ty = |output| {
         Ty::Trait(NominalTy {
-            associated_types: [(item, output)].into(),
+            associated_types: [(item.clone(), output)].into(),
             ..nominal.clone()
         })
     };
@@ -127,7 +127,7 @@ fn impl_headers_overlap_distinguishes_rigid_structure() {
 #[test]
 fn impl_headers_overlap_keeps_projection_uncertainty_local() {
     let (declaration, member) = definitions();
-    let t = parameter(declaration, 0);
+    let t = parameter(&declaration, 0);
     let projection = Ty::Projection {
         arguments: vec![],
         receiver: Box::new(t.clone()),
@@ -149,7 +149,7 @@ fn impl_headers_overlap_keeps_projection_uncertainty_local() {
 #[test]
 fn impl_headers_overlap_bounds_recursive_equations_and_input_size() {
     let (owner, _) = definitions();
-    let t = parameter(owner, 0);
+    let t = parameter(&owner, 0);
     let array = Ty::Array(Box::new(t.clone()));
     // X = Array<Y>, Y = Array<X>. Rechecking X must terminate conservatively.
     check(

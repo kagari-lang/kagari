@@ -17,12 +17,8 @@ fn selected_method_receivers_follow_their_lowering_and_keep_nominal_targets() {
         .unwrap();
     let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
-    let authoring_before = old
-        .file(file)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let before = authoring_before.records().facts();
+    let authoring_before = old.file(file).unwrap().to_unverified();
+    let before = authoring_before.facts();
     let read = before
         .declarations
         .iter()
@@ -81,22 +77,19 @@ fn selected_method_receivers_follow_their_lowering_and_keep_nominal_targets() {
     let fresh_declarations = fresh_db
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();
-    let query = original.definitions().resolve(*owner).unwrap().to_name();
+    let query = owner.clone();
     let fresh_owner = fresh_declarations
         .file(file)
         .unwrap()
         .declarations()
-        .definitions()
-        .lookup(&query)
+        .canonical_source_name(&query)
         .unwrap();
     let fresh = fresh_db
-        .body(sources.snapshot(), &fresh_owner, &Default::default())
+        .body(sources.snapshot(), fresh_owner, &Default::default())
         .unwrap()
         .unwrap();
     current.type_table().assert_same_source_facts(
-        current.definitions(),
         fresh.type_table(),
-        fresh.definitions(),
         current.lowered().module.nodes.arena(),
         fresh.lowered().module.nodes.arena(),
     );

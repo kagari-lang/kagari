@@ -66,19 +66,10 @@ fn runtime_static_initializers_have_distinct_owners_and_ordinary_inference() {
             .declarations
             .target(ResolvedName::Static(item.id))
             .unwrap();
-        let DeclarationId::Definition(id) = declaration.id else {
+        let DeclarationId::Definition(id) = &declaration.id else {
             panic!("static definition")
         };
-        assert_eq!(
-            facts
-                .declarations
-                .definitions()
-                .resolve(id)
-                .unwrap()
-                .to_name()
-                .kind(),
-            Some(DefinitionKind::Static)
-        );
+        assert_eq!(id.kind(), Some(DefinitionKind::Static));
     }
     let captures: Vec<_> = module
         .nodes
@@ -261,11 +252,11 @@ fn selected_body_queries_check_all_static_initializers_without_checking_neighbor
         .iter()
         .find(|d| d.name == "good")
         .unwrap();
-    let DeclarationId::Definition(owner) = good.id else {
+    let DeclarationId::Definition(ref owner) = good.id else {
         panic!("function")
     };
     let body = db
-        .body(sources.snapshot(), &owner, &Default::default())
+        .body(sources.snapshot(), owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(

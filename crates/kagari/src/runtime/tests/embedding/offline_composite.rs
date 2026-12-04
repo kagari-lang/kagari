@@ -91,8 +91,7 @@ fn offline_composite_calls_preserve_shapes_and_gc_roots_across_execution_routes(
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     for (encoded, jit) in [(false, false), (true, false), (true, true)] {
         let artifact = if encoded {
-            KbcArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-                .unwrap()
+            KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
             artifact.clone()
         };
@@ -252,10 +251,7 @@ fn offline_host_parameters_supply_context_and_skip_calls_after_terminating_opera
         let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
         for (encoded, jit) in [(false, false), (true, false), (true, true)] {
             let artifact = if encoded {
-                KbcArtifact::from_bytes(
-                    &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-                )
-                .unwrap()
+                KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
             } else {
                 artifact.clone()
             };

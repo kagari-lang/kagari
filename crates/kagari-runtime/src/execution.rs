@@ -29,7 +29,7 @@ mod tasks;
 mod typed;
 
 use kagari_bytecode::module::CallableTarget;
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use std::cell::{Ref, RefMut};
 use {
     kagari_abi::native::BackendId,

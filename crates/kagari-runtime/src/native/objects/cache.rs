@@ -14,9 +14,7 @@ use crate::{
 };
 
 use kagari_bytecode::instruction::StructId;
-use kagari_common::identity::{
-    DefinitionKind, definition::DefinitionId as DeclarationName, table::DefinitionId,
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_contract::{
     exports::{
         TypeExport,
@@ -58,11 +56,11 @@ impl Runtime {
         let owner = &snapshot.root;
         match export {
             TypeExport::Declaration(declaration) => {
-                let arity = object_declaration_arity(owner, *declaration, path)?;
+                let arity = object_declaration_arity(owner, declaration.clone(), path)?;
                 if arguments.len() != arity {
                     return Err(object_path_error(path, "type argument count mismatch"));
                 }
-                self.prepare_object_application(owner, *declaration, arguments)
+                self.prepare_object_application(owner, declaration.clone(), arguments)
             }
             TypeExport::Closed(ty @ Ty::Struct(_)) => {
                 if !arguments.is_empty() {
@@ -88,19 +86,12 @@ impl Runtime {
     pub fn bind_type_declaration(
         &mut self,
         owner: &Module,
-        declaration: &DeclarationName,
+        declaration: &DefinitionId,
         arguments: &[TypeArgument],
     ) -> NativeResult<ObjectType> {
         let snapshot = self.capture_module(owner)?;
         self.resources().ensure_execution_allowed()?;
-        let declaration = snapshot
-            .root
-            .definitions()
-            .lookup(declaration)
-            .ok_or_else(|| {
-                RuntimeError::module_validation("missing executable struct application")
-            })?;
-        self.prepare_object_application(&snapshot.root, declaration, arguments)
+        self.prepare_object_application(&snapshot.root, declaration.clone(), arguments)
     }
 
     fn prepare_object_application(
@@ -122,11 +113,7 @@ impl Runtime {
                     .iter()
                     .enumerate()
                     .filter(|(_, layout)| {
-                        layout.declaration == declaration
-                            && (member
-                                .identity_admission()
-                                .equivalent(&layout.arguments, &types)
-                                || layout.accepts(&types))
+                        layout.declaration == declaration && layout.accepts(&types)
                     })
                     .max_by_key(|(_, layout)| {
                         !layout.arguments.iter().all(|ty| ty.is_concrete())
@@ -171,13 +158,13 @@ impl Runtime {
             )?
             .pop()
             .ok_or_else(|| RuntimeError::module_validation("object type scope"))?;
-        let definition = layout.module().definition(layout.layout().declaration)?;
+        let definition = &layout.layout().declaration;
         let public = layout.module().members().any(|member| {
             &member.bytecode.identity == definition.module()
                 && member.bytecode.public_items.iter().any(|item| {
                     matches!(item,
                     PublicItem::Type(ty) if ty.kind == TypeDefKind::Struct
-                        && definition.segments().last().is_some_and(|part| part.name == ty.name))
+                        && definition.name() == Some(ty.name.as_str()) && definition.depth() == 1)
                 })
         });
         let program = self
@@ -204,13 +191,12 @@ fn object_declaration_arity(
     declaration: DefinitionId,
     path: &str,
 ) -> NativeResult<usize> {
-    let definition = owner
-        .definitions()
-        .resolve(declaration)
-        .map_err(|_| invalid_export())?;
-    let mut segments = definition.segments();
-    let segment = segments.next().ok_or_else(invalid_export)?;
-    if segments.next().is_some() || segment.occurrence != 0 {
+    let definition = &declaration;
+    let segments = definition.segments();
+    let [segment] = segments.as_slice() else {
+        return Err(invalid_export());
+    };
+    if segment.occurrence != 0 {
         return Err(invalid_export());
     }
     let member = owner
@@ -298,12 +284,7 @@ mod tests {
         let Ty::Struct(nominal) = player.type_argument().ty() else {
             panic!("object binding must retain its nominal struct type");
         };
-        let declaration = player
-            .owner()
-            .definitions()
-            .resolve(nominal.declaration)
-            .unwrap()
-            .to_name();
+        let declaration = nominal.declaration.clone();
         let advanced = runtime
             .bind_type_declaration(&program.root(), &declaration, &[])
             .unwrap();

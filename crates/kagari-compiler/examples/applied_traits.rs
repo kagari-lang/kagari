@@ -3,7 +3,6 @@ use kagari_bytecode::{
     artifact::{ArtifactBuildOptions, ArtifactCompatibility, KbcArtifact},
     module::CallableTarget,
 };
-use kagari_common::identity::map::DefinitionContext;
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_contract::types::PublicItem;
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
@@ -54,19 +53,13 @@ fn main() {
         panic!("script implementation")
     };
     assert_eq!(
-        program
-            .definitions()
-            .resolve(
-                bytecode.functions[function.index()]
-                    .identity
-                    .as_ref()
-                    .unwrap()
-                    .declaration
-            )
+        bytecode.functions[function.index()]
+            .identity
+            .as_ref()
             .unwrap()
-            .last()
-            .unwrap()
-            .name,
+            .declaration
+            .name()
+            .unwrap(),
         "get"
     );
     println!(
@@ -80,22 +73,9 @@ fn main() {
         &Default::default(),
     )
     .expect("artifact");
-    let decoded = KbcArtifact::from_bytes(
-        &artifact
-            .records()
-            .to_bytes(artifact.definitions())
-            .expect("encoded artifact"),
-    )
-    .expect("decoded artifact");
-    let loader_context = DefinitionContext::new().unwrap();
+    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().expect("encoded artifact"))
+        .expect("decoded artifact");
     decoded
-        .import_into(&loader_context, &Default::default())
-        .unwrap()
-        .records()
-        .validate_for_loader(
-            &ArtifactCompatibility::default(),
-            &loader_context,
-            &Default::default(),
-        )
+        .validate_for_loader(&ArtifactCompatibility::default(), &Default::default())
         .expect("loadable artifact");
 }

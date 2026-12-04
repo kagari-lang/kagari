@@ -6,14 +6,13 @@ use crate::{
         HostVirtualSegmentDeclaration, NativePathOperation, NativePathOperationKind,
     },
     decode_limits,
-    ty::wire::WireType,
+    ty::{identity::wire_error, wire::WireType},
 };
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
-        wire::PortableDefinitionRef,
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -29,7 +28,7 @@ impl NativePathOperationRecord {
         value: &NativePathOperation,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         Ok(Self {
             kind: value.kind,
             path: PathDeclarationRecord::encode(&value.path, encoding, cancel)?,
@@ -40,7 +39,7 @@ impl NativePathOperationRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<NativePathOperation, DefinitionMappingError> {
+    ) -> Result<NativePathOperation, DefinitionReferenceError> {
         Ok(NativePathOperation {
             kind: self.kind,
             path: self.path.decode(decoding, cancel)?,
@@ -63,12 +62,10 @@ impl PathDeclarationRecord {
         value: &HostPathDeclaration,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(PathDeclarationRecord {
-            root: encoding
-                .reference(value.root)
-                .map_err(DefinitionMappingError::from)?,
+            root: encoding.reference(&value.root).map_err(wire_error)?,
             segments: value
                 .segments
                 .iter()
@@ -87,12 +84,10 @@ impl PathDeclarationRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<HostPathDeclaration, DefinitionMappingError> {
+    ) -> Result<HostPathDeclaration, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(HostPathDeclaration {
-            root: decoding
-                .resolve(self.root)
-                .map_err(DefinitionMappingError::from)?,
+            root: decoding.resolve(self.root).map_err(wire_error)?,
             segments: self
                 .segments
                 .into_iter()
@@ -118,16 +113,16 @@ impl WireHostIndexSegmentDeclaration {
         value: &HostIndexSegmentDeclaration,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(WireHostIndexSegmentDeclaration {
             slot: value.slot,
             collection: WireType::encode(&value.collection, encoding, cancel)
-                .map_err(DefinitionMappingError::from)?,
+                .map_err(DefinitionReferenceError::from)?,
             index: WireType::encode(&value.index, encoding, cancel)
-                .map_err(DefinitionMappingError::from)?,
+                .map_err(DefinitionReferenceError::from)?,
             result: WireType::encode(&value.result, encoding, cancel)
-                .map_err(DefinitionMappingError::from)?,
+                .map_err(DefinitionReferenceError::from)?,
             access: value.access,
         })
     }
@@ -138,22 +133,22 @@ impl WireHostIndexSegmentDeclaration {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<HostIndexSegmentDeclaration, DefinitionMappingError> {
+    ) -> Result<HostIndexSegmentDeclaration, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(HostIndexSegmentDeclaration {
             slot: self.slot,
             collection: self
                 .collection
                 .decode(decoding, cancel)
-                .map_err(DefinitionMappingError::from)?,
+                .map_err(DefinitionReferenceError::from)?,
             index: self
                 .index
                 .decode(decoding, cancel)
-                .map_err(DefinitionMappingError::from)?,
+                .map_err(DefinitionReferenceError::from)?,
             result: self
                 .result
                 .decode(decoding, cancel)
-                .map_err(DefinitionMappingError::from)?,
+                .map_err(DefinitionReferenceError::from)?,
             access: self.access,
         })
     }
@@ -171,12 +166,12 @@ impl WireHostVirtualSegmentDeclaration {
         value: &HostVirtualSegmentDeclaration,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(WireHostVirtualSegmentDeclaration {
             name: value.name.clone(),
             result: WireType::encode(&value.result, encoding, cancel)
-                .map_err(DefinitionMappingError::from)?,
+                .map_err(DefinitionReferenceError::from)?,
             access: value.access,
         })
     }
@@ -187,14 +182,14 @@ impl WireHostVirtualSegmentDeclaration {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<HostVirtualSegmentDeclaration, DefinitionMappingError> {
+    ) -> Result<HostVirtualSegmentDeclaration, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(HostVirtualSegmentDeclaration {
             name: self.name,
             result: self
                 .result
                 .decode(decoding, cancel)
-                .map_err(DefinitionMappingError::from)?,
+                .map_err(DefinitionReferenceError::from)?,
             access: self.access,
         })
     }
@@ -212,14 +207,12 @@ impl WireHostPathSegmentDeclaration {
         value: &HostPathSegmentDeclaration,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match value {
-            HostPathSegmentDeclaration::Field(id) => WireHostPathSegmentDeclaration::Field(
-                encoding
-                    .reference(*id)
-                    .map_err(DefinitionMappingError::from)?,
-            ),
+            HostPathSegmentDeclaration::Field(id) => {
+                WireHostPathSegmentDeclaration::Field(encoding.reference(id).map_err(wire_error)?)
+            }
             HostPathSegmentDeclaration::Index(segment) => WireHostPathSegmentDeclaration::Index(
                 WireHostIndexSegmentDeclaration::encode(segment, encoding, cancel)?,
             ),
@@ -237,12 +230,12 @@ impl WireHostPathSegmentDeclaration {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<HostPathSegmentDeclaration, DefinitionMappingError> {
+    ) -> Result<HostPathSegmentDeclaration, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match self {
-            Self::Field(id) => HostPathSegmentDeclaration::Field(
-                decoding.resolve(id).map_err(DefinitionMappingError::from)?,
-            ),
+            Self::Field(id) => {
+                HostPathSegmentDeclaration::Field(decoding.resolve(id).map_err(wire_error)?)
+            }
             Self::Index(segment) => {
                 HostPathSegmentDeclaration::Index(segment.decode(decoding, cancel)?)
             }

@@ -469,7 +469,7 @@ fn artifact_source_is_opt_in_and_low_level_or_artifact_reload_never_reuses_old_c
             },
         )
         .unwrap();
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let artifact = Compilation::from_artifact(
         crate::BytecodeArtifact::from_bytes(&bytes).unwrap(),
         &Default::default(),

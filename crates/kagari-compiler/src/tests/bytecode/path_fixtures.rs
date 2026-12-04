@@ -3,7 +3,8 @@ use kagari_bytecode::{
     instruction::PathId,
     module::{BytecodeModule, PathRecord},
 };
-use kagari_common::identity::{DefinitionKind, map::DefinitionContext};
+use kagari_common::identity::DefinitionKind;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::types::PublicItem;
 use kagari_types::{
     declaration::{
@@ -19,19 +20,11 @@ use kagari_types::{
 };
 
 /// Build a source-free path fixture from the shared host schema and resolved contract.
-pub(super) fn actor_path_module(
-    context: &DefinitionContext,
-    field_name: &str,
-    access: PathAccess,
-) -> BytecodeModule {
+pub(super) fn actor_path_module(field_name: &str, access: PathAccess) -> BytecodeModule {
     let mut module = BytecodeModule::default();
-    let owner = context.intern_root(&module.identity).unwrap();
-    let actor = context
-        .intern_child(owner, DefinitionKind::HostType, "Actor", 0)
-        .unwrap();
-    let field = context
-        .intern_child(actor, DefinitionKind::Field, field_name, 0)
-        .unwrap();
+    let owner = DefinitionId::root(module.identity.clone()).unwrap();
+    let actor = owner.child(DefinitionKind::HostType, "Actor", 0).unwrap();
+    let field = actor.child(DefinitionKind::Field, field_name, 0).unwrap();
     let definition = TypeDef {
         name: "Actor".into(),
         kind: TypeDefKind::Host(HostTypePolicy {
@@ -57,7 +50,7 @@ pub(super) fn actor_path_module(
         .public_items
         .push(PublicItem::Type(definition.clone()));
     module.external_types.push(TypeDeclaration {
-        declaration: actor,
+        declaration: actor.clone(),
         definition,
     });
     let path = HostPathDeclaration {
@@ -66,10 +59,9 @@ pub(super) fn actor_path_module(
         access,
         schema_epoch: 1,
     };
-    let definitions = context.snapshot();
-    let contract = path.contract(&module.external_types, &definitions).unwrap();
+    let contract = path.contract(&module.external_types).unwrap();
     module.paths.push(PathRecord {
-        contract_fingerprint: contract.fingerprint(&definitions).unwrap(),
+        contract_fingerprint: contract.fingerprint().unwrap(),
         id: PathId::new(0),
         root_ty: ValueType::HostHandle,
         result_ty: ValueType::I32,

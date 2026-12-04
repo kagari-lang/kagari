@@ -433,8 +433,7 @@ fn field_navigation_distinguishes_owners_and_retains_rejected_write_targets() {
     let DeclarationId::Definition(id) = &writable.id else {
         panic!("field definition")
     };
-    let path = analysis.definitions().resolve(*id).unwrap().to_name();
-    let segments = path.segments();
+    let segments = id.segments();
     assert_eq!(segments[0].name, "B");
     assert_eq!(segments[1].kind, DefinitionKind::Field);
     assert_eq!(
@@ -539,7 +538,7 @@ fn type_navigation_retains_later_tuple_members_and_local_annotations() {
         analysis.queries().type_at(later),
         Some(TypeId::Struct(kagari_hir::types::NominalType {
             associated_types: Default::default(),
-            declaration: *id,
+            declaration: id.clone(),
             arguments: Vec::new()
         }))
     );
@@ -552,7 +551,7 @@ fn type_navigation_retains_later_tuple_members_and_local_annotations() {
         analysis.queries().type_at(annotation),
         Some(TypeId::Struct(kagari_hir::types::NominalType {
             associated_types: Default::default(),
-            declaration: *id,
+            declaration: id.clone(),
             arguments: Vec::new()
         }))
     );
@@ -596,15 +595,7 @@ fn generic_parameter_identity_is_owner_and_position_based() {
         panic!("generic parameter")
     };
     assert_eq!(*position, 0);
-    assert_eq!(
-        analysis
-            .definitions()
-            .resolve(*owner)
-            .unwrap()
-            .to_name()
-            .name(),
-        Some("first")
-    );
+    assert_eq!(owner.name(), Some("first"));
     let renamed = text.replacen(
         "first<T>(value: T) -> T { val copy: T",
         "first<U>(value: U) -> U { val copy: U",
@@ -705,10 +696,7 @@ fn same_spelled_nominal_types_in_different_modules_are_distinct() {
         let offset = text.find(annotation).unwrap() + 3;
         let a = left.queries().type_at(offset).unwrap();
         let b = right.queries().type_at(offset).unwrap();
-        assert_eq!(
-            a.display_name(left.definitions()),
-            b.display_name(right.definitions())
-        );
+        assert_eq!(a.display_name(), b.display_name());
         assert_ne!(a, b);
         let definition = match &a {
             TypeId::Struct(id) | TypeId::Enum(id) | TypeId::Trait(id) => &id.declaration,
@@ -716,7 +704,7 @@ fn same_spelled_nominal_types_in_different_modules_are_distinct() {
         };
         assert_eq!(
             left.queries().definition_at(offset).unwrap().id,
-            DeclarationId::Definition(*definition)
+            DeclarationId::Definition(definition.clone())
         );
     }
 }
@@ -759,11 +747,8 @@ fn generic_type_equality_and_hash_use_owner_and_position() {
         .unwrap();
     assert_eq!(first, updated);
     assert_eq!(hash(&first), hash(&updated));
-    assert_eq!(first.display_name(analysis.definitions()), "T");
-    assert_eq!(
-        updated.display_name(edited.file(file).unwrap().definitions()),
-        "U"
-    );
+    assert_eq!(first.display_name(), "T");
+    assert_eq!(updated.display_name(), "U");
 }
 
 #[test]
@@ -780,8 +765,7 @@ fn implicit_self_types_belong_to_their_trait() {
         "{:?}",
         analysis.result().diagnostics()
     );
-    let admitted = analysis.to_unverified(&Default::default()).unwrap();
-    let module = &admitted.records().facts().lowered.module;
+    let module = &analysis.result().facts().lowered.module;
     let a = &module.traits[0].methods[0];
     let b = &module.traits[1].methods[0];
     assert_eq!((a.id.slot(), b.id.slot()), (0, 0));
@@ -837,8 +821,7 @@ fn inherited_generic_parameters_keep_the_trait_or_impl_owner() {
         "{:?}",
         analysis.result().diagnostics()
     );
-    let admitted = analysis.to_unverified(&Default::default()).unwrap();
-    let module = &admitted.records().facts().lowered.module;
+    let module = &analysis.result().facts().lowered.module;
     let contract = &module.traits[0];
     let method = &module.functions[contract.methods[0].function.index()];
     assert_eq!(method.generic_params[0], contract.generic_params[0]);
@@ -873,15 +856,7 @@ fn inherited_generic_parameters_keep_the_trait_or_impl_owner() {
         else {
             panic!("generic owner")
         };
-        assert_eq!(
-            analysis
-                .definitions()
-                .resolve(*owner)
-                .unwrap()
-                .to_name()
-                .kind(),
-            Some(kind)
-        );
+        assert_eq!(owner.kind(), Some(kind));
         assert_eq!(*actual, position);
     }
     assert_ne!(method.id, own.id);

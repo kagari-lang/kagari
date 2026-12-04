@@ -1,21 +1,22 @@
 //! Closed type arguments retain the lexical scope that supplied their layouts.
-use kagari_common::identity::{
-    mapping::DefinitionMappingError, scoped::DefinitionReferences, table::DefinitionTable,
-};
+use kagari_common::identity::references::{DefinitionReferenceError, DefinitionReferences};
 #[cfg(test)]
 mod identity_tests;
 mod nominal;
 pub(crate) mod variants;
 use crate::{
     Runtime,
-    error::RuntimeError,
+    error::{RuntimeError, reason::CancellationReason},
     frame::types::{
         arguments::variants::PreparedEnumMember,
         bindings::TypeBindings,
         compatibility::{TypeIdentity, TypeView},
     },
     host::HostRegistryId,
-    module::{EnumVariantRef, ExecutableModule, layout_admission::NominalAdmission},
+    module::{
+        EnumVariantRef, ExecutableModule, inventory::LexicalDefinitions,
+        layout_admission::NominalAdmission,
+    },
 };
 use kagari_types::{declaration::verify::types_in_scope, ty::Ty};
 use std::{
@@ -32,7 +33,6 @@ pub struct TypeArgument {
 struct TypeArgumentData {
     registry: Option<HostRegistryId>,
     ty: Ty,
-    definitions: DefinitionTable,
     origin: Option<Arc<TypeOrigin>>,
     parameters: OnceLock<Result<Vec<TypeArgument>, RuntimeError>>,
     variants: OnceLock<Result<Vec<PreparedEnumMember>, RuntimeError>>,
@@ -69,7 +69,6 @@ impl TypeArgument {
             ),
             None => TypeView::prepared(&self.data.ty, &self.data.ty, owner, None),
         }
-        .with_closed_scope(&self.data.definitions)
     }
 
     /// Exact immutable type/provenance identity, prepared once per supplied argument.
@@ -166,10 +165,6 @@ impl TypeArgument {
         &self.data.ty
     }
 
-    pub fn definitions(&self) -> &DefinitionTable {
-        &self.data.definitions
-    }
-
     pub(crate) fn has_origin(&self) -> bool {
         self.data.origin.is_some()
     }
@@ -191,8 +186,8 @@ impl TypeArgument {
                 "foreign type argument scope",
             ));
         }
-        // Construction checks the immutable accepted closed prefix. Its local
-        // registry provenance is sufficient; later writer growth grants nothing.
+        // Literal references were checked against the supplying generation, and
+        // substituted arguments already carried their own admitted provenance.
         Ok(())
     }
 
@@ -224,54 +219,15 @@ pub(crate) fn type_parameter(ty: &Ty, index: usize) -> Option<&Ty> {
     }
 }
 
-fn contains_scoped_nominal(ty: &Ty) -> bool {
-    let mut pending = vec![ty];
-    while let Some(ty) = pending.pop() {
-        match ty {
-            // Even shared native traits retain the publication that proved their
-            // origin. Their identity is shared, but later registration cannot
-            // retroactively reclassify an older script-trait argument.
-            Ty::Struct(_) | Ty::Enum(_) | Ty::Trait(_) => return true,
-            Ty::Tuple(types) => pending.extend(types),
-            Ty::Function { params, result } => {
-                pending.extend(params);
-                pending.push(result);
-            }
-            Ty::NativeObject(ty) => {
-                pending.extend(&ty.arguments);
-                pending.extend(ty.associated_types.values());
-            }
-            Ty::Array(ty) | Ty::Range(ty, _) => pending.push(ty),
-
-            _ => {}
-        }
-    }
-    false
-}
-
 impl Runtime {
     /// Prepare concrete scoped arguments against a specific loaded generation.
-    /// Every identity must belong to the loaded module's retained definition prefix;
-    /// this does not import foreign metadata or admit later definitions retroactively.
+    /// Literal declarations must be admitted by that generation; publishing a
+    /// new type cannot authorize its use in a retained older owner.
     pub fn resolve_type_arguments(
         &self,
         owner: &ExecutableModule,
         types: &[Ty],
     ) -> Result<Vec<TypeArgument>, RuntimeError> {
-        let cancel = Default::default();
-        for ty in types {
-            ty.visit_definition_ids(
-                &mut |id| {
-                    owner
-                        .definitions()
-                        .resolve(*id)
-                        .map(|_| ())
-                        .map_err(DefinitionMappingError::from)
-                },
-                &cancel,
-            )
-            .map_err(|error| RuntimeError::module_validation(error.to_string()))?;
-        }
         self.type_arguments(owner, None, types)
     }
 
@@ -283,13 +239,37 @@ impl Runtime {
     ) -> Result<Vec<TypeArgument>, RuntimeError> {
         let invalid = || RuntimeError::module_validation("type argument scope");
         // Reified types own immutable metadata, not executable module instances.
-        if !owner.belongs_to(self.host.owner()) {
+        if !owner.belongs_to(self.host.owner())
+            || environment
+                .as_ref()
+                .is_some_and(|facts| !facts.belongs_to(owner))
+        {
             return Err(invalid());
         }
         let mut scope = None;
-        let definitions = self.definition_context().snapshot();
+        let mut definitions = LexicalDefinitions::new(owner);
+        let options = self.execution_options();
+        let cancel = &options.cancellation;
         let mut arguments = Vec::with_capacity(types.len());
         for expression in types {
+            if !expression.within_wire_limits() {
+                return Err(invalid());
+            }
+            // Check the lexical expression *before* substitution. An argument
+            // can legitimately bring a newer nominal via a bound parameter; it
+            // cannot make the same name legal as a literal in this expression.
+            expression
+                .visit_definition_ids(
+                    &mut |id| {
+                        if definitions.contains(id) {
+                            Ok(())
+                        } else {
+                            Err(DefinitionReferenceError::InvalidContract)
+                        }
+                    },
+                    cancel,
+                )
+                .map_err(reference_error)?;
             if let Ty::Parameter {
                 owner: binder,
                 position,
@@ -297,7 +277,7 @@ impl Runtime {
             {
                 let argument = environment
                     .as_ref()
-                    .and_then(|environment| environment.argument(binder, *position))
+                    .and_then(|environment| environment.argument_for(owner, binder, *position))
                     .ok_or_else(invalid)?;
                 argument.validate_for(self, owner)?;
                 arguments.push(argument.clone());
@@ -307,10 +287,19 @@ impl Runtime {
                 .closed()
                 .ok_or_else(invalid)?
                 .into_owned();
-            if !ty.is_concrete() || !types_in_scope([&ty], &[], &Default::default(), &definitions) {
+            if !ty.is_concrete() || !types_in_scope([&ty], &[], cancel) {
                 return Err(invalid());
             }
-            let origin = if contains_scoped_nominal(&ty) {
+            let mut registry = None;
+            ty.visit_definition_ids(
+                &mut |_| {
+                    registry = Some(self.host.owner());
+                    Ok(())
+                },
+                cancel,
+            )
+            .map_err(reference_error)?;
+            let origin = if registry.is_some() {
                 let scope = match &scope {
                     Some(scope) => Arc::clone(scope),
                     None => {
@@ -329,20 +318,10 @@ impl Runtime {
             } else {
                 None
             };
-            let mut registry = None;
-            ty.visit_definition_ids(
-                &mut |_| {
-                    registry = Some(self.host.owner());
-                    Ok(())
-                },
-                &Default::default(),
-            )
-            .map_err(|error| RuntimeError::module_validation(error.to_string()))?;
             let argument = TypeArgument {
                 data: Arc::new(TypeArgumentData {
                     registry,
                     ty,
-                    definitions: definitions.clone(),
                     origin,
                     parameters: OnceLock::new(),
                     variants: OnceLock::new(),
@@ -357,5 +336,17 @@ impl Runtime {
             arguments.push(argument);
         }
         Ok(arguments)
+    }
+}
+
+fn reference_error(error: DefinitionReferenceError) -> RuntimeError {
+    match error {
+        DefinitionReferenceError::Cancelled => CancellationReason::ExecutionCancelled.into(),
+        DefinitionReferenceError::LimitExceeded => {
+            RuntimeError::resource_limit("type argument references")
+        }
+        DefinitionReferenceError::InvalidContract => {
+            RuntimeError::module_validation("unadmitted type declaration in supplying generation")
+        }
     }
 }

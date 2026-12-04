@@ -8,7 +8,7 @@ use crate::source::lower::{
     statics::static_contract,
 };
 use kagari_common::{
-    identity::{DefinitionKind, mapping::DefinitionMappingError, table::DefinitionId},
+    identity::{DefinitionKind, definition::DefinitionId},
     span::Span,
 };
 use kagari_contract::statics::StaticDescriptor;
@@ -95,10 +95,7 @@ impl InstancePlanner<'_> {
 
     pub(crate) fn enqueue_statics(&mut self) -> Result<(), MirLoweringError> {
         let module = self.module;
-        let root = self
-            .context
-            .intern_root(module.source().module_identity())
-            .map_err(DefinitionMappingError::from)?;
+        let root = self.output_root();
         // This prefix is shared by all importing planners. No layout/adapter work
         // may enqueue a callable until every initializer has its reserved index.
         for item in module.headers().statics {
@@ -113,15 +110,11 @@ impl InstancePlanner<'_> {
                     span,
                 )));
             }
-            let declaration = self
-                .context
-                .intern_child(
-                    root,
-                    DefinitionKind::Function,
-                    &format!("$static_init_{}", item.name),
-                    0,
-                )
-                .map_err(DefinitionMappingError::from)?;
+            let declaration = root.child(
+                DefinitionKind::Function,
+                &format!("$static_init_{}", item.name),
+                0,
+            )?;
             let key = InstanceKey {
                 declaration,
                 arguments: Vec::new(),
@@ -172,7 +165,7 @@ impl InstancePlanner<'_> {
             return Ok(ModuleSlotId::new(index));
         }
         let supplier =
-            self.declaration_module(declaration)
+            self.declaration_module(&declaration)
                 .ok_or(MirLoweringError::MissingBinding(
                     "static supplier source module",
                 ))?;

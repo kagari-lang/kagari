@@ -5,18 +5,13 @@ use crate::{
     collections::HashMap,
     declarations::Declaration,
     hir::writeability::Writeability,
-    identity_mapping::map_hash_entries,
     imports::{SourceDeclRef, SourceItem},
     resolver::resolved::{DeclarationNames, ResolvedName},
     types::TypeId,
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{
-        mapping::{DefinitionMapper, DefinitionMappingError, check_cancel},
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::DefinitionId,
-    },
+    identity::definition::DefinitionId,
 };
 use kagari_source::identity::FileId;
 
@@ -75,7 +70,7 @@ impl ImportedStatics {
             result.statics.insert(
                 source,
                 ImportedStatic {
-                    declaration: *declaration,
+                    declaration: declaration.clone(),
                     site: module
                         .record
                         .declarations
@@ -88,47 +83,5 @@ impl ImportedStatics {
             );
         }
         Ok(result)
-    }
-}
-
-impl RemapDefinitions for ImportedStatics {
-    fn remap_definitions(
-        &self,
-        mapper: &mut DefinitionMapper<'_>,
-    ) -> Result<Self, DefinitionMappingError> {
-        mapper.check()?;
-        Ok(Self {
-            statics: map_hash_entries(
-                self.statics.len(),
-                self.statics.iter().map(|(key, value)| {
-                    Ok((
-                        key.remap_definitions(mapper)?,
-                        ImportedStatic {
-                            declaration: mapper.reference(&value.declaration)?,
-                            site: value.site.remap_definitions(mapper)?,
-                            ty: value.ty.remap_definitions(mapper)?,
-                            writeability: value.writeability,
-                        },
-                    ))
-                }),
-            )?,
-        })
-    }
-}
-
-impl DefinitionReferences for ImportedStatics {
-    fn visit_definition_ids(
-        &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionMappingError>,
-        cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
-        for (key, value) in &self.statics {
-            check_cancel(cancel)?;
-            key.visit_definition_ids(visit, cancel)?;
-            visit(&value.declaration)?;
-            value.site.visit_definition_ids(visit, cancel)?;
-            value.ty.visit_definition_ids(visit, cancel)?;
-        }
-        Ok(())
     }
 }

@@ -2,10 +2,7 @@
 
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{
-        DefinitionKind, ModuleIdentity,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 
 use crate::{
@@ -201,6 +198,8 @@ pub struct EnumSignature {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AggregateCatalog {
+    /// Exact module identities reached when preparing a per-module view.
+    reachable: BTreeSet<ModuleIdentity>,
     /// Language role → registered definition ID.
     language_items: BTreeMap<LangRole, DefinitionId>,
     /// Trait impl ID → (trait constant ID → overriding initializer ID).
@@ -230,7 +229,7 @@ impl AggregateCatalog {
     /// Returns the installed declaration for a supported language protocol, or `None` if its role/trait is absent.
     pub fn language_trait(&self, protocol: Protocol) -> Option<NominalType> {
         let role = LangRole::from_protocol(protocol)?;
-        let declaration = *self.language_items.get(&role)?;
+        let declaration = self.language_items.get(&role)?.clone();
         self.trait_(&declaration)?;
         Some(NominalType {
             declaration,
@@ -239,15 +238,39 @@ impl AggregateCatalog {
         })
     }
 
+    pub(crate) fn protocol(&self, protocol: Protocol) -> Option<&DefinitionId> {
+        self.language_items
+            .get(&LangRole::from_protocol(protocol)?)
+            .filter(|id| self.trait_(id).is_some())
+    }
+
+    pub(crate) fn associated_member(
+        &self,
+        owner: &DefinitionId,
+        name: &str,
+    ) -> Option<&DefinitionId> {
+        self.trait_(owner)?
+            .associated_types
+            .keys()
+            .find(|id| id.name() == Some(name) && id.occurrence() == Some(0))
+    }
+
+    pub(crate) fn includes_module(&self, module: &ModuleIdentity) -> bool {
+        self.reachable.contains(module)
+    }
+
+    pub(crate) fn language_enum(&self, name: &DefinitionId) -> Option<&DefinitionId> {
+        self.enumerations.get_key_value(name).map(|(id, _)| id)
+    }
+
     /// Checks whether intrinsic protocol rules apply under the supplied generic bounds.
     pub fn intrinsic_implementation(
         &self,
-        definitions: &DefinitionTable,
         interface: &NominalType,
         ty: &TypeId,
         bounds: &GenericBounds,
     ) -> bool {
-        builtin_traits::intrinsic_applies(definitions, interface, ty, Some(self), bounds)
+        builtin_traits::intrinsic_applies(interface, ty, self, bounds)
     }
 
     pub(crate) fn add_module(
@@ -265,7 +288,7 @@ impl AggregateCatalog {
             declarations
                 .language_items
                 .iter()
-                .map(|(role, id)| (*role, *id)),
+                .map(|(role, id)| (*role, id.clone())),
         );
         for item in &lowered.module.native_types {
             cancel.check()?;
@@ -276,11 +299,11 @@ impl AggregateCatalog {
                 continue;
             };
             let fields =
-                self.collect_fields(&item.fields, *id, declarations, signatures, cancel)?;
+                self.collect_fields(&item.fields, id.clone(), declarations, signatures, cancel)?;
             self.native_types.insert(
-                *id,
+                id.clone(),
                 Arc::new(NativeTypeSignature {
-                    id: *id,
+                    id: id.clone(),
                     generic_params: declarations.parameters_of(id),
                     bounds: signatures
                         .type_bounds(id)
@@ -300,12 +323,17 @@ impl AggregateCatalog {
             let DeclarationId::Definition(id) = &declaration.id else {
                 continue;
             };
-            let fields =
-                self.collect_fields(&structure.fields, *id, declarations, signatures, cancel)?;
+            let fields = self.collect_fields(
+                &structure.fields,
+                id.clone(),
+                declarations,
+                signatures,
+                cancel,
+            )?;
             self.structures.insert(
-                *id,
+                id.clone(),
                 Arc::new(StructSignature {
-                    id: *id,
+                    id: id.clone(),
                     generic_params: declarations.parameters_of(id),
                     bounds: signatures
                         .type_bounds(id)
@@ -345,12 +373,13 @@ impl AggregateCatalog {
                             .clone(),
                     );
                 }
-                self.variants.insert(*variant_id, (*id, variants.len()));
+                self.variants
+                    .insert(variant_id.clone(), (id.clone(), variants.len()));
                 variants.push(VariantSignature {
                     reports_failure: false,
                     shape: variant.shape.clone(),
-                    id: *variant_id,
-                    owner: *id,
+                    id: variant_id.clone(),
+                    owner: id.clone(),
                     slot: variant.id.slot(),
                     name: variant.name.clone(),
                     payload,
@@ -358,7 +387,7 @@ impl AggregateCatalog {
                 });
             }
             let mut signature = EnumSignature {
-                id: *id,
+                id: id.clone(),
                 generic_params: declarations.parameters_of(id),
                 bounds: signatures
                     .type_bounds(id)
@@ -368,9 +397,9 @@ impl AggregateCatalog {
                 variants,
             };
             if enumeration.visibility == Visibility::Public {
-                derive_failure_origin(&mut signature, declarations.definitions());
+                derive_failure_origin(&mut signature);
             }
-            self.enumerations.insert(*id, Arc::new(signature));
+            self.enumerations.insert(id.clone(), Arc::new(signature));
         }
         self.add_traits(lowered, declarations, signatures, cancel)?;
         self.add_implementations(lowered, declarations, signatures, cancel)?;
@@ -387,17 +416,22 @@ impl AggregateCatalog {
                 .filter_map(|member| {
                     let initializer = member.initializer?;
                     Some((
-                        declarations.definitions().lookup_child(
-                            contract.trait_type.declaration,
-                            DefinitionKind::Const,
-                            &member.name,
-                            0,
-                        )?,
-                        *declarations.definition(ResolvedName::Const(initializer))?,
+                        declarations
+                            .member(
+                                &contract.trait_type.declaration,
+                                DefinitionKind::Const,
+                                &member.name,
+                                0,
+                            )?
+                            .clone(),
+                        declarations
+                            .definition(ResolvedName::Const(initializer))?
+                            .clone(),
                     ))
                 })
                 .collect();
-            self.implementation_constants.insert(*owner, constants);
+            self.implementation_constants
+                .insert(owner.clone(), constants);
         }
         for implementation in &lowered.module.impls {
             cancel.check()?;
@@ -419,14 +453,14 @@ impl AggregateCatalog {
                 let Some(site) = declarations.target(ResolvedName::Const(id)) else {
                     continue;
                 };
-                let DeclarationId::Definition(key) = site.id else {
+                let DeclarationId::Definition(ref key) = site.id else {
                     continue;
                 };
                 let Some(ty) = signatures.type_table().type_ref(member.ty) else {
                     continue;
                 };
                 self.inherent_consts.insert(
-                    key,
+                    key.clone(),
                     Arc::new(InherentConstSignature {
                         source: SourceDeclRef {
                             unit,
@@ -477,13 +511,13 @@ impl AggregateCatalog {
                     continue;
                 };
                 self.inherent_methods.insert(
-                    *declaration,
+                    declaration.clone(),
                     Arc::new(InherentMethodSignature {
                         id: SourceDeclRef {
                             unit,
                             item: SourceItem::Function(method.function),
                         },
-                        declaration: *declaration,
+                        declaration: declaration.clone(),
                         site: site.clone(),
                         owner: owner.clone(),
                         visibility: lowered_function.visibility,
@@ -509,13 +543,14 @@ impl AggregateCatalog {
             let Some(declaration) = declarations.field(field.id) else {
                 continue;
             };
-            let DeclarationId::Definition(id) = declaration.id else {
+            let DeclarationId::Definition(ref id) = declaration.id else {
                 continue;
             };
-            self.fields.insert(id, (owner, result.len()));
+            self.fields
+                .insert(id.clone(), (owner.clone(), result.len()));
             result.push(FieldSignature {
-                id,
-                owner,
+                id: id.clone(),
+                owner: owner.clone(),
                 slot: field.id.slot(),
                 name: field.name.clone(),
                 visibility: field.visibility,
@@ -534,7 +569,6 @@ impl AggregateCatalog {
         &self,
         root: &ModuleIdentity,
         graph: &ModuleGraph,
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         let mut reachable = BTreeSet::new();
@@ -551,98 +585,71 @@ impl AggregateCatalog {
             language_items: self.language_items.clone(),
             ..Self::default()
         };
-        self.include_traits(&mut result, &reachable, definitions, cancel)?;
+        self.include_traits(&mut result, &reachable, cancel)?;
         for (id, implementation) in &self.implementations {
             cancel.check()?;
-            if !reachable.contains(
-                definitions
-                    .resolve(*id)
-                    .expect("scoped implementation identity")
-                    .module(),
-            ) {
+            if !reachable.contains(id.module()) {
                 continue;
             }
-            result.implementations.insert(*id, implementation.clone());
+            result
+                .implementations
+                .insert(id.clone(), implementation.clone());
             if let Some(constants) = self.implementation_constants.get(id) {
                 result
                     .implementation_constants
-                    .insert(*id, constants.clone());
+                    .insert(id.clone(), constants.clone());
             }
         }
         for (id, constant) in &self.inherent_consts {
             cancel.check()?;
-            if reachable.contains(
-                definitions
-                    .resolve(*id)
-                    .expect("scoped constant identity")
-                    .module(),
-            ) {
-                result.inherent_consts.insert(*id, constant.clone());
+            if reachable.contains(id.module()) {
+                result.inherent_consts.insert(id.clone(), constant.clone());
             }
         }
         for (id, method) in &self.inherent_methods {
             cancel.check()?;
-            if reachable.contains(
-                definitions
-                    .resolve(*id)
-                    .expect("scoped method identity")
-                    .module(),
-            ) {
-                result.inherent_methods.insert(*id, method.clone());
+            if reachable.contains(id.module()) {
+                result.inherent_methods.insert(id.clone(), method.clone());
             }
         }
         for (id, native_type) in &self.native_types {
             cancel.check()?;
-            if reachable.contains(
-                definitions
-                    .resolve(*id)
-                    .expect("scoped type identity")
-                    .module(),
-            ) {
+            if reachable.contains(id.module()) {
                 for (slot, field) in native_type.fields.iter().enumerate() {
                     cancel.check()?;
-                    result.fields.insert(field.id, (*id, slot));
+                    result.fields.insert(field.id.clone(), (id.clone(), slot));
                 }
-                result.native_types.insert(*id, native_type.clone());
+                result.native_types.insert(id.clone(), native_type.clone());
             }
         }
         for (id, structure) in &self.structures {
             cancel.check()?;
-            if !reachable.contains(
-                definitions
-                    .resolve(*id)
-                    .expect("scoped struct identity")
-                    .module(),
-            ) {
+            if !reachable.contains(id.module()) {
                 continue;
             }
             for (index, field) in structure.fields.iter().enumerate() {
                 cancel.check()?;
-                result.fields.insert(field.id, (*id, index));
+                result.fields.insert(field.id.clone(), (id.clone(), index));
             }
-            result.structures.insert(*id, structure.clone());
+            result.structures.insert(id.clone(), structure.clone());
         }
         for (id, enumeration) in &self.enumerations {
             cancel.check()?;
-            if !reachable.contains(
-                definitions
-                    .resolve(*id)
-                    .expect("scoped enum identity")
-                    .module(),
-            ) {
+            if !reachable.contains(id.module()) {
                 continue;
             }
             for (index, variant) in enumeration.variants.iter().enumerate() {
                 cancel.check()?;
-                result.variants.insert(variant.id, (*id, index));
+                result
+                    .variants
+                    .insert(variant.id.clone(), (id.clone(), index));
             }
-            result.enumerations.insert(*id, enumeration.clone());
+            result.enumerations.insert(id.clone(), enumeration.clone());
         }
+        result.reachable = reachable;
         Ok(result)
     }
 }
-
-mod mapping;
 
 impl AggregateCatalog {
     /// Visits Native type interfaces, including declaration-only inputs.
@@ -678,7 +685,7 @@ impl AggregateCatalog {
     ) -> impl Iterator<Item = (DefinitionId, &InherentConstSignature)> {
         self.inherent_consts
             .iter()
-            .map(|(id, item)| (*id, item.as_ref()))
+            .map(|(id, item)| (id.clone(), item.as_ref()))
     }
 
     /// Original declaration site of a directly selected inherent constant.

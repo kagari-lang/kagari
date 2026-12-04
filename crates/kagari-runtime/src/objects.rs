@@ -14,7 +14,7 @@ use crate::{
     },
     value::{carriers::RootedValue, interfaces::InterfaceObject},
 };
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_gc::error::GcError;
 use kagari_types::ty::{NominalTy, Ty};
 use std::sync::Arc;
@@ -91,9 +91,9 @@ impl Runtime {
     }
 
     /// Resolve a declared method in the actual interface's retained relationship.
-    /// The ID belongs to the receiver's retained product definition table; foreign
-    /// IDs and unavailable methods return ModuleValidation. Parent relationships
-    /// use checked identity admission, without importing or specializing a table.
+    /// The ID names a method but does not grant access to it. Only methods in the
+    /// receiver's retained relationship or a checked parent relationship resolve;
+    /// unavailable methods return `ModuleValidation`.
     /// The method body remains a live ordinary selection until call admission.
     pub fn resolve_interface_method(
         &mut self,
@@ -101,17 +101,10 @@ impl Runtime {
         method: &DefinitionId,
     ) -> Result<RootedInterfaceMethod, RuntimeError> {
         let description = self.interface_description(value)?;
-        let method = *method;
-        description
-            .receiver_table
-            .owner
-            .definitions()
-            .resolve(method)
-            .map_err(|error| RuntimeError::module_validation(error.to_string()))?;
         let slot = description.methods.iter().position(|binding| {
             binding
                 .as_ref()
-                .is_some_and(|binding| binding.method == method)
+                .is_some_and(|binding| &binding.method == method)
         });
         if let Some(slot) = slot {
             return self.prepare_interface_method_slot(
@@ -121,24 +114,13 @@ impl Runtime {
                 MethodApplicationInput::plain(&[]),
             );
         }
-        let declaration = description
-            .receiver_table
-            .owner
-            .definitions()
-            .parent(method)
-            .map_err(|error| RuntimeError::module_validation(error.to_string()))?
+        let declaration = method
+            .parent()
             .ok_or_else(|| RuntimeError::module_validation("interface method parent"))?;
-        // Parent types are runtime-canonical; the requested method and its
-        // validated lexical parent still belong to the retained product table.
-        let declaration = description
-            .receiver_table
-            .owner
-            .identity_admission()
-            .runtime_id(declaration)?;
         let parent = description
             .parents
             .iter()
-            .find(|parent| parent.interface.declaration == declaration)
+            .find(|parent| &parent.interface.declaration == declaration)
             .ok_or_else(|| RuntimeError::module_validation("interface method unavailable"))?;
         let parent =
             self.upcast_interface(value, description.interface_type(), &parent.interface)?;
@@ -149,7 +131,7 @@ impl Runtime {
             .position(|binding| {
                 binding
                     .as_ref()
-                    .is_some_and(|binding| binding.method == method)
+                    .is_some_and(|binding| &binding.method == method)
             })
             .ok_or_else(|| RuntimeError::module_validation("interface method unavailable"))?;
         self.prepare_interface_method_slot(

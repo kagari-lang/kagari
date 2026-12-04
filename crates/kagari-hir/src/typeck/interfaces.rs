@@ -6,13 +6,10 @@ use crate::{
     typeck::GenericBounds,
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::{
-    cancellation::CancellationToken, identity::table::DefinitionTable, span::Span,
-};
+use kagari_common::{cancellation::CancellationToken, span::Span};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 
 pub(super) fn validate_type(
-    definitions: &DefinitionTable,
     ty: &TypeId,
     catalog: &AggregateCatalog,
     span: Span,
@@ -26,10 +23,10 @@ pub(super) fn validate_type(
         }
         match ty {
             TypeId::Trait(instance) => {
-                match catalog.interface_incompatibility(definitions, instance, cancel) {
+                match catalog.interface_incompatibility(instance, cancel) {
                     Ok(Some(reason)) => diagnostics.push(
                         Diagnostic::error(DiagnosticKind::InvalidInterfaceType {
-                            trait_name: ty.display_name(definitions),
+                            trait_name: ty.display_name(),
                             reason,
                         })
                         .with_span(span),
@@ -70,20 +67,23 @@ impl AggregateCatalog {
     /// constraints and parents; cancellation or bounded traversal errors propagate.
     pub fn interface_incompatibility(
         &self,
-        definitions: &DefinitionTable,
+
         instance: &NominalType,
         cancel: &CancellationToken,
     ) -> Result<Option<String>, ImplementationSearchError> {
         let receiver = TypeId::Trait(instance.clone());
         let erased = self.trait_closure(instance, &receiver, cancel)?;
-        let preserved =
-            self.trait_closure(instance, &TypeId::SelfType(instance.declaration), cancel)?;
+        let preserved = self.trait_closure(
+            instance,
+            &TypeId::SelfType(instance.declaration.clone()),
+            cancel,
+        )?;
         if erased != preserved {
             return Ok(Some(
                 "supertrait arguments cannot depend on erased Self".into(),
             ));
         }
-        for parent in self.interface_closure(definitions, instance, &receiver, cancel)? {
+        for parent in self.interface_closure(instance, &receiver, cancel)? {
             let Some(contract) = self.trait_(&parent.declaration) else {
                 continue;
             };
@@ -110,7 +110,7 @@ impl AggregateCatalog {
                 .cloned()
                 .zip(parent.arguments.iter().cloned())
                 .collect();
-            let self_type = TypeId::SelfType(parent.declaration);
+            let self_type = TypeId::SelfType(parent.declaration.clone());
             let apply = |ty: &TypeId| {
                 ty.instantiate(&substitution)
                     .with_associated_types(&parent, &self_type)
@@ -172,7 +172,7 @@ fn bounds_depend_on_self(
         constraints.iter().any(|constraint| {
             let required = apply(&TypeId::Trait(constraint.clone()));
             // Membership in this interface is already carried by the receiver.
-            if subject == TypeId::SelfType(interface.declaration)
+            if subject == TypeId::SelfType(interface.declaration.clone())
                 && matches!(&required, TypeId::Trait(required) if interface.satisfies(required))
             {
                 return false;

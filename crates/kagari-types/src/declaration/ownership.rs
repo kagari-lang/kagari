@@ -2,15 +2,12 @@
 use crate::{
     declaration::{
         TypeDef, TypeDefKind, module::DeclarationError, native::NativeTypeConstructor,
-        verify::nominal_view,
+        verify::nominal_identity_valid,
     },
     scalar::BuiltinType,
     ty::Ty,
 };
-use kagari_common::identity::{
-    ModuleIdentity,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
 use std::{collections::BTreeMap, iter};
 
 /// Checks the implementation module for inherent methods, without changing nominal
@@ -37,15 +34,12 @@ pub fn owns_inherent_methods(
 /// Visibility and the validity of reserved constructor declarations are checked separately.
 pub fn trait_impl_orphan_error(
     module: &ModuleIdentity,
-    definitions: &DefinitionTable,
-    interface: DefinitionId,
+
+    interface: &DefinitionId,
     receiver: &Ty,
     arguments: &[Ty],
 ) -> Option<&'static str> {
-    if definitions
-        .resolve(interface)
-        .is_ok_and(|view| view.module().package() == module.package())
-    {
+    if interface.module().package() == module.package() {
         return None;
     }
     for input in iter::once(receiver).chain(arguments) {
@@ -54,10 +48,8 @@ pub fn trait_impl_orphan_error(
         {
             return Some("uncovered impl parameter before the first local type");
         }
-        if receiver_owner(input, definitions, |kind| {
-            Some(kind.declaration().module().clone())
-        })
-        .is_some_and(|owner| owner.package() == module.package())
+        if receiver_owner(input, |kind| Some(kind.declaration().module().clone()))
+            .is_some_and(|owner| owner.package() == module.package())
         {
             return None;
         }
@@ -109,22 +101,20 @@ impl ReceiverOwners {
         Ok(())
     }
 
-    /// Resolve receiver ownership in the supplied identity scope. Unknown or
-    /// foreign nominal IDs never establish ownership.
-    pub fn owner(&self, ty: &Ty, definitions: &DefinitionTable) -> Option<ModuleIdentity> {
-        receiver_owner(ty, definitions, |kind| {
-            self.constructors.get(&kind).cloned()
-        })
+    /// Inspect the nominal owner or look up the declared constructor family.
+    /// Callers must establish membership of nominal declarations separately.
+    pub fn owner(&self, ty: &Ty) -> Option<ModuleIdentity> {
+        receiver_owner(ty, |kind| self.constructors.get(&kind).cloned())
     }
 }
 
 fn receiver_owner(
     ty: &Ty,
-    definitions: &DefinitionTable,
+
     constructor_owner: impl FnOnce(NativeTypeConstructor) -> Option<ModuleIdentity>,
 ) -> Option<ModuleIdentity> {
     if let Some((id, kind)) = ty.nominal_identity() {
-        return nominal_view(definitions, id, kind).map(|view| view.module().clone());
+        return nominal_identity_valid(id, kind).then(|| id.module().clone());
     }
     let core = |segment| {
         Some(ModuleIdentity::new("kagari-core", [segment]).expect("fixed builtin module path"))
@@ -150,19 +140,17 @@ mod tests {
         declaration::module::ModuleDecl,
         ty::{GenericParam, NominalTy},
     };
-    use kagari_common::identity::{DefinitionKind, map::DefinitionContext};
+    use kagari_common::identity::DefinitionKind;
 
-    fn sequence(module: &ModuleDecl, context: &DefinitionContext) -> TypeDef {
-        let root = context.intern_root(&module.identity).unwrap();
+    fn sequence(module: &ModuleDecl) -> TypeDef {
+        let root = DefinitionId::root(module.identity.clone()).unwrap();
         TypeDef {
             name: "Range".into(),
             kind: TypeDefKind::Native(NativeTypeConstructor::Range(
                 crate::range::RangeKind::Exclusive,
             )),
             generic_params: vec![GenericParam {
-                owner: context
-                    .intern_child(root, DefinitionKind::NativeType, "Range", 0)
-                    .unwrap(),
+                owner: root.child(DefinitionKind::NativeType, "Range", 0).unwrap(),
                 position: 0,
             }],
             bounds: vec![],
@@ -180,23 +168,15 @@ mod tests {
                 .clone(),
         );
         let right = ModuleDecl::new(ModuleIdentity::single_file("right.kgr"));
-        let context = DefinitionContext::new().unwrap();
-        let definitions = context.snapshot();
         let receiver = Ty::Range(
             Box::new(Ty::Builtin(BuiltinType::I32)),
             crate::range::RangeKind::Exclusive,
         );
-        assert_eq!(
-            ReceiverOwners::default().owner(&receiver, &definitions),
-            None
-        );
-        let left_type = sequence(&left, &context);
-        let right_type = sequence(&right, &context);
+        assert_eq!(ReceiverOwners::default().owner(&receiver), None);
+        let left_type = sequence(&left);
+        let right_type = sequence(&right);
         let owners = ReceiverOwners::from_types([(&left.identity, &left_type)]).unwrap();
-        assert_eq!(
-            owners.owner(&receiver, &definitions),
-            Some(left.identity.clone())
-        );
+        assert_eq!(owners.owner(&receiver), Some(left.identity.clone()));
         assert!(ReceiverOwners::from_types([(&right.identity, &right_type)]).is_err());
         let mut invalid = left_type;
         invalid.generic_params.clear();
@@ -204,42 +184,19 @@ mod tests {
     }
 
     #[test]
-    fn nominal_receiver_ownership_requires_its_retained_scope() {
-        let context = DefinitionContext::new().unwrap();
+    fn nominal_receiver_ownership_requires_the_exact_kind() {
         let module = ModuleIdentity::single_file("owner.kgr");
-        let root = context.intern_root(&module).unwrap();
-        let before = context.snapshot();
-        let id = context
-            .intern_child(root, DefinitionKind::Struct, "Value", 0)
-            .unwrap();
+        let root = DefinitionId::root(module.clone()).unwrap();
+        let id = root.child(DefinitionKind::Struct, "Value", 0).unwrap();
+        let host = root.child(DefinitionKind::HostType, "Value", 0).unwrap();
+        let owners = ReceiverOwners::default();
         let receiver = Ty::Struct(NominalTy {
-            declaration: id,
+            declaration: id.clone(),
             arguments: vec![],
             associated_types: BTreeMap::new(),
         });
-        let owners = ReceiverOwners::default();
-        let retained = context.snapshot();
-        assert_eq!(owners.owner(&receiver, &retained), Some(module.clone()));
-        assert_eq!(owners.owner(&receiver, &before), None);
-        assert_eq!(owners.owner(&Ty::Host(id), &retained), None);
-        let host = context
-            .intern_child(root, DefinitionKind::HostType, "Value", 0)
-            .unwrap();
-        assert_eq!(
-            owners.owner(&Ty::Host(host), &context.snapshot()),
-            Some(module)
-        );
-        let foreign = DefinitionContext::new().unwrap();
-        let path = retained.resolve(id).unwrap().to_name();
-        let foreign_id = foreign.intern(&path).unwrap();
-        assert_ne!(id, foreign_id);
-        assert_eq!(owners.owner(&receiver, &foreign.snapshot()), None);
-        context
-            .intern_child(root, DefinitionKind::Struct, "Later", 0)
-            .unwrap();
-        assert_eq!(
-            owners.owner(&receiver, &retained),
-            owners.owner(&receiver, &context.snapshot())
-        );
+        assert_eq!(owners.owner(&receiver), Some(module.clone()));
+        assert_eq!(owners.owner(&Ty::Host(id)), None);
+        assert_eq!(owners.owner(&Ty::Host(host)), Some(module));
     }
 }

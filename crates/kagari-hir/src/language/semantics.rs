@@ -7,10 +7,7 @@ use crate::{
     typeck::GenericBounds,
     types::{NominalType, TypeId},
 };
-use kagari_common::identity::{
-    DefinitionKind,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_types::{
     conversion as scalar_numeric,
     language::{Protocol, binding, role::LangRole},
@@ -21,31 +18,23 @@ use std::collections::BTreeMap;
 /// HIR type views of compiler-recognized protocols whose declarations remain ordinary traits.
 pub trait ProtocolSemantics {
     /// Builds the protocol's canonical nominal identity before applying arguments.
-    fn nominal(self, definitions: &DefinitionTable) -> Option<NominalType>;
+    fn nominal(self, catalog: &AggregateCatalog) -> Option<NominalType>;
 
     /// Applies intrinsic receiver-dependent arguments and associated outputs.
-    fn intrinsic_view(
-        self,
-        definitions: &DefinitionTable,
-        receiver: &TypeId,
-    ) -> Option<NominalType>;
+    fn intrinsic_view(self, catalog: &AggregateCatalog, receiver: &TypeId) -> Option<NominalType>;
 }
 
 impl ProtocolSemantics for Protocol {
-    fn nominal(self, definitions: &DefinitionTable) -> Option<NominalType> {
+    fn nominal(self, catalog: &AggregateCatalog) -> Option<NominalType> {
         Some(NominalType {
-            declaration: self.definition(definitions)?,
+            declaration: catalog.protocol(self)?.clone(),
             arguments: vec![],
             associated_types: Default::default(),
         })
     }
 
-    fn intrinsic_view(
-        self,
-        definitions: &DefinitionTable,
-        receiver: &TypeId,
-    ) -> Option<NominalType> {
-        let mut view = self.nominal(definitions)?;
+    fn intrinsic_view(self, catalog: &AggregateCatalog, receiver: &TypeId) -> Option<NominalType> {
+        let mut view = self.nominal(catalog)?;
         if self.binary_operator() {
             view.arguments.push(receiver.clone());
         }
@@ -57,14 +46,11 @@ impl ProtocolSemantics for Protocol {
         if self == Self::Index {
             view.arguments.push(TypeId::Builtin(BuiltinType::I32));
         }
-        if let Some(output) = intrinsic_output(definitions, &view, receiver) {
+        if let Some(output) = intrinsic_output(&view, receiver) {
             view.associated_types.insert(
-                definitions.lookup_child(
-                    view.declaration,
-                    DefinitionKind::AssociatedType,
-                    "Output",
-                    0,
-                )?,
+                catalog
+                    .associated_member(&view.declaration, "Output")?
+                    .clone(),
                 output,
             );
         }
@@ -82,11 +68,8 @@ pub fn callable_arguments(params: &[TypeId]) -> TypeId {
 }
 
 /// Parameter context from a callable bound; an unspecified output remains unknown.
-pub fn callable_signature(
-    definitions: &DefinitionTable,
-    interface: &NominalType,
-) -> Option<TypeId> {
-    if Protocol::from_definition(&interface.declaration, definitions) != Some(Protocol::Fn) {
+pub fn callable_signature(interface: &NominalType) -> Option<TypeId> {
+    if Protocol::from_definition(&interface.declaration) != Some(Protocol::Fn) {
         return None;
     }
     let params = match interface.arguments.as_slice() {
@@ -96,12 +79,14 @@ pub fn callable_signature(
     };
     let result = interface
         .associated_types
-        .get(&definitions.lookup_child(
-            interface.declaration,
-            DefinitionKind::AssociatedType,
-            "Output",
-            0,
-        )?)
+        .iter()
+        .find_map(|(id, ty)| {
+            (id.parent() == Some(&interface.declaration)
+                && id.kind() == Some(DefinitionKind::AssociatedType)
+                && id.name() == Some("Output")
+                && id.occurrence() == Some(0))
+            .then_some(ty)
+        })
         .cloned()
         .unwrap_or(TypeId::Unknown);
     Some(TypeId::Function {
@@ -111,12 +96,8 @@ pub fn callable_signature(
 }
 
 /// Builtin associated outputs are computed from the applied protocol, not its spelling.
-pub fn intrinsic_output(
-    definitions: &DefinitionTable,
-    interface: &NominalType,
-    receiver: &TypeId,
-) -> Option<TypeId> {
-    let kind = Protocol::from_definition(&interface.declaration, definitions)?;
+pub fn intrinsic_output(interface: &NominalType, receiver: &TypeId) -> Option<TypeId> {
+    let kind = Protocol::from_definition(&interface.declaration)?;
     if kind == Protocol::Fn
         && let TypeId::Function { params, result } = receiver
     {
@@ -190,24 +171,42 @@ pub fn intrinsic_output(
 
 /// Checks whether a protocol application is supported by intrinsic receiver semantics and available assumptions.
 pub fn intrinsic_applies(
-    definitions: &DefinitionTable,
     interface: &NominalType,
     receiver: &TypeId,
-    catalog: Option<&AggregateCatalog>,
+    catalog: &AggregateCatalog,
     bounds: &GenericBounds,
 ) -> bool {
-    if catalog.is_some_and(|catalog| {
-        catalog
-            .declared_implementation(definitions, interface, receiver, bounds)
+    applies(interface, receiver, catalog, bounds, true)
+}
+
+pub(crate) fn intrinsic_applies_bounded(
+    interface: &NominalType,
+    receiver: &TypeId,
+    catalog: &AggregateCatalog,
+    bounds: &GenericBounds,
+) -> bool {
+    applies(interface, receiver, catalog, bounds, false)
+}
+
+fn applies(
+    interface: &NominalType,
+    receiver: &TypeId,
+    catalog: &AggregateCatalog,
+    bounds: &GenericBounds,
+    search: bool,
+) -> bool {
+    if search
+        && catalog
+            .declared_implementation(interface, receiver, bounds)
             .is_some()
-    }) {
+    {
         return true;
     }
-    let Some(kind) = Protocol::from_definition(&interface.declaration, definitions) else {
+    let Some(kind) = Protocol::from_definition(&interface.declaration) else {
         return false;
     };
     if kind.iteration() {
-        return iteration_outputs(definitions, kind, receiver, catalog, bounds).is_some_and(
+        return iteration_output_types(kind, receiver, catalog, bounds, search).is_some_and(
             |outputs| {
                 interface.arguments.is_empty()
                     && interface
@@ -223,29 +222,29 @@ pub fn intrinsic_applies(
             || matches!((receiver, interface.arguments.as_slice()), (TypeId::Builtin(target), [TypeId::Builtin(source)]) if interface.associated_types.is_empty() && scalar_numeric::lossless_from(*source, *target));
     }
     if kind.operator() {
-        let Some(output) = intrinsic_output(definitions, interface, receiver) else {
+        let Some(output) = intrinsic_output(interface, receiver) else {
             return false;
         };
         interface.associated_types.iter().all(|(member, ty)| {
-            Some(*member)
-                == definitions.lookup_child(
-                    interface.declaration,
-                    DefinitionKind::AssociatedType,
-                    "Output",
-                    0,
-                )
+            Some(member.clone())
+                == catalog
+                    .associated_member(&interface.declaration, "Output")
+                    .cloned()
                 && *ty == output
         })
     } else {
         interface.arguments.is_empty()
             && interface.associated_types.is_empty()
-            && intrinsic_holds(definitions, kind, receiver, catalog, bounds)
+            && intrinsic_holds(kind, receiver, search.then_some(catalog), bounds)
     }
 }
 
 /// Builds the ordinary Ordering type, optionally wrapped in the registered Option type.
-pub fn ordering_type(definitions: &DefinitionTable, optional: bool) -> TypeId {
-    let Some(ordering) = definitions.lookup(&binding::ordering_declaration()) else {
+pub fn ordering_type(catalog: &AggregateCatalog, optional: bool) -> TypeId {
+    let Some(ordering) = catalog
+        .language_enum(&binding::ordering_declaration())
+        .cloned()
+    else {
         return TypeId::Error;
     };
     let ordering = TypeId::Enum(NominalType {
@@ -256,7 +255,10 @@ pub fn ordering_type(definitions: &DefinitionTable, optional: bool) -> TypeId {
     if !optional {
         return ordering;
     }
-    let Some(option) = definitions.lookup(&binding::option_declaration()) else {
+    let Some(option) = catalog
+        .language_enum(&binding::option_declaration())
+        .cloned()
+    else {
         return TypeId::Error;
     };
     TypeId::Enum(NominalType {
@@ -269,7 +271,6 @@ pub fn ordering_type(definitions: &DefinitionTable, optional: bool) -> TypeId {
 /// Intrinsic implementations preserve the language's value/identity contract.
 /// Explicit Debug/Display implementations are selected before intrinsic fallbacks.
 pub fn intrinsic_holds(
-    definitions: &DefinitionTable,
     protocol: Protocol,
     ty: &TypeId,
     catalog: Option<&AggregateCatalog>,
@@ -279,7 +280,8 @@ pub fn intrinsic_holds(
         return false;
     }
     if protocol.iteration() {
-        return iteration_outputs(definitions, protocol, ty, catalog, bounds).is_some();
+        return catalog
+            .is_some_and(|catalog| iteration_outputs(protocol, ty, catalog, bounds).is_some());
     }
     if matches!(
         protocol,
@@ -288,25 +290,24 @@ pub fn intrinsic_holds(
         return false;
     }
     if protocol.operator() {
-        return protocol
-            .intrinsic_view(definitions, ty)
-            .is_some_and(|interface| intrinsic_output(definitions, &interface, ty).is_some());
+        return catalog
+            .and_then(|catalog| protocol.intrinsic_view(catalog, ty))
+            .is_some_and(|interface| intrinsic_output(&interface, ty).is_some());
     }
     if matches!(protocol, Protocol::PartialOrd | Protocol::Ord) {
         if bounds.get(ty).is_some_and(|constraints| {
             constraints.iter().any(|n| {
-                Some(n.declaration) == protocol.definition(definitions)
+                Protocol::from_definition(&n.declaration) == Some(protocol)
                     || protocol == Protocol::PartialOrd
-                        && Some(n.declaration) == Protocol::Ord.definition(definitions)
+                        && Protocol::from_definition(&n.declaration) == Some(Protocol::Ord)
             })
         }) {
             return true;
         }
         if let Some(catalog) = catalog
-            && let Some(interface) = protocol.nominal(definitions)
+            && let Some(interface) = protocol.nominal(catalog)
             && matches!(
                 catalog.concrete_interface_implementation(
-                    definitions,
                     &interface,
                     ty,
                     bounds,
@@ -327,19 +328,14 @@ pub fn intrinsic_holds(
                 protocol == Protocol::PartialOrd
             }
             TypeId::Builtin(_) => true,
-            TypeId::Enum(nominal)
-                if Some(nominal.declaration)
-                    == definitions.lookup(&binding::ordering_declaration()) =>
-            {
-                true
-            }
+            TypeId::Enum(nominal) if nominal.declaration == binding::ordering_declaration() => true,
             _ => false,
         };
     }
     if protocol.equality_protocol()
         && let Some(catalog) = catalog
     {
-        return catalog.standard_protocol_holds(definitions, protocol, ty, bounds);
+        return catalog.standard_protocol_holds(protocol, ty, bounds);
     }
     let mut pending = vec![(ty.clone(), 0usize)];
     let mut seen = HashSet::default();
@@ -352,7 +348,7 @@ pub fn intrinsic_holds(
         }
         if bounds.get(&ty).is_some_and(|bounds| {
             bounds.iter().any(|n| {
-                Protocol::from_definition(&n.declaration, definitions).is_some_and(|p| {
+                Protocol::from_definition(&n.declaration).is_some_and(|p| {
                     p == protocol || p == Protocol::Eq && protocol == Protocol::PartialEq
                 })
             })
@@ -377,7 +373,7 @@ pub fn intrinsic_holds(
             }
             TypeId::Enum(instance)
                 if protocol != Protocol::Display
-                    && binding::member_comparison(&instance.declaration, definitions) =>
+                    && binding::member_comparison(&instance.declaration) =>
             {
                 let Some(catalog) = catalog else {
                     continue;
@@ -408,76 +404,90 @@ pub fn intrinsic_holds(
 
 /// Returns supported Iterable/Iterator associated outputs under the current catalog/bounds, or `None`.
 pub fn iteration_outputs(
-    definitions: &DefinitionTable,
     kind: Protocol,
     receiver: &TypeId,
-    catalog: Option<&AggregateCatalog>,
+    catalog: &AggregateCatalog,
     bounds: &GenericBounds,
 ) -> Option<BTreeMap<DefinitionId, TypeId>> {
+    iteration_output_types(kind, receiver, catalog, bounds, true)
+}
+
+pub(crate) fn assumed_iteration_outputs(
+    kind: Protocol,
+    receiver: &TypeId,
+    catalog: &AggregateCatalog,
+    bounds: &GenericBounds,
+) -> Option<BTreeMap<DefinitionId, TypeId>> {
+    iteration_output_types(kind, receiver, catalog, bounds, false)
+}
+
+fn iteration_output_types(
+    kind: Protocol,
+    receiver: &TypeId,
+    catalog: &AggregateCatalog,
+    bounds: &GenericBounds,
+    search: bool,
+) -> Option<BTreeMap<DefinitionId, TypeId>> {
     if let TypeId::Trait(interface) = receiver {
-        let inherited = catalog?
-            .interface_closure(definitions, interface, receiver, &Default::default())
+        if !search {
+            return None;
+        }
+        let inherited = catalog
+            .interface_closure(interface, receiver, &Default::default())
             .ok()?;
         if let Some(parent) = inherited
             .iter()
-            .find(|parent| Some(parent.declaration) == kind.definition(definitions))
+            .find(|parent| Protocol::from_definition(&parent.declaration) == Some(kind))
         {
             return Some(parent.associated_types.clone());
         }
         if kind == Protocol::Iterable
             && let Some(iterator) = inherited.iter().find(|parent| {
-                Some(parent.declaration) == Protocol::Iterator.definition(definitions)
+                Protocol::from_definition(&parent.declaration) == Some(Protocol::Iterator)
             })
         {
             let item = iterator
                 .associated_types
-                .get(&definitions.lookup_child(
-                    iterator.declaration,
-                    DefinitionKind::AssociatedType,
-                    "Item",
-                    0,
-                )?)?
+                .get(
+                    &catalog
+                        .associated_member(&iterator.declaration, "Item")?
+                        .clone(),
+                )?
                 .clone();
             return Some(BTreeMap::from([
                 (
-                    definitions.lookup_child(
-                        kind.definition(definitions)?,
-                        DefinitionKind::AssociatedType,
-                        "Item",
-                        0,
-                    )?,
+                    catalog
+                        .associated_member(&catalog.protocol(kind).cloned()?, "Item")?
+                        .clone(),
                     item,
                 ),
                 (
-                    definitions.lookup_child(
-                        kind.definition(definitions)?,
-                        DefinitionKind::AssociatedType,
-                        "Iter",
-                        0,
-                    )?,
+                    catalog
+                        .associated_member(&catalog.protocol(kind).cloned()?, "Iter")?
+                        .clone(),
                     receiver.clone(),
                 ),
             ]));
         }
         return None;
     }
-    if let Some((implementation, arguments)) = catalog.and_then(|catalog| {
-        catalog
-            .concrete_interface_implementation(
-                definitions,
-                &kind.nominal(definitions)?,
-                receiver,
-                bounds,
-                ImplementationSearchLimits {
-                    max_checks: 4096,
-                    max_depth: 64,
-                },
-                &Default::default(),
-            )
-            .ok()
-            .flatten()
-    }) {
-        let catalog = catalog?;
+    if search
+        && let Some((implementation, arguments)) = (|| {
+            catalog
+                .concrete_interface_implementation(
+                    &kind.nominal(catalog)?,
+                    receiver,
+                    bounds,
+                    ImplementationSearchLimits {
+                        max_checks: 4096,
+                        max_depth: 64,
+                    },
+                    &Default::default(),
+                )
+                .ok()
+                .flatten()
+        })()
+    {
         let implementation = catalog.implementation_signature(&implementation)?;
         let substitution = implementation
             .generic_params
@@ -490,70 +500,63 @@ pub fn iteration_outputs(
                 .trait_type
                 .associated_types
                 .iter()
-                .map(|(member, ty)| (*member, ty.instantiate(&substitution)))
+                .map(|(member, ty)| (member.clone(), ty.instantiate(&substitution)))
                 .collect(),
         );
     }
     if kind != Protocol::Iterable {
         return None;
     }
-    let iterator = Protocol::Iterator.nominal(definitions)?;
+    let iterator = Protocol::Iterator.nominal(catalog)?;
     let available = bounds
         .get(receiver)
         .into_iter()
         .flatten()
         .any(|n| n.declaration == iterator.declaration)
-        || catalog.is_some_and(|c| {
-            c.concrete_interface_implementation(
-                definitions,
-                &iterator,
-                receiver,
-                bounds,
-                ImplementationSearchLimits {
-                    max_checks: 4096,
-                    max_depth: 64,
-                },
-                &Default::default(),
-            )
-            .is_ok_and(|i| i.is_some())
-        });
+        || (search
+            && catalog
+                .concrete_interface_implementation(
+                    &iterator,
+                    receiver,
+                    bounds,
+                    ImplementationSearchLimits {
+                        max_checks: 4096,
+                        max_depth: 64,
+                    },
+                    &Default::default(),
+                )
+                .is_ok_and(|i| i.is_some()));
     if !available {
         return None;
     }
-    let member = definitions.lookup_child(
-        iterator.declaration,
-        DefinitionKind::AssociatedType,
-        "Item",
-        0,
-    )?;
+    let member = catalog.associated_member(&iterator.declaration, "Item")?;
     let item = bounds
         .get(receiver)
         .into_iter()
         .flatten()
         .find_map(|b| match b {
-            n if n.declaration == iterator.declaration => n.associated_types.get(&member).cloned(),
+            n if n.declaration == iterator.declaration => n.associated_types.get(member).cloned(),
             _ => None,
         })
         .unwrap_or_else(|| {
             let projection = TypeId::Projection {
                 receiver: Box::new(receiver.clone()),
                 interface: Box::new(iterator),
-                member,
+                member: member.clone(),
                 arguments: vec![],
             };
-            catalog.map_or(projection.clone(), |c| {
-                c.normalize_type(definitions, &projection)
-            })
+            if search {
+                catalog.normalize_type(&projection)
+            } else {
+                projection
+            }
         });
-    let id = kind.definition(definitions)?;
+    let id = catalog.protocol(kind).cloned()?;
     Some(
         [
+            (catalog.associated_member(&id, "Item")?.clone(), item),
             (
-                definitions.lookup_child(id, DefinitionKind::AssociatedType, "Item", 0)?,
-                item,
-            ),
-            (
-                definitions.lookup_child(id, DefinitionKind::AssociatedType, "Iter", 0)?,
+                catalog.associated_member(&id, "Iter")?.clone(),
                 receiver.clone(),
             ),
         ]
@@ -564,40 +567,27 @@ pub fn iteration_outputs(
 
 /// Identity Iterable's proof obligation, for recursive searches using one budget.
 pub fn iterator_requirement(
-    definitions: &DefinitionTable,
+    catalog: &AggregateCatalog,
     interface: &NominalType,
     receiver: &TypeId,
 ) -> Option<NominalType> {
-    if Protocol::from_definition(&interface.declaration, definitions) != Some(Protocol::Iterable)
+    if Protocol::from_definition(&interface.declaration) != Some(Protocol::Iterable)
         || !interface.arguments.is_empty()
     {
         return None;
     }
-    let item = definitions.lookup_child(
-        interface.declaration,
-        DefinitionKind::AssociatedType,
-        "Item",
-        0,
-    )?;
-    let iterator = definitions.lookup_child(
-        interface.declaration,
-        DefinitionKind::AssociatedType,
-        "Iter",
-        0,
-    )?;
-    let mut required = Protocol::Iterator.nominal(definitions)?;
+    let item = catalog.associated_member(&interface.declaration, "Item")?;
+    let iterator = catalog.associated_member(&interface.declaration, "Iter")?;
+    let mut required = Protocol::Iterator.nominal(catalog)?;
     for (member, ty) in &interface.associated_types {
-        if *member == item {
+        if *member == *item {
             required.associated_types.insert(
-                definitions.lookup_child(
-                    required.declaration,
-                    DefinitionKind::AssociatedType,
-                    "Item",
-                    0,
-                )?,
+                catalog
+                    .associated_member(&required.declaration, "Item")?
+                    .clone(),
                 ty.clone(),
             );
-        } else if *member != iterator || ty != receiver {
+        } else if *member != *iterator || ty != receiver {
             return None;
         }
     }

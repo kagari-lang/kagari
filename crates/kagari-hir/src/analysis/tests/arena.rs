@@ -218,9 +218,7 @@ fn interleaved_query_revisions_rebase_even_identical_source_revisions() {
         .as_ref()
         .facts()
         .assert_same_source_facts(
-            latest.file(id).unwrap().definitions(),
             fresh.file(id).unwrap().signatures().as_ref().facts(),
-            fresh.file(id).unwrap().definitions(),
             latest
                 .file(id)
                 .unwrap()

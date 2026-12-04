@@ -16,10 +16,8 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMapper, DefinitionMappingError},
-        metadata::DefinitionMetadata,
-        scoped::RemapDefinitions,
-        table::{DefinitionId, DefinitionTable},
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
 use kagari_contract::native_import::foundation::FoundationNative;
@@ -48,7 +46,8 @@ pub(super) struct ProviderEvidence {
 impl ProviderEvidence {
     pub(super) fn admit(
         module: &CheckedAnalysis,
-        provider: Option<&DefinitionMetadata<ExecutableModule>>,
+        provider: Option<&ExecutableModule>,
+        contains: &impl Fn(&DefinitionId) -> bool,
         cancel: &CancellationToken,
     ) -> Result<Self, AdmissionError> {
         let Some(provider) = provider else {
@@ -57,7 +56,7 @@ impl ProviderEvidence {
             match_storage(module, Vec::new(), cancel)?;
             return Ok(Self::default());
         };
-        let records = project_records(module, provider, cancel)?;
+        let records = project_records(module, provider, contains, cancel)?;
         let host_schemas = match_schemas(module, records.host_schemas, cancel)?;
         match_paths(
             &host_schemas,
@@ -77,10 +76,10 @@ impl ProviderEvidence {
 
 fn project_records(
     module: &CheckedAnalysis,
-    provider: &DefinitionMetadata<ExecutableModule>,
+    records: &ExecutableModule,
+    contains: &impl Fn(&DefinitionId) -> bool,
     cancel: &CancellationToken,
 ) -> Result<ExecutableModule, AdmissionError> {
-    let records = provider.records();
     if &records.identity != module.lowered.source.module_identity() {
         return Err(AdmissionError::InvalidModule(
             "provider module identity mismatch",
@@ -98,38 +97,37 @@ fn project_records(
             "too many executable provider records",
         ));
     }
-    let target = module.definitions();
-    let mut resolve = |id: &DefinitionId| {
-        target
-            .lookup_view(provider.definitions().resolve(*id)?)
-            .ok_or(DefinitionMappingError::InvalidContract)
-    };
-    let projected = records
-        .remap_definitions(&mut DefinitionMapper::new(&mut resolve, target, cancel))
-        .map_err(AdmissionError::evidence_mapping)?;
-    validate_native_records(module, &projected.native_declarations, target, cancel)?;
-    Ok(projected)
+    records
+        .visit_definition_ids(
+            &mut |id| {
+                if contains(id) {
+                    Ok(())
+                } else {
+                    Err(DefinitionReferenceError::InvalidContract)
+                }
+            },
+            cancel,
+        )
+        .map_err(AdmissionError::invalid_evidence)?;
+    validate_native_records(module, &records.native_declarations, cancel)?;
+    cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+    Ok(records.clone())
 }
 
 fn validate_native_records(
     module: &CheckedAnalysis,
     records: &[NativeDeclaration],
-    table: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<(), AdmissionError> {
-    validate_native_declarations(
-        records,
-        module.lowered.source.module_identity(),
-        table,
-        cancel,
+    validate_native_declarations(records, module.lowered.source.module_identity(), cancel).map_err(
+        |error| {
+            if cancel.check().is_err() || error == DeclarationValidationError::Cancelled {
+                AdmissionError::Cancelled
+            } else {
+                AdmissionError::InvalidModule("invalid executable Native declaration")
+            }
+        },
     )
-    .map_err(|error| {
-        if cancel.check().is_err() || error == DeclarationValidationError::Cancelled {
-            AdmissionError::Cancelled
-        } else {
-            AdmissionError::InvalidModule("invalid executable Native declaration")
-        }
-    })
 }
 
 fn match_storage(
@@ -137,8 +135,7 @@ fn match_storage(
     storage: Vec<TypeDeclaration>,
     cancel: &CancellationToken,
 ) -> Result<(), AdmissionError> {
-    let definitions = module.definitions();
-    let future = definitions.lookup(&future_declaration());
+    let future = future_declaration();
     let mut by_id = HashMap::default();
     for record in storage {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
@@ -156,21 +153,18 @@ fn match_storage(
         if declaration.is_host {
             continue;
         }
-        let id = *module
+        let id = module
             .declarations
             .definition(ResolvedName::NativeType(declaration.id))
             .ok_or(AdmissionError::InvalidModule(
                 "missing Native type identity",
             ))?;
-        if future == Some(id) || NativeTypeConstructor::from_definition(id, definitions).is_some() {
+        if &future == id || NativeTypeConstructor::from_definition(id).is_some() {
             continue;
         }
-        let identity = definitions
-            .resolve(id)
-            .map_err(|_| AdmissionError::InvalidModule("invalid Native type identity"))?;
         let ty = by_id
-            .remove(&id)
-            .ok_or_else(|| AdmissionError::MissingNativeStorage(identity.to_name()))?;
+            .remove(id)
+            .ok_or_else(|| AdmissionError::MissingNativeStorage(id.clone()))?;
         validate_storage(module, declaration, id, &ty, cancel)?;
     }
     if !by_id.is_empty() {
@@ -184,15 +178,14 @@ fn match_storage(
 fn validate_storage(
     module: &CheckedAnalysis,
     declaration: &NativeTypeDeclaration,
-    id: DefinitionId,
+    id: &DefinitionId,
     ty: &TypeDef,
     cancel: &CancellationToken,
 ) -> Result<(), AdmissionError> {
-    let definitions = module.definitions();
     let source = &module.lowered.source;
     let checked = module
         .aggregates
-        .native_type(&id)
+        .native_type(id)
         .filter(|signature| !signature.is_host)
         .ok_or(AdmissionError::InvalidModule(
             "missing checked Native storage signature",
@@ -207,9 +200,9 @@ fn validate_storage(
             "Native storage declaration has no matching source origin",
         ));
     }
-    let layout = if language_type(id, definitions, "kagari-core", "task", "Task") {
+    let layout = if language_type(id, "kagari-core", "task", "Task") {
         NativeStorageLayout::Task
-    } else if language_type(id, definitions, "kagari-core", "task", "TaskScope") {
+    } else if language_type(id, "kagari-core", "task", "TaskScope") {
         NativeStorageLayout::TaskScope
     } else {
         NativeStorageLayout::Opaque
@@ -226,7 +219,7 @@ fn validate_storage(
             .any(|(expected, actual)| {
                 expected.owner != actual.owner || expected.position != actual.position
             })
-        || !type_definition_valid(ty, id, cancel, definitions)
+        || !type_definition_valid(ty, id, cancel)
         || ty.bounds != storage_bounds(module, &checked.bounds, cancel)?
     {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
@@ -243,20 +236,17 @@ fn storage_bounds(
     cancel: &CancellationToken,
 ) -> Result<Vec<GenericBound>, AdmissionError> {
     let catalog = &module.aggregates;
-    let definitions = module.definitions();
     let bounds = bounds
         .iter()
         .filter(|(_, constraints)| !constraints.is_empty())
         .map(|(ty, constraints)| GenericBound {
-            ty: lower_type(&catalog.canonical_value_type(definitions, ty)),
+            ty: lower_type(&catalog.canonical_value_type(ty)),
             constraints: constraints
                 .iter()
-                .map(|ty| {
-                    lower_nominal_type(&catalog.canonical_interface_application(definitions, ty))
-                })
+                .map(|ty| lower_nominal_type(&catalog.canonical_interface_application(ty)))
                 .collect(),
         });
-    GenericBound::normalize(bounds, definitions, cancel).map_err(|error| match error {
+    GenericBound::normalize(bounds, cancel).map_err(|error| match error {
         TypeTransformError::Cancelled => AdmissionError::Cancelled,
         _ => AdmissionError::InvalidModule("invalid checked Native storage bounds"),
     })
@@ -267,12 +257,11 @@ fn match_schemas(
     schemas: Vec<TypeDeclaration>,
     cancel: &CancellationToken,
 ) -> Result<Vec<TypeDeclaration>, AdmissionError> {
-    let definitions = module.definitions();
     let source = &module.lowered.source;
     let mut by_id = HashMap::default();
     for schema in schemas {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
-        if by_id.insert(schema.declaration, schema).is_some() {
+        if by_id.insert(schema.declaration.clone(), schema).is_some() {
             return Err(AdmissionError::InvalidModule(
                 "duplicate provider Host schema",
             ));
@@ -284,19 +273,16 @@ fn match_schemas(
         if !declaration.is_host {
             continue;
         }
-        let id = *module
+        let id = module
             .declarations
             .definition(ResolvedName::NativeType(declaration.id))
             .ok_or(AdmissionError::InvalidModule("missing Host type identity"))?;
-        let identity = definitions
-            .resolve(id)
-            .map_err(|_| AdmissionError::InvalidModule("invalid Host type identity"))?;
         let schema = by_id
-            .remove(&id)
-            .ok_or_else(|| AdmissionError::MissingHostSchema(identity.to_name()))?;
+            .remove(id)
+            .ok_or_else(|| AdmissionError::MissingHostSchema(id.clone()))?;
         let checked = module
             .aggregates
-            .native_type(&id)
+            .native_type(id)
             .filter(|signature| signature.is_host)
             .ok_or(AdmissionError::InvalidModule(
                 "missing checked Host signature",
@@ -316,7 +302,7 @@ fn match_schemas(
             || !checked.generic_params.is_empty()
             || !checked.bounds.is_empty()
             || !ty.bounds.is_empty()
-            || !type_definition_valid(ty, id, cancel, definitions)
+            || !type_definition_valid(ty, id, cancel)
             || ty.fields.len() != checked.fields.len()
             || ty
                 .fields
@@ -329,8 +315,7 @@ fn match_schemas(
                         || checked.ty.is_unresolved()
                         || field.ty
                             != lower_type(&module.aggregates.canonical_value_type(
-                                definitions,
-                                &module.aggregates.normalize_type(definitions, &checked.ty),
+                                &module.aggregates.normalize_type(&checked.ty),
                             ))
                 })
         {
@@ -359,7 +344,7 @@ fn match_paths(
     let mut field_paths = HashSet::default();
     let roots = schemas
         .iter()
-        .map(|schema| schema.declaration)
+        .map(|schema| schema.declaration.clone())
         .collect::<HashSet<_>>();
     for path in paths {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
@@ -373,7 +358,7 @@ fn match_paths(
                 .segments
                 .iter()
                 .all(|segment| matches!(segment, HostPathSegmentDeclaration::Field(_)))
-                && !field_paths.insert((path.root, &path.segments))
+                && !field_paths.insert((path.root.clone(), &path.segments))
         {
             return Err(AdmissionError::InvalidModule(
                 "duplicate or ambiguous provider Host path",
@@ -408,8 +393,8 @@ fn match_callables(
     let mut result = HashMap::default();
     for mut native in callables {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
-        let id = native.declaration;
-        if FoundationNative::for_id(id, module.definitions()).is_some() {
+        let id = &native.declaration;
+        if FoundationNative::for_id(id).is_some() {
             return Err(AdmissionError::InvalidModule(
                 "reserved Native binding cannot take provider evidence",
             ));
@@ -420,8 +405,7 @@ fn match_callables(
             module.signatures.facts(),
             id,
         )?;
-        let definitions = module.definitions();
-        let expected = project_declared_signature(id, typed, definitions, cancel)?;
+        let expected = project_declared_signature(id, typed, cancel)?;
         if native.function
             != (FnDecl {
                 host_policy: native.function.host_policy.clone(),
@@ -464,9 +448,9 @@ fn match_callables(
         };
         if abi != native.function {
             native.function = abi;
-            validate_native_records(module, slice::from_ref(&native), definitions, cancel)?;
+            validate_native_records(module, slice::from_ref(&native), cancel)?;
         }
-        result.insert(id, native);
+        result.insert(id.clone(), native);
     }
     for function in &module.lowered.module.functions {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
@@ -481,31 +465,26 @@ fn match_callables(
             ))?;
         // These owner-local operations have an independent Runtime contract, not
         // provider evidence or a source-bundle exemption.
-        if let Some(reserved) = FoundationNative::for_id(*id, module.definitions()) {
+        if let Some(reserved) = FoundationNative::for_id(id) {
             let typed = module.typed.signatures().function(function.id).ok_or(
                 AdmissionError::InvalidModule("missing normalized Native signature"),
             )?;
             let declaration = NativeDeclaration {
-                declaration: *id,
-                function: project_signature(module, *id, function, typed, cancel)?,
+                declaration: id.clone(),
+                function: project_signature(module, id, function, typed, cancel)?,
                 path_operation: None,
                 concrete_result: None,
                 callable_requirements: Vec::new(),
             };
             if function.visibility != Visibility::Private
-                || !reserved.declaration_matches(&declaration, module.definitions())
+                || !reserved.declaration_matches(&declaration)
             {
                 return Err(AdmissionError::InvalidModule(
                     "reserved Native declaration and runtime ABI disagree",
                 ));
             }
         } else if !result.contains_key(id) {
-            let path = module
-                .definitions()
-                .resolve(*id)
-                .map_err(|_| AdmissionError::InvalidModule("invalid authored Native identity"))?
-                .to_name();
-            return Err(AdmissionError::MissingNativeEvidence(path));
+            return Err(AdmissionError::MissingNativeEvidence(id.clone()));
         }
     }
     Ok(result)

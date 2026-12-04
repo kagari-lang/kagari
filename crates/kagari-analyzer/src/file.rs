@@ -1,6 +1,7 @@
 //! Cursor projections borrowing one fixed full-file semantic result.
 
-use kagari_common::identity::table::DefinitionId;
+use crate::{declarations::DeclarationQueries, scope::ScopeIndex, sites::SourceSites};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_hir::{
     analysis::FileAnalysis,
     declarations::{Declaration, DeclarationId, Declarations},
@@ -12,23 +13,20 @@ use kagari_hir::{
     types::TypeId,
 };
 
-use crate::{declarations::DeclarationQueries, scope::ScopeIndex, sites::SourceSites};
-use kagari_common::cancellation::CancellationToken;
-
 /// A visible lexical declaration paired with its checked type in this snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisibleBinding {
-    /// Type whose definition IDs belong to the originating file analysis snapshot.
+    /// Type checked in the originating file analysis.
     pub ty: TypeId,
-    /// Binding declaration whose scoped IDs belong to the originating file analysis.
+    /// Binding declaration valid only in the originating file analysis.
     pub declaration: Declaration,
 }
 
 /// Editor queries over a matching full-file semantic owner.
 ///
 /// Offsets are UTF-8 byte offsets in the retained source, including CRLF bytes.
-/// Returned types and declaration IDs use that result's definition table. Recovery
-/// facts remain queryable after source errors without conferring compilation authority.
+/// Named declarations use canonical IDs; binding IDs are local to the analysis.
+/// Recovery facts remain queryable after source errors without conferring compilation authority.
 #[derive(Debug, Clone, Copy)]
 pub struct FileQueries<'a> {
     pub(crate) analysis: &'a FileAnalysis,
@@ -44,8 +42,8 @@ impl<'a> FileQueries<'a> {
     ///
     /// Covers source and external fields in reads and assignment paths. Receiver
     /// and punctuation positions have no field target. An external schema can
-    /// retain an identity without a source declaration location; resolve it through
-    /// this snapshot's definition table and the owning shared type schema.
+    /// retain an identity without a source declaration location; the owning shared
+    /// type schema supplies its declaration.
     pub fn field_at(&self, offset: usize) -> Option<DefinitionId> {
         let facts = self.analysis.result().facts();
         let sites = SourceSites::build(
@@ -65,7 +63,7 @@ impl<'a> FileQueries<'a> {
                 };
                 let field = facts.typed.type_table().expr_field(id)?;
                 let span = sites.expr_reference_span(id)?;
-                (span.start <= offset && offset < span.end).then_some(*field)
+                (span.start <= offset && offset < span.end).then_some(field)
             });
         let places = facts
             .lowered
@@ -78,9 +76,9 @@ impl<'a> FileQueries<'a> {
                 };
                 let field = facts.typed.type_table().place_field(id)?;
                 let span = sites.place_member_span(id)?;
-                (span.start <= offset && offset < span.end).then_some(*field)
+                (span.start <= offset && offset < span.end).then_some(field)
             });
-        expressions.chain(places).next()
+        expressions.chain(places).next().cloned()
     }
 
     /// Finds an imported source function at a reference, checked call or import directive.
@@ -232,7 +230,7 @@ impl<'a> FileQueries<'a> {
                     .or_else(|| {
                         let fact = facts.typed.type_table().associated_const(id)?;
                         let Some(interface) = &fact.interface else {
-                            return facts.aggregates.inherent_const_site(fact.member);
+                            return facts.aggregates.inherent_const_site(fact.member.clone());
                         };
                         Some(
                             &facts
@@ -432,7 +430,7 @@ pub(crate) fn type_reference_at<'a>(
         target.and_then(|target| match target {
             ResolvedTypeTarget::NativeType(id) => declarations.target(ResolvedName::NativeType(id)),
             ResolvedTypeTarget::Source(id) => declarations
-                .get(&DeclarationId::Definition(id))
+                .get(&DeclarationId::Definition(id.clone()))
                 .or_else(|| {
                     declarations
                         .imported_types()

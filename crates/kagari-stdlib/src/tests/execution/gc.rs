@@ -19,7 +19,6 @@ use kagari_runtime::{
 };
 
 use kagari_bytecode::instruction::BytecodeInstruction;
-use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_contract::ids::FunctionRef;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
@@ -154,10 +153,9 @@ fn closure_handles_reject_other_runtimes_and_release_their_retained_graph() {
 
 #[test]
 fn malformed_closure_function_is_rejected_before_execution() {
-    let (definitions, mut module) = compile_test_bytecode(include_str!(
+    let mut module = compile_test_bytecode(include_str!(
         "../../../tests/fixtures/gc/malformed-closure.kgr"
-    ))
-    .into_parts();
+    ));
     let instruction = module.modules[module.root.index()]
         .functions
         .iter_mut()
@@ -168,14 +166,7 @@ fn malformed_closure_function_is_rejected_before_execution() {
         *function = FunctionRef::new(999);
     }
     let mut runtime = runtime();
-    assert!(
-        load_bytecode(
-            &mut runtime,
-            "malformed_closure.kgr",
-            DefinitionMetadata::checked(definitions, module, &Default::default()).unwrap()
-        )
-        .is_err()
-    );
+    assert!(load_bytecode(&mut runtime, "malformed_closure.kgr", module).is_err());
 }
 
 #[test]

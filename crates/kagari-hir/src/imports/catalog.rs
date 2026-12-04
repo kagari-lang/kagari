@@ -2,6 +2,7 @@
 
 use crate::{
     collections::{HashMap, HashSet},
+    declarations::{DeclarationBudget, SourceDeclarations},
     imports::{
         BindingCandidate, BindingOrigin, DirectiveId, InstalledPrefixId, LocalName, NamespaceId,
         ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
@@ -14,10 +15,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{
-        DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId as DeclarationName,
-        map::DefinitionContext, table::DefinitionTable,
-    },
+    identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId},
 };
 use kagari_source::package::PackageEnvironment;
 use kagari_types::{declaration::names::NameNamespace, visibility::Visibility};
@@ -74,8 +72,8 @@ pub struct NamespaceTable {
 #[derive(Debug, Clone)]
 pub struct NamespaceCatalog {
     id: CatalogId,
-    /// Retained definition scope for declaration records.
-    pub(crate) definitions: DefinitionTable,
+    declarations: HashMap<SourceUnit, Arc<SourceDeclarations>>,
+    pub(crate) remaining_declarations: DeclarationBudget,
     /// All exact source units grouped by logical module identity; multiple entries remain ambiguous.
     pub(crate) modules: BTreeMap<ModuleIdentity, Vec<SourceUnit>>,
     prefixes: HashMap<ModuleIdentity, NamespaceId>,
@@ -205,14 +203,44 @@ impl<'a> LookupContext<'a> {
 
 impl NamespaceCatalog {
     /// Borrow the immutable scoped declaration table retained by this catalog.
-    /// The table cannot be replaced independently of its namespace records.
-    pub fn definitions(&self) -> &DefinitionTable {
-        &self.definitions
+    pub(crate) fn source_declarations(
+        &self,
+        unit: &SourceUnit,
+    ) -> Option<&Arc<SourceDeclarations>> {
+        self.declarations.get(unit)
+    }
+
+    pub(crate) fn member(
+        &self,
+        owner: &DefinitionId,
+        kind: DefinitionKind,
+        name: &str,
+        occurrence: u32,
+    ) -> Option<&DefinitionId> {
+        let unit = self.source_unit(owner.module())?;
+        self.declarations
+            .get(&unit)?
+            .member(owner, kind, name, occurrence)
+    }
+
+    pub(crate) fn named_definition(&self, name: &DefinitionId) -> Option<&DefinitionId> {
+        let unit = self.source_unit(name.module())?;
+        let declarations = self.declarations.get(&unit)?;
+        if name.is_root() {
+            return Some(declarations.root());
+        }
+        declarations.member(
+            name.parent()?,
+            name.kind()?,
+            name.name()?,
+            name.occurrence()?,
+        )
     }
 
     pub(super) fn new(
         id: CatalogId,
-        definitions: DefinitionTable,
+        declarations: HashMap<SourceUnit, Arc<SourceDeclarations>>,
+        remaining_declarations: DeclarationBudget,
         modules: BTreeMap<ModuleIdentity, Vec<SourceUnit>>,
         packages: &PackageEnvironment,
     ) -> Self {
@@ -222,7 +250,8 @@ impl NamespaceCatalog {
             .collect();
         Self {
             id,
-            definitions,
+            declarations,
+            remaining_declarations,
             modules,
             unit_owners: Arc::new(unit_owners),
             prefixes: HashMap::default(),
@@ -297,7 +326,7 @@ impl NamespaceCatalog {
     /// This does not expose the type to written paths or add a package alias.
     pub(crate) fn language_native_source(
         &self,
-        declaration: &DeclarationName,
+        declaration: &DefinitionId,
         cancel: &CancellationToken,
     ) -> Result<Option<SourceUnit>, Cancelled> {
         let (Some(unit), Some(name)) = (self.source_unit(declaration.module()), declaration.name())
@@ -963,9 +992,8 @@ impl Default for NamespaceCatalog {
     fn default() -> Self {
         Self::new(
             CatalogId::fresh(),
-            DefinitionContext::new()
-                .expect("identity capacity")
-                .snapshot(),
+            HashMap::default(),
+            DeclarationBudget::default(),
             BTreeMap::new(),
             &PackageEnvironment::default(),
         )

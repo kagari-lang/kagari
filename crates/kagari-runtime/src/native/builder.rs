@@ -17,7 +17,7 @@ use crate::{
             enum_builder::EnumBuilder, implementation::ImplementationBuilder,
             trait_builder::TraitBuilder, type_builder::TypeBuilder,
         },
-        catalog::{DeclarationCatalog, import::CatalogImports},
+        catalog::DeclarationCatalog,
         declarations::{FunctionBuilder, FunctionDecl, normalize_bounds},
         module::NativeModule,
         storage::NativeStorage,
@@ -26,22 +26,14 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity,
-        definition::DefinitionId as DeclarationName,
-        map::DefinitionContext,
-        mapping::DefinitionMapper,
-        metadata::DefinitionMetadata,
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::DefinitionId,
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::{
     callable::{CallableImplementation, Signature},
     declaration::module::ModuleDecl,
     declaration::path::HostPathDeclaration,
 };
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone)]
 pub struct ModuleBuilder {
@@ -50,47 +42,21 @@ pub struct ModuleBuilder {
     pub(crate) bindings: BTreeMap<DefinitionId, NativeBinding>,
     pub(crate) storage: BTreeMap<DefinitionId, NativeStorage>,
     pub(crate) path_bindings: Vec<(HostPathDeclaration, HostPathAdapter)>,
-    required_source_traits: BTreeSet<DeclarationName>,
+    required_source_traits: BTreeSet<DefinitionId>,
     function_parameters: BTreeMap<DefinitionId, Vec<String>>,
 }
 
 impl ModuleBuilder {
-    /// Adopt declaration records and binding keys from the supplied source scope.
+    /// Use exact declaration records and binding keys. Full validation runs at finish.
     pub fn from_declaration(
-        declaration: DefinitionMetadata<ModuleDecl>,
+        declaration: ModuleDecl,
         providers: &DeclarationCatalog,
         bindings: BTreeMap<DefinitionId, NativeBinding>,
     ) -> NativeResult<Self> {
-        let providers = construction_catalog(providers)?;
-        let context = providers.types.context();
-        let mut references = bindings.keys().copied().collect::<HashSet<_>>();
-        let cancel = CancellationToken::default();
+        let providers = providers.clone();
         declaration
-            .records()
-            .visit_definition_ids(
-                &mut |id| {
-                    references.insert(*id);
-                    Ok(())
-                },
-                &cancel,
-            )
+            .declared_definitions(&CancellationToken::default())
             .map_err(conflict)?;
-        let remap = context
-            .import(declaration.definitions(), references)
-            .map_err(conflict)?;
-        let declaration = declaration
-            .records()
-            .remap_definitions(&mut DefinitionMapper::new(
-                &mut |id| remap.map(*id).map_err(Into::into),
-                &context.snapshot(),
-                &cancel,
-            ))
-            .map_err(conflict)?;
-        declaration.collect_definitions(context).map_err(conflict)?;
-        let bindings = bindings
-            .into_iter()
-            .map(|(id, binding)| Ok((remap.map(id).map_err(conflict)?, binding)))
-            .collect::<NativeResult<_>>()?;
         Ok(Self {
             declaration,
             providers,
@@ -106,10 +72,10 @@ impl ModuleBuilder {
         let mut path = identity.split("::");
         let identity =
             ModuleIdentity::new(path.next().unwrap_or_default(), path).map_err(conflict)?;
-        let providers = construction_catalog(providers)?;
+        let providers = providers.clone();
         let declaration = ModuleDecl::new(identity);
         declaration
-            .collect_definitions(providers.types.context())
+            .declared_definitions(&CancellationToken::default())
             .map_err(conflict)?;
         Ok(Self {
             declaration,
@@ -122,35 +88,17 @@ impl ModuleBuilder {
         })
     }
 
-    pub(crate) fn context(&self) -> &DefinitionContext {
-        self.providers.types.context()
-    }
-
     pub(crate) fn definition(
         &self,
         kind: DefinitionKind,
         name: &str,
     ) -> NativeResult<DefinitionId> {
-        let root = self
-            .providers
-            .definitions()
-            .lookup_root(&self.declaration.identity)
-            .expect("construction module root");
-        self.context()
-            .intern_child(root, kind, name, 0)
-            .map_err(conflict)
+        self.declaration.definition(kind, name).map_err(conflict)
     }
 
     pub(crate) fn next_implementation_id(&self) -> NativeResult<DefinitionId> {
-        let root = self
-            .providers
-            .definitions()
-            .lookup_root(&self.declaration.identity)
-            .expect("construction module root");
-        let occurrence = u32::try_from(self.declaration.implementations.len())
-            .map_err(|_| conflict("too many native implementations"))?;
-        self.context()
-            .intern_child(root, DefinitionKind::Impl, "", occurrence)
+        self.declaration
+            .implementation_id(self.declaration.implementations.len())
             .map_err(conflict)
     }
 
@@ -186,7 +134,6 @@ impl ModuleBuilder {
         }
         Ok(FunctionRef {
             id: self.definition(DefinitionKind::Function, name)?,
-            definitions: self.providers.definitions(),
         })
     }
 
@@ -200,14 +147,13 @@ impl ModuleBuilder {
         if !group.methods.iter().any(|method| method.name == name) {
             return Err(conflict("unknown method declaration"));
         }
-        let definitions = self.providers.definitions();
+
         let owner = self
             .declaration
-            .implementation_id(implementation, &definitions)
+            .implementation_id(implementation)
             .map_err(conflict)?;
         Ok(FunctionRef {
-            id: ModuleDecl::method_id(owner, name, &definitions).map_err(conflict)?,
-            definitions,
+            id: ModuleDecl::method_id(&owner, name).map_err(conflict)?,
         })
     }
 
@@ -224,14 +170,13 @@ impl ModuleBuilder {
         }
         let id = self.definition(DefinitionKind::Function, &declaration.name)?;
         if let Some(documentation) = declaration.documentation.take() {
-            self.declaration.documentation.insert(id, documentation);
+            self.declaration
+                .documentation
+                .insert(id.clone(), documentation);
         }
-        let function = declaration.lower(CallableImplementation::Native(id), self.context())?;
+        let function = declaration.lower(CallableImplementation::Native(id.clone()))?;
         self.declaration.functions.push(function);
-        Ok(FunctionRef {
-            id,
-            definitions: self.providers.definitions(),
-        })
+        Ok(FunctionRef { id })
     }
 
     pub fn function<T>(
@@ -239,32 +184,37 @@ impl ModuleBuilder {
         function: &FunctionRef,
         configure: impl FnOnce(&mut FunctionBuilder<'_>) -> NativeResult<T>,
     ) -> NativeResult<T> {
-        let definitions = self.providers.definitions();
-        let view = definitions.resolve(function.id).map_err(conflict)?;
-        if view.module() != &self.declaration.identity {
-            return Err(RuntimeError::metadata_conflict(
-                "function belongs to another module",
+        if function.id.module() != &self.declaration.identity
+            || function.id.depth() != 1
+            || function.id.kind() != Some(DefinitionKind::Function)
+            || function.id.occurrence() != Some(0)
+        {
+            return Err(conflict(
+                "function belongs to another module or declaration kind",
             ));
         }
         let signature = self
             .declaration
             .functions
             .iter_mut()
-            .find(|signature| signature.name == view.last().expect("function identity").name)
+            .find(|signature| Some(signature.name.as_str()) == function.id.name())
             .ok_or_else(|| RuntimeError::metadata_conflict("unknown function declaration"))?;
         let result = configure(&mut FunctionBuilder {
-            id: function.id,
-            context: self.providers.types.context(),
+            id: function.id.clone(),
+
             concrete_results: &mut self.declaration.concrete_results,
             signature,
             requirements: self
                 .declaration
                 .callable_requirements
-                .entry(function.id)
+                .entry(function.id.clone())
                 .or_default(),
-            names: self.function_parameters.entry(function.id).or_default(),
+            names: self
+                .function_parameters
+                .entry(function.id.clone())
+                .or_default(),
         })?;
-        normalize_bounds(signature, &self.providers.definitions())?;
+        normalize_bounds(signature)?;
         Ok(result)
     }
 
@@ -277,7 +227,7 @@ impl ModuleBuilder {
     ) -> NativeResult<()> {
         let declaration = self
             .declaration
-            .native_declarations(&self.providers.definitions())
+            .native_declarations()
             .map_err(conflict)?
             .into_iter()
             .find(|declaration| declaration.declaration == function.id)
@@ -298,7 +248,7 @@ impl ModuleBuilder {
                 .clone()
                 .unwrap_or_else(|| declaration.function.return_type.clone()),
         };
-        binding.check(&signature, &self.providers.definitions())?;
+        binding.check(&signature)?;
         if self.bindings.contains_key(&function.id) {
             return Err(RuntimeError::metadata_conflict(
                 "duplicate native function binding",
@@ -340,11 +290,6 @@ impl ModuleBuilder {
         let mut builder = ImplementationBuilder::new(self, receiver.into())?;
         configure(&mut builder)
     }
-}
-
-fn construction_catalog(providers: &DeclarationCatalog) -> NativeResult<DeclarationCatalog> {
-    let context = DefinitionContext::new().map_err(conflict)?;
-    CatalogImports::new(context).import(providers)
 }
 
 fn conflict(error: impl ToString) -> RuntimeError {

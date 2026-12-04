@@ -11,7 +11,7 @@ use crate::native::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::{
     declaration::{TypeDefKind, VariantDef},
@@ -22,15 +22,15 @@ fn owner(name: &str) -> ModuleIdentity {
     ModuleIdentity::new("proof-test", [name]).unwrap()
 }
 
-fn path(module: &str, kind: DefinitionKind, name: &str) -> DeclarationName {
-    DeclarationName::root(owner(module))
+fn path(module: &str, kind: DefinitionKind, name: &str) -> DefinitionId {
+    DefinitionId::root(owner(module))
         .unwrap()
         .child(kind, name, 0)
         .unwrap()
 }
 
 fn payload(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
-    let payload = module.define_type("Payload", TypeDefKind::Enum, 1, |record, _| {
+    let payload = module.define_type("Payload", TypeDefKind::Enum, 1, |record| {
         record.variants.push(VariantDef {
             name: "Value".into(),
             payload: vec![record.generic_params[0].as_type()],
@@ -53,27 +53,21 @@ fn payload(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
 
 fn interface(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
     let payload = module.reference_type(&owner("payload"), "Payload")?;
-    let contract = module.define_trait("Provider", 1, |_, _| Ok(()))?;
+    let contract = module.define_trait("Provider", 1, |_| Ok(()))?;
     module.define_trait_default(
         &contract,
         MethodDecl::instance("get")
             .returns(payload.apply([contract.parameter(0)?])?)
             .implementation_with(|view| {
                 let declaration = view.declaration();
-                let signature = &declaration.records().function;
+                let signature = &declaration.function;
                 Ok(NativeBinding::new(
                     signature
                         .params
                         .iter()
-                        .map(|parameter| {
-                            Type::from_semantic(parameter.ty.clone(), declaration.definitions())
-                                .map(Codec::Exact)
-                        })
-                        .collect::<NativeResult<Vec<_>>>()?,
-                    Codec::Exact(Type::from_semantic(
-                        signature.return_type.clone(),
-                        declaration.definitions(),
-                    )?),
+                        .map(|parameter| Codec::Exact(Type::from_semantic(parameter.ty.clone())))
+                        .collect::<Vec<_>>(),
+                    Codec::Exact(Type::from_semantic(signature.return_type.clone())),
                     |_| panic!("default body must not execute"),
                 ))
             }),
@@ -105,21 +99,19 @@ fn reciprocal_generic_trait_default_uses_existing_lowering_in_both_orders() {
         for (sealed, prepared) in snapshot.modules().iter().zip(&modules) {
             assert_eq!(
                 sealed
-                    .records()
-                    .compiler_input_bytes(sealed.definitions(), &CancellationToken::default())
+                    .compiler_input_bytes(&CancellationToken::default())
                     .unwrap(),
                 prepared
                     .declaration()
-                    .compiler_input_bytes(prepared.definitions(), &CancellationToken::default())
+                    .compiler_input_bytes(&CancellationToken::default())
                     .unwrap()
             );
         }
         let record = snapshot
             .modules()
             .iter()
-            .find(|module| module.records().identity == owner("payload"))
-            .unwrap()
-            .records();
+            .find(|module| module.identity == owner("payload"))
+            .unwrap();
         assert!(
             record.implementations[0].methods.is_empty(),
             "omitted override must retain the shared default, not synthesize a callback"
@@ -133,8 +125,8 @@ fn concrete_result_requires_interface_evidence_before_any_factory_runs() {
     for implements in [false, true] {
         let mut set = ModuleSetBuilder::new(&DeclarationCatalog::default()).unwrap();
         set.add(ModuleDefinition::new(owner("split"), move |module| {
-            let view = module.define_trait("View", 0, |_, _| Ok(()))?;
-            let data = module.define_type("Data", TypeDefKind::Enum, 0, |record, _| {
+            let view = module.define_trait("View", 0, |_| Ok(()))?;
+            let data = module.define_type("Data", TypeDefKind::Enum, 0, |record| {
                 record.variants.push(VariantDef {
                     name: "Value".into(),
                     payload: vec![],
@@ -173,7 +165,7 @@ fn concrete_result_requires_interface_evidence_before_any_factory_runs() {
         if implements {
             let assembly = result.unwrap();
             let snapshot = assembly.declarations();
-            assert_eq!(snapshot.modules()[0].records().concrete_results.len(), 1);
+            assert_eq!(snapshot.modules()[0].concrete_results.len(), 1);
             assert!(assembly.into_modules().is_ok());
         } else {
             assert!(result.is_err());

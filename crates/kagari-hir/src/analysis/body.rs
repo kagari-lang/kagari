@@ -10,7 +10,6 @@ use crate::{
         AnalysisDatabase,
         eligibility::BodyEligibility,
         error::AnalysisError,
-        ownership,
         signatures::{FileSignatures, SignatureSnapshot},
     },
     declarations::Declarations,
@@ -29,13 +28,7 @@ use crate::{
 
 use std::sync::Arc;
 use {
-    kagari_common::{
-        cancellation::CancellationToken,
-        identity::{
-            mapping::DefinitionMappingError,
-            table::{DefinitionId, DefinitionTable},
-        },
-    },
+    kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId},
     kagari_source::{diagnostic::Diagnostic, source::SourceFile, source_database::SourceSnapshot},
 };
 
@@ -46,9 +39,7 @@ mod tests;
 ///
 /// Retains the signature snapshot and file lowering that own all referenced HIR IDs.
 /// `names`, `declarations` and `typed` contain the selected analysis facts; they do not
-/// imply every function in the file was checked. Scoped definition IDs resolve through
-/// [`Self::definitions`]; checked types use that same retained definition scope,
-/// not portable identities. Analyzer views provide cursor selection separately.
+/// imply every function in the file was checked. Analyzer views provide cursor selection separately.
 ///
 /// For `fn good() -> i32 { 1 } fn bad() -> i32 { true }`, querying `good` retains
 /// its expression facts and both declarations' signatures, but does not check
@@ -64,10 +55,8 @@ pub struct FunctionAnalysis {
 
 #[derive(Debug)]
 struct FunctionFacts {
-    /// Selected declaration identity in the retained definition table.
+    /// Selected declaration identity in the retained source.
     owner: DefinitionId,
-    /// Immutable prefix owning the body's scoped definition references.
-    definitions: DefinitionTable,
     /// Local function slot interpreted only against the matching query file's lowering.
     function: FunctionId,
     /// Resolved lexical names for the selected body analysis.
@@ -149,8 +138,7 @@ impl FunctionAnalysis {
 
 impl AnalysisDatabase {
     /// Checks a selected function after preparing signature dependencies.
-    /// The owner must come from this database's definition context. Callers with an
-    /// external path first look it up in a declaration snapshot; foreign IDs reject.
+    /// The canonical name must identify a declaration in the supplied source snapshot.
     ///
     /// Returns `Ok(None)` when the owner does not select an available source body (including
     /// a trait method without a default). Constants and runtime static initializers,
@@ -169,11 +157,6 @@ impl AnalysisDatabase {
         cancel: &CancellationToken,
     ) -> Result<Option<Arc<FunctionAnalysis>>, AnalysisError> {
         let signatures = self.signatures(source, cancel)?;
-        let definitions = self.definitions.snapshot();
-        definitions
-            .resolve(*owner)
-            .map_err(DefinitionMappingError::from)?;
-        let owner_id = *owner;
         let target = signatures.files.values().find_map(|file| {
             let ResolvedName::Function(function) = file.declarations().definition_target(owner)?
             else {
@@ -233,17 +216,15 @@ impl AnalysisDatabase {
             },
             cancel,
         )?;
-        let mut declarations =
-            ownership::scope(&declarations, &self.definitions, cancel)?.into_records();
-        let typed = ownership::scope(&typed, &self.definitions, cancel)?.into_records();
-        let definitions = self.definitions.snapshot();
-        declarations.publish_definitions(definitions.clone());
+        let owner = declarations
+            .definition(ResolvedName::Function(function))
+            .expect("selected function has a declaration")
+            .clone();
         let result = Arc::new(FunctionAnalysis {
             signatures,
             file,
             facts: FunctionFacts {
-                owner: owner_id,
-                definitions,
+                owner,
                 function,
                 names,
                 declarations,
@@ -254,12 +235,5 @@ impl AnalysisDatabase {
         checkpoint(Checkpoint::Publish);
         cancel.check()?;
         Ok(Some(result))
-    }
-}
-
-impl FunctionAnalysis {
-    /// Borrows the identity table owning scoped IDs in this body's retained facts.
-    pub fn definitions(&self) -> &DefinitionTable {
-        &self.facts.definitions
     }
 }

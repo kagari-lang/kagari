@@ -235,10 +235,8 @@ mod tests {
         Runtime, execution::roots::ExecutionRoots, module::managed::source::RevisionSource,
     };
     use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
-    use kagari_common::identity::map::DefinitionContext;
 
     fn fixture() -> (Runtime, ExecutableModule) {
-        let context = DefinitionContext::new().unwrap();
         let mut runtime = Runtime::default();
         let program = load_bytecode(
             &mut runtime,
@@ -248,8 +246,7 @@ mod tests {
                 root: ModuleRef::new(0),
                 modules: vec![BytecodeModule::default()],
             }
-            .metadata(context.snapshot(), &Default::default())
-            .unwrap(),
+            .build(),
         )
         .unwrap();
         let module = runtime.select_program(&program).unwrap();

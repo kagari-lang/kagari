@@ -15,11 +15,11 @@ use crate::{
 };
 use bincode::{DefaultOptions, Options};
 use kagari_abi::representation::ValueType;
+use kagari_common::identity::definition::DefinitionId;
+use kagari_common::identity::wire::PortableDefinitionTable;
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity, map::DefinitionContext, mapping::DefinitionMappingError,
-    },
+    identity::{DefinitionKind, ModuleIdentity, references::DefinitionReferenceError},
 };
 use kagari_contract::{
     effects::EffectSet,
@@ -49,8 +49,7 @@ fn codec() -> impl Options {
 
 #[test]
 fn retired_instruction_tag_is_rejected_without_renumbering_make_range() {
-    let context = DefinitionContext::new().unwrap();
-    let encoding = context.snapshot().encode([]).unwrap();
+    let encoding = PortableDefinitionTable::encode([]).unwrap();
     let instruction = BytecodeInstruction::MakeRange {
         dst: Slot::new(0),
         start: Some(Slot::new(1)),
@@ -74,45 +73,32 @@ fn retired_instruction_tag_is_rejected_without_renumbering_make_range() {
     assert!(codec().serialize(&retired).is_err());
     assert!(matches!(
         retired.decode(&decoding, &cancel),
-        Err(DefinitionMappingError::InvalidContract)
+        Err(DefinitionReferenceError::InvalidContract)
     ));
 }
 
 #[test]
 fn private_types_round_trip_preserves_bounds_and_rejects_forged_authority() {
-    let context = DefinitionContext::new().unwrap();
     let identity = ModuleIdentity::single_file("private-types");
-    let root = context.intern_root(&identity).unwrap();
-    let hidden = context
-        .intern_child(root, DefinitionKind::Struct, "Hidden", 0)
-        .unwrap();
-    let leaf = context
-        .intern_child(root, DefinitionKind::Struct, "Leaf", 0)
-        .unwrap();
-    let field = context
-        .intern_child(hidden, DefinitionKind::Field, "value", 0)
-        .unwrap();
-    let marker = context
-        .intern_child(root, DefinitionKind::Trait, "Marker", 0)
-        .unwrap();
-    let unknown = context
-        .intern_child(root, DefinitionKind::Trait, "Unknown", 0)
-        .unwrap();
-    let foreign_root = context
-        .intern_root(&ModuleIdentity::single_file("other"))
-        .unwrap();
-    let foreign = context
-        .intern_child(foreign_root, DefinitionKind::Struct, "Hidden", 0)
+    let root = DefinitionId::root(identity.clone()).unwrap();
+    let hidden = root.child(DefinitionKind::Struct, "Hidden", 0).unwrap();
+    let leaf = root.child(DefinitionKind::Struct, "Leaf", 0).unwrap();
+    let field = hidden.child(DefinitionKind::Field, "value", 0).unwrap();
+    let marker = root.child(DefinitionKind::Trait, "Marker", 0).unwrap();
+    let unknown = root.child(DefinitionKind::Trait, "Unknown", 0).unwrap();
+    let foreign_root = DefinitionId::root(ModuleIdentity::single_file("other")).unwrap();
+    let foreign = foreign_root
+        .child(DefinitionKind::Struct, "Hidden", 0)
         .unwrap();
     let parameter = GenericParam {
-        owner: hidden,
+        owner: hidden.clone(),
         position: 0,
     };
     let mut module = BytecodeModule {
         identity,
         private_types: vec![
             TypeDeclaration {
-                declaration: hidden,
+                declaration: hidden.clone(),
                 definition: TypeDef {
                     name: "Hidden".into(),
                     kind: TypeDefKind::Struct,
@@ -120,7 +106,7 @@ fn private_types_round_trip_preserves_bounds_and_rejects_forged_authority() {
                     bounds: vec![GenericBound {
                         ty: parameter.as_type(),
                         constraints: vec![NominalTy {
-                            declaration: marker,
+                            declaration: marker.clone(),
                             arguments: vec![],
                             associated_types: Default::default(),
                         }],
@@ -137,7 +123,7 @@ fn private_types_round_trip_preserves_bounds_and_rejects_forged_authority() {
             },
             // Declaration-only evidence must not force an otherwise unused layout.
             TypeDeclaration {
-                declaration: leaf,
+                declaration: leaf.clone(),
                 definition: TypeDef {
                     name: "Leaf".into(),
                     kind: TypeDefKind::Struct,
@@ -164,7 +150,7 @@ fn private_types_round_trip_preserves_bounds_and_rejects_forged_authority() {
         ..Default::default()
     };
     module.structures.push(StructLayout {
-        declaration: hidden,
+        declaration: hidden.clone(),
         arguments: vec![parameter.as_type()],
         fields: vec![StructFieldLayout {
             declaration: field,
@@ -182,42 +168,29 @@ fn private_types_round_trip_preserves_bounds_and_rejects_forged_authority() {
             modules: vec![module],
         },
         Default::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let decoded = KbcArtifact::from_bytes(&bytes).unwrap();
-    let imported = decoded.import_into(&context, &Default::default()).unwrap();
+    let imported = &decoded;
     assert_eq!(
-        imported.records().program.modules[0].private_types,
+        imported.program.modules[0].private_types,
         artifact.program.modules[0].private_types
     );
-    assert!(
-        imported.records().program.modules[0]
-            .public_items
-            .is_empty()
-    );
-    assert!(
-        imported.records().program.modules[0]
-            .external_types
-            .is_empty()
-    );
-    assert_eq!(
-        decoded.records().to_bytes(decoded.definitions()).unwrap(),
-        bytes
-    );
+    assert!(imported.program.modules[0].public_items.is_empty());
+    assert!(imported.program.modules[0].external_types.is_empty());
+    assert_eq!(decoded.to_bytes().unwrap(), bytes);
     imported
-        .records()
-        .validate_for_loader(&Default::default(), &context, &Default::default())
+        .validate_for_loader(&Default::default(), &Default::default())
         .unwrap();
 
     for corruption in 0..13 {
         let mut forged = artifact.clone();
         let module = &mut forged.program.modules[0];
         match corruption {
-            0 => module.private_types[0].declaration = foreign,
-            1 => module.private_types[0].definition.generic_params[0].owner = leaf,
+            0 => module.private_types[0].declaration = foreign.clone(),
+            1 => module.private_types[0].definition.generic_params[0].owner = leaf.clone(),
             2 => module.private_types[0].definition.generic_params[0].position = 1,
             3 => module.private_types[0].definition.name = "Wrong".into(),
             4 => module.private_types[0].definition.kind = TypeDefKind::Enum,
@@ -228,11 +201,17 @@ fn private_types_round_trip_preserves_bounds_and_rejects_forged_authority() {
             7 => module.private_types[0].definition.fields[0].ty = Ty::Builtin(BuiltinType::Bool),
             8 => module.private_types[0].definition.fields[0].visibility = Visibility::Public,
             9 => module.private_types[0].definition.fields[0].mutable = true,
-            10 => module.private_types[0].definition.bounds[0].constraints[0].declaration = hidden,
-            11 => module.private_types[0].definition.bounds[0].constraints[0].declaration = unknown,
+            10 => {
+                module.private_types[0].definition.bounds[0].constraints[0].declaration =
+                    hidden.clone()
+            }
+            11 => {
+                module.private_types[0].definition.bounds[0].constraints[0].declaration =
+                    unknown.clone()
+            }
             12 => {
                 let invalid_application = Ty::Struct(NominalTy {
-                    declaration: leaf,
+                    declaration: leaf.clone(),
                     arguments: vec![Ty::Builtin(BuiltinType::I32)],
                     associated_types: Default::default(),
                 });
@@ -241,14 +220,10 @@ fn private_types_round_trip_preserves_bounds_and_rejects_forged_authority() {
             }
             _ => unreachable!(),
         }
-        let bytes = forged.to_bytes(&context.snapshot()).unwrap();
+        let bytes = forged.to_bytes().unwrap();
         let decoded = KbcArtifact::from_bytes(&bytes).unwrap();
-        let imported = decoded.import_into(&context, &Default::default()).unwrap();
-        let result = imported.records().validate_for_loader(
-            &Default::default(),
-            &context,
-            &Default::default(),
-        );
+        let imported = &decoded;
+        let result = imported.validate_for_loader(&Default::default(), &Default::default());
         assert!(
             matches!(result, Err(ArtifactValidationError::Bytecode(_))),
             "corruption {corruption}: {result:?}"
@@ -269,7 +244,6 @@ fn private_types_round_trip_preserves_bounds_and_rejects_forged_authority() {
 
 #[test]
 fn consuming_artifact_verification_rejects_changed_code_and_envelope() {
-    let context = DefinitionContext::new().unwrap();
     let artifact = KbcArtifact::from_program(
         BytecodeProgram {
             update_evidence: crate::program::updates::empty(),
@@ -278,13 +252,12 @@ fn consuming_artifact_verification_rejects_changed_code_and_envelope() {
             modules: vec![BytecodeModule::default()],
         },
         Default::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
     let verified = artifact
         .clone()
-        .into_verified(&Default::default(), &context, &Default::default())
+        .into_verified(&Default::default(), &Default::default())
         .unwrap();
     assert_eq!(verified.bytecode().program().modules.len(), 1);
     assert!(verified.portable_mir().is_none());
@@ -292,48 +265,38 @@ fn consuming_artifact_verification_rejects_changed_code_and_envelope() {
     let mut changed = artifact.clone();
     changed.program.modules[0].source_name = "changed".into();
     assert!(matches!(
-        changed.into_verified(&Default::default(), &context, &Default::default()),
+        changed.into_verified(&Default::default(), &Default::default()),
         Err(ArtifactValidationError::ContentHashMismatch)
     ));
     let mut invalid = artifact.clone();
     invalid.program.root = ModuleRef::new(1);
     assert!(matches!(
-        invalid.into_verified(&Default::default(), &context, &Default::default()),
+        invalid.into_verified(&Default::default(), &Default::default()),
         Err(ArtifactValidationError::Bytecode(_))
     ));
     let mut incompatible = artifact;
     incompatible.header.runtime_abi_version = "invalid".into();
     assert!(matches!(
-        incompatible.into_verified(&Default::default(), &context, &Default::default()),
+        incompatible.into_verified(&Default::default(), &Default::default()),
         Err(ArtifactValidationError::RuntimeAbiMismatch { .. })
     ));
 
     // Mutable extraction never carries the verification seal to the changed code.
-    let retained = verified.into_bytecode().into_unverified();
-    let later = context
-        .intern_root(&ModuleIdentity::single_file("later"))
-        .unwrap();
-    assert!(retained.definitions().resolve(later).is_err());
-    let (_, mut extracted) = retained.into_parts();
+    let mut extracted = verified.into_bytecode().into_unverified();
     extracted.root = ModuleRef::new(1);
     assert!(matches!(
-        VerifiedBytecodeProgram::new(extracted, &context, &Default::default()),
+        VerifiedBytecodeProgram::new(extracted, &Default::default()),
         Err(ArtifactValidationError::Bytecode(_))
     ));
 }
 
 #[test]
 fn source_free_array_elements_require_exact_host_identity() {
-    let context = DefinitionContext::new().unwrap();
     let cancel = CancellationToken::default();
     let identity = ModuleIdentity::single_file("array-element");
-    let root = context.intern_root(&identity).unwrap();
-    let host = context
-        .intern_child(root, DefinitionKind::HostType, "Player", 0)
-        .unwrap();
-    let structure = context
-        .intern_child(root, DefinitionKind::Struct, "Player", 0)
-        .unwrap();
+    let root = DefinitionId::root(identity.clone()).unwrap();
+    let host = root.child(DefinitionKind::HostType, "Player", 0).unwrap();
+    let structure = root.child(DefinitionKind::Struct, "Player", 0).unwrap();
     let definition = TypeDef {
         name: "Player".into(),
         kind: TypeDefKind::Host(HostTypePolicy {
@@ -354,72 +317,65 @@ fn source_free_array_elements_require_exact_host_identity() {
     };
     let id = FunctionRef::new(0);
     let effects = EffectSet::allocation();
-    let program = updates::fixtures::certify(
-        BytecodeProgram {
-            update_evidence: updates::empty(),
-            exports: Default::default(),
-            root: ModuleRef::new(0),
-            modules: vec![BytecodeModule {
-                identity,
-                types: vec![ValueType::Unit, ValueType::HeapObject],
-                external_types: vec![TypeDeclaration {
-                    declaration: host,
-                    definition: definition.clone(),
-                }],
-                public_items: vec![PublicItem::Type(definition)],
-                function_table: vec![FunctionRecord {
-                    id,
-                    identity: None,
-                    name: "make".into(),
-                    params: vec![],
+    let program = updates::fixtures::certify(BytecodeProgram {
+        update_evidence: updates::empty(),
+        exports: Default::default(),
+        root: ModuleRef::new(0),
+        modules: vec![BytecodeModule {
+            identity,
+            types: vec![ValueType::Unit, ValueType::HeapObject],
+            external_types: vec![TypeDeclaration {
+                declaration: host.clone(),
+                definition: definition.clone(),
+            }],
+            public_items: vec![PublicItem::Type(definition)],
+            function_table: vec![FunctionRecord {
+                id,
+                identity: None,
+                name: "make".into(),
+                params: vec![],
+                return_type: ValueType::Unit,
+                effects,
+            }],
+            functions: vec![BytecodeFunction {
+                id,
+                name: "make".into(),
+                slot_count: 1,
+                metadata: FunctionMetadata {
                     return_type: ValueType::Unit,
+                    slots: vec![ValueType::HeapObject],
+                    roots: RootSlotLayout::from_types(&[ValueType::HeapObject]),
+                    origins: (0..2)
+                        .map(|instruction| InstructionOrigin {
+                            instruction,
+                            span: Default::default(),
+                            line: None,
+                            column: None,
+                        })
+                        .collect(),
                     effects,
-                }],
-                functions: vec![BytecodeFunction {
-                    id,
-                    name: "make".into(),
-                    slot_count: 1,
-                    metadata: FunctionMetadata {
-                        return_type: ValueType::Unit,
-                        slots: vec![ValueType::HeapObject],
-                        roots: RootSlotLayout::from_types(&[ValueType::HeapObject]),
-                        origins: (0..2)
-                            .map(|instruction| InstructionOrigin {
-                                instruction,
-                                span: Default::default(),
-                                line: None,
-                                column: None,
-                            })
-                            .collect(),
-                        effects,
-                        ..Default::default()
-                    },
-                    instructions: vec![array(host), BytecodeInstruction::Return(None)],
                     ..Default::default()
-                }],
+                },
+                instructions: vec![array(host), BytecodeInstruction::Return(None)],
                 ..Default::default()
             }],
-        },
-        &context,
-    );
-    let mut artifact =
-        KbcArtifact::from_program(program, Default::default(), &context, &cancel).unwrap();
-    let definitions = context.snapshot();
+            ..Default::default()
+        }],
+    });
+    let mut artifact = KbcArtifact::from_program(program, Default::default(), &cancel).unwrap();
+
     let decode = |artifact: &KbcArtifact| {
-        let bytes = artifact.to_bytes(&definitions).unwrap();
-        let destination = DefinitionContext::new().unwrap();
+        let bytes = artifact.to_bytes().unwrap();
+
         KbcArtifact::from_bytes(&bytes)
             .unwrap()
-            .import_into(&destination, &cancel)
-            .unwrap()
-            .into_records()
-            .into_verified(&Default::default(), &destination, &cancel)
+            .into_verified(&Default::default(), &cancel)
     };
     decode(&artifact).unwrap();
 
     artifact.program.modules[0].functions[0].instructions[0] = array(structure);
-    artifact.program = updates::fixtures::certify(artifact.program, &context);
-    artifact.header.content_hash = artifact.compute_content_hash(&definitions).unwrap();
+    artifact.program = updates::fixtures::certify(artifact.program);
+    artifact.header.content_hash = artifact.compute_content_hash().unwrap();
     let Err(error) = decode(&artifact) else {
         panic!("wrong-kind element was admitted");
     };
@@ -433,7 +389,6 @@ fn source_free_array_elements_require_exact_host_identity() {
 
 #[test]
 fn bytecode_seal_rejects_in_memory_resource_exhaustion() {
-    let context = DefinitionContext::new().unwrap();
     let oversized = BytecodeProgram {
         update_evidence: crate::program::updates::empty(),
         exports: Default::default(),
@@ -441,14 +396,13 @@ fn bytecode_seal_rejects_in_memory_resource_exhaustion() {
         modules: vec![BytecodeModule::default(); MAX_ARTIFACT_MODULES + 1],
     };
     assert!(matches!(
-        VerifiedBytecodeProgram::new(oversized, &context, &Default::default()),
+        VerifiedBytecodeProgram::new(oversized, &Default::default()),
         Err(ArtifactValidationError::ResourceLimit(_))
     ));
 }
 
 #[test]
 fn memory_artifacts_reject_oversized_strings_before_fingerprinting() {
-    let context = DefinitionContext::new().unwrap();
     let valid = BytecodeProgram {
         update_evidence: crate::program::updates::empty(),
         exports: Default::default(),
@@ -459,25 +413,24 @@ fn memory_artifacts_reject_oversized_strings_before_fingerprinting() {
         let mut program = valid.clone();
         program.modules[0].source_name = "x".repeat(MAX_ARTIFACT_BYTES as usize);
         assert!(matches!(
-            KbcArtifact::from_program(program, Default::default(), &context, &Default::default()),
+            KbcArtifact::from_program(program, Default::default(), &Default::default()),
             Err(ArtifactValidationError::ResourceLimit(
                 "artifact encoded size limit exceeded"
             ))
         ));
     }
     let mut artifact =
-        KbcArtifact::from_program(valid, Default::default(), &context, &Default::default())
-            .unwrap();
+        KbcArtifact::from_program(valid, Default::default(), &Default::default()).unwrap();
     artifact.header.compiler_fingerprint = "x".repeat(MAX_ARTIFACT_BYTES as usize);
     assert!(matches!(
-        artifact.validate_for_loader(&Default::default(), &context, &Default::default()),
+        artifact.validate_for_loader(&Default::default(), &Default::default()),
         Err(ArtifactValidationError::ResourceLimit(
             "artifact encoded size limit exceeded"
         ))
     ));
     assert!(
         artifact
-            .to_bytes(&context.snapshot())
+            .to_bytes()
             .unwrap_err()
             .message()
             .contains("artifact encoded size limit exceeded")
@@ -486,7 +439,6 @@ fn memory_artifacts_reject_oversized_strings_before_fingerprinting() {
 
 #[test]
 fn decoder_rejects_old_versions_trailing_bytes_and_oversized_lengths() {
-    let context = DefinitionContext::new().unwrap();
     let artifact = KbcArtifact::from_program(
         BytecodeProgram {
             update_evidence: crate::program::updates::empty(),
@@ -495,11 +447,10 @@ fn decoder_rejects_old_versions_trailing_bytes_and_oversized_lengths() {
             modules: vec![BytecodeModule::default()],
         },
         ArtifactBuildOptions::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     assert!(KbcArtifact::from_bytes(&bytes).is_ok());
     for version in [
         0,
@@ -520,7 +471,6 @@ fn decoder_rejects_old_versions_trailing_bytes_and_oversized_lengths() {
 
 #[test]
 fn artifact_preserves_portable_virtual_path_declarations() {
-    let context = DefinitionContext::new().unwrap();
     use crate::{program::updates::fixtures::certify, verifier::verify_module};
     use kagari_contract::{
         native_import::NativeImport,
@@ -546,12 +496,10 @@ fn artifact_preserves_portable_virtual_path_declarations() {
         scalar::BuiltinType,
     };
     let identity = ModuleIdentity::new("game", ["state"]).unwrap();
-    let owner = context.intern_root(&identity).unwrap();
-    let root = context
-        .intern_child(owner, DefinitionKind::HostType, "Player", 0)
-        .unwrap();
+    let owner = DefinitionId::root(identity.clone()).unwrap();
+    let root = owner.child(DefinitionKind::HostType, "Player", 0).unwrap();
     let path = HostPathDeclaration {
-        root,
+        root: root.clone(),
         segments: vec![HostPathSegmentDeclaration::Virtual(
             HostVirtualSegmentDeclaration {
                 name: "preview".into(),
@@ -567,7 +515,7 @@ fn artifact_preserves_portable_virtual_path_declarations() {
         ..Default::default()
     };
     module.external_types.push(TypeDeclaration {
-        declaration: root,
+        declaration: root.clone(),
         definition: TypeDef {
             name: "Player".into(),
             kind: TypeDefKind::Host(HostTypePolicy {
@@ -585,12 +533,10 @@ fn artifact_preserves_portable_virtual_path_declarations() {
         module.external_types[0].definition.clone(),
     ));
     module.path_declarations.push(path.clone());
-    let declaration = context
-        .intern_child(owner, DefinitionKind::Function, "preview", 0)
-        .unwrap();
+    let declaration = owner.child(DefinitionKind::Function, "preview", 0).unwrap();
     let function = FnDecl {
         name: "preview".into(),
-        implementation: CallableImplementation::Native(declaration),
+        implementation: CallableImplementation::Native(declaration.clone()),
         generic_params: vec![],
         bounds: vec![],
         method_policy: Default::default(),
@@ -600,15 +546,15 @@ fn artifact_preserves_portable_virtual_path_declarations() {
         }),
         params: vec![Param {
             name: "player".into(),
-            ty: Ty::Host(root),
+            ty: Ty::Host(root.clone()),
             mutable: false,
         }],
         return_type: Ty::Builtin(BuiltinType::I32),
     };
     module.native_imports.push(NativeImport {
-        binding: declaration,
+        binding: declaration.clone(),
         instance: ConcreteFunctionIdentity {
-            declaration,
+            declaration: declaration.clone(),
             arguments: vec![],
         },
         signature: Signature {
@@ -622,7 +568,7 @@ fn artifact_preserves_portable_virtual_path_declarations() {
         callables: vec![],
     });
     module.named_declarations.push(NamedDeclaration {
-        declaration,
+        declaration: declaration.clone(),
         visibility: Visibility::Private,
         ambiguous_local_body: None,
         contract: NamedContract::Function(function.clone()),
@@ -638,30 +584,18 @@ fn artifact_preserves_portable_virtual_path_declarations() {
         }),
     });
     let artifact = KbcArtifact::from_program(
-        certify(
-            BytecodeProgram {
-                update_evidence: crate::program::updates::empty(),
-                exports: Default::default(),
-                root: ModuleRef::new(0),
-                modules: vec![module],
-            },
-            &context,
-        ),
+        certify(BytecodeProgram {
+            update_evidence: crate::program::updates::empty(),
+            exports: Default::default(),
+            root: ModuleRef::new(0),
+            modules: vec![module],
+        }),
         ArtifactBuildOptions::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
-    let decoded =
-        KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap()).unwrap();
-    let same_scope = decoded
-        .import_into(&context, &CancellationToken::default())
-        .unwrap();
-    assert_eq!(
-        same_scope.records().program.modules[0].path_declarations,
-        artifact.program.modules[0].path_declarations
-    );
-    let actor = &decoded.records().program.modules[0];
+    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
+    let actor = &decoded.program.modules[0];
     assert_eq!(
         actor.native_declarations[0]
             .path_operation
@@ -675,82 +609,35 @@ fn artifact_preserves_portable_virtual_path_declarations() {
     let mut forged = actor.clone();
     forged.path_declarations[0].schema_epoch += 1;
     assert_eq!(
-        verify_module(&forged, decoded.definitions(), &Default::default()),
+        verify_module(&forged, &Default::default()),
         Err(BytecodeVerificationError::InvalidPathLayout)
     );
     forged.path_declarations.clear();
     assert_eq!(
-        verify_module(&forged, decoded.definitions(), &Default::default()),
+        verify_module(&forged, &Default::default()),
         Err(BytecodeVerificationError::InvalidPathLayout)
     );
-    let decoded_path = &decoded.records().program.modules[0].path_declarations[0];
-    assert_eq!(
-        decoded
-            .definitions()
-            .resolve(decoded_path.root)
-            .unwrap()
-            .to_name(),
-        context.snapshot().resolve(path.root).unwrap().to_name()
-    );
+    let decoded_path = &decoded.program.modules[0].path_declarations[0];
+    assert_eq!(decoded_path.root, path.root);
     assert_eq!(decoded_path.schema_epoch, path.schema_epoch);
+    assert_eq!(decoded.to_bytes().unwrap(), artifact.to_bytes().unwrap());
+    assert_eq!(decoded.header.content_hash, artifact.header.content_hash);
     assert_eq!(
-        decoded.records().to_bytes(decoded.definitions()).unwrap(),
-        artifact.to_bytes(&context.snapshot()).unwrap()
-    );
-
-    let target = DefinitionContext::new().unwrap();
-    target
-        .intern_root(&ModuleIdentity::single_file("unrelated"))
-        .unwrap();
-    let imported = decoded
-        .import_into(&target, &CancellationToken::default())
-        .unwrap();
-    assert_eq!(
-        imported.records().header.content_hash,
-        artifact.header.content_hash
-    );
-    assert_eq!(
-        imported.records().to_bytes(imported.definitions()).unwrap(),
-        artifact.to_bytes(&context.snapshot()).unwrap()
-    );
-    imported
-        .records()
-        .validate_for_loader(&Default::default(), &target, &Default::default())
-        .unwrap();
-    assert_eq!(
-        encode_program_facts(&artifact.program, &context.snapshot(), &Default::default()).unwrap(),
-        encode_program_facts(
-            &imported.records().program,
-            imported.definitions(),
-            &Default::default()
-        )
-        .unwrap()
+        encode_program_facts(&artifact.program, &Default::default()).unwrap(),
+        encode_program_facts(&decoded.program, &Default::default()).unwrap(),
     );
     let cancelled = CancellationToken::default();
     cancelled.cancel();
-    assert!(encode_program_facts(&artifact.program, &context.snapshot(), &cancelled).is_err());
-    let foreign = imported.records().clone();
-    assert!(
-        foreign
-            .into_verified(&Default::default(), &context, &Default::default())
-            .is_err()
-    );
-    let verified = imported
-        .into_records()
-        .into_verified(&Default::default(), &target, &Default::default())
+    assert!(encode_program_facts(&artifact.program, &cancelled).is_err());
+    let verified = decoded
+        .into_verified(&Default::default(), &Default::default())
         .unwrap();
-    let unverified = verified.into_bytecode().into_unverified();
-    drop(target);
-    assert!(
-        unverified
-            .definitions()
-            .resolve(unverified.records().modules[0].path_declarations[0].root)
-            .is_ok()
-    );
+    let editable = verified.into_bytecode().into_unverified();
+    assert_eq!(editable.modules[0].path_declarations[0], path);
 
     // Corrupt a file-local reference in a current envelope; decoding cannot turn
     // it into a trusted process identity or silently fall back to a path.
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     // Read the actual shared-schema prefix to locate this fixture's first path.
     // Its header and module references have the real codec types; counts are
     // asserted so a schema change cannot accidentally corrupt a different field.

@@ -1,4 +1,5 @@
 //! MIR instruction wire tags and operands; decoding grants no execution proof.
+use crate::codec::wire::wire_error;
 use crate::instruction::ConstructionTarget;
 use crate::{
     codec::wire::calls::{AggregateFieldRefRecord, CallTargetRecord, PathRefRecord},
@@ -8,9 +9,8 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
-        wire::PortableDefinitionRef,
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
 use kagari_contract::callable::{
@@ -226,12 +226,12 @@ pub(crate) enum InstructionRecord {
 
 impl InstructionRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub(crate) fn encode(
         value: &Instruction,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match value {
             Instruction::Await { dst, value, future } => Self::Await {
@@ -499,12 +499,12 @@ impl InstructionRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub(crate) fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<Instruction, DefinitionMappingError> {
+    ) -> Result<Instruction, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match self {
             Self::Await { dst, value, future } => Instruction::Await {
@@ -547,7 +547,7 @@ impl InstructionRecord {
                 args,
             },
             Self::MakeTuple { dst, elements } => Instruction::MakeTuple { dst, elements },
-            Self::RetiredRangeBound => return Err(DefinitionMappingError::InvalidContract),
+            Self::RetiredRangeBound => return Err(DefinitionReferenceError::InvalidContract),
             Self::MakeRange {
                 dst,
                 start,
@@ -749,7 +749,7 @@ impl ConstructionTargetRecord {
         value: &ConstructionTarget,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match value {
             ConstructionTarget::Declared {
@@ -758,7 +758,7 @@ impl ConstructionTargetRecord {
                 operations,
                 constructions,
             } => Self::Declared {
-                implementation: encoding.reference(*implementation)?,
+                implementation: encoding.reference(implementation).map_err(wire_error)?,
                 arguments: arguments
                     .iter()
                     .map(|ty| WireType::encode(ty, encoding, cancel))
@@ -782,7 +782,7 @@ impl ConstructionTargetRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<ConstructionTarget, DefinitionMappingError> {
+    ) -> Result<ConstructionTarget, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match self {
             Self::Declared {
@@ -791,7 +791,7 @@ impl ConstructionTargetRecord {
                 operations,
                 constructions,
             } => ConstructionTarget::Declared {
-                implementation: decoding.resolve(implementation)?,
+                implementation: decoding.resolve(implementation).map_err(wire_error)?,
                 arguments: arguments
                     .into_iter()
                     .map(|ty| ty.decode(decoding, cancel))

@@ -17,13 +17,16 @@ use crate::{
         types::Type,
     },
     test_support::{
+        bytecode::load_bytecode,
         future::isolated_provider,
         layouts::{allocation_owner, host_values},
+        native::program::ProgramFixture,
         parking_graph::{Graphs, Probe},
     },
     value::{carriers::ScopedValue, host_values::HostRootObject, strings::StringObject},
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity};
+use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
+use kagari_contract::types::PublicItem;
 use kagari_gc::{error::GcError, object::GcObject, root::Root};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{
@@ -65,14 +68,30 @@ fn cold_claim_and_capture_handoff_keep_their_distinct_lifetimes() {
     let id = HostObjectId(7);
     drop(host_values(&mut runtime, id.0));
     let root = runtime.host().root(id).unwrap();
-    let owner = allocation_owner(&mut runtime);
-    let definitions = owner.definitions();
-    let module = definitions
-        .lookup_root(&ModuleIdentity::root("fixtures"))
+    let schema = runtime
+        .types
+        .external_declarations()
+        .into_iter()
+        .find(|record| record.definition.name == "Player")
         .unwrap();
-    let player = definitions
-        .lookup_child(module, DefinitionKind::HostType, "Player", 0)
-        .unwrap();
+    let player = schema.declaration.clone();
+    let host_module = load_bytecode(
+        &mut runtime,
+        "future-host-owner",
+        ProgramFixture {
+            root: ModuleRef::new(0),
+            exports: Default::default(),
+            modules: vec![BytecodeModule {
+                identity: player.module().clone(),
+                public_items: vec![PublicItem::Type(schema.definition.clone())],
+                external_types: vec![schema],
+                ..Default::default()
+            }],
+        }
+        .build(),
+    )
+    .unwrap();
+    let owner = runtime.select_program(&host_module).unwrap();
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats();
     let types = runtime
@@ -212,7 +231,7 @@ fn pending_native_repark_rechecks_its_only_protected_receiver() {
     let graphs = Graphs::install(&mut runtime);
     let probe = Arc::new(Probe::default());
     let receiver = graphs.allocate(&mut runtime, 1, false, &probe);
-    let interface = graphs.interface(&mut runtime, &receiver);
+    let interface = graphs.interface(&mut runtime, &receiver, &provider);
     let owner = runtime
         .interface_description(&interface)
         .unwrap()

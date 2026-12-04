@@ -2,6 +2,7 @@
 
 use crate::{
     collections::HashMap,
+    declarations::{DeclarationBudget, SourceDeclarations},
     hir::{item::function::FunctionKind, ty::TypeKind},
     imports::{
         BindingCandidate, BindingOrigin, LocalName, ModuleGraph, ModuleImportFacts, ModuleNode,
@@ -16,7 +17,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{ModuleIdentity, PackageId, map::DefinitionContext},
+    identity::{ModuleIdentity, PackageId},
     span::Span,
 };
 use kagari_source::{
@@ -37,26 +38,20 @@ impl ModuleGraph {
     /// No draft is returned on cancellation, exhaustion or non-convergence.
     pub(crate) fn build<'a>(
         sources: impl IntoIterator<Item = &'a LoweredModule>,
-        definitions: &DefinitionContext,
+
         cancel: &CancellationToken,
     ) -> Result<Self, ImportSolveError> {
-        Self::build_with_limits(
-            sources,
-            definitions,
-            &PackageEnvironment::default(),
-            cancel,
-            None,
-        )
+        Self::build_with_limits(sources, &PackageEnvironment::default(), cancel, None)
     }
 
     pub(crate) fn build_with_limits<'a>(
         sources: impl IntoIterator<Item = &'a LoweredModule>,
-        definitions: &DefinitionContext,
+
         packages: &PackageEnvironment,
         cancel: &CancellationToken,
         limits: Option<SolverLimits>,
     ) -> Result<Self, ImportSolveError> {
-        let (units, mut base) = index_modules(sources, definitions, packages, cancel)?;
+        let (units, mut base) = index_modules(sources, packages, cancel)?;
 
         seed_namespaces(&units.sources, &mut base, cancel)?;
         let solved = solve(&units.sources, base, cancel, limits)?;
@@ -118,7 +113,7 @@ struct IndexedModules<'a> {
 
 fn index_modules<'a>(
     sources: impl IntoIterator<Item = &'a LoweredModule>,
-    definitions: &DefinitionContext,
+
     packages: &PackageEnvironment,
     cancel: &CancellationToken,
 ) -> Result<(IndexedModules<'a>, NamespaceCatalog), ImportSolveError> {
@@ -129,12 +124,9 @@ fn index_modules<'a>(
             .cmp(b.source.module_identity())
             .then_with(|| a.source.id().cmp(&b.source.id()))
     });
-    for module in &sources {
-        cancel.check()?;
-        definitions.intern_root(module.source.module_identity())?;
-    }
-    let table = definitions.snapshot();
     let catalog = CatalogId::fresh();
+    let mut declarations = HashMap::default();
+    let mut budget = DeclarationBudget::default();
     let mut modules = BTreeMap::<_, Vec<_>>::new();
     let mut members = BTreeMap::<_, Vec<_>>::new();
     for module in &sources {
@@ -149,10 +141,14 @@ fn index_modules<'a>(
                 .push(identity.clone());
         }
         units.push(unit);
+        declarations.insert(
+            unit,
+            Arc::new(SourceDeclarations::collect(module, &mut budget, cancel)?),
+        );
     }
     Ok((
         IndexedModules { sources, members },
-        NamespaceCatalog::new(catalog, table, modules, packages),
+        NamespaceCatalog::new(catalog, declarations, budget, modules, packages),
     ))
 }
 

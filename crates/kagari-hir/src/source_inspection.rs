@@ -15,10 +15,9 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        metadata::DefinitionMetadata,
-        scoped::DefinitionReferences,
-        table::DefinitionId,
+        definition::DefinitionId,
+        references::DefinitionReferences,
+        references::{DefinitionReferenceError, check_cancel},
     },
     span::Span,
 };
@@ -48,9 +47,9 @@ pub struct AuthoredSourceIndex {
 impl DefinitionReferences for AuthoredSourceIndex {
     fn visit_definition_ids(
         &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionMappingError>,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
         cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         for record in &self.declarations {
             check_cancel(cancel)?;
             visit(&record.declaration)?;
@@ -68,7 +67,7 @@ impl DefinitionReferences for AuthoredSourceIndex {
 pub fn collect_authored_sources(
     program: &CheckedCompilation<'_>,
     cancel: &CancellationToken,
-) -> Result<DefinitionMetadata<AuthoredSourceIndex>, DefinitionMappingError> {
+) -> Result<AuthoredSourceIndex, DefinitionReferenceError> {
     let mut collector = Collector {
         index: AuthoredSourceIndex {
             documents: Vec::new(),
@@ -87,7 +86,7 @@ pub fn collect_authored_sources(
                 .functions()
                 .iter()
                 .find(|typed| typed.id == function.id)
-                .ok_or(DefinitionMappingError::InvalidContract)?;
+                .ok_or(DefinitionReferenceError::InvalidContract)?;
             let kind = match typed.implementation {
                 FunctionImplementation::Native(_) => SourceBodyKind::Native,
                 FunctionImplementation::Required => SourceBodyKind::Required,
@@ -101,7 +100,7 @@ pub fn collect_authored_sources(
                 ResolvedName::Function(function.id),
                 module
                     .declaration_span(Item::Function(function.id))
-                    .ok_or(DefinitionMappingError::InvalidContract)?,
+                    .ok_or(DefinitionReferenceError::InvalidContract)?,
                 Some(kind),
                 cancel,
             )?;
@@ -112,7 +111,7 @@ pub fn collect_authored_sources(
                 ResolvedName::Const(item.id),
                 module
                     .declaration_span(Item::Const(item.id))
-                    .ok_or(DefinitionMappingError::InvalidContract)?,
+                    .ok_or(DefinitionReferenceError::InvalidContract)?,
                 Some(SourceBodyKind::Constant),
                 cancel,
             )?;
@@ -123,7 +122,7 @@ pub fn collect_authored_sources(
                 ResolvedName::Static(item.id),
                 module
                     .declaration_span(Item::Static(item.id))
-                    .ok_or(DefinitionMappingError::InvalidContract)?,
+                    .ok_or(DefinitionReferenceError::InvalidContract)?,
                 Some(SourceBodyKind::StaticInitializer),
                 cancel,
             )?;
@@ -138,17 +137,18 @@ pub fn collect_authored_sources(
                 Item::TypeAlias(id) => ResolvedName::TypeAlias(id),
                 Item::Module(_) => continue,
                 Item::Impl(id) => {
-                    let declaration = *module
+                    let declaration = module
                         .environment()
                         .declarations()
                         .impl_identity(id)
-                        .ok_or(DefinitionMappingError::InvalidContract)?;
+                        .ok_or(DefinitionReferenceError::InvalidContract)?
+                        .clone();
                     collector.add(
                         module,
                         declaration,
                         module
                             .declaration_span(*item)
-                            .ok_or(DefinitionMappingError::InvalidContract)?,
+                            .ok_or(DefinitionReferenceError::InvalidContract)?,
                         None,
                         cancel,
                     )?;
@@ -160,22 +160,14 @@ pub fn collect_authored_sources(
                 name,
                 module
                     .declaration_span(*item)
-                    .ok_or(DefinitionMappingError::InvalidContract)?,
+                    .ok_or(DefinitionReferenceError::InvalidContract)?,
                 None,
                 cancel,
             )?;
         }
     }
-    DefinitionMetadata::checked(
-        program
-            .module(program.root())
-            .expect("checked root")
-            .environment()
-            .definitions()
-            .clone(),
-        collector.index,
-        cancel,
-    )
+    check_cancel(cancel)?;
+    Ok(collector.index)
 }
 
 struct Collector {
@@ -192,12 +184,13 @@ impl Collector {
         range: Span,
         kind: Option<SourceBodyKind>,
         cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
-        let declaration = *module
+    ) -> Result<(), DefinitionReferenceError> {
+        let declaration = module
             .environment()
             .declarations()
             .definition(name)
-            .ok_or(DefinitionMappingError::InvalidContract)?;
+            .ok_or(DefinitionReferenceError::InvalidContract)?
+            .clone();
         self.add(module, declaration, range, kind, cancel)
     }
 
@@ -208,18 +201,18 @@ impl Collector {
         range: Span,
         kind: Option<SourceBodyKind>,
         cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
-        if !self.seen.insert(declaration) {
-            return Err(DefinitionMappingError::InvalidContract);
+        if !self.seen.insert(declaration.clone()) {
+            return Err(DefinitionReferenceError::InvalidContract);
         }
         if self.seen.len() > MAX_RECORDS {
-            return Err(DefinitionMappingError::LimitExceeded);
+            return Err(DefinitionReferenceError::LimitExceeded);
         }
         let source = module.source();
         let physical = source
             .span(range)
-            .ok_or(DefinitionMappingError::InvalidContract)?;
+            .ok_or(DefinitionReferenceError::InvalidContract)?;
         let origin = if physical.file == source.origin_id() {
             source
         } else {
@@ -228,19 +221,19 @@ impl Collector {
                 .find(|source| {
                     source.id() == physical.file && source.revision() == physical.revision
                 })
-                .ok_or(DefinitionMappingError::InvalidContract)?
+                .ok_or(DefinitionReferenceError::InvalidContract)?
         };
         let physical_text = origin
             .text()
             .get(physical.range.start..physical.range.end)
             .filter(|text| !text.is_empty())
-            .ok_or(DefinitionMappingError::InvalidContract)?;
+            .ok_or(DefinitionReferenceError::InvalidContract)?;
         let local_text = source
             .text()
             .get(range.start..range.end)
-            .ok_or(DefinitionMappingError::InvalidContract)?;
+            .ok_or(DefinitionReferenceError::InvalidContract)?;
         if physical_text != local_text {
-            return Err(DefinitionMappingError::InvalidContract);
+            return Err(DefinitionReferenceError::InvalidContract);
         }
         let document = match self.index.documents.iter().position(|source| {
             source.origin_id() == physical.file && source.revision() == physical.revision
@@ -251,9 +244,9 @@ impl Collector {
                     .bytes
                     .checked_add(origin.text().len())
                     .and_then(|n| n.checked_add(origin.name().len()))
-                    .ok_or(DefinitionMappingError::LimitExceeded)?;
+                    .ok_or(DefinitionReferenceError::LimitExceeded)?;
                 if self.bytes > MAX_BYTES {
-                    return Err(DefinitionMappingError::LimitExceeded);
+                    return Err(DefinitionReferenceError::LimitExceeded);
                 }
                 let index = self.index.documents.len();
                 self.index.documents.push(Arc::new(origin.clone()));

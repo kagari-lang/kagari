@@ -2,9 +2,7 @@
 use crate::tests::support::bytecode::load_bytecode;
 use crate::{authored_standard, test_library};
 use kagari_bytecode::{artifact::KbcArtifact, program::BytecodeProgram};
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_runtime::{
     Runtime,
     error::{RuntimeError, RuntimeErrorKind, reason::ErrorReason},
@@ -67,16 +65,11 @@ fn add_score_policy() -> HostCallPolicy {
     }
 }
 
-fn declarations() -> DefinitionMetadata<ModuleDecl> {
-    let context = DefinitionContext::new().unwrap();
+fn declarations() -> ModuleDecl {
     let mut module = ModuleDecl::new(ModuleIdentity::root("model"));
-    let root = context.intern_root(&module.identity).unwrap();
-    let player = context
-        .intern_child(root, DefinitionKind::HostType, "Player", 0)
-        .unwrap();
-    let team = context
-        .intern_child(root, DefinitionKind::HostType, "Team", 0)
-        .unwrap();
+    let root = DefinitionId::root(module.identity.clone()).unwrap();
+    let player = root.child(DefinitionKind::HostType, "Player", 0).unwrap();
+    let team = root.child(DefinitionKind::HostType, "Team", 0).unwrap();
     module.types = vec![
         TypeDef {
             name: "Player".into(),
@@ -97,25 +90,21 @@ fn declarations() -> DefinitionMetadata<ModuleDecl> {
             variants: vec![],
             fields: vec![field(
                 "members",
-                Ty::Array(Box::new(Ty::Host(player))),
+                Ty::Array(Box::new(Ty::Host(player.clone()))),
                 false,
             )],
         },
     ];
-    let owner = context
-        .intern_child(root, DefinitionKind::Impl, "", 0)
-        .unwrap();
-    let method = context
-        .intern_child(owner, DefinitionKind::Method, "add_score", 0)
-        .unwrap();
+    let owner = root.child(DefinitionKind::Impl, "", 0).unwrap();
+    let method = owner.child(DefinitionKind::Method, "add_score", 0).unwrap();
     module.implementations.push(ImplDecl {
         generic_params: vec![],
         bounds: vec![],
         trait_type: None,
-        for_type: Ty::Host(player),
+        for_type: Ty::Host(player.clone()),
         methods: vec![FnDecl {
             name: "add_score".into(),
-            implementation: CallableImplementation::Native(method),
+            implementation: CallableImplementation::Native(method.clone()),
             method_policy: MethodPolicy::default(),
             generic_params: vec![],
             bounds: vec![],
@@ -132,7 +121,7 @@ fn declarations() -> DefinitionMetadata<ModuleDecl> {
                 },
             ],
             return_type: Ty::Enum(NominalTy {
-                declaration: context.intern(&binding::result_declaration()).unwrap(),
+                declaration: binding::result_declaration(),
                 arguments: vec![
                     Ty::Builtin(BuiltinType::I32),
                     Ty::Builtin(BuiltinType::String),
@@ -143,14 +132,10 @@ fn declarations() -> DefinitionMetadata<ModuleDecl> {
         }],
     });
     module.documentation.insert(method, "Add score.".into());
-    module.collect_definitions(&context).unwrap();
-    DefinitionMetadata::checked(context.snapshot(), module, &Default::default()).unwrap()
+    module
 }
 
-fn bound(
-    declarations: DefinitionMetadata<ModuleDecl>,
-    policy: HostCallPolicy,
-) -> Result<NativeModule, RuntimeError> {
+fn bound(declarations: ModuleDecl, policy: HostCallPolicy) -> Result<NativeModule, RuntimeError> {
     let mut builder =
         ModuleBuilder::from_declaration(declarations, test_library::catalog(), BTreeMap::new())?;
     let method = builder.declared_method(0, "add_score")?;
@@ -170,12 +155,8 @@ fn bound(
     builder.finish()
 }
 
-fn program(
-    module: &NativeModule,
-    provider: &str,
-    text: &str,
-) -> DefinitionMetadata<BytecodeProgram> {
-    let bytecode = authored_standard::compile_with(
+fn program(module: &NativeModule, provider: &str, text: &str) -> BytecodeProgram {
+    let mut bytecode = authored_standard::compile_with(
         "offline-types.kgr",
         text,
         false,
@@ -183,25 +164,15 @@ fn program(
         &Default::default(),
     )
     .into_unverified();
-    let context = DefinitionContext::new().unwrap();
-    let mut bytecode = bytecode
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
     // This fixture compares cold loader contracts, not source-package attachment evidence.
     bytecode.update_evidence.source_manifest = None;
     let artifact =
-        KbcArtifact::from_program(bytecode, Default::default(), &context, &Default::default())
-            .unwrap();
-    let decoded =
-        KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap()).unwrap();
-    let decoded = decoded.import_into(&context, &Default::default()).unwrap();
+        KbcArtifact::from_program(bytecode, Default::default(), &Default::default()).unwrap();
+    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     decoded
-        .records()
-        .validate_for_loader(&Default::default(), &context, &Default::default())
+        .validate_for_loader(&Default::default(), &Default::default())
         .unwrap();
-    let (definitions, artifact) = decoded.into_parts();
-    DefinitionMetadata::checked(definitions, artifact.program, &Default::default()).unwrap()
+    decoded.program
 }
 
 fn providers(model: NativeModule) -> Vec<NativeModule> {
@@ -217,7 +188,7 @@ fn install(modules: &[NativeModule]) -> Runtime {
 fn assert_load_rejected(
     runtime: &mut Runtime,
     label: &str,
-    program: DefinitionMetadata<BytecodeProgram>,
+    program: BytecodeProgram,
     expected: &str,
 ) {
     let error = load_bytecode(runtime, label, program).unwrap_err();
@@ -304,12 +275,7 @@ fn offline_members_generate_runtime_metadata_and_resolve_mutual_references() {
     let declaration = declarations();
     let module = bound(declaration.clone(), add_score_policy()).unwrap();
     let player_id = declaration
-        .records()
-        .definition(
-            DefinitionKind::HostType,
-            "Player",
-            declaration.definitions(),
-        )
+        .definition(DefinitionKind::HostType, "Player")
         .unwrap();
     let modules = providers(module);
     let mut runtime = install(&modules);
@@ -334,11 +300,10 @@ fn offline_members_generate_runtime_metadata_and_resolve_mutual_references() {
     assert_eq!(
         player.fields[1].abi_fingerprint.0,
         fingerprint::field(
-            player_id,
-            &declaration.records().types[0],
+            &player_id,
+            &declaration.types[0],
             1,
             &Ty::Builtin(BuiltinType::I32),
-            declaration.definitions(),
             &cancel
         )
         .unwrap()
@@ -355,7 +320,7 @@ fn offline_members_generate_runtime_metadata_and_resolve_mutual_references() {
 fn unresolved_members_and_duplicate_batches_publish_no_metadata() {
     let original = declarations();
     for change in 0..3 {
-        let (definitions, mut module) = original.clone().into_parts();
+        let mut module = original.clone();
         match change {
             0 => {
                 module.types.pop();
@@ -366,9 +331,7 @@ fn unresolved_members_and_duplicate_batches_publish_no_metadata() {
                 module.types[1].fields.push(duplicate);
             }
         }
-        let invalid =
-            DefinitionMetadata::checked(definitions, module, &Default::default()).unwrap();
-        assert!(bound(invalid, add_score_policy()).is_err());
+        assert!(bound(module, add_score_policy()).is_err());
     }
     let valid = bound(original, add_score_policy()).unwrap();
     let mut runtime = install(&providers(valid.clone()));
@@ -393,26 +356,26 @@ fn type_contract_changes_reject_artifacts_before_publication_but_documentation_d
         include_str!("../../../tests/fixtures/runtime_boundary/host-method-provider.kgr");
     let baseline = program(&modules[0], provider, source);
     for change in 0..4 {
-        let (definitions, mut declaration) = original.clone().into_parts();
+        let mut changed = original.clone();
         match change {
-            0 => declaration.types[0].fields[1].ty = Ty::Builtin(BuiltinType::I64),
+            0 => changed.types[0].fields[1].ty = Ty::Builtin(BuiltinType::I64),
             1 => {
-                declaration.types[0].fields[1].mutable = false;
-                declaration.types[0].fields[1]
+                changed.types[0].fields[1].mutable = false;
+                changed.types[0].fields[1]
                     .host_policy
                     .as_mut()
                     .unwrap()
                     .path_access = PathAccess::ReadOnly;
             }
             2 => {
-                declaration.implementations[0].methods[0]
+                changed.implementations[0].methods[0]
                     .host_policy
                     .as_mut()
                     .unwrap()
                     .passing[0] = HostPassingStyle::SharedBorrow
             }
             _ => {
-                declaration.implementations[0].methods[0]
+                changed.implementations[0].methods[0]
                     .host_policy
                     .as_mut()
                     .unwrap()
@@ -420,11 +383,9 @@ fn type_contract_changes_reject_artifacts_before_publication_but_documentation_d
                     .may_mutate_host_state = false
             }
         }
-        let changed =
-            DefinitionMetadata::checked(definitions, declaration, &Default::default()).unwrap();
         // Each candidate is independently valid and has matching local callbacks;
         // rejection therefore checks the already installed contract, not bad syntax.
-        let candidate_policy = changed.records().implementations[0].methods[0]
+        let candidate_policy = changed.implementations[0].methods[0]
             .host_policy
             .clone()
             .unwrap();
@@ -445,41 +406,26 @@ fn type_contract_changes_reject_artifacts_before_publication_but_documentation_d
             expected,
         );
     }
-    let (definitions, mut documented) = original.into_parts();
-    let root = definitions.lookup_root(&documented.identity).unwrap();
+    let mut documented = original;
+    let root = DefinitionId::root(documented.identity.clone()).unwrap();
     let player = documented
-        .definition(DefinitionKind::HostType, "Player", &definitions)
+        .definition(DefinitionKind::HostType, "Player")
         .unwrap();
-    let field = definitions
-        .lookup_child(player, DefinitionKind::Field, "team", 0)
-        .unwrap();
-    let owner = documented.implementation_id(0, &definitions).unwrap();
-    let method = ModuleDecl::method_id(owner, "add_score", &definitions).unwrap();
+    let field = player.child(DefinitionKind::Field, "team", 0).unwrap();
+    let owner = documented.implementation_id(0).unwrap();
+    let method = ModuleDecl::method_id(&owner, "add_score").unwrap();
     for id in [root, player, field, method] {
         documented.documentation.insert(id, "Updated docs.".into());
     }
-    let documented =
-        DefinitionMetadata::checked(definitions, documented, &Default::default()).unwrap();
+
     let documented = bound(documented, add_score_policy()).unwrap();
     let documented = program(&documented, provider, source);
-    assert!(baseline.records().update_evidence.source_manifest.is_none());
-    assert!(
-        documented
-            .records()
-            .update_evidence
-            .source_manifest
-            .is_none()
-    );
-    let bytes = |program: DefinitionMetadata<BytecodeProgram>| {
-        let context = DefinitionContext::new().unwrap();
-        let program = program
-            .import_into(&context, &Default::default())
+    assert!(baseline.update_evidence.source_manifest.is_none());
+    assert!(documented.update_evidence.source_manifest.is_none());
+    let bytes = |program: BytecodeProgram| {
+        KbcArtifact::from_program(program, Default::default(), &Default::default())
             .unwrap()
-            .into_records();
-
-        KbcArtifact::from_program(program, Default::default(), &context, &Default::default())
-            .unwrap()
-            .to_bytes(&context.snapshot())
+            .to_bytes()
             .unwrap()
     };
     assert!(bytes(baseline) == bytes(documented.clone()));

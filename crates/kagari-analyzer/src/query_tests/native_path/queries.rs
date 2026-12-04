@@ -41,7 +41,7 @@ fn host_methods_keep_checked_receiver_targets_and_offline_documentation() {
             target.signature.implementation,
             FunctionImplementation::Native(Default::default())
         );
-        let identity = file.definitions().lookup(&method).unwrap();
+        let identity = method.clone();
         assert_eq!(target.declaration, identity);
         assert_eq!(target.signature.params.len(), 2);
         let start = PROVIDER.find("fn add(").unwrap() + "fn ".len();
@@ -90,10 +90,7 @@ fn host_methods_keep_checked_receiver_targets_and_offline_documentation() {
             [("amount".into(), TypeId::Builtin(BuiltinType::I32))]
         );
         assert_eq!(signature.result, TypeId::Builtin(BuiltinType::I32));
-        assert_eq!(
-            target.signature.params[0].ty,
-            TypeId::Host(item_id(file, "left"))
-        );
+        assert_eq!(target.signature.params[0].ty, TypeId::Host(item_id("left")));
         assert_eq!(
             snapshot.check_program(root, &Default::default()).is_ok(),
             argument == "2"
@@ -124,7 +121,7 @@ fn host_types_resolve_through_facades_and_keep_revision_owned_query_facts() {
         file.result().diagnostics()
     );
     old.check_program(root, &Default::default()).unwrap();
-    let id = item_id(file, "left");
+    let id = item_id("left");
     for spelling in ["Object as Item", "facade::Object", "api::Item", "Item ="] {
         assert_eq!(
             old.queries()
@@ -139,7 +136,7 @@ fn host_types_resolve_through_facades_and_keep_revision_owned_query_facts() {
                 )
                 .unwrap_or_else(|| panic!("missing declaration for {spelling}"))
                 .id,
-            DeclarationId::Definition(id),
+            DeclarationId::Definition(id.clone()),
             "{spelling}"
         );
     }
@@ -176,8 +173,11 @@ fn host_types_resolve_through_facades_and_keep_revision_owned_query_facts() {
     for snapshot in [&old, &new] {
         let file = snapshot.file(root).unwrap();
         let signature = snapshot.signature_snapshot().file(root).unwrap();
-        let item = item_id(file, "left");
-        assert_eq!(file.queries().type_at(offset), Some(TypeId::Host(item)));
+        let item = item_id("left");
+        assert_eq!(
+            file.queries().type_at(offset),
+            Some(TypeId::Host(item.clone()))
+        );
         let core = text.find("core::future::Future").unwrap();
         let future = core + "core::future::".len();
         let Some(TypeId::NativeObject(storage)) = file.queries().type_at(future) else {
@@ -219,16 +219,16 @@ fn host_types_resolve_through_facades_and_keep_revision_owned_query_facts() {
     );
     let actual = file.result().facts().aggregates.native_type(&id).unwrap();
     assert!(actual.is_host);
-    assert_eq!(actual.declaration.id, DeclarationId::Definition(id));
+    assert_eq!(actual.declaration.id, DeclarationId::Definition(id.clone()));
     assert_eq!(actual.declaration.name, "Item");
     assert_eq!(
         file.queries().type_at(text.find("value))").unwrap()),
-        Some(TypeId::Host(id))
+        Some(TypeId::Host(id.clone()))
     );
     assert_eq!(file.queries().type_at(make), Some(TypeId::Host(id)));
     assert_eq!(
         current.queries().type_at(make),
-        Some(TypeId::Host(item_id(current, "right")))
+        Some(TypeId::Host(item_id("right")))
     );
 }
 
@@ -267,8 +267,7 @@ fn erroneous_host_calls_retain_return_types_and_member_facts() {
                 file.result().diagnostics()
             );
         }
-        let authoring_facts = file.to_unverified(&Default::default()).unwrap();
-        let facts = authoring_facts.records().facts();
+        let facts = file.result().facts();
         let call_type = facts
             .lowered
             .module
@@ -279,7 +278,7 @@ fn erroneous_host_calls_retain_return_types_and_member_facts() {
                     .then(|| facts.typed.type_table().expr_type(id))
                     .flatten()
             });
-        assert_eq!(call_type, Some(TypeId::Host(item_id(file, "left"))));
+        assert_eq!(call_type, Some(TypeId::Host(item_id("left"))));
         assert_field_at(
             file,
             text.find("score").unwrap(),
@@ -333,13 +332,13 @@ fn host_type_rules_preserve_value_namespaces_and_neighbor_functions() {
         if let Some(offset) = text.find("value.") {
             assert_eq!(
                 file.queries().member_receiver_type(offset + "value.".len()),
-                Some(TypeId::Host(item_id(file, "left")))
+                Some(TypeId::Host(item_id("left")))
             );
         }
         if let Some(offset) = text.find("Item<i32>") {
             assert_eq!(
                 file.queries().definition_at(offset).unwrap().id,
-                DeclarationId::Definition(item_id(file, "left"))
+                DeclarationId::Definition(item_id("left"))
             );
         }
         assert_eq!(

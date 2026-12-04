@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::{bytecode::load_bytecode, native::program::ProgramFixture};
 use crate::{
     execution::roots::ExecutionRoots,
     execution_metadata::managed::sources::MetadataSource,
@@ -9,75 +10,80 @@ use crate::{
     value::{aggregates::tuples::TupleObject, carriers::ScopedValue},
     value_check,
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
-    map::DefinitionContext,
-};
-use kagari_contract::callable::generic::GenericBody;
+use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_contract::{callable::generic::GenericBody, types::PublicItem};
+use kagari_types::declaration::{TypeDef, TypeDefKind};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy},
 };
 use std::thread;
 
-fn owner(module: &str) -> DeclarationName {
-    DeclarationName::root(ModuleIdentity::single_file(module))
-        .unwrap()
-        .child(DefinitionKind::Function, "same", 0)
-        .unwrap()
+fn binder(owner: DefinitionId) -> GenericParam {
+    GenericParam { owner, position: 0 }
 }
 
-fn binder(definitions: &DefinitionContext, module: &str) -> GenericParam {
-    GenericParam {
-        owner: definitions.intern(&owner(module)).unwrap(),
-        position: 0,
+fn binder_fixture(runtime: &mut Runtime) -> (ExecutableModule, [GenericParam; 2]) {
+    let identity = ModuleIdentity::single_file("binders.kgr");
+    let root = DefinitionId::root(identity.clone()).unwrap();
+    let parameters = ["Parent", "Child"]
+        .map(|name| binder(root.child(DefinitionKind::Struct, name, 0).unwrap()));
+    let public_items = parameters
+        .iter()
+        .map(|parameter| {
+            PublicItem::Type(TypeDef {
+                name: parameter.owner.name().unwrap().into(),
+                kind: TypeDefKind::Struct,
+                generic_params: vec![parameter.clone()],
+                bounds: vec![],
+                fields: vec![],
+                variants: vec![],
+            })
+        })
+        .collect();
+    let code = ProgramFixture {
+        exports: Default::default(),
+        root: ModuleRef::new(0),
+        modules: vec![BytecodeModule {
+            identity,
+            public_items,
+            ..Default::default()
+        }],
     }
+    .build();
+    let installed = load_bytecode(runtime, "binders", code).unwrap();
+    (runtime.select_program(&installed).unwrap(), parameters)
 }
 
-fn argument(kind: BuiltinType) -> TypeArgument {
-    TypeArgument {
-        data: Arc::new(TypeArgumentData {
-            registry: None,
-            ty: Ty::Builtin(kind),
-            definitions: DefinitionContext::new().unwrap().snapshot(),
-            origin: None,
-            parameters: OnceLock::new(),
-            variants: OnceLock::new(),
-            identity: OnceLock::new(),
-            admission: OnceLock::new(),
-        }),
-    }
+fn argument(runtime: &Runtime, owner: &ExecutableModule, kind: BuiltinType) -> TypeArgument {
+    runtime
+        .resolve_type_arguments(owner, &[Ty::Builtin(kind)])
+        .unwrap()
+        .remove(0)
 }
 
 #[test]
-fn scoped_frame_binders_preserve_parent_scope_and_survive_context_owner_drop() {
-    let definitions = DefinitionContext::new().unwrap();
+fn scoped_frame_binders_preserve_parent_scope_after_runtime_drop() {
+    let mut runtime = Runtime::default();
+    let (owner, [parent_parameter, child_parameter]) = binder_fixture(&mut runtime);
     let parent = Arc::new(
-        {
-            let parameters = vec![binder(&definitions, "parent.kgr")];
-            TypeBindings::new(
-                &definitions.snapshot(),
-                parameters,
-                vec![argument(BuiltinType::I32)],
-            )
-        }
+        TypeBindings::new(
+            &owner,
+            vec![parent_parameter.clone()],
+            vec![argument(&runtime, &owner, BuiltinType::I32)],
+        )
         .unwrap(),
     );
-    let mut child = {
-        let parameters = vec![binder(&definitions, "child.kgr")];
-        TypeBindings::new(
-            &definitions.snapshot(),
-            parameters,
-            vec![argument(BuiltinType::String)],
-        )
-    }
+    let mut child = TypeBindings::new(
+        &owner,
+        vec![child_parameter.clone()],
+        vec![argument(&runtime, &owner, BuiltinType::String)],
+    )
     .unwrap();
     child.include(Some(parent.clone())).unwrap();
     let body = GenericBody {
-        parameters: vec![
-            binder(&definitions, "child.kgr"),
-            binder(&definitions, "parent.kgr"),
-        ],
+        parameters: vec![child_parameter, parent_parameter],
         bounds: vec![],
     };
     assert!(child.matches(&body));
@@ -90,48 +96,38 @@ fn scoped_frame_binders_preserve_parent_scope_and_survive_context_owner_drop() {
         Ty::Builtin(BuiltinType::I32),
     ]);
     assert_eq!(child.resolve(&expression).unwrap(), expected);
-    let types_only = child.clone();
-    drop(child);
-    drop(parent);
-    let foreign = definitions.intern(&owner("foreign.kgr")).unwrap();
-    drop(definitions);
-    assert_eq!(types_only.resolve(&expression).unwrap(), expected);
-    assert!(types_only.argument(&foreign, 0).is_none());
+    let retained = child.clone();
+    drop((child, parent, owner, runtime));
+    assert_eq!(retained.resolve(&expression).unwrap(), expected);
+    let unbound = DefinitionId::root(ModuleIdentity::single_file("foreign.kgr")).unwrap();
+    assert!(retained.argument(&unbound, 0).is_none());
 }
 
 #[test]
-fn environments_reject_duplicate_binders_and_foreign_context_parents() {
-    let definitions = DefinitionContext::new().unwrap();
+fn environments_reject_duplicate_binders_and_foreign_publication_parents() {
+    let mut runtime = Runtime::default();
+    let (owner, [parameter, _]) = binder_fixture(&mut runtime);
     let parent = Arc::new(
-        {
-            let parameters = vec![binder(&definitions, "owner.kgr")];
-            TypeBindings::new(
-                &definitions.snapshot(),
-                parameters,
-                vec![argument(BuiltinType::I32)],
-            )
-        }
+        TypeBindings::new(
+            &owner,
+            vec![parameter.clone()],
+            vec![argument(&runtime, &owner, BuiltinType::I32)],
+        )
         .unwrap(),
     );
-    let mut duplicate = {
-        let parameters = vec![binder(&definitions, "owner.kgr")];
-        TypeBindings::new(
-            &definitions.snapshot(),
-            parameters,
-            vec![argument(BuiltinType::String)],
-        )
-    }
+    let mut duplicate = TypeBindings::new(
+        &owner,
+        vec![parameter],
+        vec![argument(&runtime, &owner, BuiltinType::String)],
+    )
     .unwrap();
     assert!(duplicate.include(Some(parent.clone())).is_err());
-    let foreign = DefinitionContext::new().unwrap();
-    let mut child = {
-        let parameters = vec![binder(&foreign, "other.kgr")];
-        TypeBindings::new(
-            &foreign.snapshot(),
-            parameters,
-            vec![argument(BuiltinType::String)],
-        )
-    }
+    let (foreign, [_, other_parameter]) = binder_fixture(&mut runtime);
+    let mut child = TypeBindings::new(
+        &foreign,
+        vec![other_parameter],
+        vec![argument(&runtime, &foreign, BuiltinType::String)],
+    )
     .unwrap();
     assert!(child.include(Some(parent)).is_err());
 }
@@ -141,11 +137,11 @@ fn nominal_type_origins_keep_bindings_without_retaining_execution_parents() {
     let mut runtime = Runtime::default();
     let layout = layout_fixtures::layout(&mut runtime, "Record", &[]);
     let nominal = Ty::Struct(NominalTy {
-        declaration: layout.layout().declaration,
+        declaration: layout.layout().declaration.clone(),
         arguments: vec![],
         associated_types: Default::default(),
     });
-    let parameter = binder(runtime.definition_context(), "parent-scope.kgr");
+    let parameter = binder(layout.layout().declaration.clone());
     let argument = runtime
         .resolve_type_arguments(layout.module(), slice::from_ref(&nominal))
         .unwrap()
@@ -157,12 +153,8 @@ fn nominal_type_origins_keep_bindings_without_retaining_execution_parents() {
     let group = runtime
         .alloc_operation_group(execution, vec![], &[])
         .unwrap();
-    let mut parent = EnvironmentRecord::new(
-        &runtime.definition_context().snapshot(),
-        vec![parameter.clone()],
-        vec![argument],
-    )
-    .unwrap();
+    let mut parent =
+        EnvironmentRecord::new(layout.module(), vec![parameter.clone()], vec![argument]).unwrap();
     parent.add_receiver(group.record()).unwrap();
     let parent = runtime
         .alloc_environment(
@@ -172,8 +164,7 @@ fn nominal_type_origins_keep_bindings_without_retaining_execution_parents() {
         )
         .unwrap();
     let parent_source = parent.source();
-    let mut child =
-        EnvironmentRecord::new(&runtime.definition_context().snapshot(), vec![], vec![]).unwrap();
+    let mut child = EnvironmentRecord::new(layout.module(), vec![], vec![]).unwrap();
     child.include(Some(parent.facts().clone())).unwrap();
     let child = runtime
         .alloc_environment(

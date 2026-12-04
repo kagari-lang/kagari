@@ -11,11 +11,10 @@ use crate::{
         },
     },
 };
+use kagari_common::identity::definition::DefinitionId;
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity, map::DefinitionContext, mapping::DefinitionMappingError,
-    },
+    identity::{DefinitionKind, ModuleIdentity, references::DefinitionReferenceError},
 };
 use kagari_types::{
     callable::CallableImplementation,
@@ -28,24 +27,15 @@ use std::slice;
 
 #[test]
 fn unused_trait_headers_must_be_coherent_across_the_linked_inventory() {
-    let context = DefinitionContext::new().unwrap();
-    let left = ModuleIdentity::single_file("left.kgr");
-    let right = ModuleIdentity::single_file("right.kgr");
-    let left_root = context.intern_root(&left).unwrap();
-    let right_root = context.intern_root(&right).unwrap();
-    let owner = context
-        .intern_child(left_root, DefinitionKind::Impl, "", 0)
-        .unwrap();
-    let other = context
-        .intern_child(right_root, DefinitionKind::Impl, "", 0)
-        .unwrap();
-    let local = context
-        .intern_child(left_root, DefinitionKind::Impl, "", 1)
-        .unwrap();
+    let left = ModuleIdentity::new("coherence", ["left"]).unwrap();
+    let right = ModuleIdentity::new("coherence", ["right"]).unwrap();
+    let left_root = DefinitionId::root(left.clone()).unwrap();
+    let right_root = DefinitionId::root(right.clone()).unwrap();
+    let owner = left_root.child(DefinitionKind::Impl, "", 0).unwrap();
+    let other = right_root.child(DefinitionKind::Impl, "", 0).unwrap();
+    let local = left_root.child(DefinitionKind::Impl, "", 1).unwrap();
     let interface = |name, arguments| NominalTy {
-        declaration: context
-            .intern_child(left_root, DefinitionKind::Trait, name, 0)
-            .unwrap(),
+        declaration: left_root.child(DefinitionKind::Trait, name, 0).unwrap(),
         arguments,
         associated_types: Default::default(),
     };
@@ -61,7 +51,10 @@ fn unused_trait_headers_must_be_coherent_across_the_linked_inventory() {
             trait_type: Some(Ty::Trait(interface("Convert", vec![argument]))),
         }),
     };
-    let t = GenericParam { owner, position: 0 };
+    let t = GenericParam {
+        owner: owner.clone(),
+        position: 0,
+    };
     let blanket = header(
         owner,
         vec![t.clone()],
@@ -73,25 +66,17 @@ fn unused_trait_headers_must_be_coherent_across_the_linked_inventory() {
         t.as_type(),
     );
     let int = Ty::Builtin(BuiltinType::I32);
-    let concrete = |argument| header(other, vec![], vec![], int.clone(), argument);
+    let concrete = |argument| header(other.clone(), vec![], vec![], int.clone(), argument);
     let disjoint = concrete(Ty::Builtin(BuiltinType::U32));
     let conflicting = concrete(int.clone());
-    let definitions = context.snapshot();
     let cancel = CancellationToken::default();
     // No dispatch slots or proof queries. Each provider is valid in isolation.
-    validate(slice::from_ref(&blanket), &[], &left, &definitions, &cancel).unwrap();
-    validate(
-        slice::from_ref(&conflicting),
-        &[],
-        &right,
-        &definitions,
-        &cancel,
-    )
-    .unwrap();
-    validate_inventory([&blanket, &disjoint], &definitions, &cancel).unwrap();
+    validate(slice::from_ref(&blanket), &[], &left, &cancel).unwrap();
+    validate(slice::from_ref(&conflicting), &[], &right, &cancel).unwrap();
+    validate_inventory([&blanket, &disjoint], &cancel).unwrap();
     assert_eq!(
-        validate_inventory([&blanket, &conflicting], &definitions, &cancel),
-        Err(DefinitionMappingError::InvalidContract)
+        validate_inventory([&blanket, &conflicting], &cancel),
+        Err(DefinitionReferenceError::InvalidContract)
     );
     assert_eq!(
         validate(
@@ -104,7 +89,6 @@ fn unused_trait_headers_must_be_coherent_across_the_linked_inventory() {
             ],
             &[],
             &left,
-            &definitions,
             &cancel
         ),
         Err(LayoutValidationError::Invalid)
@@ -113,22 +97,15 @@ fn unused_trait_headers_must_be_coherent_across_the_linked_inventory() {
 
 #[test]
 fn executable_bounds_cannot_add_an_unauthored_witness_requirement() {
-    let context = DefinitionContext::new().unwrap();
-    let root = context
-        .intern_root(&ModuleIdentity::single_file("bound-forgery"))
-        .unwrap();
-    let function = context
-        .intern_child(root, DefinitionKind::Function, "f", 0)
-        .unwrap();
-    let read = context
-        .intern_child(root, DefinitionKind::Trait, "Read", 0)
-        .unwrap();
+    let root = DefinitionId::root(ModuleIdentity::single_file("bound-forgery")).unwrap();
+    let function = root.child(DefinitionKind::Function, "f", 0).unwrap();
+    let read = root.child(DefinitionKind::Trait, "Read", 0).unwrap();
     let parameter = GenericParam {
-        owner: function,
+        owner: function.clone(),
         position: 0,
     };
     let mut record = NamedDeclaration {
-        declaration: function,
+        declaration: function.clone(),
         visibility: Visibility::Private,
         ambiguous_local_body: None,
         contract: NamedContract::Function(FnDecl {
@@ -164,7 +141,6 @@ fn executable_bounds_cannot_add_an_unauthored_witness_requirement() {
         slice::from_ref(&record),
         &identity,
         &semantic,
-        &context.snapshot(),
         &Default::default()
     ));
     semantic
@@ -175,18 +151,17 @@ fn executable_bounds_cannot_add_an_unauthored_witness_requirement() {
         .push(GenericBound {
             ty: parameter.as_type(),
             constraints: vec![NominalTy {
-                declaration: read,
+                declaration: read.clone(),
                 arguments: vec![],
                 associated_types: Default::default(),
             }],
         });
-    assert!(semantic.types_valid(Some(&identity), &Default::default(), &context.snapshot()));
+    assert!(semantic.types_valid(Some(&identity), &Default::default()));
     assert!(!signature_matches(
         SignatureScope::Local,
         slice::from_ref(&record),
         &identity,
         &semantic,
-        &context.snapshot(),
         &Default::default()
     ));
 
@@ -194,20 +169,18 @@ fn executable_bounds_cannot_add_an_unauthored_witness_requirement() {
         unreachable!()
     };
     function.bounds = semantic.generic.as_ref().unwrap().bounds.clone();
-    let output = context
-        .intern_child(read, DefinitionKind::AssociatedType, "Output", 0)
+    let output = read
+        .child(DefinitionKind::AssociatedType, "Output", 0)
         .unwrap();
     function.bounds[0].constraints[0]
         .associated_types
-        .insert(output, Ty::Builtin(BuiltinType::I32));
-    let definitions = context.snapshot();
+        .insert(output.clone(), Ty::Builtin(BuiltinType::I32));
     let matches = |semantic: &SemanticSlots| {
         signature_matches(
             SignatureScope::Local,
             slice::from_ref(&record),
             &identity,
             semantic,
-            &definitions,
             &Default::default(),
         )
     };
@@ -229,44 +202,34 @@ fn executable_bounds_cannot_add_an_unauthored_witness_requirement() {
         slice::from_ref(&record),
         &identity,
         &semantic,
-        &definitions,
         &cancel
     ));
 }
 
 #[test]
 fn signature_substitution_combines_specialized_receivers_and_shared_method_binders() {
-    let context = DefinitionContext::new().unwrap();
-    let module = context
-        .intern_root(&ModuleIdentity::single_file("named-signatures"))
-        .unwrap();
-    let owner = context
-        .intern_child(module, DefinitionKind::Impl, "", 0)
-        .unwrap();
-    let method = context
-        .intern_child(owner, DefinitionKind::Method, "read", 0)
-        .unwrap();
-    let structure = context
-        .intern_child(module, DefinitionKind::Struct, "Box", 0)
-        .unwrap();
+    let module = DefinitionId::root(ModuleIdentity::single_file("named-signatures")).unwrap();
+    let owner = module.child(DefinitionKind::Impl, "", 0).unwrap();
+    let method = owner.child(DefinitionKind::Method, "read", 0).unwrap();
+    let structure = module.child(DefinitionKind::Struct, "Box", 0).unwrap();
     let receiver_parameter = GenericParam { owner, position: 0 };
     let first = GenericParam {
-        owner: method,
+        owner: method.clone(),
         position: 0,
     };
     let second = GenericParam {
-        owner: method,
+        owner: method.clone(),
         position: 1,
     };
     let receiver = |ty| {
         Ty::Struct(NominalTy {
-            declaration: structure,
+            declaration: structure.clone(),
             arguments: vec![ty],
             associated_types: Default::default(),
         })
     };
     let record = NamedDeclaration {
-        declaration: method,
+        declaration: method.clone(),
         visibility: Visibility::Private,
         ambiguous_local_body: None,
         contract: NamedContract::Function(FnDecl {
@@ -308,12 +271,12 @@ fn signature_substitution_combines_specialized_receivers_and_shared_method_binde
         ];
         let binders = (0..3 - specialized)
             .map(|position| GenericParam {
-                owner: method,
+                owner: method.clone(),
                 position,
             })
             .collect::<Vec<_>>();
         let identity = ConcreteFunctionIdentity {
-            declaration: method,
+            declaration: method.clone(),
             arguments: concrete[..specialized].to_vec(),
         };
         let arguments = identity
@@ -342,11 +305,10 @@ fn signature_substitution_combines_specialized_receivers_and_shared_method_binde
                 slice::from_ref(&record),
                 &identity,
                 semantic,
-                &context.snapshot(),
                 &Default::default(),
             )
         };
-        assert!(semantic.types_valid(Some(&identity), &Default::default(), &context.snapshot()));
+        assert!(semantic.types_valid(Some(&identity), &Default::default()));
         assert!(matches(&semantic), "specialized prefix {specialized}");
 
         let mut wrong_receiver = semantic.clone();
@@ -371,7 +333,6 @@ fn signature_substitution_combines_specialized_receivers_and_shared_method_binde
             slice::from_ref(&record),
             &extra_identity_argument,
             &semantic,
-            &context.snapshot(),
             &Default::default()
         ));
         if specialized == 3 {
@@ -386,7 +347,7 @@ fn signature_substitution_combines_specialized_receivers_and_shared_method_binde
         wrong_position.params.insert(
             1,
             Ty::Parameter {
-                owner: method,
+                owner: method.clone(),
                 position: 9,
             },
         );

@@ -21,7 +21,7 @@ mod rejection;
 //         .compile_to_artifact(SourceFile::new("lists.kgr", &source), Default::default())
 //         .unwrap();
 //     let decoded =
-//         KbcArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
+//         KbcArtifact::from_bytes(&artifact.to_bytes().unwrap())
 //             .unwrap();
 //     let program =
 //         Program::from_artifact(decoded, &Default::default(), &Default::default()).unwrap();

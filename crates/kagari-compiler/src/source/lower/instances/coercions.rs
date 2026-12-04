@@ -3,7 +3,7 @@ use crate::source::lower::{
     MirLoweringError,
     instances::{CallableInstance, Instance, InstanceClassification, InstanceKey, InstancePlanner},
 };
-use kagari_common::identity::{DefinitionKind, mapping::DefinitionMappingError};
+use kagari_common::identity::DefinitionKind;
 use kagari_hir::types::TypeId;
 use kagari_mir::ids::InstanceId;
 
@@ -31,15 +31,11 @@ impl InstancePlanner<'_> {
         let position = self
             .static_lexical_position(parent, body.span)?
             .unwrap_or(body.span.start as u32);
-        let declaration = self
-            .context
-            .intern_child(
-                parent.key.declaration,
-                DefinitionKind::Function,
-                "$callable",
-                position,
-            )
-            .map_err(DefinitionMappingError::from)?;
+        let declaration =
+            parent
+                .key
+                .declaration
+                .child(DefinitionKind::Function, "$callable", position)?;
         let key = InstanceKey {
             declaration,
             arguments: vec![body.receiver.clone(), TypeId::Trait(body.interface.clone())],
@@ -55,7 +51,6 @@ impl InstancePlanner<'_> {
             classification: InstanceClassification::Adapter(parent.lower(
                 self.catalog,
                 self.options,
-                &self.definitions(),
                 body.span,
             )?),
             resume: false,

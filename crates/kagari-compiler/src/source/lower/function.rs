@@ -5,7 +5,6 @@ use crate::source::lower::{
     state::{FunctionLowerer, LoweringSignature},
 };
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::{DefinitionKind, mapping::DefinitionMappingError};
 use kagari_contract::standard::RuntimePrimitive;
 use kagari_hir::{
     compile_input::{
@@ -43,9 +42,7 @@ pub(crate) fn lower_callable<'a>(
     planner: &mut InstancePlanner<'a>,
 ) -> Result<MirFunction, MirLoweringError> {
     let body = instance.callable.clone().expect("callable adapter");
-    let Some(TypeId::Function { params, result }) =
-        callable_signature(&planner.definitions(), &body.interface)
-    else {
+    let Some(TypeId::Function { params, result }) = callable_signature(&body.interface) else {
         return Err(MirLoweringError::MissingBinding(
             "callable adapter signature",
         ));
@@ -156,7 +153,7 @@ pub(crate) fn lower_protocol<'a>(
             ));
         }
         _ => protocol
-            .nominal(&planner.definitions())
+            .nominal(planner.catalog)
             .expect("registered protocol identity"),
     };
     let iteration_result = if protocol.iteration() || protocol == Protocol::Fn {
@@ -195,8 +192,8 @@ pub(crate) fn lower_protocol<'a>(
             | Protocol::Div
             | Protocol::Rem
             | Protocol::From => receiver.clone(),
-            Protocol::PartialOrd => ordering_type(&planner.definitions(), true),
-            Protocol::Ord => ordering_type(&planner.definitions(), false),
+            Protocol::PartialOrd => ordering_type(planner.catalog, true),
+            Protocol::Ord => ordering_type(planner.catalog, false),
             _ => TypeId::Builtin(match protocol {
                 Protocol::PartialEq => BuiltinType::Bool,
                 Protocol::Hash => BuiltinType::I64,
@@ -226,14 +223,19 @@ pub(crate) fn lower_protocol<'a>(
         Protocol::Display => "display",
         _ => unreachable!("checked adapter kind"),
     };
-    let protocol_owner = protocol
-        .definition(&lowerer.planner.definitions())
-        .expect("registered protocol");
     let member = lowerer
         .planner
-        .context
-        .intern_child(protocol_owner, DefinitionKind::Method, member_name, 0)
-        .map_err(DefinitionMappingError::from)?;
+        .catalog
+        .trait_(&protocol.definition())
+        .and_then(|signature| {
+            signature
+                .methods
+                .iter()
+                .find(|method| method.name == member_name)
+        })
+        .ok_or(MirLoweringError::MissingBinding("protocol member"))?
+        .id
+        .clone();
     let required = NativeCallableRequirement {
         receiver: lowerer.planner.encode_type(&receiver),
         interface: lowerer.planner.encode_nominal(&interface),

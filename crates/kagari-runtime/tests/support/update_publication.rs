@@ -10,7 +10,7 @@ pub fn publish_without_execution(
     candidate: VerifiedProgram,
 ) {
     let loaded = runtime.select_program(loaded_program).unwrap();
-    let history = loaded.retained_demands().metadata().records().clone();
+    let history = loaded.retained_demands().metadata().clone();
     runtime.collect_garbage().unwrap();
     let roots = runtime.gc_stats().root_registrations;
     let staged = runtime
@@ -18,7 +18,7 @@ pub fn publish_without_execution(
         .unwrap();
     let current = runtime.select_program(loaded_program).unwrap();
     assert_eq!(current.key(), loaded.key());
-    assert_eq!(current.retained_demands().metadata().records(), &history);
+    assert_eq!(current.retained_demands().metadata(), &history);
     runtime.publish_staged_reload(staged).unwrap();
 
     let published = runtime.select_program(loaded_program).unwrap();

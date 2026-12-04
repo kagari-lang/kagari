@@ -4,7 +4,7 @@ use crate::native::{
     binding::NativeResult,
     types::Type,
 };
-use kagari_common::identity::map::DefinitionContext;
+
 use kagari_types::declaration::{FnDecl, script::ScriptExpr};
 
 pub(super) type ScriptBody = Box<dyn FnOnce(&ScriptMethodScope<'_>) -> NativeResult<ScriptExpr>>;
@@ -14,7 +14,6 @@ pub(super) type ScriptBody = Box<dyn FnOnce(&ScriptMethodScope<'_>) -> NativeRes
 /// using the uninstantiated trait member's binder. This authors an expression, not
 /// a dispatch witness: ordinary Script checking still has to prove the call.
 pub struct ScriptMethodScope<'a> {
-    pub(super) context: &'a DefinitionContext,
     pub(super) signature: &'a FnDecl,
     pub(super) impl_arity: usize,
 }
@@ -34,7 +33,7 @@ impl ScriptMethodScope<'_> {
         let parameter = self.signature.generic_params[self.impl_arity..]
             .get(position)
             .ok_or_else(|| conflict("Script method type parameter index"))?;
-        Type::from_semantic(parameter.as_type(), &self.context.snapshot())
+        Ok(Type::from_semantic(parameter.as_type()))
     }
 
     /// Call an identity-addressed trait method on a type, e.g. `D::from(self)`
@@ -50,7 +49,7 @@ impl ScriptMethodScope<'_> {
     ) -> NativeResult<ScriptExpr> {
         let target = member
             .requirement(receiver, interface, type_arguments)?
-            .lower(self.context)?;
+            .lower()?;
         Ok(ScriptExpr::Call {
             callee: Box::new(ScriptExpr::TraitMethod {
                 receiver: target.receiver,

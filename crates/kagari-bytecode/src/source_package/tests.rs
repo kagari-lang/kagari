@@ -5,10 +5,7 @@ use crate::{
     module::{BytecodeFunction, BytecodeModule, FunctionRecord, InstructionOrigin},
     program::{ModuleRef, updates},
 };
-use kagari_common::{
-    identity::{ModuleIdentity, map::DefinitionContext},
-    span::Span,
-};
+use kagari_common::{identity::ModuleIdentity, span::Span};
 use kagari_contract::{
     ids::FunctionRef,
     source::{
@@ -18,8 +15,7 @@ use kagari_contract::{
     },
 };
 
-fn fixture() -> (VerifiedBytecodeProgram, DefinitionMetadata<SourcePackage>) {
-    let context = DefinitionContext::new().unwrap();
+fn fixture() -> (VerifiedBytecodeProgram, SourcePackage) {
     let mut function = BytecodeFunction {
         id: FunctionRef::new(0),
         name: "run".into(),
@@ -46,17 +42,14 @@ fn fixture() -> (VerifiedBytecodeProgram, DefinitionMetadata<SourcePackage>) {
         functions: vec![function],
         ..Default::default()
     };
-    let mut program = updates::fixtures::certify(
-        BytecodeProgram {
-            root: ModuleRef::new(0),
-            modules: vec![module],
-            exports: Default::default(),
-            update_evidence: updates::empty(),
-        },
-        &context,
-    );
+    let mut program = updates::fixtures::certify(BytecodeProgram {
+        root: ModuleRef::new(0),
+        modules: vec![module],
+        exports: Default::default(),
+        update_evidence: updates::empty(),
+    });
     let text = "// π\r\nfn run() {}";
-    let declaration = program.update_evidence.sources[0].declaration;
+    let declaration = program.update_evidence.sources[0].declaration.clone();
     let package = SourcePackage {
         executable_fingerprint: 0,
         documents: vec![SourceDocument::new(
@@ -81,46 +74,37 @@ fn fixture() -> (VerifiedBytecodeProgram, DefinitionMetadata<SourcePackage>) {
             .collect(),
         declarations: package.declarations.clone(),
     });
-    let program = VerifiedBytecodeProgram::new(program, &context, &Default::default()).unwrap();
+    let program = VerifiedBytecodeProgram::new(program, &Default::default()).unwrap();
     let mut package = package;
     package.executable_fingerprint = program.product_identity().fingerprint().0;
     package.executables = executable_sources(&program, &Default::default()).unwrap();
-    let package =
-        DefinitionMetadata::checked(program.definitions().clone(), package, &Default::default())
-            .unwrap();
     (program, package)
 }
 
 #[test]
-fn source_free_optional_transport_preserves_scopes_text_and_executable_identity() {
+fn source_free_optional_transport_preserves_text_and_executable_identity() {
     fn send_sync<T: Send + Sync>() {}
     send_sync::<VerifiedSourcePackage>();
     let cancel = CancellationToken::default();
     let (program, package) = fixture();
     let source = VerifiedSourcePackage::validate(package, &program, &cancel).unwrap();
     let artifact = KbcArtifact::from_verified(program, Default::default(), &cancel).unwrap();
-    assert!(artifact.records().source.is_none());
-    let stripped = artifact.records().to_bytes(artifact.definitions()).unwrap();
-    let context = DefinitionContext::new().unwrap();
+    assert!(artifact.source.is_none());
+    let stripped = artifact.to_bytes().unwrap();
+
     let stripped = KbcArtifact::from_bytes(&stripped)
         .unwrap()
-        .import_into(&context, &cancel)
-        .unwrap()
-        .into_records()
-        .into_verified(&ArtifactCompatibility::default(), &context, &cancel)
+        .into_verified(&ArtifactCompatibility::default(), &cancel)
         .unwrap();
     assert!(stripped.source_package().is_none());
     let artifact = KbcArtifact::with_source_package(artifact, &source, &cancel).unwrap();
-    assert!(artifact.records().debug.is_none());
-    assert!(artifact.records().portable_mir.is_none());
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
-    let fresh = DefinitionContext::new().unwrap();
+    assert!(artifact.debug.is_none());
+    assert!(artifact.portable_mir.is_none());
+    let bytes = artifact.to_bytes().unwrap();
+
     let loaded = KbcArtifact::from_bytes(&bytes)
         .unwrap()
-        .import_into(&fresh, &cancel)
-        .unwrap()
-        .into_records()
-        .into_verified(&ArtifactCompatibility::default(), &fresh, &cancel)
+        .into_verified(&ArtifactCompatibility::default(), &cancel)
         .unwrap();
     let (program, mir, source) = loaded.into_parts();
     assert!(mir.is_none());
@@ -128,7 +112,7 @@ fn source_free_optional_transport_preserves_scopes_text_and_executable_identity(
     assert_eq!(source.records().documents[0].text, "// π\r\nfn run() {}");
     assert_eq!(
         source.records().executable_fingerprint,
-        ArtifactFingerprint::of_program(program.program(), program.definitions())
+        ArtifactFingerprint::of_program(program.program())
             .unwrap()
             .0
     );
@@ -157,33 +141,22 @@ fn manifest_is_executable_identity_and_missing_anchors_forbid_attachment() {
         .unwrap()
         .declarations[0]
         .fingerprint ^= 1;
-    let context = DefinitionContext::new().unwrap();
-    let changed = DefinitionMetadata::checked(program.definitions().clone(), changed, &cancel)
-        .unwrap()
-        .import_into(&context, &cancel)
-        .unwrap();
-    let changed = VerifiedBytecodeProgram::new(changed.into_records(), &context, &cancel).unwrap();
+
+    let changed = VerifiedBytecodeProgram::new(changed, &cancel).unwrap();
     assert_ne!(program.product_identity(), changed.product_identity());
     assert!(matches!(
-        source.for_product(changed.product_identity(), changed.definitions(), &cancel),
+        source.for_product(changed.product_identity(), &cancel),
         Err(SourcePackageError::ExecutableMismatch)
     ));
 
     let mut unsupported = program.program().clone();
     unsupported.update_evidence.source_manifest = None;
-    let context = DefinitionContext::new().unwrap();
-    let unsupported =
-        DefinitionMetadata::checked(program.definitions().clone(), unsupported, &cancel)
-            .unwrap()
-            .import_into(&context, &cancel)
-            .unwrap();
-    let unsupported =
-        VerifiedBytecodeProgram::new(unsupported.into_records(), &context, &cancel).unwrap();
+
+    let unsupported = VerifiedBytecodeProgram::new(unsupported, &cancel).unwrap();
     assert_ne!(program.product_identity(), unsupported.product_identity());
-    let mut records = package.records().clone();
+    let mut records = package.clone();
     records.executable_fingerprint = unsupported.product_identity().fingerprint().0;
-    let package =
-        DefinitionMetadata::checked(package.definitions().clone(), records, &cancel).unwrap();
+    let package = records;
     assert!(matches!(
         VerifiedSourcePackage::validate(package, &unsupported, &cancel),
         Err(SourcePackageError::MissingManifest)
@@ -194,44 +167,38 @@ fn manifest_is_executable_identity_and_missing_anchors_forbid_attachment() {
 fn source_free_admission_rejects_duplicate_missing_and_forged_associations() {
     let (program, package) = fixture();
     let cancel = CancellationToken::default();
-    let validate = |records| {
-        VerifiedSourcePackage::validate(
-            DefinitionMetadata::checked(package.definitions().clone(), records, &cancel).unwrap(),
-            &program,
-            &cancel,
-        )
-    };
-    let mut bad = package.records().clone();
+    let validate = |records| VerifiedSourcePackage::validate(records, &program, &cancel);
+    let mut bad = package.clone();
     bad.executables.push(bad.executables[0].clone());
     assert!(matches!(
         validate(bad),
         Err(SourcePackageError::OriginMismatch)
     ));
-    let mut bad = package.records().clone();
+    let mut bad = package.clone();
     bad.executables.clear();
     assert!(matches!(
         validate(bad),
         Err(SourcePackageError::OriginMismatch)
     ));
-    let mut bad = package.records().clone();
+    let mut bad = package.clone();
     bad.executables[0].authored = None;
     assert!(matches!(
         validate(bad),
         Err(SourcePackageError::OriginMismatch)
     ));
-    let mut bad = package.records().clone();
+    let mut bad = package.clone();
     bad.declarations[0].range = Span::new(4, 5);
     assert!(matches!(
         validate(bad),
         Err(SourcePackageError::InvalidDocument)
     ));
-    let mut bad = package.records().clone();
+    let mut bad = package.clone();
     bad.declarations[0].document = u32::MAX;
     assert!(matches!(
         validate(bad),
         Err(SourcePackageError::InvalidDocument)
     ));
-    let mut bad = package.records().clone();
+    let mut bad = package.clone();
     bad.declarations.push(bad.declarations[0].clone());
     assert!(matches!(
         validate(bad),

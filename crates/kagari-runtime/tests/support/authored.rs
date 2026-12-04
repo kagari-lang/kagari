@@ -1,6 +1,6 @@
 //! Fixed source fixtures paired with independently registered Runtime contracts.
 use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
-use kagari_common::identity::{ModuleIdentity, metadata::DefinitionMetadata};
+use kagari_common::identity::ModuleIdentity;
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_core_source::include_foundation;
 use kagari_hir::{
@@ -77,10 +77,9 @@ pub(crate) fn admit<'a>(
         .iter()
         .map(|(provider, _)| {
             let module = provider.declaration();
-            let definitions = provider.definitions();
             let mut records = ExecutableModule {
                 identity: module.identity.clone(),
-                native_declarations: module.native_declarations(definitions).unwrap(),
+                native_declarations: module.native_declarations().unwrap(),
                 native_storage: vec![],
                 host_schemas: vec![],
                 host_paths: module.paths.clone(),
@@ -93,17 +92,17 @@ pub(crate) fn admit<'a>(
                 };
                 target.push(TypeDeclaration {
                     declaration: module
-                        .definition(ty.kind.definition_kind(), &ty.name, definitions)
+                        .definition(ty.kind.definition_kind(), &ty.name)
                         .unwrap(),
                     definition: ty.clone(),
                 });
             }
-            DefinitionMetadata::checked(definitions.clone(), records, &cancel).unwrap()
+            records
         })
         .collect::<Vec<_>>();
     let evidence = evidence
         .iter()
-        .map(|records| (&records.records().identity, records))
+        .map(|records| (&records.identity, records))
         .collect::<Vec<_>>();
     CheckedCompilation::from_program_with_provider_evidence(checked, &evidence, &cancel).unwrap()
 }

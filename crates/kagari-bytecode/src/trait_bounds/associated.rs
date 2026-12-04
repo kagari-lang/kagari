@@ -20,30 +20,25 @@ fn projection_bounds_valid(
 ) -> Result<bool, TypeTransformError> {
     ApplicationValidator::new(
         cancel,
-        |id| contract(id, closure, catalog.definitions()),
+        |id| contract(id, closure),
         |id| {
             closure.iter().find_map(|owner| {
-                type_contract(
-                    &owner.identity,
-                    &owner.public_items,
-                    id,
-                    catalog.definitions(),
-                )
-                .map(|record| (record.kind, record.generic_params.len()))
-                .or_else(|| {
-                    owner
-                        .enumerations
-                        .iter()
-                        .find(|layout| &layout.declaration == id)
-                        .map(|layout| (TypeDefKind::Enum, layout.arguments.len()))
-                })
-                .or_else(|| {
-                    owner
-                        .structures
-                        .iter()
-                        .find(|layout| &layout.declaration == id)
-                        .map(|layout| (TypeDefKind::Struct, layout.arguments.len()))
-                })
+                type_contract(&owner.identity, &owner.public_items, id)
+                    .map(|record| (record.kind, record.generic_params.len()))
+                    .or_else(|| {
+                        owner
+                            .enumerations
+                            .iter()
+                            .find(|layout| &layout.declaration == id)
+                            .map(|layout| (TypeDefKind::Enum, layout.arguments.len()))
+                    })
+                    .or_else(|| {
+                        owner
+                            .structures
+                            .iter()
+                            .find(|layout| &layout.declaration == id)
+                            .map(|layout| (TypeDefKind::Struct, layout.arguments.len()))
+                    })
             })
         },
     )
@@ -63,8 +58,7 @@ fn projection_bounds_valid(
                 member,
                 arguments,
             } => {
-                let Some(record) = contract(&interface.declaration, closure, catalog.definitions())
-                else {
+                let Some(record) = contract(&interface.declaration, closure) else {
                     return Ok(false);
                 };
                 let Some(definition) = record
@@ -84,11 +78,7 @@ fn projection_bounds_valid(
                     substitution.bind(&parameter.owner, parameter.position, actual);
                 }
                 substitution.bind_receiver(&interface.declaration, receiver);
-                for bound in substitution.apply_bounds(
-                    &definition.parameter_bounds,
-                    catalog.definitions(),
-                    cancel,
-                )? {
+                for bound in substitution.apply_bounds(&definition.parameter_bounds, cancel)? {
                     let actual = catalog.normalize(&bound.ty, cancel)?;
                     if !catalog.constraints_hold(
                         &actual,
@@ -114,7 +104,6 @@ fn projection_bounds_valid(
                 pending.push(result);
             }
             Ty::Array(item) | Ty::Range(item, _) => pending.push(item),
-
             _ => {}
         }
     }
@@ -158,11 +147,7 @@ pub(super) fn associated_bounds_match(
                 substitution.bind(&parameter.owner, parameter.position, actual);
             }
             available.extend(family.bounds.clone());
-            available.extend(substitution.apply_bounds(
-                &member.parameter_bounds,
-                catalog.definitions(),
-                cancel,
-            )?);
+            available.extend(substitution.apply_bounds(&member.parameter_bounds, cancel)?);
             available = catalog.expand_bounds(&available, cancel)?;
             if !projection_bounds_valid(&family.value, &available, catalog, closure, cancel)? {
                 return Ok(false);

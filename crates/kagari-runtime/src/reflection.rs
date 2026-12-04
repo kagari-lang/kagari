@@ -301,8 +301,9 @@ fn type_name<'gc>(cx: &Scope<'gc>, value: ScopedValue<'gc>) -> Result<String, Gc
             return cx.read(object::<EnumObject>(cx, value)?, |value| {
                 let layout = value.layout();
                 layout
-                    .module()
-                    .definition_name(layout.layout().declaration)
+                    .layout()
+                    .declaration
+                    .name()
                     .map(str::to_owned)
                     .ok_or(GcError::Representation)
             });
@@ -311,8 +312,9 @@ fn type_name<'gc>(cx: &Scope<'gc>, value: ScopedValue<'gc>) -> Result<String, Gc
             return cx.read(object::<StructObject>(cx, value)?, |value| {
                 let layout = value.layout();
                 layout
-                    .module()
-                    .definition_name(layout.layout().declaration)
+                    .layout()
+                    .declaration
+                    .name()
                     .map(str::to_owned)
                     .ok_or(GcError::Representation)
             });

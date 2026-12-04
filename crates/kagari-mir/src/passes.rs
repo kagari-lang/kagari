@@ -4,11 +4,10 @@
 //! their parallel span/scope entries are deleted; fresh verification rebuilds
 //! logical offsets, roots, safepoints and debug facts. No charge-only operations
 //! survive. Pass work limits bound compilation, not script execution.
-use kagari_common::{cancellation::CancellationToken, identity::metadata::DefinitionMetadata};
+use kagari_common::cancellation::CancellationToken;
 
 use crate::verify::{
-    MirVerificationError, MirVerificationErrorKind, VerifiedMirModule, ownership::mapping_error,
-    verify_mir,
+    MirVerificationError, MirVerificationErrorKind, VerifiedMirModule, verify_mir,
 };
 mod compaction;
 mod constants;
@@ -62,22 +61,20 @@ pub fn optimize(
     };
     work.charge(0)?;
     let mut statistics = PassStatistics::default();
-    let (definitions, mut raw) = module.into_unverified().into_parts();
+    let mut raw = module.into_unverified();
     constants::simplify(&mut raw, &mut statistics, &mut work)?;
     // Rotate closed conditions before copy propagation shares their snapshots
     // with the body. The subsequent copy pass meets the new incoming edges.
     rotation::apply(&mut raw, &mut work)?;
     copies::simplify(&mut raw, &mut statistics, &mut work)?;
-    let raw = DefinitionMetadata::checked(definitions, raw, cancel).map_err(mapping_error)?;
     let module = verify_mir(raw, cancel)?;
     let removals = dead::find(&module, &mut work)?;
     statistics.dead_operations_removed = removals.len();
     let module = if removals.is_empty() {
         module
     } else {
-        let (definitions, mut raw) = module.into_unverified().into_parts();
+        let mut raw = module.into_unverified();
         compaction::apply(&mut raw, &removals, &mut work)?;
-        let raw = DefinitionMetadata::checked(definitions, raw, cancel).map_err(mapping_error)?;
         verify_mir(raw, cancel)?
     };
     Ok(PassResult { module, statistics })

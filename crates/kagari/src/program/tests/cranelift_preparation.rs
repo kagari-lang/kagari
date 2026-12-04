@@ -151,10 +151,7 @@ fn source_and_encoded_mir_use_real_native_code_after_backend_and_program_drop() 
                 .unwrap();
             if encoded {
                 let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-                let artifact = BytecodeArtifact::from_bytes(
-                    &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-                )
-                .unwrap();
+                let artifact = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
                 Compilation::from_artifact(artifact, &Default::default(), &Default::default())
                     .unwrap()
             } else {
@@ -384,9 +381,7 @@ fn unsupported_mir_selects_interpreter_before_any_script_instruction(
     let artifact = engine
         .compile_to_artifact(SourceFile::new("fallback.kgr", source), options)
         .unwrap();
-    let artifact =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
+    let artifact = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     let program =
         Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
     let context = ExecutionContext {
@@ -434,10 +429,7 @@ fn real_native_entries_keep_their_values_after_reload_and_collect_at_safepoints(
             )
             .unwrap();
         Compilation::from_artifact(
-            BytecodeArtifact::from_bytes(
-                &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-            )
-            .unwrap(),
+            BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap(),
             &Default::default(),
             &Default::default(),
         )

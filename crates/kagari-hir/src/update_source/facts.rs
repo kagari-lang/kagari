@@ -15,7 +15,7 @@ use crate::{
     types::semantic::{lower_nominal_type, lower_type},
     update_source::{BodyBuilder, FactKind, SourceBudget, definition},
 };
-use kagari_common::{identity::mapping::DefinitionMappingError, span::Span};
+use kagari_common::{identity::references::DefinitionReferenceError, span::Span};
 use kagari_types::ty::{GenericParam, Ty};
 use std::iter::once;
 
@@ -26,7 +26,7 @@ impl BodyBuilder {
         span: Span,
         name: ResolvedName,
         budget: &mut SourceBudget<'_>,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         let target = module.declarations.target(name).or_else(|| {
             if let ResolvedName::Source(source) = &name {
                 module
@@ -48,15 +48,24 @@ impl BodyBuilder {
         });
         if let Some(target) = target {
             match target.id {
-                DeclarationId::Definition(id) => {
-                    return self.fact(span, FactKind::Reference, vec![id], vec![], budget);
+                DeclarationId::Definition(ref id) => {
+                    return self.fact(span, FactKind::Reference, vec![id.clone()], vec![], budget);
                 }
-                DeclarationId::GenericParameter { owner, position } => {
+                DeclarationId::GenericParameter {
+                    ref owner,
+                    position,
+                } => {
                     return self.fact(
                         span,
                         FactKind::Type,
                         vec![],
-                        vec![GenericParam { owner, position }.as_type()],
+                        vec![
+                            GenericParam {
+                                owner: owner.clone(),
+                                position,
+                            }
+                            .as_type(),
+                        ],
                         budget,
                     );
                 }
@@ -84,7 +93,7 @@ impl BodyBuilder {
             ),
 
             ResolvedName::Namespace(_) | ResolvedName::Module(_) => return Ok(()),
-            _ => return Err(DefinitionMappingError::InvalidContract),
+            _ => return Err(DefinitionReferenceError::InvalidContract),
         };
         self.fact(
             span,
@@ -110,7 +119,7 @@ impl BodyBuilder {
         call: &ResolvedCall,
         value: bool,
         budget: &mut SourceBudget<'_>,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         let mut types: Vec<_> = call.type_arguments.iter().map(lower_type).collect();
         let (kind, targets) = match &call.target {
             CallTarget::SourceFunction(id) => (
@@ -119,7 +128,7 @@ impl BodyBuilder {
                 } else {
                     FactKind::Call
                 },
-                vec![*id],
+                vec![id.clone()],
             ),
             CallTarget::Function(id) => (
                 if value {
@@ -138,7 +147,7 @@ impl BodyBuilder {
                     types.insert(0, lower_type(&receiver));
                 }
 
-                (FactKind::TraitCall, vec![*method])
+                (FactKind::TraitCall, vec![method.clone()])
             }
             CallTarget::Value => (FactKind::Call, vec![]),
             CallTarget::TerminatingCallee => return Ok(()),
@@ -167,7 +176,7 @@ impl BodyBuilder {
         id: ExprId,
         kind: &ExprKind,
         budget: &mut SourceBudget<'_>,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         let table = &module.typed.type_table;
         let span = module.lowered.module.expr(id).origin.diagnostic_span();
         if let Some(ty) = table.expr_type(id) {
@@ -198,7 +207,7 @@ impl BodyBuilder {
             self.fact(
                 span,
                 FactKind::AssociatedConstant,
-                vec![constant.member],
+                vec![constant.member.clone()],
                 once(lower_type(&constant.receiver))
                     .chain(
                         constant
@@ -211,16 +220,16 @@ impl BodyBuilder {
             )?;
         }
         if let Some(field) = table.expr_field(id) {
-            self.fact(span, FactKind::Member, vec![*field], vec![], budget)?;
+            self.fact(span, FactKind::Member, vec![field.clone()], vec![], budget)?;
         }
         if let Some(init) = table.struct_init(id) {
             self.fact(
                 span,
                 FactKind::Construction,
-                [init.structure]
+                [init.structure.clone()]
                     .into_iter()
-                    .chain(init.fields.iter().flatten().copied())
-                    .chain(init.base_fields.iter().copied())
+                    .chain(init.fields.iter().flatten().cloned())
+                    .chain(init.base_fields.iter().cloned())
                     .collect(),
                 vec![],
                 budget,
@@ -230,7 +239,10 @@ impl BodyBuilder {
             self.fact(
                 span,
                 FactKind::Construction,
-                [init.enumeration].into_iter().chain(init.variant).collect(),
+                [init.enumeration.clone()]
+                    .into_iter()
+                    .chain(init.variant.clone())
+                    .collect(),
                 vec![],
                 budget,
             )?;
@@ -255,7 +267,10 @@ impl BodyBuilder {
             self.fact(
                 span,
                 FactKind::Member,
-                vec![propagation.break_variant, propagation.continue_variant],
+                vec![
+                    propagation.break_variant.clone(),
+                    propagation.continue_variant.clone(),
+                ],
                 vec![lower_type(&propagation.return_type)],
                 budget,
             )?;
@@ -283,7 +298,7 @@ impl BodyBuilder {
                     arguments,
                 } => {
                     types.extend(arguments.iter().map(lower_type));
-                    vec![*declaration]
+                    vec![declaration.clone()]
                 }
                 ResolvedInterfaceImplementation::Bound { interface } => {
                     types.push(Ty::Trait(lower_nominal_type(interface)));
@@ -322,11 +337,11 @@ impl BodyBuilder {
                     self.body
                         .facts
                         .last_mut()
-                        .ok_or(DefinitionMappingError::InvalidContract)?
+                        .ok_or(DefinitionReferenceError::InvalidContract)?
                         .kind = FactKind::Capture;
                 }
             }
-            ExprKind::Missing => return Err(DefinitionMappingError::InvalidContract),
+            ExprKind::Missing => return Err(DefinitionReferenceError::InvalidContract),
             _ => {}
         }
         Ok(())
@@ -338,7 +353,7 @@ pub(super) fn collect(
     owners: &HashMap<HirOwner, usize>,
     builders: &mut [BodyBuilder],
     budget: &mut SourceBudget<'_>,
-) -> Result<(), DefinitionMappingError> {
+) -> Result<(), DefinitionReferenceError> {
     let hir = &module.lowered.module.nodes;
     let table = &module.typed.type_table;
     for (id, expression) in hir.expressions() {
@@ -361,7 +376,7 @@ pub(super) fn collect(
             body.fact(span, FactKind::Type, vec![], vec![lower_type(&ty)], budget)?;
         }
         if let Some(field) = table.place_field(id) {
-            body.fact(span, FactKind::Member, vec![*field], vec![], budget)?;
+            body.fact(span, FactKind::Member, vec![field.clone()], vec![], budget)?;
         }
         if let Some(interface) = table.place_index(id) {
             body.fact(
@@ -376,7 +391,7 @@ pub(super) fn collect(
             body.fact(
                 span,
                 FactKind::Protocol,
-                vec![*method],
+                vec![method.clone()],
                 vec![Ty::Trait(lower_nominal_type(interface))],
                 budget,
             )?;
@@ -395,7 +410,7 @@ pub(super) fn collect(
         if let Some(fact) = table.type_ref(id) {
             let target = match &fact.target {
                 Some(ResolvedTypeTarget::Source(id) | ResolvedTypeTarget::AssociatedType(id)) => {
-                    Some(*id)
+                    Some(id.clone())
                 }
                 Some(ResolvedTypeTarget::Struct(id)) => {
                     Some(definition(module, ResolvedName::Struct(*id))?)
@@ -438,8 +453,8 @@ pub(super) fn collect(
             .pattern_fields(id)
             .unwrap_or_default()
             .iter()
-            .copied()
-            .chain(table.pattern_variant(id).copied())
+            .cloned()
+            .chain(table.pattern_variant(id).cloned())
             .collect();
         builders[*body].fact(
             node.origin.diagnostic_span(),

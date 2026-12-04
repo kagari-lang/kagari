@@ -1,12 +1,10 @@
+use crate::types::identity::last_segment;
 use crate::{
     callable::generic::GenericBody, native_import::protocol::adapter_arguments,
     representation::semantic_representation, types::ConcreteFunctionIdentity,
 };
 use kagari_abi::representation::ValueType;
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, table::DefinitionTable},
-};
+use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_types::{
     declaration::{requirement::NativeCallableRequirement, verify::types_in_scope},
     language::{Protocol, adapter::adapter_contract},
@@ -31,9 +29,8 @@ impl SemanticSlots {
         &self,
         identity: Option<&ConcreteFunctionIdentity>,
         cancel: &CancellationToken,
-        definitions: &DefinitionTable,
     ) -> bool {
-        types_valid(self, identity, cancel, definitions)
+        types_valid(self, identity, cancel)
     }
 
     /// Generic physical slots always have an explicit scoped semantic type.
@@ -70,18 +67,13 @@ impl SemanticSlots {
     }
 
     /// Local shape checks precede dependency-dependent protocol eligibility.
-    pub fn protocol_adapter_valid(
-        &self,
-        identity: Option<&ConcreteFunctionIdentity>,
-        definitions: &DefinitionTable,
-    ) -> bool {
+    pub fn protocol_adapter_valid(&self, identity: Option<&ConcreteFunctionIdentity>) -> bool {
         protocol_adapter_valid(
             self.protocol_adapter.as_ref(),
             self.generic.as_ref(),
             &self.params,
             self.result.as_ref(),
             identity,
-            definitions,
         )
     }
 }
@@ -91,7 +83,6 @@ pub fn types_valid(
     signature: &impl FunctionTypeFacts,
     identity: Option<&ConcreteFunctionIdentity>,
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> bool {
     let types = signature
         .params()
@@ -100,10 +91,10 @@ pub fn types_valid(
         .chain(signature.result());
     match signature.generic() {
         Some(body) => {
-            identity.is_some_and(|identity| body.valid(identity, cancel, definitions))
-                && body.types_valid(types, cancel, definitions)
+            identity.is_some_and(|identity| body.valid(identity, cancel))
+                && body.types_valid(types, cancel)
         }
-        None => types_in_scope(types, &[], cancel, definitions),
+        None => types_in_scope(types, &[], cancel),
     }
 }
 
@@ -114,7 +105,6 @@ pub fn protocol_adapter_valid(
     params: &BTreeMap<usize, Ty>,
     result: Option<&Ty>,
     identity: Option<&ConcreteFunctionIdentity>,
-    definitions: &DefinitionTable,
 ) -> bool {
     let Some(required) = adapter else {
         return true;
@@ -122,7 +112,7 @@ pub fn protocol_adapter_valid(
     let Some(identity) = identity else {
         return false;
     };
-    let Some((kind, signature)) = adapter_contract(required, definitions) else {
+    let Some((kind, signature)) = adapter_contract(required) else {
         return false;
     };
     let (parameters, identity_valid) = match &generic {
@@ -137,36 +127,32 @@ pub fn protocol_adapter_valid(
                             .collect(),
                     )
                 && identity.arguments.is_empty()
-                && definitions.resolve(identity.declaration).is_ok_and(|view| {
-                    view.segments().count() == 1
-                        && view.last().is_some_and(|part| {
+                && {
+                    let view = &identity.declaration;
+                    view.depth() == 1
+                        && last_segment(view).is_some_and(|part| {
                             part.kind == DefinitionKind::Function
                                 && part.name == format!("$derived_tuple_{}", kind.name())
                                 && part.occurrence as usize == body.parameters.len()
                         })
-                }),
+                },
         ),
         None => (
             &[][..],
-            identity.arguments == adapter_arguments(required, definitions)
-                && definitions.resolve(identity.declaration).is_ok_and(|view| {
-                    view.segments().count() == 1
-                        && view.last().is_some_and(|part| {
-                            part.kind == DefinitionKind::Function
-                                && part.name == format!("$derived_{}", kind.name())
-                                && part.occurrence == 0
-                        })
-                }),
+            identity.arguments == adapter_arguments(required) && {
+                let view = &identity.declaration;
+                view.depth() == 1
+                    && last_segment(view).is_some_and(|part| {
+                        part.kind == DefinitionKind::Function
+                            && part.name == format!("$derived_{}", kind.name())
+                            && part.occurrence == 0
+                    })
+            },
         ),
     };
-    definitions.resolve(required.member).is_ok()
+    !(required.member).is_root()
         && required.receiver.within_wire_limits()
-        && types_in_scope(
-            [&required.receiver],
-            parameters,
-            &Default::default(),
-            definitions,
-        )
+        && types_in_scope([&required.receiver], parameters, &Default::default())
         && identity_valid
         && params.len() == signature.params.len()
         && signature
@@ -177,7 +163,7 @@ pub fn protocol_adapter_valid(
         && result == Some(&signature.result)
 }
 
-mod mapping;
+mod references;
 
 #[doc(hidden)]
 pub mod wire;

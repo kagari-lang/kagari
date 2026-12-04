@@ -43,7 +43,7 @@ preparation owner. `Compilation::program()` exposes the canonical Runtime Progra
 `into_program()` discards preparation inputs. `compile_to_program` is the explicit
 executable-only convenience and does not retain compiler inputs. One private lowering owner pairs
 verified MIR with bytecode emitted from that exact MIR. The bytecode seal retains
-scoped identities, exports and suspension facts. Preparation does not construct a
+verified declarations, exports and suspension facts. Preparation does not construct a
 KBC envelope, encode/decode MIR or repeat unchanged bytecode graph verification.
 Dropping the source engine does not invalidate the program; independent runtimes
 still perform their own host binding and generation checks before execution.
@@ -344,8 +344,9 @@ Generic parameter declarations are identified by owner and parameter position;
 renaming a parameter preserves this identity. Inherited parameters keep their
 trait/impl owner, and method parameters have their method owner. An implicit impl
 receiver uses the impl header's context even when a method shadows a generic name.
-Semantic Struct/Enum/Trait `TypeId` values carry scoped `DefinitionId` identities;
-paths are explicit authoring/display projections. Generic TypeId equality and hashing use owner and parameter position;
+Semantic Struct/Enum/Trait `TypeId` values carry canonical `DefinitionId` names;
+membership, access and applied-type validity use the matching checked declarations.
+Generic `TypeId` equality and hashing use owner and parameter position;
 the retained parameter name is diagnostic metadata. Implicit Self has its own
 trait-owned type identity, distinct from an ordinary parameter named Self.
 Impl ABI types and interface validation
@@ -390,8 +391,8 @@ and the [public source-trait binding example](../../crates/kagari/examples/host_
 `FileQueries::field_at(offset)` returns the checked field identity for source and
 shared external fields in reads and assignment paths. Only the field name selects
 that identity; the receiver and `.` return `None`, including for a rejected write
-path. Resolve the identity through the snapshot's retained definition table and
-the owning field declaration and its source location.
+path. Look up the name in the matching snapshot's owning declarations to recover
+the field's source location.
 This query does not select a storage path or invoke a callback.
 
 `FileQueries::definition_at(offset)` applies the same name-only rule to checked
@@ -718,8 +719,8 @@ The embedding API must expose operations equivalent to:
 
 ```text
 compile_source(source, compile_options) -> CompileResult<CheckedModule>
-emit_artifact(checked_module, artifact_options) -> CompileResult<DefinitionMetadata<BytecodeArtifact>>
-compile_to_artifact(source, artifact_options) -> CompileResult<DefinitionMetadata<BytecodeArtifact>>
+emit_artifact(checked_module, artifact_options) -> CompileResult<BytecodeArtifact>
+compile_to_artifact(source, artifact_options) -> CompileResult<BytecodeArtifact>
 prepare_artifact(artifact, compatibility, cancellation) -> Program
 load_program(program, load_options) -> Result<InstalledProgram, RuntimeError>
 execute(installed, entry, args, execution_context) -> Result<ExecutionReport, RuntimeError>
@@ -759,10 +760,9 @@ The candidate session borrows its staged owner. Ordinary execution rejects stage
 module handles, and publication requires candidate execution to have ended.
 
 `Runtime::execute` runs through the interpreter.
-`Program::from_artifact` consumes `DefinitionMetadata<BytecodeArtifact>`,
-checks resource limits against the retained input table, explicitly imports into
-its preparation context, and validates reusable code before runtime linking.
-Identity import never creates executable verification evidence.
+`Program::from_artifact` consumes a `BytecodeArtifact`, checks its resource limits,
+and verifies the linked executable closure before runtime loading. Decoded
+declaration names do not by themselves provide membership or execution evidence.
 Core preparation bounds optional portable MIR as opaque data. SDK
 `Compilation::from_artifact` verifies that MIR and canonical bytecode correspondence
 when `native` is enabled. Detached `NativeCompiler::prepare(&Compilation, entry,
@@ -1301,11 +1301,11 @@ Artifact loading must:
 - preserve debug metadata when available
 
 The artifact format is specified in [artifacts.md](artifacts.md).
-The current `BytecodeArtifact` alias names the unverified KBC record. Encode scoped
-metadata with `artifact.records().to_bytes(artifact.definitions())`;
-`BytecodeArtifact::from_bytes(bytes)` returns records with their retained identity
-table as `DefinitionMetadata<BytecodeArtifact>`. Loading and preparation still
-validate compatibility and executable semantics.
+`BytecodeArtifact` aliases the unverified `KbcArtifact` record. Use
+`artifact.to_bytes()` to encode and `BytecodeArtifact::from_bytes(bytes)` to decode.
+The codec owns the file-local identity dictionary; callers do not supply or retain
+an in-memory identity table. Preparation still validates compatibility and
+executable semantics, and loading checks the recipient's installed bindings.
 
 ## JIT Control
 

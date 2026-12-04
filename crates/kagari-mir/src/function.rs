@@ -21,10 +21,10 @@ use std::{borrow::Cow, iter};
 
 pub mod uses;
 
-/// Editable MIR facts whose references belong to an enclosing definition scope.
+/// Editable MIR facts without executable verification evidence.
 ///
-/// Use scoped metadata for adoption and the MIR codec for portable bytes. This
-/// record contains no executable verification evidence or identity representation choice.
+/// Definition names do not prove that their declarations exist. Verify the
+/// enclosing program to authenticate imports against its dependency graph.
 #[derive(Debug, Clone)]
 pub struct MirModule {
     /// Concrete native entry contracts invoked without a script body, including
@@ -231,4 +231,4 @@ pub type BlockBuffer = Vec<BasicBlock>;
 
 pub type SourceSpanBuffer = Vec<Span>;
 
-mod mapping;
+mod references;

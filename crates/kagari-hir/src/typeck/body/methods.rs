@@ -91,14 +91,14 @@ impl<'a> BodyChecker<'a> {
                         if let Some(contract) = self.aggregates.trait_(&bound.declaration) {
                             for member in contract.associated_types.keys() {
                                 if !contract.associated_type_parameters.contains_key(member) {
-                                    bound.associated_types.entry(*member).or_insert_with(|| {
-                                        TypeId::Projection {
+                                    bound.associated_types.entry(member.clone()).or_insert_with(
+                                        || TypeId::Projection {
                                             receiver: Box::new(source.clone()),
                                             interface: Box::new(declared.clone()),
-                                            member: *member,
+                                            member: member.clone(),
                                             arguments: vec![],
-                                        }
-                                    });
+                                        },
+                                    );
                                 }
                             }
                         }
@@ -150,7 +150,6 @@ impl<'a> BodyChecker<'a> {
             return target.clone();
         }
         match self.aggregates.concrete_interface_implementation(
-            self.declarations.definitions(),
             interface,
             &source,
             &env.generic_bounds,
@@ -177,7 +176,6 @@ impl<'a> BodyChecker<'a> {
             Ok(None)
                 if !matches!(source, TypeId::Generic(_) | TypeId::Projection { .. })
                     && self.aggregates.intrinsic_implementation(
-                        self.declarations.definitions(),
                         interface,
                         &source,
                         &env.generic_bounds,
@@ -234,7 +232,6 @@ impl<'a> BodyChecker<'a> {
             .filter_map(|method| {
                 let function = method.function.clone();
                 let substitution = members::inherent_method_substitution(
-                    self.declarations.definitions(),
                     self.aggregates,
                     method,
                     &receiver_ty,
@@ -244,7 +241,7 @@ impl<'a> BodyChecker<'a> {
                 let target = if method.id.unit.matches(self.lowered, &self.names.catalog) {
                     CallTarget::Function(method.id.function().expect("function target"))
                 } else {
-                    CallTarget::SourceFunction(method.declaration)
+                    CallTarget::SourceFunction(method.declaration.clone())
                 };
                 Some((function, substitution, target))
             })
@@ -283,7 +280,6 @@ impl<'a> BodyChecker<'a> {
                 &mut substitution,
                 self.cancel,
                 Some(inference::Context {
-                    definitions: self.declarations.definitions(),
                     aggregates: self.aggregates,
                     assumptions: &env.generic_bounds,
                 }),
@@ -401,7 +397,6 @@ impl<'a> BodyChecker<'a> {
         }
         if requested.is_none() && self.names.expr_resolution(expr).is_none() {
             let query = members::MemberQuery {
-                definitions: self.declarations.definitions(),
                 aggregates: self.aggregates,
                 receiver: &receiver,
                 assumptions: &env.generic_bounds,
@@ -454,7 +449,6 @@ impl<'a> BodyChecker<'a> {
                     }
                     applications::validate(
                         applications::ApplicationContext {
-                            definitions: query.definitions,
                             catalog: query.aggregates,
                             receiver: None,
                         },
@@ -491,12 +485,11 @@ impl<'a> BodyChecker<'a> {
         let mut candidates = Vec::new();
         for interface in self.trait_bounds_for(&receiver, env) {
             if requested.as_ref().is_some_and(|requested| !matches!(requested, TypeId::Trait(required) if interface.satisfies(required))) { continue; }
-            let Some(id) = self.declarations.definitions().lookup_child(
-                interface.declaration,
-                DefinitionKind::Const,
-                &member,
-                0,
-            ) else {
+            let Some(id) = self
+                .declarations
+                .member(&interface.declaration, DefinitionKind::Const, &member, 0)
+                .cloned()
+            else {
                 continue;
             };
             if let Some(signature) = self
@@ -532,13 +525,7 @@ impl<'a> BodyChecker<'a> {
     }
 
     pub(super) fn trait_bounds_for(&self, ty: &TypeId, env: &BodyTypeEnv) -> Vec<NominalType> {
-        members::interfaces(
-            self.declarations.definitions(),
-            self.aggregates,
-            ty,
-            &env.generic_bounds,
-            self.cancel,
-        )
+        members::interfaces(self.aggregates, ty, &env.generic_bounds, self.cancel)
     }
 
     pub(super) fn infer_trait_method_call_type(
@@ -574,12 +561,11 @@ impl<'a> BodyChecker<'a> {
                 .aggregates
                 .traits()
                 .filter(|contract| {
-                    (Protocol::from_definition(&contract.id, self.declarations.definitions())
-                        == Some(Protocol::From)
+                    (Protocol::from_definition(&contract.id) == Some(Protocol::From)
                         || contract.conversion_adapter.is_some())
                         && contract.methods.iter().any(|method| method.name == *name)
                 })
-                .map(|contract| contract.id)
+                .map(|contract| contract.id.clone())
                 .collect::<Vec<_>>();
             for declaration in candidates {
                 let input = self.infer_expr_type(args[0], env);
@@ -616,9 +602,9 @@ impl<'a> BodyChecker<'a> {
                             .first()
                             .is_some_and(|parameter| parameter.name == "self")
                             == receiver.is_some()
-                        && !candidates.contains(&(method.id, interface.clone()))
+                        && !candidates.contains(&(method.id.clone(), interface.clone()))
                     {
-                        candidates.push((method.id, interface.clone()));
+                        candidates.push((method.id.clone(), interface.clone()));
                     }
                 }
             }
@@ -630,13 +616,10 @@ impl<'a> BodyChecker<'a> {
         // Unrelated same-named traits retain ordinary ambiguity diagnostics.
         if candidates.len() > 1
             && args.len() == 1
-            && let Some(protocol) = Protocol::from_definition(
-                &candidates[0].1.declaration,
-                self.declarations.definitions(),
-            )
+            && let Some(protocol) = Protocol::from_definition(&candidates[0].1.declaration)
             && (protocol.binary_operator() || protocol == Protocol::Index)
             && candidates.iter().all(|(_, interface)| {
-                Some(interface.declaration) == protocol.definition(self.declarations.definitions())
+                Protocol::from_definition(&interface.declaration) == Some(protocol)
             })
         {
             let argument = self.infer_expr_type(args[0], env);
@@ -694,7 +677,7 @@ impl<'a> BodyChecker<'a> {
             .collect();
         let self_owner = &method.owner;
         let self_ty = receiver_ty;
-        substitution.insert_receiver(*self_owner, self_ty.clone());
+        substitution.insert_receiver(self_owner.clone(), self_ty.clone());
         let method_generics = &method.generic_params[trait_contract.generic_params.len()..];
         self.seed_callable_context(callee, method_generics, &method.bounds, &mut substitution);
         self.seed_explicit_arguments(callee, method_generics, &mut substitution);
@@ -711,7 +694,6 @@ impl<'a> BodyChecker<'a> {
                 &mut substitution,
                 self.cancel,
                 Some(inference::Context {
-                    definitions: self.declarations.definitions(),
                     aggregates: self.aggregates,
                     assumptions: &env.generic_bounds,
                 }),
@@ -724,7 +706,7 @@ impl<'a> BodyChecker<'a> {
             self.type_table.insert_call(
                 call_expr,
                 CallTarget::TraitMethod {
-                    method: method.id,
+                    method: method.id.clone(),
                     interface: interface.clone(),
                 },
                 receiver,
@@ -743,7 +725,6 @@ impl<'a> BodyChecker<'a> {
             .iter()
             .map(|param| {
                 self.aggregates.normalize_type(
-                    self.declarations.definitions(),
                     &param
                         .ty
                         .with_self(self_owner, &self_ty)
@@ -796,7 +777,6 @@ impl<'a> BodyChecker<'a> {
                         .iter()
                         .map(|bound| {
                             let TypeId::Trait(bound) = self.aggregates.normalize_type(
-                                self.declarations.definitions(),
                                 &TypeId::Trait(bound.clone())
                                     .with_self(self_owner, &self_ty)
                                     .instantiate(&substitution)
@@ -810,7 +790,7 @@ impl<'a> BodyChecker<'a> {
                             // Dynamic dispatch already carries the selected interface's
                             // own receiver evidence; this grants no bound to other values.
                             !(matches!(&self_ty, TypeId::Trait(_))
-                                && ty == &TypeId::SelfType(*self_owner)
+                                && ty == &TypeId::SelfType(self_owner.clone())
                                 && interface.satisfies(constraint))
                         })
                         .collect(),
@@ -835,19 +815,16 @@ impl<'a> BodyChecker<'a> {
             self.check_arg_type(
                 name,
                 &param.name,
-                self.aggregates.normalize_type(
-                    self.declarations.definitions(),
-                    &param_types[index].instantiate(&substitution),
-                ),
+                self.aggregates
+                    .normalize_type(&param_types[index].instantiate(&substitution)),
                 index,
                 &arg_tys,
             );
         }
 
-        let return_type = self.aggregates.normalize_type(
-            self.declarations.definitions(),
-            &return_pattern.instantiate(&substitution),
-        );
+        let return_type = self
+            .aggregates
+            .normalize_type(&return_pattern.instantiate(&substitution));
         if proven {
             self.record_protocol_application(call_expr, &self_ty, return_type.clone());
         }

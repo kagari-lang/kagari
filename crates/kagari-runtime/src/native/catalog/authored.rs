@@ -1,7 +1,7 @@
 //! Public declaration evidence from ordinary verified bytecode, not native registrations.
 use crate::{
-    error::RuntimeError,
-    module::{VerifiedProgram, admission::DefinitionAdmission},
+    error::{RuntimeError, reason::CancellationReason},
+    module::VerifiedProgram,
     native::catalog::{DeclarationCatalog, ownership::insert_contract, projection},
 };
 use kagari_bytecode::{
@@ -10,11 +10,7 @@ use kagari_bytecode::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity,
-        metadata::DefinitionMetadata,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_contract::types::{PublicItem, type_contract};
 use kagari_types::{
@@ -46,13 +42,13 @@ impl DeclarationCatalog {
                 return Err(conflict(format!("repeated verified module: {owner}")));
             }
         }
-        let public = projection::public_nominals(&program.program().modules, program.definitions());
-        let mut projection = Self::in_context(self.types.context().clone());
+        let public = projection::public_nominals(&program.program().modules);
+        let mut projection = Self::default();
         for module in &program.program().modules {
             if !pending.remove(&module.identity) {
                 continue;
             }
-            projection.project_public(module, program.definitions(), &public)?;
+            projection.project_public(module, &public)?;
             Arc::make_mut(&mut projection.module_owners).insert(module.identity.clone());
             Arc::make_mut(&mut projection.authored)
                 .insert(module.identity.clone(), program.product_identity());
@@ -71,7 +67,6 @@ impl DeclarationCatalog {
     pub(crate) fn for_conversions(
         &self,
         program: &VerifiedProgram,
-        admission: &DefinitionAdmission,
         cancel: &CancellationToken,
     ) -> Result<Self, RuntimeError> {
         let mut catalog = self.clone();
@@ -90,13 +85,12 @@ impl DeclarationCatalog {
             else {
                 continue;
             };
-            let defs = program.definitions();
-            let id = defs
-                .lookup(&name)
-                .ok_or_else(|| conflict("missing admitted core type"))?;
-            let ty = type_contract(&module.identity, &module.public_items, &id, defs)
+            cancel
+                .check()
+                .map_err(|_| RuntimeError::from(CancellationReason::ExecutionCancelled))?;
+            let ty = type_contract(&module.identity, &module.public_items, &name)
                 .ok_or_else(|| conflict("missing admitted public core type"))?;
-            catalog.insert_type(admission.runtime_id(id)?, admission.runtime(ty, cancel)?)?;
+            catalog.insert_type(name.clone(), ty.clone())?;
             Arc::make_mut(&mut catalog.authored)
                 .insert(name.module().clone(), program.product_identity());
         }
@@ -106,21 +100,15 @@ impl DeclarationCatalog {
     fn project_public(
         &mut self,
         module: &BytecodeModule,
-        definitions: &DefinitionTable,
         public: &HashSet<DefinitionId>,
     ) -> Result<(), RuntimeError> {
-        let context = self.types.context().clone();
-        let root = context.intern_root(&module.identity).map_err(conflict)?;
-        let cancel = CancellationToken::default();
-        let source_root = definitions
-            .lookup_root(&module.identity)
-            .ok_or_else(|| conflict("missing verified module root"))?;
+        let root = DefinitionId::root(module.identity.clone()).map_err(conflict)?;
         let mut items = Vec::new();
         for item in &module.public_items {
             match item {
                 PublicItem::InterfaceTable(table)
-                    if projection::source_impl(table, public, definitions).map_err(conflict)? => {}
-                _ if projection::nominal(item, source_root, definitions).is_some() => {}
+                    if projection::source_impl(table, public).map_err(conflict)? => {}
+                _ if projection::nominal(item, &root).is_some() => {}
                 PublicItem::Type(_) | PublicItem::Trait(_) => {
                     return Err(conflict(format!(
                         "verified public contract requires native authority: {}::{}",
@@ -132,27 +120,24 @@ impl DeclarationCatalog {
             }
             items.push(item.clone());
         }
-        let items = DefinitionMetadata::checked(definitions.clone(), items, &cancel)
-            .and_then(|items| items.import_into(&context, &cancel))
-            .map_err(conflict)?;
-        for item in items.into_records() {
+        for item in items {
             match item {
                 PublicItem::Type(ty) => {
-                    let id = context
-                        .intern_child(root, ty.kind.definition_kind(), &ty.name, 0)
+                    let id = root
+                        .child(ty.kind.definition_kind(), &ty.name, 0)
                         .map_err(conflict)?;
                     self.insert_type(id, ty)?;
                 }
                 PublicItem::Trait(tr) => {
-                    let id = context
-                        .intern_child(root, DefinitionKind::Trait, &tr.name, 0)
+                    let id = root
+                        .child(DefinitionKind::Trait, &tr.name, 0)
                         .map_err(conflict)?;
                     self.insert(id, tr)?;
                 }
                 PublicItem::InterfaceTable(table) => {
                     insert_contract(
                         &mut self.source_impls,
-                        table.declaration,
+                        table.declaration.clone(),
                         *table,
                         "conflicting authored implementation contracts",
                     )?;
@@ -166,22 +151,13 @@ impl DeclarationCatalog {
     /// Only independently projected public traits can become portable importer pins.
     pub(crate) fn is_source_requirement(
         &self,
-        id: DefinitionId,
+        id: &DefinitionId,
         importer: &ModuleIdentity,
     ) -> bool {
-        let definitions = self.definitions();
-        self.traits.get_id(id).is_some_and(|contract| {
-            definitions
-                .resolve(id)
-                .is_ok_and(|view| self.authored.contains_key(view.module()))
-                && trait_reference_valid(
-                    contract,
-                    id,
-                    importer,
-                    &CancellationToken::default(),
-                    &definitions,
-                )
-        })
+        self.authored.contains_key(id.module())
+            && self.traits.get(id).is_some_and(|contract| {
+                trait_reference_valid(contract, id, importer, &CancellationToken::default())
+            })
     }
 
     /// The verified product supplying this owner or requirement. This identifies the
@@ -190,12 +166,14 @@ impl DeclarationCatalog {
         self.authored.get(owner).copied()
     }
 
-    /// Extract just the authored part of this view, retaining scoped contract equality
+    /// Extract just the authored part of this view, retaining exact contract equality
     /// and origins. Partial dependency records never become full module providers.
     pub fn authored_contracts(&self) -> Self {
-        let mut result = Self::in_context(self.types.context().clone());
-        result.authored = self.authored.clone();
-        result.source_impls = self.source_impls.clone();
+        let mut result = Self {
+            authored: self.authored.clone(),
+            source_impls: self.source_impls.clone(),
+            ..Self::default()
+        };
         if !self.authored.is_empty() {
             result.types = self.types.clone();
             Arc::make_mut(&mut result.types)
@@ -238,36 +216,33 @@ impl DeclarationCatalog {
         if !self.authored.is_empty() {
             // Even a partial native dependency catalog cannot add executable authority to a
             // verified owner. Source implementation tables are a distinct proof input.
-            let definitions = other.definitions();
             for id in other
                 .implementations
-                .ids()
-                .chain(other.declarations.ids())
-                .chain(other.paths.ids())
+                .keys()
+                .cloned()
+                .chain(other.declarations.keys().cloned())
+                .chain(other.paths.keys().cloned())
             {
-                if self
-                    .authored
-                    .contains_key(definitions.resolve(id).map_err(conflict)?.module())
-                {
+                if self.authored.contains_key(id.module()) {
                     return Err(conflict(
                         "native implementation or binding in verified module",
                     ));
                 }
             }
             // A reference in a native catalog can agree with a public item, but cannot
-            // add a new verified declaration merely by interning a sibling path.
-            for (path, _) in other.traits.iter() {
+            // add a new verified declaration merely by naming a sibling.
+            for path in other.traits.keys() {
                 if self.authored.contains_key(path.module())
                     && !other.authored.contains_key(path.module())
-                    && self.traits.get(&path).is_none()
+                    && self.traits.get(path).is_none()
                 {
                     return Err(conflict("unverified trait in verified module"));
                 }
             }
-            for (path, _) in other.types.iter() {
+            for path in other.types.keys() {
                 if self.authored.contains_key(path.module())
                     && !other.authored.contains_key(path.module())
-                    && self.types.get(&path).is_none()
+                    && self.types.get(path).is_none()
                 {
                     return Err(conflict("unverified type in verified module"));
                 }
@@ -276,26 +251,14 @@ impl DeclarationCatalog {
         Ok(())
     }
 
-    pub(super) fn is_authored_definition(&self, id: DefinitionId) -> Result<bool, RuntimeError> {
-        Ok(!self.authored.is_empty()
-            && self
-                .authored
-                .contains_key(self.definitions().resolve(id).map_err(conflict)?.module()))
+    pub(super) fn is_authored_definition(&self, id: &DefinitionId) -> bool {
+        self.authored.contains_key(id.module())
     }
 
-    pub(super) fn retain_authored_origin(
-        &mut self,
-        source: &Self,
-        id: DefinitionId,
-    ) -> Result<(), RuntimeError> {
-        if !source.authored.is_empty() {
-            let definitions = source.definitions();
-            let owner = definitions.resolve(id).map_err(conflict)?.module();
-            if let Some(origin) = source.authored_origin(owner) {
-                Arc::make_mut(&mut self.authored).insert(owner.clone(), origin);
-            }
+    pub(super) fn retain_authored_origin(&mut self, source: &Self, id: &DefinitionId) {
+        if let Some(origin) = source.authored_origin(id.module()) {
+            Arc::make_mut(&mut self.authored).insert(id.module().clone(), origin);
         }
-        Ok(())
     }
 
     pub(super) fn origins_satisfied_by(&self, supplied: &Self) -> Result<bool, RuntimeError> {
@@ -314,9 +277,13 @@ impl DeclarationCatalog {
             }) {
                 return Ok(false);
             }
-            let definitions = self.definitions();
-            for id in self.types.ids().chain(self.traits.ids()) {
-                let owner = definitions.resolve(id).map_err(conflict)?.module();
+            for id in self
+                .types
+                .keys()
+                .cloned()
+                .chain(self.traits.keys().cloned())
+            {
+                let owner = id.module();
                 if supplied.authored.contains_key(owner) && !self.authored.contains_key(owner) {
                     return Ok(false);
                 }

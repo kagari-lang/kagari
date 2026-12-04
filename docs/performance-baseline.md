@@ -3224,7 +3224,7 @@ identity are resolved; the remaining type-only retention finding stays in
 
 This supplies common-owner evidence independently of runtime
 `Weak<BytecodeModule>` observations. The two owner-local
-[table tests](../crates/kagari-common/src/identity/table/tests.rs) passed serially
+[historical table tests](https://github.com/kagari-lang/kagari/blob/2c6e22dfd/crates/kagari-common/src/identity/table/tests.rs) passed serially
 on the same RL03 working tree/environment, using release, default features/target/
 build parallelism and existing caches. No production changes were needed.
 

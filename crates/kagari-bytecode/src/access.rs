@@ -2,7 +2,6 @@
 mod interfaces;
 mod projections;
 mod scalar;
-use kagari_common::identity::table::DefinitionTable;
 use kagari_contract::ids::FunctionRef;
 use kagari_contract::representation::builtin_representation;
 use projections::{Projections, Shape};
@@ -160,7 +159,6 @@ pub(super) fn verify(
     module: &BytecodeModule,
     function: &BytecodeFunction,
     program: Option<&BytecodeProgram>,
-    definitions: &DefinitionTable,
     flow: &FlowResult,
     budget: &mut FlowBudget,
 ) -> Result<(), Error> {
@@ -170,11 +168,11 @@ pub(super) fn verify(
     };
     let blocks = &flow.blocks;
     let semantic = &function.metadata.semantic;
-    let path_contracts = module.path_contracts(definitions).map_err(|_| invalid())?;
-    if !semantic.protocol_adapter_valid(function.identity.as_ref(), definitions) {
+    let path_contracts = module.path_contracts().map_err(|_| invalid())?;
+    if !semantic.protocol_adapter_valid(function.identity.as_ref()) {
         return Err(invalid());
     }
-    if !semantic.types_valid(function.identity.as_ref(), &Default::default(), definitions)
+    if !semantic.types_valid(function.identity.as_ref(), &Default::default())
         || !semantic.generic_layout_valid(
             &function.metadata.slots,
             &function.metadata.parameter_slots,
@@ -200,22 +198,21 @@ pub(super) fn verify(
         return Err(invalid());
     }
     if let Some(identity) = &function.identity {
-        if !executable_signature_matches(&module.public_items, identity, semantic, definitions)
+        if !executable_signature_matches(&module.public_items, identity, semantic)
             || !signature_matches(
                 SignatureScope::Local,
                 &module.named_declarations,
                 identity,
                 semantic,
-                definitions,
                 &CancellationToken::default(),
             )
         {
             return Err(invalid());
         }
-        let name = definitions
-            .resolve(identity.declaration)
-            .map_err(|_| invalid())?
+        let name = identity
+            .declaration
             .segments()
+            .into_iter()
             .map(|p| p.name)
             .collect::<Vec<_>>()
             .join("::");
@@ -564,7 +561,7 @@ pub(super) fn verify(
                                 .ok_or_else(invalid)?;
                             let target = &layout.fields[field.slot as usize];
                             let receiver = Ty::Struct(NominalTy {
-                                declaration: layout.declaration,
+                                declaration: layout.declaration.clone(),
                                 arguments: layout.arguments.clone(),
                                 associated_types: Default::default(),
                             });
@@ -580,7 +577,7 @@ pub(super) fn verify(
                                 .apply(&field.arguments, &Default::default())
                                 .ok_or_else(invalid)?;
                             let receiver = Ty::Struct(NominalTy {
-                                declaration: layout.declaration,
+                                declaration: layout.declaration.clone(),
                                 arguments: layout.arguments.clone(),
                                 associated_types: Default::default(),
                             });
@@ -680,7 +677,7 @@ pub(super) fn verify(
                             produced = Some((
                                 *dst,
                                 Fact::typed(Ty::Struct(NominalTy {
-                                    declaration: layout.declaration,
+                                    declaration: layout.declaration.clone(),
                                     arguments: layout.arguments.clone(),
                                     associated_types: Default::default(),
                                 })),
@@ -709,7 +706,7 @@ pub(super) fn verify(
                             produced = Some((
                                 *dst,
                                 Fact::typed(Ty::Enum(NominalTy {
-                                    declaration: layout.declaration,
+                                    declaration: layout.declaration.clone(),
                                     arguments: layout.arguments.clone(),
                                     associated_types: Default::default(),
                                 })),
@@ -776,13 +773,8 @@ pub(super) fn verify(
                         | I::MakePathView { dst, .. } => produced = Some((*dst, Fact::default())),
                         I::MakeInterface { dst, value, target } => {
                             let input = get(*value);
-                            let types = interfaces::construction_types(
-                                target,
-                                function,
-                                &owner,
-                                definitions,
-                            )
-                            .ok_or_else(invalid)?;
+                            let types = interfaces::construction_types(target, function, &owner)
+                                .ok_or_else(invalid)?;
                             if input
                                 .as_ref()
                                 .is_some_and(|value| !flows(value, &types.receiver))
@@ -840,10 +832,7 @@ pub(super) fn verify(
                             let ty = path_contracts
                                 .iter()
                                 .map(|(_, contract)| contract)
-                                .find(|p| {
-                                    p.fingerprint(definitions).ok()
-                                        == Some(record.contract_fingerprint)
-                                })
+                                .find(|p| p.fingerprint().ok() == Some(record.contract_fingerprint))
                                 .map(|p| p.result.clone());
                             if let (Some(value), Some(expected)) = (get(*value), ty)
                                 && !flows(&value, &expected)
@@ -856,10 +845,7 @@ pub(super) fn verify(
                             let ty = path_contracts
                                 .iter()
                                 .map(|(_, contract)| contract)
-                                .find(|p| {
-                                    p.fingerprint(definitions).ok()
-                                        == Some(record.contract_fingerprint)
-                                })
+                                .find(|p| p.fingerprint().ok() == Some(record.contract_fingerprint))
                                 .map(|p| p.result.clone());
                             produced = Some((*dst, ty.map(Fact::typed).unwrap_or_default()));
                         }
@@ -953,7 +939,6 @@ pub(super) fn verify(
                                             &owner.public_items,
                                             &owner.trait_contracts,
                                             &Default::default(),
-                                            definitions,
                                         )
                                         .map_err(|_| invalid())?;
                                     let params = signature.params;
@@ -968,7 +953,6 @@ pub(super) fn verify(
                                                 actual,
                                                 &Ty::Trait(actual.clone()),
                                                 &modules,
-                                                definitions,
                                             )
                                             .is_some_and(|parents| parents.contains(interface))
                                             {

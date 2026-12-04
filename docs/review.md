@@ -33,8 +33,8 @@ lifetime safety remain required.
   audit of `kagari-common`, `kagari-types`, `kagari-abi` and `kagari-contract` at `50e284f22`,
   selecting the 3-crate Option A boundary (`kagari-base` / `kagari-types` / `kagari-exec`, unactivated).
 - [Context-free DefinitionId and DefinitionContext retirement review](#context-free-definitionid-and-definitioncontext-retirement-review):
-  replacing table-scoped `DefinitionId`/`DefinitionContext` and 41 `mapping.rs` remappers with an
-  8-byte persistent `Arc<DefinitionNode>` plus compiler-owned `ExecutableItem` (unactivated).
+  historical rationale for the shared declaration ID (implemented in FA01).
+  Compiler-owned `ExecutableItem` remains queued separately in FA02.
 - [Target frontend data model, analysis flow and API consolidation](#target-frontend-data-model-analysis-flow-and-api-consolidation):
   additional layout/flow/API findings at `d4f43d292` and the consolidated 5-wave target architecture
   (`Body`/`IdRange`, unified `Ty`, `BodyCheckResult`, `SemanticDb`/`ProjectView`, unactivated).
@@ -603,8 +603,8 @@ polluting lowered HIR:
     is always lowered as `None` and only derived later in
     [aggregates/traits.rs](../crates/kagari-hir/src/aggregates/traits.rs).
   - Removing both ghost fields eliminates
-    [lower/identity.rs](../crates/kagari-hir/src/lower/identity.rs) completely:
-    `LoweredModule` then carries zero `DefinitionId`s and zero `Ty`s, depending
+    the [former identity adapter](https://github.com/kagari-lang/kagari/blob/2c6e22dfd/crates/kagari-hir/src/lower/identity.rs).
+    The remaining target is a `LoweredModule` with zero `DefinitionId`s and zero `Ty`s, depending
     only on `Span`, `DefinitionKind`, `BuiltinType`, `Visibility` and
     `VariantShape`.
 - **Relocate out of HIR with `compile_input`:** all remaining
@@ -633,15 +633,17 @@ SourceSnapshot + Parse
 Architectural audit of `DefinitionContext`, `DefinitionTable` and `DefinitionId`
 at `d4f43d292`, extending the existing
 [immutable HIR-to-compiler handoff](hir-model-review.md#immutable-hir-to-compiler-handoff).
-This records empirical codebase evidence and the selected target design; it
-activates no implementation migration.
+This is the historical audit. FA01 implemented the shared name and retired
+context/table remapping; the [identity architecture](architecture.md#definition-identity-ownership)
+now owns the implemented contract. The [frontend plan](frontend-and-identity-architecture-plan.md)
+keeps executable identity (`ExecutableItem`) separate and supersedes the order below.
 
 ### Empirical evidence and root cause
 
 Workspace-wide inspection at `d4f43d292` establishes three facts:
 
 1. **Zero external array indexing by `DefinitionId`:** outside
-   [table.rs](../crates/kagari-common/src/identity/table.rs), `DefinitionId::index()`
+   [the former table owner](https://github.com/kagari-lang/kagari/blob/d4f43d292/crates/kagari-common/src/identity/table.rs), `DefinitionId::index()`
    has **0** production callers. Every HIR, contract, MIR, bytecode, compiler and
    runtime structure stores `DefinitionId` in `HashMap`/`BTreeMap`, while runtime
    execution hot loops already resolve declarations to dense runtime-local `u32`
@@ -677,7 +679,7 @@ IDs without capturing `rustc`'s `IndexVec<LocalDefId, T>` dense-indexing payoff.
   surface, and unifies `DefinitionId`/`DefinitionPath` and
   `ModuleHandle`/`ModuleIdentity`.
 
-### Target design (unactivated)
+### Original target design
 
 1. **Context-free 8-byte persistent `DefinitionId`:**
    ```rust
@@ -727,7 +729,7 @@ IDs without capturing `rustc`'s `IndexVec<LocalDefId, T>` dense-indexing payoff.
      1–2, max 64) rather than comparing raw allocation indices, trading a tiny
      ordering cost for allocation-order-independent determinism.
 
-### Recommended 2-step sequence (unactivated)
+### Superseded 2-step sequence
 
 1. **Step 1 — Separate compiler-generated identities (`ExecutableItem`):**
    Introduce `ExecutableItem` in `kagari-compiler` / `kagari-exec` and revoke
@@ -1991,10 +1993,11 @@ negative proof checks, not only disappearance of the current diagnostics.
 
 ## Shared declaration identity and Runtime-local instance identity
 
-Recorded at the user's request on 2026-11-09. Deferred architecture review; no
-implementation migration or concrete ID representation is activated.
+Recorded at the user's request on 2026-11-09. This historical review motivated
+FA01. The [architecture](architecture.md#definition-identity-ownership) describes
+current declaration and Runtime-local identity ownership.
 
-**Observed model.** [DefinitionAdmission](../crates/kagari-runtime/src/module/admission.rs)
+**Observed model at the review checkpoint.** [DefinitionAdmission](https://github.com/kagari-lang/kagari/blob/2c6e22dfd/crates/kagari-runtime/src/module/admission.rs)
 imports immutable Program declarations into each Runtime's definition context.
 This unifies independently supplied Program and host metadata in one local lookup
 space. It is an implementation choice: sharing one declaration does not require

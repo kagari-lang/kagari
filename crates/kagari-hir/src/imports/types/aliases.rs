@@ -16,7 +16,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::table::DefinitionId,
+    identity::definition::DefinitionId,
 };
 use kagari_types::{declaration::names::NameNamespace, visibility::Visibility};
 
@@ -76,7 +76,7 @@ impl TypeCatalog<'_> {
                     .declarations
                     .definition(ResolvedName::TypeAlias(alias.id))
                 {
-                    owners.insert(*id, (*module, alias));
+                    owners.insert(id.clone(), (*module, alias));
                 }
             }
         }
@@ -84,7 +84,7 @@ impl TypeCatalog<'_> {
         // admits exactly one declaration level; unresolved vertices after 64
         // rounds are cyclic or depend on a path longer than the declared limit.
         let mut dependencies = HashMap::default();
-        for (&id, &(module, alias)) in &owners {
+        for (id, &(module, alias)) in &owners {
             let mut edges = HashSet::default();
             for reference in alias_references(&module.lowered.module, alias, cancel)? {
                 let (TypeKind::Named(name) | TypeKind::Generic { name, .. }) =
@@ -103,7 +103,7 @@ impl TypeCatalog<'_> {
                     edges.insert(dependency);
                 }
             }
-            dependencies.insert(id, edges);
+            dependencies.insert(id.clone(), edges);
         }
         let mut admitted = HashSet::default();
         for _ in 0..64 {
@@ -113,24 +113,24 @@ impl TypeCatalog<'_> {
                 .filter(|(id, edges)| {
                     !admitted.contains(*id) && edges.iter().all(|id| admitted.contains(id))
                 })
-                .map(|(&id, _)| id)
+                .map(|(id, _)| id)
                 .collect::<Vec<_>>();
             if ready.is_empty() {
                 break;
             }
             admitted.extend(ready);
         }
-        for (&id, &(module, alias)) in &owners {
+        for (id, &(module, alias)) in &owners {
             if !admitted.contains(&id) {
-                self.aliases.borrow_mut().insert(id, CanonicalAlias {
-                    parameters: module.record.declarations.parameters_of(&id),
+                self.aliases.borrow_mut().insert(id.clone(), CanonicalAlias {
+                    parameters: module.record.declarations.parameters_of(id),
                     target: TypeId::Error,
                     bounds: Default::default(),
                     error: Some(format!("cyclic type alias dependency or expansion exceeds 64 declaration levels through `{}`", alias.name)),
                 });
             }
         }
-        let mut pending = owners.keys().copied().collect::<Vec<_>>();
+        let mut pending = owners.keys().cloned().collect::<Vec<_>>();
         pending.sort();
         for id in pending {
             self.prepare_alias(id, &owners, &mut HashSet::default(), cancel)?;
@@ -166,7 +166,7 @@ impl TypeCatalog<'_> {
         } else if active.len() >= 64 {
             result.error = Some("type alias expansion exceeds 64 declaration levels".into());
         } else {
-            active.insert(id);
+            active.insert(id.clone());
             for reference in alias_references(&module.lowered.module, alias, cancel)? {
                 cancel.check()?;
                 let (TypeKind::Named(name) | TypeKind::Generic { name, .. }) =
@@ -183,7 +183,7 @@ impl TypeCatalog<'_> {
                 }
                 let dependency = self.alias_dependency(module, name, cancel);
                 if let Some(dependency) = dependency {
-                    self.prepare_alias(dependency, owners, active, cancel)?;
+                    self.prepare_alias(dependency.clone(), owners, active, cancel)?;
                     if let Some(error) = self
                         .aliases
                         .borrow()
@@ -203,7 +203,6 @@ impl TypeCatalog<'_> {
             if result.error.is_none() {
                 let mut declarations = module.record.declarations.clone();
                 declarations.imported_types = self.bindings(module.record.names.facts(), cancel)?;
-                declarations.publish_definitions(declarations.context().snapshot());
                 result = aliases::prepare(&module.lowered, alias, &declarations, cancel);
             }
             active.remove(&id);
@@ -236,7 +235,7 @@ impl TypeCatalog<'_> {
                 .record
                 .declarations
                 .definition(ResolvedName::TypeAlias(local))
-                .copied(),
+                .cloned(),
             ResolvedName::Source(source) if matches!(source.item, SourceItem::TypeAlias(_)) => self
                 .modules
                 .get(&source.unit.file)
@@ -250,7 +249,7 @@ impl TypeCatalog<'_> {
                         .record
                         .declarations
                         .definition(source.item.local()?)
-                        .copied()
+                        .cloned()
                 }),
             _ => None,
         }
@@ -377,5 +376,5 @@ pub(crate) fn resolved_alias<'a>(
     declarations
         .imported_types()
         .alias(id)
-        .map(|alias| (*id, alias))
+        .map(|alias| (id.clone(), alias))
 }

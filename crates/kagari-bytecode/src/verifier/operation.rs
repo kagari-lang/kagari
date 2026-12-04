@@ -14,7 +14,6 @@ use crate::{
     },
 };
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::table::DefinitionTable;
 use kagari_contract::numeric::NumericSignature;
 use kagari_contract::{
     contracts,
@@ -35,7 +34,6 @@ pub(super) fn verify_instruction(
     function: &BytecodeFunction,
     instruction: &BytecodeInstruction,
     program: Option<&BytecodeProgram>,
-    definitions: &DefinitionTable,
 ) -> Result<(), BytecodeVerificationError> {
     let parameters = function
         .metadata
@@ -44,7 +42,7 @@ pub(super) fn verify_instruction(
         .as_ref()
         .map_or(&[][..], |body| body.parameters.as_slice());
     if let Some(arguments) = instruction.layout_arguments()
-        && !types_in_scope(arguments, parameters, &Default::default(), definitions)
+        && !types_in_scope(arguments, parameters, &Default::default())
     {
         return Err(BytecodeVerificationError::InvalidOperation {
             function: function.id,
@@ -53,7 +51,7 @@ pub(super) fn verify_instruction(
     }
     if let BytecodeInstruction::MakeArray { element, .. }
     | BytecodeInstruction::RepeatArray { element, .. } = instruction
-        && !types_in_scope([element], parameters, &Default::default(), definitions)
+        && !types_in_scope([element], parameters, &Default::default())
     {
         return Err(BytecodeVerificationError::InvalidOperation {
             function: function.id,
@@ -79,27 +77,18 @@ pub(super) fn verify_instruction(
             let Ty::NativeObject(nominal) = future else {
                 return Err(invalid());
             };
-            let owner = if definitions
-                .resolve(nominal.declaration)
-                .is_ok_and(|view| view.module() == &module.identity)
-            {
+            let owner = if nominal.declaration.module() == &module.identity {
                 Some(module)
             } else {
                 program.and_then(|program| {
-                    program.modules.iter().find(|owner| {
-                        definitions
-                            .resolve(nominal.declaration)
-                            .is_ok_and(|view| view.module() == &owner.identity)
-                    })
+                    program
+                        .modules
+                        .iter()
+                        .find(|owner| nominal.declaration.module() == &owner.identity)
                 })
             };
             let declaration = owner.and_then(|owner| {
-                type_contract(
-                    &owner.identity,
-                    &owner.public_items,
-                    &nominal.declaration,
-                    definitions,
-                )
+                type_contract(&owner.identity, &owner.public_items, &nominal.declaration)
             });
             if declaration
                 .is_none_or(|ty| ty.kind != TypeDefKind::NativeStorage(NativeStorageLayout::Future))
@@ -136,27 +125,18 @@ pub(super) fn verify_instruction(
             let Ty::NativeObject(nominal) = future else {
                 return Err(invalid());
             };
-            let owner = if definitions
-                .resolve(nominal.declaration)
-                .is_ok_and(|view| view.module() == &module.identity)
-            {
+            let owner = if nominal.declaration.module() == &module.identity {
                 Some(module)
             } else {
                 program.and_then(|program| {
-                    program.modules.iter().find(|owner| {
-                        definitions
-                            .resolve(nominal.declaration)
-                            .is_ok_and(|view| view.module() == &owner.identity)
-                    })
+                    program
+                        .modules
+                        .iter()
+                        .find(|owner| nominal.declaration.module() == &owner.identity)
                 })
             };
             let declaration = owner.and_then(|owner| {
-                type_contract(
-                    &owner.identity,
-                    &owner.public_items,
-                    &nominal.declaration,
-                    definitions,
-                )
+                type_contract(&owner.identity, &owner.public_items, &nominal.declaration)
             });
             if declaration.is_none_or(|ty| {
                 !matches!(
@@ -234,7 +214,7 @@ pub(super) fn verify_instruction(
             )?;
         }
         BytecodeInstruction::Call { dst, callee, args } => {
-            verify_call(module, function, *dst, callee, args, program, definitions)?;
+            verify_call(module, function, *dst, callee, args, program)?;
         }
         BytecodeInstruction::MakeRange {
             dst,
@@ -247,7 +227,6 @@ pub(super) fn verify_instruction(
                 ty,
                 start.map(|r| register_ty(function, r)).transpose()?,
                 end.map(|r| register_ty(function, r)).transpose()?,
-                definitions,
             ) {
                 return Err(BytecodeVerificationError::InvalidOperation {
                     function: function.id,
@@ -375,7 +354,6 @@ pub(super) fn verify_instruction(
                     .as_ref()
                     .map_or(&[], |body| body.parameters.as_slice()),
                 &Default::default(),
-                definitions,
             ) {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             }
@@ -388,7 +366,7 @@ pub(super) fn verify_instruction(
             let Some(body) = function.metadata.semantic.generic.as_ref() else {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             };
-            if !required.structurally_valid(&body.parameters, definitions, &Default::default()) {
+            if !required.structurally_valid(&body.parameters, &Default::default()) {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             }
             expect_register_ty(function, *dst, ValueType::HeapObject, "interface dst")?;
@@ -443,7 +421,7 @@ pub(super) fn verify_instruction(
                         {
                             return None;
                         }
-                        table.instantiate(arguments, scope, definitions)
+                        table.instantiate(arguments, scope)
                     }
                     _ => None,
                 })
@@ -806,7 +784,6 @@ pub(super) fn verify_call(
     callee: &CallTarget,
     args: &[Slot],
     program: Option<&BytecodeProgram>,
-    definitions: &DefinitionTable,
 ) -> Result<(), BytecodeVerificationError> {
     match callee {
         CallTarget::Shared {
@@ -834,15 +811,14 @@ pub(super) fn verify_call(
                         .as_ref()
                         .map_or(&[], |body| body.parameters.as_slice()),
                     &Default::default(),
-                    definitions,
                 )
                 || contract.arguments.len() != entry.body.parameters.len()
                 || contract.signature.params.len() != args.len()
             {
                 return Err(invalid());
             }
-            if let CallableImplementation::Native(binding) = contract.implementation
-                && FoundationNative::for_id(binding, definitions).is_some()
+            if let CallableImplementation::Native(binding) = &contract.implementation
+                && FoundationNative::for_id(binding).is_some()
             {
                 verify_foundation_call(function, dst, args, &contract.signature)?;
             }
@@ -874,7 +850,6 @@ pub(super) fn verify_call(
                 &CallTarget::Function(*target),
                 args,
                 None,
-                definitions,
             )?;
         }
         CallTarget::Function(target) => {
@@ -933,7 +908,6 @@ pub(super) fn verify_call(
                     &owner.public_items,
                     &owner.trait_contracts,
                     &Default::default(),
-                    definitions,
                 )
                 .map_err(|_| BytecodeVerificationError::InvalidOperation {
                     function: function.id,
@@ -947,7 +921,6 @@ pub(super) fn verify_call(
                     .as_ref()
                     .map_or(&[], |body| body.parameters.as_slice()),
                 &Default::default(),
-                definitions,
             ) {
                 return Err(BytecodeVerificationError::InvalidOperation {
                     function: function.id,
@@ -984,7 +957,7 @@ pub(super) fn verify_call(
                     reason: "shared native requires a checked generic call environment",
                 });
             }
-            if FoundationNative::for_id(contract.binding, definitions).is_some() {
+            if FoundationNative::for_id(&contract.binding).is_some() {
                 verify_foundation_call(function, dst, args, &contract.signature)?;
             }
             let args = args
@@ -992,7 +965,7 @@ pub(super) fn verify_call(
                 .map(|arg| register_ty(function, *arg))
                 .collect::<Result<Vec<_>, _>>()?;
             let dst = dst.map(|dst| register_ty(function, dst)).transpose()?;
-            contracts::verify_native_call(dst, contract, &args, definitions)
+            contracts::verify_native_call(dst, contract, &args)
                 .map_err(|error| contract_error(function, error))?;
         }
 

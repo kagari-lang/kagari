@@ -3,11 +3,7 @@
 
 use crate::declaration::TypeDef;
 use crate::range::RangeKind;
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity,
-    definition::DefinitionId as DeclarationName,
-    table::{DefinitionId, DefinitionTable, DefinitionView},
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use serde::{Deserialize, Serialize};
 
 /// Portable storage capabilities contain parameter positions, never Rust types,
@@ -43,51 +39,37 @@ pub enum NativeTypeConstructor {
 }
 
 /// Tests exact language ownership, including declaration kind and occurrence.
-pub fn language_type(
-    id: DefinitionId,
-    definitions: &DefinitionTable,
-    package: &str,
-    module: &str,
-    name: &str,
-) -> bool {
-    definitions.resolve(id).is_ok_and(|view| {
-        let owner = view.module();
-        owner.package() == package
-            && owner.path_eq(&[module])
-            && view.segments().count() == 1
-            && view.last().is_some_and(|part| {
-                part.kind == DefinitionKind::NativeType && part.name == name && part.occurrence == 0
-            })
-    })
+pub fn language_type(id: &DefinitionId, package: &str, module: &str, name: &str) -> bool {
+    id.module().package() == package
+        && id.module().path_eq(&[module])
+        && id.depth() == 1
+        && id.kind() == Some(DefinitionKind::NativeType)
+        && id.name() == Some(name)
+        && id.occurrence() == Some(0)
 }
 
 impl NativeTypeConstructor {
     /// The source spelling behind a portable String or range in a registered signature.
-    pub fn declaration(self) -> DeclarationName {
+    pub fn declaration(self) -> DefinitionId {
         let (package, module, name) = match self {
             Self::String => ("kagari-alloc", "string", "String"),
             Self::Range(kind) => ("kagari-core", "ops", kind.name()),
         };
         let module = ModuleIdentity::new(package, [module]).expect("fixed native type module path");
-        DeclarationName::root(module)
+        DefinitionId::root(module)
             .and_then(|root| root.child(self.declaration_kind(), name, 0))
             .expect("fixed native type declaration path")
     }
 
     /// Language constructors have fixed declaration owners, independent of registration.
-    pub fn from_definition(id: DefinitionId, definitions: &DefinitionTable) -> Option<Self> {
-        Self::from_view(definitions.resolve(id).ok()?)
-    }
-
-    pub(super) fn from_view(view: DefinitionView<'_>) -> Option<Self> {
-        let part = view.last()?;
-        if part.kind != DefinitionKind::NativeType
-            || part.occurrence != 0
-            || view.segments().count() != 1
+    pub fn from_definition(id: &DefinitionId) -> Option<Self> {
+        if id.kind() != Some(DefinitionKind::NativeType)
+            || id.occurrence() != Some(0)
+            || id.depth() != 1
         {
             return None;
         }
-        Self::reserved_name(view.module(), part.name)
+        Self::reserved_name(id.module(), id.name()?)
     }
 
     /// The reserved slot for a top-level Native declaration, not proof that the

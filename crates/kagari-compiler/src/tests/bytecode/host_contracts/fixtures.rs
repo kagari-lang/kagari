@@ -4,7 +4,8 @@ use crate::{
     tests::{common, provider, standard::capture},
 };
 use kagari_bytecode::program::BytecodeProgram;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
+use kagari_common::identity::definition::DefinitionId;
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_contract::types::{PublicItem, named::NamedContract};
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::native::checked_native_signature};
 use kagari_runtime::{
@@ -43,27 +44,22 @@ pub(super) fn provider_owner() -> ModuleIdentity {
     root_owner().child("provider").unwrap()
 }
 
-pub(super) fn readable_program(source: &str, context: &DefinitionContext) -> BytecodeProgram {
-    readable_sources(&[("root", source)], false, context)
+pub(super) fn readable_program(source: &str) -> BytecodeProgram {
+    readable_sources(&[("root", source)], false)
 }
 
-pub(super) fn readable_sources(
-    inputs: &[(&str, &str)],
-    host_argument: bool,
-    context: &DefinitionContext,
-) -> BytecodeProgram {
+pub(super) fn readable_sources(inputs: &[(&str, &str)], host_argument: bool) -> BytecodeProgram {
     let source = if host_argument {
         include_str!("../../../../tests/fixtures/readable-host-provider.kgr")
     } else {
         include_str!("../../../../tests/fixtures/readable-counter-provider.kgr")
     };
-    readable_sources_with(inputs, source, context)
+    readable_sources_with(inputs, source)
 }
 
 pub(super) fn readable_sources_with(
     inputs: &[(&str, &str)],
     provider_source: &str,
-    context: &DefinitionContext,
 ) -> BytecodeProgram {
     let cancel = Default::default();
     let mut sources = SourceDatabase::default();
@@ -88,14 +84,11 @@ pub(super) fn readable_sources_with(
     let mut database = AnalysisDatabase::default();
     let signatures = database.signatures(source.clone(), &cancel).unwrap();
     let file = signatures.file(api).unwrap();
-    let definitions = file.definitions();
-    let module = definitions.lookup_root(&owner).unwrap();
-    let child = |parent, kind, name, occurrence| {
-        definitions
-            .lookup_child(parent, kind, name, occurrence)
-            .unwrap()
+    let module = DefinitionId::root(owner.clone()).unwrap();
+    let child = |parent: &DefinitionId, kind, name: &str, occurrence| {
+        parent.child(kind, name, occurrence).unwrap()
     };
-    let counter = child(module, DefinitionKind::HostType, "Counter", 0);
+    let counter = child(&module, DefinitionKind::HostType, "Counter", 0);
     let core = core_library::verified().unwrap();
     let catalog = provider::catalog(&signatures, files)
         .with_verified_modules(
@@ -103,19 +96,17 @@ pub(super) fn readable_sources_with(
             core.program().modules.iter().map(|module| &module.identity),
         )
         .unwrap();
-    let native = |id| NativeDeclaration {
-        declaration: id,
-        function: checked_native_signature(file, id, &cancel)
-            .unwrap()
-            .into_records(),
+    let native = |id: DefinitionId| NativeDeclaration {
+        declaration: id.clone(),
+        function: checked_native_signature(file, &id, &cancel).unwrap(),
         callable_requirements: vec![],
         concrete_result: None,
         path_operation: None,
     };
     let host_method = |method, occurrence| {
-        let implementation = child(module, DefinitionKind::Impl, "", occurrence);
-        let mut declaration = native(child(implementation, DefinitionKind::Method, method, 0));
-        let returns_host = declaration.function.return_type == Ty::Host(counter);
+        let implementation = child(&module, DefinitionKind::Impl, "", occurrence);
+        let mut declaration = native(child(&implementation, DefinitionKind::Method, method, 0));
+        let returns_host = declaration.function.return_type == Ty::Host(counter.clone());
         let policy = HostCallPolicy {
             passing: vec![if returns_host {
                 HostPassingStyle::Owned
@@ -135,24 +126,19 @@ pub(super) fn readable_sources_with(
                 ValueView::from(7i32)
             })
         });
-        (
-            provider::scoped(definitions, declaration),
-            PendingBinding::implementation_send(binding),
-        )
+        (declaration, PendingBinding::implementation_send(binding))
     };
     let mut bindings = vec![host_method("get", 0)];
-    if definitions
-        .lookup_child(module, DefinitionKind::Impl, "", 1)
-        .is_some()
-    {
+    let optional = child(&module, DefinitionKind::Impl, "", 1);
+    let mark = child(&optional, DefinitionKind::Method, "mark", 0);
+    if file.declarations().definition_target(&mark).is_some() {
         bindings.push(host_method("mark", 1));
     }
-    if let Some(check) =
-        definitions.lookup_child(module, DefinitionKind::Function, "check_value", 0)
-    {
-        let root = definitions.lookup_root(&root_owner()).unwrap();
-        let interface = child(root, DefinitionKind::Trait, "CallableOnly", 0);
-        let member = child(interface, DefinitionKind::Method, "check", 0);
+    let check = child(&module, DefinitionKind::Function, "check_value", 0);
+    if file.declarations().definition_target(&check).is_some() {
+        let root = DefinitionId::root(root_owner()).unwrap();
+        let interface = child(&root, DefinitionKind::Trait, "CallableOnly", 0);
+        let member = child(&interface, DefinitionKind::Method, "check", 0);
         let mut check = native(check);
         check.callable_requirements.push(NativeCallableRequirement {
             receiver: I32,
@@ -165,7 +151,7 @@ pub(super) fn readable_sources_with(
             arguments: vec![],
         });
         bindings.push((
-            provider::scoped(definitions, check),
+            check,
             PendingBinding::implementation_with(|prep| {
                 let declaration = prep.declaration();
                 let operation = SelectedCall::at_slot(declaration, 0)?;
@@ -179,24 +165,21 @@ pub(super) fn readable_sources_with(
             }),
         ));
     }
-    let schema = provider::scoped(
-        definitions,
-        TypeDeclaration {
-            declaration: counter,
-            definition: TypeDef {
-                name: "Counter".into(),
-                kind: TypeDefKind::Host(HostTypePolicy {
-                    ownership: HostTypeOwnership::Opaque,
-                    reflection: HostReflectionPolicy::Hidden,
-                    path_access: PathAccess::None,
-                }),
-                fields: vec![],
-                variants: vec![],
-                generic_params: vec![],
-                bounds: vec![],
-            },
+    let schema = TypeDeclaration {
+        declaration: counter,
+        definition: TypeDef {
+            name: "Counter".into(),
+            kind: TypeDefKind::Host(HostTypePolicy {
+                ownership: HostTypeOwnership::Opaque,
+                reflection: HostReflectionPolicy::Hidden,
+                path_access: PathAccess::None,
+            }),
+            fields: vec![],
+            variants: vec![],
+            generic_params: vec![],
+            bounds: vec![],
         },
-    );
+    };
     let providers = NativeInstallation::prepare_checked_source(
         &[],
         catalog,
@@ -212,12 +195,9 @@ pub(super) fn readable_sources_with(
     let checked = snapshot.check_program(root.unwrap(), &cancel).unwrap();
     let input = common::compilation_with(&checked, providers.executable_modules());
     let ir = lower_program_to_mir(&input, &Default::default()).unwrap();
-    common::adopt_bytecode(
-        context,
-        lower_program_to_bytecode(&ir, &Default::default())
-            .unwrap()
-            .into_unverified(),
-    )
+    lower_program_to_bytecode(&ir, &Default::default())
+        .unwrap()
+        .into_unverified()
 }
 
 pub(super) fn replace_readable_result(program: &mut BytecodeProgram, result: Ty) {

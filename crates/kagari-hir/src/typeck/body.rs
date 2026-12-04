@@ -336,10 +336,7 @@ impl<'a> BodyChecker<'a> {
                             self.top_level_index
                                 .imported_statics
                                 .get(&source)
-                                .map(|item| {
-                                    self.aggregates
-                                        .normalize_type(self.declarations.definitions(), &item.ty)
-                                })
+                                .map(|item| self.aggregates.normalize_type(&item.ty))
                         }
                     }
                     ResolvedName::Function(_)
@@ -422,7 +419,7 @@ impl<'a> BodyChecker<'a> {
                             type_name: format!(
                                 "interpolation requires {} for {}",
                                 protocol.name(),
-                                display_type_id(self.declarations.definitions(), &ty)
+                                display_type_id(&ty)
                             ),
                         })
                         .with_span(self.lowered.module.expr(*expr).origin.diagnostic_span()),
@@ -467,8 +464,8 @@ impl<'a> BodyChecker<'a> {
                 {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::InvalidNumericCast {
-                            from: display_type_id(self.declarations.definitions(), &input),
-                            to: display_type_id(self.declarations.definitions(), &output),
+                            from: display_type_id(&input),
+                            to: display_type_id(&output),
                         })
                         .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
                     );
@@ -496,14 +493,8 @@ impl<'a> BodyChecker<'a> {
                             self.diagnostics.push(
                                 Diagnostic::error(DiagnosticKind::UnaryOperandTypeMismatch {
                                     operator: "range",
-                                    expected: display_type_id(
-                                        self.declarations.definitions(),
-                                        expected,
-                                    ),
-                                    found: display_type_id(
-                                        self.declarations.definitions(),
-                                        &actual,
-                                    ),
+                                    expected: display_type_id(expected),
+                                    found: display_type_id(&actual),
                                 })
                                 .with_span(
                                     self.lowered.module.expr(*operand).origin.diagnostic_span(),
@@ -665,7 +656,7 @@ impl<'a> BodyChecker<'a> {
                 {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::StandardConstraintNotSatisfied {
-                            type_name: element.display_name(self.declarations.definitions()),
+                            type_name: element.display_name(),
                             constraint: "array repetition without shared mutable objects".into(),
                             reason: "initialize each element separately to create distinct objects"
                                 .into(),
@@ -679,11 +670,8 @@ impl<'a> BodyChecker<'a> {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::UnaryOperandTypeMismatch {
                             operator: "array repeat count",
-                            expected: display_type_id(
-                                self.declarations.definitions(),
-                                &length_type,
-                            ),
-                            found: display_type_id(self.declarations.definitions(), &actual),
+                            expected: display_type_id(&length_type),
+                            found: display_type_id(&actual),
                         })
                         .with_span(self.lowered.module.expr(*count).origin.diagnostic_span()),
                     );
@@ -726,11 +714,8 @@ impl<'a> BodyChecker<'a> {
                         if ty.conflicts_with(element_ty) {
                             self.diagnostics.push(
                                 Diagnostic::error(DiagnosticKind::ArrayElementTypeMismatch {
-                                    expected: display_type_id(
-                                        self.declarations.definitions(),
-                                        element_ty,
-                                    ),
-                                    found: display_type_id(self.declarations.definitions(), &ty),
+                                    expected: display_type_id(element_ty),
+                                    found: display_type_id(&ty),
                                 })
                                 .with_span(
                                     self.lowered.module.expr(*expr).origin.diagnostic_span(),
@@ -770,7 +755,6 @@ impl<'a> BodyChecker<'a> {
 
         applications::validate(
             applications::ApplicationContext {
-                definitions: self.declarations.definitions(),
                 catalog: self.aggregates,
                 receiver: None,
             },

@@ -24,16 +24,15 @@ fn index_and_virtual_path_fingerprints_follow_resolved_contracts() {
     let mut runtime = path_mutation_runtime();
     let scalar = register_i32(&runtime);
     let owner = register_host_root_type(&mut runtime, "game::Player", PathAccess::ReadWrite);
-    let definitions = runtime.host().definitions();
+
     let player = host_declaration(&runtime, owner);
     let index = |access| HostPathDescriptorRegistration {
-        definitions: definitions.clone(),
         root_type: owner,
         result_type: scalar,
         segments: vec![HostPathSegmentDeclaration::Index(
             HostIndexSegmentDeclaration {
                 slot: 0,
-                collection: Ty::Host(player),
+                collection: Ty::Host(player.clone()),
                 index: Ty::Builtin(BuiltinType::I32),
                 result: Ty::Builtin(BuiltinType::I32),
                 access,
@@ -67,7 +66,6 @@ fn index_and_virtual_path_fingerprints_follow_resolved_contracts() {
     );
 
     let virtual_path = |name: &str| HostPathDescriptorRegistration {
-        definitions: definitions.clone(),
         root_type: owner,
         result_type: scalar,
         segments: vec![HostPathSegmentDeclaration::Virtual(
@@ -128,40 +126,28 @@ fn index_and_virtual_path_fingerprints_follow_resolved_contracts() {
     for id in [first, writable, health, mana] {
         let path = builder
             .define_path(
-                DefinitionMetadata::checked(
-                    runtime.host().definitions(),
-                    runtime
-                        .host()
-                        .path_descriptor(id)
-                        .unwrap()
-                        .declaration
-                        .clone(),
-                    &Default::default(),
-                )
-                .unwrap(),
+                runtime
+                    .host()
+                    .path_descriptor(id)
+                    .unwrap()
+                    .declaration
+                    .clone(),
             )
             .unwrap();
         let mut adapter = HostPathAdapter::new().with_read(|_, _| Ok(ValueView::from(7i32)));
-        if path.records().access == PathAccess::ReadWrite {
+        if path.access == PathAccess::ReadWrite {
             adapter = adapter.with_prepare_write(|_, _, _| Ok(PreparedHostPathWrite::new(|| {})));
         }
         builder.bind_path(&path, adapter).unwrap();
     }
     let bound_module = builder.finish().unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let declaration = bound_module
-        .to_declaration()
-        .import_into(&context, &Default::default())
-        .unwrap();
-    let records = declaration.records();
+
+    let declaration = bound_module.to_declaration();
+    let records = declaration;
     assert_eq!(records.paths.len(), 4);
     let schema = TypeDeclaration {
         declaration: records
-            .definition(
-                DefinitionKind::HostType,
-                "Player",
-                declaration.definitions(),
-            )
+            .definition(DefinitionKind::HostType, "Player")
             .unwrap(),
         definition: records.types[0].clone(),
     };
@@ -182,53 +168,33 @@ fn index_and_virtual_path_fingerprints_follow_resolved_contracts() {
                 ..Default::default()
             }],
         }
-        .build(&context),
+        .build(),
         ArtifactBuildOptions::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
-    let encoded = artifact.to_bytes(&context.snapshot()).unwrap();
+    let encoded = artifact.to_bytes().unwrap();
     let offline = KbcArtifact::from_bytes(&encoded).unwrap();
-    let decode_context = DefinitionContext::new().unwrap();
-    let offline = offline
-        .import_into(&decode_context, &Default::default())
-        .unwrap();
+
     offline
-        .records()
-        .validate_for_loader(&Default::default(), &decode_context, &Default::default())
+        .validate_for_loader(&Default::default(), &Default::default())
         .unwrap();
     let mut bound = path_mutation_runtime();
     bound_module.install(&mut bound).unwrap();
-    let required = &offline.records().program.modules[0];
+    let required = &offline.program.modules[0];
     for (path, original) in required
         .path_declarations
         .iter()
         .zip([first, writable, health, mana])
     {
-        let path = DefinitionMetadata::checked(
-            offline.definitions().clone(),
-            path.clone(),
-            &Default::default(),
-        )
-        .unwrap();
+        let path = path.clone();
         let id = bound.resolve_host_path(&path).unwrap();
         assert_eq!(
             bound.host().path_descriptor(id).unwrap().abi_fingerprint,
             fingerprint(&runtime, original)
         );
     }
-    load_bytecode(
-        &mut bound,
-        "cold-paths",
-        DefinitionMetadata::checked(
-            offline.definitions().clone(),
-            offline.records().program.clone(),
-            &Default::default(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    load_bytecode(&mut bound, "cold-paths", offline.program.clone()).unwrap();
 }
 
 #[test]
@@ -236,14 +202,14 @@ fn portable_path_segments_reject_unbound_types_before_publication() {
     let mut runtime = path_mutation_runtime();
     let scalar = register_i32(&runtime);
     let owner = register_host_root_type(&mut runtime, "game::Player", PathAccess::ReadWrite);
-    let context = DefinitionContext::new().unwrap();
-    let player = nominal(&context, "game::Player");
-    let missing = nominal(&context, "game::Missing");
+
+    let player = nominal("game::Player");
+    let missing = nominal("game::Missing");
     for segment in [
         HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
             slot: 0,
-            collection: Ty::Host(player),
-            index: Ty::Host(missing),
+            collection: Ty::Host(player.clone()),
+            index: Ty::Host(missing.clone()),
             result: Ty::Builtin(BuiltinType::I32),
             access: PathAccess::ReadOnly,
         }),
@@ -256,7 +222,6 @@ fn portable_path_segments_reject_unbound_types_before_publication() {
         assert_eq!(
             runtime
                 .register_host_path_descriptor(HostPathDescriptorRegistration {
-                    definitions: context.snapshot(),
                     root_type: owner,
                     result_type: scalar,
                     segments: vec![segment],
@@ -390,30 +355,25 @@ fn rejects_disconnected_path_types_before_publishing_descriptors() {
     let mut runtime = path_mutation_runtime();
     let scalar = register_i32(&runtime);
     let player = register_host_root_type(&mut runtime, "game::Player", PathAccess::ReadWrite);
-    let context = DefinitionContext::new().unwrap();
-    let player_declaration = nominal(&context, "game::Player");
-    let other_declaration = nominal(&context, "game::Other");
+
+    let player_declaration = nominal("game::Player");
+    let other_declaration = nominal("game::Other");
     let field = |owner_type| {
         HostPathSegmentDeclaration::Field(
-            context
-                .intern_child(
-                    if owner_type == player {
-                        player_declaration
-                    } else {
-                        other_declaration
-                    },
-                    DefinitionKind::Field,
-                    "hp",
-                    0,
-                )
-                .unwrap(),
+            if owner_type == player {
+                &player_declaration
+            } else {
+                &other_declaration
+            }
+            .child(DefinitionKind::Field, "hp", 0)
+            .unwrap(),
         )
     };
     let index = |collection_type| {
         HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
             slot: 0,
             collection: if collection_type == player {
-                Ty::Host(player_declaration)
+                Ty::Host(player_declaration.clone())
             } else {
                 Ty::Builtin(BuiltinType::I32)
             },
@@ -429,7 +389,6 @@ fn rejects_disconnected_path_types_before_publishing_descriptors() {
         vec![field(player), index(player)],
     ] {
         let result = runtime.register_host_path_descriptor(HostPathDescriptorRegistration {
-            definitions: context.snapshot(),
             root_type: player,
             result_type: scalar,
             segments,
@@ -466,7 +425,6 @@ fn registers_typed_host_roots_and_simple_path_views() {
 
     let descriptor_id = runtime
         .register_host_path_descriptor(HostPathDescriptorRegistration {
-            definitions: runtime.host().definitions(),
             root_type: player_id,
             result_type: i32_id,
             segments: vec![HostPathSegmentDeclaration::Field(host_field(
@@ -515,7 +473,6 @@ fn validates_dynamic_index_argument_shape_for_path_views() {
         .unwrap();
     let descriptor_id = runtime
         .register_host_path_descriptor(HostPathDescriptorRegistration {
-            definitions: runtime.host().definitions(),
             root_type: player_id,
             result_type: i32_id,
             segments: vec![
@@ -605,12 +562,9 @@ fn installed_host_paths_are_available() {
     );
     let declaration = owner.declaration();
     let player = declaration
-        .definition(DefinitionKind::HostType, "Player", owner.definitions())
+        .definition(DefinitionKind::HostType, "Player")
         .unwrap();
-    let hp = owner
-        .definitions()
-        .lookup_child(player, DefinitionKind::Field, "hp", 0)
-        .unwrap();
+    let hp = player.child(DefinitionKind::Field, "hp", 0).unwrap();
     let mut builder = ModuleBuilder::from_declaration(
         owner.to_declaration(),
         &Default::default(),
@@ -618,19 +572,12 @@ fn installed_host_paths_are_available() {
     )
     .unwrap();
     let path = builder
-        .define_path(
-            DefinitionMetadata::checked(
-                owner.definitions().clone(),
-                HostPathDeclaration {
-                    root: player,
-                    segments: vec![HostPathSegmentDeclaration::Field(hp)],
-                    access: PathAccess::ReadOnly,
-                    schema_epoch: 0,
-                },
-                &Default::default(),
-            )
-            .unwrap(),
-        )
+        .define_path(HostPathDeclaration {
+            root: player,
+            segments: vec![HostPathSegmentDeclaration::Field(hp)],
+            access: PathAccess::ReadOnly,
+            schema_epoch: 0,
+        })
         .unwrap();
     builder
         .bind_path(
@@ -669,7 +616,6 @@ fn path_execution_validates_stale_roots_and_dynamic_indexes() {
         .unwrap();
     let descriptor_id = runtime
         .register_host_path_descriptor(HostPathDescriptorRegistration {
-            definitions: runtime.host().definitions(),
             root_type: player_id,
             result_type: i32_id,
             segments: vec![HostPathSegmentDeclaration::Index(
@@ -745,7 +691,6 @@ fn rejects_roots_and_descriptors_that_exceed_host_path_policy() {
     assert_eq!(
         runtime
             .register_host_path_descriptor(HostPathDescriptorRegistration {
-                definitions: runtime.host().definitions(),
                 root_type: read_only_id,
                 result_type: i32_id,
                 segments: vec![HostPathSegmentDeclaration::Virtual(
@@ -774,7 +719,6 @@ fn rejects_root_schema_mismatch_when_creating_views() {
         .unwrap();
     let descriptor_id = runtime
         .register_host_path_descriptor(HostPathDescriptorRegistration {
-            definitions: runtime.host().definitions(),
             root_type: player_id,
             result_type: i32_id,
             segments: vec![HostPathSegmentDeclaration::Field(host_field(

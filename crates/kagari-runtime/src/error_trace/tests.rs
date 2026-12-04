@@ -29,12 +29,9 @@ fn packaged_result_preserves_only_propagated_origins() {
     let mir = lower_program_to_mir(&input, &Default::default()).unwrap();
     let bytecode = lower_program_to_bytecode(&mir, &cancel).unwrap();
     let decoded = round_trip_bytecode(bytecode.into_unverified());
-    let program = decoded.records();
-    let definitions = decoded.definitions();
+    let program = &decoded;
     let path = binding_id(result_declaration().module(), "forward_err_origin").unwrap();
-    let binding = definitions
-        .lookup(&path)
-        .expect("core Result helper identity");
+    let binding = &path;
     let owner_index = program
         .modules
         .iter()
@@ -65,7 +62,7 @@ fn packaged_result_preserves_only_propagated_origins() {
                     _ => return None,
                 };
                 let import = &owner.native_imports[id.index()];
-                (import.instance.declaration == binding && import.binding == binding)
+                (import.instance.declaration == *binding && import.binding == *binding)
                     .then_some((index, *dst, import))
             })
         })
@@ -77,7 +74,7 @@ fn packaged_result_preserves_only_propagated_origins() {
         .native_imports
         .push(import.clone());
     assert!(matches!(
-        verify_program(&foreign, definitions, &cancel),
+        verify_program(&foreign, &cancel),
         Err(BytecodeVerificationError::InvalidHostInterface(_))
     ));
 
@@ -92,7 +89,7 @@ fn packaged_result_preserves_only_propagated_origins() {
             .is_some()
     );
     assert!(matches!(
-        verify_program(&missing_fact, definitions, &cancel),
+        verify_program(&missing_fact, &cancel),
         Err(BytecodeVerificationError::InvalidOperation {
             reason: "invalid foundation native call types",
             ..

@@ -1,6 +1,5 @@
 use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_bytecode::instruction::BytecodeInstruction;
-use kagari_common::identity::map::DefinitionContext;
 use kagari_source::source::SourceFile;
 use kagari_types::scalar::BuiltinType;
 
@@ -13,14 +12,9 @@ fn invalid_numeric_artifact_contracts_are_rejected_before_execution() {
             Default::default(),
         )
         .unwrap();
-    let definitions = DefinitionContext::new().unwrap();
-    let artifact = artifact
-        .import_into(&definitions, &Default::default())
-        .unwrap()
-        .into_records();
     artifact
         .clone()
-        .validate_for_loader(&Default::default(), &definitions, &Default::default())
+        .validate_for_loader(&Default::default(), &Default::default())
         .unwrap();
     for target in [BuiltinType::Bool, BuiltinType::String] {
         let mut forged = artifact.clone();
@@ -38,7 +32,7 @@ fn invalid_numeric_artifact_contracts_are_rejected_before_execution() {
         conversion.target = target;
         assert!(
             forged
-                .validate_for_loader(&Default::default(), &definitions, &Default::default())
+                .validate_for_loader(&Default::default(), &Default::default())
                 .is_err()
         );
     }

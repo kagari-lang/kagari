@@ -7,7 +7,7 @@ use crate::{
     program::Program,
     runtime::tests::language::library_namespaces::{check_with_provider, install_provider},
 };
-use kagari_common::identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata};
+use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_runtime::{
     host::HostError,
     module::entry::ProgramEntry,
@@ -39,16 +39,11 @@ fn host_results_preserve_builtin_array_shape_through_artifacts_and_binding_check
         bindings
             .bind_contract(
                 NativeTarget::Function { name: "values" },
-                move |signature, _| {
-                    Ok(DefinitionMetadata::checked(
-                        signature.definitions().clone(),
-                        NativeCallableContract {
-                            host_policy: Some(policy),
-                            ..Default::default()
-                        },
-                        &Default::default(),
-                    )
-                    .unwrap())
+                move |_, _| {
+                    Ok(NativeCallableContract {
+                        host_policy: Some(policy),
+                        ..Default::default()
+                    })
                 },
                 PendingBinding::implementation(host::callback(values_policy, |context, _| {
                     let owner = context.runtime().execution_root().unwrap();
@@ -91,9 +86,7 @@ fn host_results_preserve_builtin_array_shape_through_artifacts_and_binding_check
     )
     .unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-    let artifact =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
+    let artifact = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     let context = ExecutionContext {
         ..Default::default()
     };

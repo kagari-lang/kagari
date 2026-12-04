@@ -1,12 +1,10 @@
 //! Binding identities and contracts reserved by the core Runtime, not by a product.
+use crate::types::identity::last_segment;
 use crate::{
     native_import::NativeImport,
     types::{PublicItem, type_contract},
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
     callable::{CallableImplementation, Signature},
     declaration::NativeDeclaration,
@@ -24,13 +22,11 @@ pub enum FoundationNative {
 }
 
 impl FoundationNative {
-    /// Match a scoped free-function identity, never a source expression spelling.
-    pub fn for_id(id: DefinitionId, definitions: &DefinitionTable) -> Option<Self> {
-        let definition = definitions.resolve(id).ok()?;
-        let mut segments = definition.segments();
-        let segment = segments.next()?;
-        let module = definition.module();
-        if segments.next().is_some()
+    /// Match an exact free-function identity, never a source expression spelling.
+    pub fn for_id(id: &DefinitionId) -> Option<Self> {
+        let segment = last_segment(id)?;
+        let module = id.module();
+        if id.depth() != 1
             || module.package().as_str() != "kagari-core"
             || module.path_len() != 1
             || segment.kind != DefinitionKind::Function
@@ -57,46 +53,32 @@ impl FoundationNative {
         }
     }
 
-    pub fn import_allowed(
-        import: &NativeImport,
-        caller: &ModuleIdentity,
-        definitions: &DefinitionTable,
-    ) -> bool {
-        let declaration = import.instance.declaration;
-        if Self::for_id(declaration, definitions).is_none()
-            && Self::for_id(import.binding, definitions).is_none()
-        {
+    pub fn import_allowed(import: &NativeImport, caller: &ModuleIdentity) -> bool {
+        let declaration = &import.instance.declaration;
+        if Self::for_id(declaration).is_none() && Self::for_id(&import.binding).is_none() {
             return true;
         }
-        declaration == import.binding
-            && definitions
-                .resolve(declaration)
-                .is_ok_and(|view| view.module() == caller)
+        declaration == &import.binding && declaration.module() == caller
     }
 
     /// Independently specify the checked ABI of the implementation. The carried
     /// declaration is evidence to compare, not a way to choose what Rust accepts.
-    pub fn declaration_matches(
-        self,
-        declaration: &NativeDeclaration,
-        definitions: &DefinitionTable,
-    ) -> bool {
-        let id = declaration.declaration;
-        if Self::for_id(id, definitions) != Some(self) {
+    pub fn declaration_matches(self, declaration: &NativeDeclaration) -> bool {
+        let id = &declaration.declaration;
+        if Self::for_id(id) != Some(self) {
             return false;
         }
-        let Some((arity, signature)) = self.signature(id, definitions) else {
-            return false;
-        };
+        let (arity, signature) = self.signature(id);
         let function = &declaration.function;
-        function.implementation == CallableImplementation::Native(id)
-            && definitions
-                .resolve(id)
-                .is_ok_and(|view| view.last().is_some_and(|part| part.name == function.name))
+        function.implementation == CallableImplementation::Native(id.clone())
+            && {
+                let view = id;
+                last_segment(view).is_some_and(|part| part.name == function.name)
+            }
             && function
                 .generic_params
                 .iter()
-                .map(|parameter| (parameter.owner, parameter.position))
+                .map(|parameter| (&parameter.owner, parameter.position))
                 .eq((0..arity).map(|position| (id, position)))
             && function.bounds.is_empty()
             && function.host_policy.is_none()
@@ -112,36 +94,25 @@ impl FoundationNative {
             && declaration.callable_requirements.is_empty()
     }
 
-    pub fn schema_matches(
-        self,
-        owner: &ModuleIdentity,
-        items: &[PublicItem],
-        definitions: &DefinitionTable,
-    ) -> bool {
+    pub fn schema_matches(self, owner: &ModuleIdentity, items: &[PublicItem]) -> bool {
         if matches!(self, Self::RangeBound(_)) {
             return true;
         }
-        let Some(id) = definitions.lookup(&binding::result_declaration()) else {
-            return false;
-        };
-        type_contract(owner, items, &id, definitions)
-            .is_some_and(|schema| CoreEnum::Result.shape_valid(id, schema, definitions))
+        let id = binding::result_declaration();
+        type_contract(owner, items, &id)
+            .is_some_and(|schema| CoreEnum::Result.shape_valid(&id, schema))
     }
 
-    fn signature(
-        self,
-        id: DefinitionId,
-        definitions: &DefinitionTable,
-    ) -> Option<(usize, Signature)> {
+    fn signature(self, id: &DefinitionId) -> (usize, Signature) {
         let parameter = |position| {
             GenericParam {
-                owner: id,
+                owner: id.clone(),
                 position,
             }
             .as_type()
         };
         let never = Ty::Builtin(BuiltinType::Never);
-        let result = |value, error| binding::result(definitions, value, error);
+        let result = |value, error| binding::result(value, error);
         let (arity, params, result) = match self {
             Self::RangeBound(kind) => {
                 let item = parameter(0);
@@ -151,7 +122,7 @@ impl FoundationNative {
                     item.clone()
                 };
                 let bound = Ty::Enum(NominalTy {
-                    declaration: definitions.lookup(&binding::bound_declaration())?,
+                    declaration: binding::bound_declaration(),
                     arguments: vec![item],
                     associated_types: Default::default(),
                 });
@@ -165,22 +136,22 @@ impl FoundationNative {
                 )
             }
             Self::MakeErrResidual => {
-                let residual = result(never, parameter(1))?;
+                let residual = result(never, parameter(1));
                 (
                     2,
-                    vec![result(parameter(0), parameter(1))?, residual.clone()],
+                    vec![result(parameter(0), parameter(1)), residual.clone()],
                     residual,
                 )
             }
             Self::ForwardErrOrigin => {
-                let converted = result(parameter(0), parameter(2))?;
+                let converted = result(parameter(0), parameter(2));
                 (
                     3,
-                    vec![result(never, parameter(1))?, converted.clone()],
+                    vec![result(never, parameter(1)), converted.clone()],
                     converted,
                 )
             }
         };
-        Some((arity, Signature { params, result }))
+        (arity, Signature { params, result })
     }
 }

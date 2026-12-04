@@ -10,15 +10,14 @@ use crate::{
         },
     },
     decode_limits,
-    ty::wire::WireType,
+    ty::{identity::wire_error, wire::WireType},
     visibility::Visibility,
 };
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
-        wire::PortableDefinitionRef,
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -38,7 +37,7 @@ impl ConstDefRecord {
         value: &ConstDef,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             name: value.name.clone(),
@@ -53,7 +52,7 @@ impl ConstDefRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<ConstDef, DefinitionMappingError> {
+    ) -> Result<ConstDef, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(ConstDef {
             name: self.name,
@@ -85,7 +84,7 @@ impl TypeDefRecord {
         value: &TypeDef,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             name: value.name.clone(),
@@ -119,7 +118,7 @@ impl TypeDefRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<TypeDef, DefinitionMappingError> {
+    ) -> Result<TypeDef, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(TypeDef {
             name: self.name,
@@ -165,7 +164,7 @@ impl FieldDefRecord {
         value: &FieldDef,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             visibility: value.visibility,
@@ -182,7 +181,7 @@ impl FieldDefRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<FieldDef, DefinitionMappingError> {
+    ) -> Result<FieldDef, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(FieldDef {
             host_policy: self.host_policy,
@@ -211,7 +210,7 @@ impl VariantDefRecord {
         value: &VariantDef,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             reports_failure: value.reports_failure,
@@ -231,7 +230,7 @@ impl VariantDefRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<VariantDef, DefinitionMappingError> {
+    ) -> Result<VariantDef, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(VariantDef {
             reports_failure: self.reports_failure,
@@ -272,7 +271,7 @@ impl TraitDefRecord {
         value: &TraitDef,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             associated_consts: value
@@ -320,7 +319,7 @@ impl TraitDefRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<TraitDef, DefinitionMappingError> {
+    ) -> Result<TraitDef, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(TraitDef {
             associated_consts: self
@@ -377,10 +376,10 @@ impl AssociatedConstDefRecord {
         value: &AssociatedConstDef,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
-            declaration: encoding.reference(value.declaration)?,
+            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             ty: WireType::encode(&value.ty, encoding, cancel)?,
             default_value: value.default_value.clone(),
         })
@@ -392,10 +391,10 @@ impl AssociatedConstDefRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<AssociatedConstDef, DefinitionMappingError> {
+    ) -> Result<AssociatedConstDef, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(AssociatedConstDef {
-            declaration: decoding.resolve(self.declaration)?,
+            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             ty: self.ty.decode(decoding, cancel)?,
             default_value: self.default_value,
         })
@@ -421,7 +420,7 @@ impl AssociatedTypeDefRecord {
         value: &AssociatedTypeDef,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             generic_params: value
@@ -434,7 +433,7 @@ impl AssociatedTypeDefRecord {
                 .iter()
                 .map(|value| GenericBoundRecord::encode(value, encoding, cancel))
                 .collect::<Result<_, _>>()?,
-            declaration: encoding.reference(value.declaration)?,
+            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             bounds: value
                 .bounds
                 .iter()
@@ -449,7 +448,7 @@ impl AssociatedTypeDefRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<AssociatedTypeDef, DefinitionMappingError> {
+    ) -> Result<AssociatedTypeDef, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(AssociatedTypeDef {
             generic_params: self
@@ -462,7 +461,7 @@ impl AssociatedTypeDefRecord {
                 .into_iter()
                 .map(|value| value.decode(decoding, cancel))
                 .collect::<Result<_, _>>()?,
-            declaration: decoding.resolve(self.declaration)?,
+            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             bounds: self
                 .bounds
                 .into_iter()
@@ -490,10 +489,10 @@ impl AssociatedTypeFamilyRecord {
         value: &AssociatedTypeFamily,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
-            declaration: encoding.reference(value.declaration)?,
+            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             generic_params: value
                 .generic_params
                 .iter()
@@ -514,10 +513,10 @@ impl AssociatedTypeFamilyRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<AssociatedTypeFamily, DefinitionMappingError> {
+    ) -> Result<AssociatedTypeFamily, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(AssociatedTypeFamily {
-            declaration: decoding.resolve(self.declaration)?,
+            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             generic_params: self
                 .generic_params
                 .into_iter()
@@ -546,10 +545,10 @@ impl TypeDeclarationRecord {
         value: &TypeDeclaration,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
-            declaration: encoding.reference(value.declaration)?,
+            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             definition: TypeDefRecord::encode(&value.definition, encoding, cancel)?,
         })
     }
@@ -559,10 +558,10 @@ impl TypeDeclarationRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<TypeDeclaration, DefinitionMappingError> {
+    ) -> Result<TypeDeclaration, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(TypeDeclaration {
-            declaration: decoding.resolve(self.declaration)?,
+            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             definition: self.definition.decode(decoding, cancel)?,
         })
     }

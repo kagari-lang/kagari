@@ -21,13 +21,13 @@ use std::{
 
 /// Writes one verified function without reading source or traversing callees.
 ///
-/// Indices identify stored instructions, not encoded byte offsets. The context
-/// must retain this program's verified definition scope and `m:f` must exist.
+/// Indices identify stored instructions, not encoded byte offsets. `m:f` must
+/// name an existing function in the resolved program.
 /// Debug claims never replace execution facts. Stops on the first IO error;
 /// buffering and flushing belong to the caller.
 pub(crate) fn write_body(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     resolution: &Resolution<'_>,
     m: usize,
     f: usize,

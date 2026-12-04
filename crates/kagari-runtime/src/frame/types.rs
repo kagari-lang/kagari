@@ -7,6 +7,7 @@ pub(crate) mod bindings;
 pub(crate) mod compatibility;
 pub(crate) mod construction;
 pub(crate) mod operations;
+use crate::module::ExecutableModule;
 use crate::{
     error::RuntimeError,
     execution_metadata::{
@@ -17,7 +18,6 @@ use crate::{
         operations::OperationBindings,
     },
 };
-use kagari_common::identity::table::DefinitionTable;
 use kagari_types::ty::GenericParam;
 use std::sync::Arc;
 
@@ -42,12 +42,12 @@ impl EnvironmentRecord {
     }
 
     pub(crate) fn new(
-        definitions: &DefinitionTable,
+        owner: &ExecutableModule,
         parameters: Vec<GenericParam>,
         arguments: Vec<TypeArgument>,
     ) -> Result<Self, RuntimeError> {
         Ok(Self {
-            types: Arc::new(TypeBindings::new(definitions, parameters, arguments)?),
+            types: Arc::new(TypeBindings::new(owner, parameters, arguments)?),
             parent: None,
             operations: OperationBindings::default(),
             constructions: ConstructionScope::default(),

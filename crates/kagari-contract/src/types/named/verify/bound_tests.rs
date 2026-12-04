@@ -10,9 +10,7 @@ use crate::{
         proofs::ProofCatalog,
     },
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, table::DefinitionId,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
     callable::CallableImplementation,
     declaration::{FnDecl, Param},
@@ -60,42 +58,30 @@ fn function(
 }
 
 struct Fixture {
-    context: DefinitionContext,
     records: Vec<NamedDeclaration>,
     identity: ConcreteFunctionIdentity,
     semantic: SemanticSlots,
 }
 
 fn fixture(nested: bool) -> Fixture {
-    let context = DefinitionContext::new().unwrap();
-    let root = context
-        .intern_root(&ModuleIdentity::single_file("authored-bound-scopes"))
+    let root = DefinitionId::root(ModuleIdentity::single_file("authored-bound-scopes")).unwrap();
+    let implementation = root.child(DefinitionKind::Impl, "", 0).unwrap();
+    let method = implementation
+        .child(DefinitionKind::Method, "method", 0)
         .unwrap();
-    let implementation = context
-        .intern_child(root, DefinitionKind::Impl, "", 0)
-        .unwrap();
-    let method = context
-        .intern_child(implementation, DefinitionKind::Method, "method", 0)
-        .unwrap();
-    let local = context
-        .intern_child(method, DefinitionKind::Function, "local", 0)
-        .unwrap();
-    let read = context
-        .intern_child(root, DefinitionKind::Trait, "Read", 0)
-        .unwrap();
-    let write = context
-        .intern_child(root, DefinitionKind::Trait, "Write", 0)
-        .unwrap();
+    let local = method.child(DefinitionKind::Function, "local", 0).unwrap();
+    let read = root.child(DefinitionKind::Trait, "Read", 0).unwrap();
+    let write = root.child(DefinitionKind::Trait, "Write", 0).unwrap();
     let receiver_parameter = GenericParam {
-        owner: implementation,
+        owner: implementation.clone(),
         position: 0,
     };
     let method_parameter = GenericParam {
-        owner: method,
+        owner: method.clone(),
         position: 0,
     };
     let local_parameter = GenericParam {
-        owner: local,
+        owner: local.clone(),
         position: 0,
     };
     let mut records = vec![
@@ -108,14 +94,14 @@ fn fixture(nested: bool) -> Fixture {
                 generic_params: vec![receiver_parameter.clone()],
                 receiver: Ty::Tuple(vec![receiver_parameter.as_type()]),
                 trait_type: None,
-                bounds: vec![bound(receiver_parameter.as_type(), read)],
+                bounds: vec![bound(receiver_parameter.as_type(), read.clone())],
             }),
         },
         function(
-            method,
+            method.clone(),
             "method",
             vec![receiver_parameter.clone(), method_parameter.clone()],
-            vec![bound(method_parameter.as_type(), write)],
+            vec![bound(method_parameter.as_type(), write.clone())],
         ),
     ];
     let mut identity = ConcreteFunctionIdentity {
@@ -125,19 +111,19 @@ fn fixture(nested: bool) -> Fixture {
     let mut arguments = vec![Ty::Builtin(BuiltinType::I64), method_parameter.as_type()];
     let mut parameters = vec![method_parameter.clone()];
     let mut bounds = vec![
-        bound(Ty::Builtin(BuiltinType::I64), read),
-        bound(method_parameter.as_type(), write),
+        bound(Ty::Builtin(BuiltinType::I64), read.clone()),
+        bound(method_parameter.as_type(), write.clone()),
     ];
     if nested {
         records.push(function(
-            local,
+            local.clone(),
             "local",
             vec![
                 receiver_parameter,
                 method_parameter,
                 local_parameter.clone(),
             ],
-            vec![bound(local_parameter.as_type(), read)],
+            vec![bound(local_parameter.as_type(), read.clone())],
         ));
         identity = ConcreteFunctionIdentity {
             declaration: local,
@@ -153,22 +139,20 @@ fn fixture(nested: bool) -> Fixture {
         ];
         parameters = vec![local_parameter.clone()];
         bounds = vec![
-            bound(Ty::Builtin(BuiltinType::I64), read),
+            bound(Ty::Builtin(BuiltinType::I64), read.clone()),
             bound(Ty::Builtin(BuiltinType::Bool), write),
             bound(local_parameter.as_type(), read),
         ];
     }
-    let definitions = context.snapshot();
-    let bounds = GenericBound::normalize(bounds, &definitions, &Default::default()).unwrap();
+    let bounds = GenericBound::normalize(bounds, &Default::default()).unwrap();
     let semantic = SemanticSlots {
         generic: Some(GenericBody { parameters, bounds }),
         params: [(0, Ty::Tuple(arguments))].into(),
         result: Some(Ty::Builtin(BuiltinType::I32)),
         ..Default::default()
     };
-    assert!(semantic.types_valid(Some(&identity), &Default::default(), &definitions));
+    assert!(semantic.types_valid(Some(&identity), &Default::default()));
     Fixture {
-        context,
         records,
         identity,
         semantic,
@@ -179,22 +163,15 @@ fn fixture(nested: bool) -> Fixture {
 fn executable_bounds_use_exact_ancestor_contracts_and_specialized_binders() {
     for nested in [false, true] {
         let fixture = fixture(nested);
-        let root = fixture
-            .context
-            .intern_root(&ModuleIdentity::single_file("authored-bound-scopes"))
-            .unwrap();
-        let unrelated_impl = fixture
-            .context
-            .intern_child(root, DefinitionKind::Impl, "", 1)
-            .unwrap();
-        let definitions = fixture.context.snapshot();
+        let root =
+            DefinitionId::root(ModuleIdentity::single_file("authored-bound-scopes")).unwrap();
+        let unrelated_impl = root.child(DefinitionKind::Impl, "", 1).unwrap();
         let matches = |records: &[NamedDeclaration], semantic: &SemanticSlots| {
             signature_matches(
                 SignatureScope::Local,
                 records,
                 &fixture.identity,
                 semantic,
-                &definitions,
                 &Default::default(),
             )
         };
@@ -227,12 +204,12 @@ fn executable_bounds_use_exact_ancestor_contracts_and_specialized_binders() {
             })
             .unwrap()
             .ty = Ty::Parameter {
-            owner: fixture.identity.declaration,
+            owner: fixture.identity.declaration.clone(),
             position: 1,
         };
         assert!(!matches(&fixture.records, &forged));
         let mut unrelated = fixture.records.clone();
-        unrelated[0].declaration = unrelated_impl;
+        unrelated[0].declaration = unrelated_impl.clone();
         let NamedContract::Implementation(header) = &mut unrelated[0].contract else {
             unreachable!()
         };
@@ -252,17 +229,14 @@ fn executable_bounds_use_exact_ancestor_contracts_and_specialized_binders() {
 fn imported_local_signature_resolves_authored_ancestors_not_placement_scope() {
     let fixture = fixture(true);
     let module = ModuleIdentity::single_file("placement");
-    let root = fixture.context.intern_root(&module).unwrap();
-    let placement = fixture
-        .context
-        .intern_child(root, DefinitionKind::Function, "local", 0)
-        .unwrap();
+    let root = DefinitionId::root(module.clone()).unwrap();
+    let placement = root.child(DefinitionKind::Function, "local", 0).unwrap();
     let identity = ConcreteFunctionIdentity {
-        declaration: placement,
+        declaration: placement.clone(),
         arguments: fixture.identity.arguments.clone(),
     };
     let parameter = GenericParam {
-        owner: placement,
+        owner: placement.clone(),
         position: 0,
     };
     let mut semantic = fixture.semantic;
@@ -281,28 +255,22 @@ fn imported_local_signature_resolves_authored_ancestors_not_placement_scope() {
         unreachable!()
     };
     *arguments.last_mut().unwrap() = parameter.as_type();
-    let definitions = fixture.context.snapshot();
     let body = semantic.generic.as_mut().unwrap();
     // Relocation changes binder identity, so restore the executable bound ordering.
-    body.bounds = GenericBound::normalize(
-        std::mem::take(&mut body.bounds),
-        &definitions,
-        &Default::default(),
-    )
-    .unwrap();
+    body.bounds =
+        GenericBound::normalize(std::mem::take(&mut body.bounds), &Default::default()).unwrap();
     assert_eq!(body.bounds.len(), 3);
-    assert!(semantic.types_valid(Some(&identity), &Default::default(), &definitions));
+    assert!(semantic.types_valid(Some(&identity), &Default::default()));
     let origin = FunctionOrigin {
         placement,
         authored: fixture.identity.declaration,
     };
-    let catalog = ProofCatalog::new(vec![], [], [], [], &definitions, &Default::default()).unwrap();
+    let catalog = ProofCatalog::new(vec![], [], [], [], &Default::default()).unwrap();
     let validate = |records: &[NamedDeclaration]| {
         origins::validate(
             &catalog,
             std::slice::from_ref(&origin),
             &module,
-            &definitions,
             &Default::default(),
             [(&identity, &semantic)],
             |id| records.iter().find(|record| record.declaration == id),

@@ -51,7 +51,7 @@ fn prepared_source_survives_session_disposal_and_independent_runtime_binding() {
     vm.collect_garbage().unwrap();
     assert_eq!(vm.gc_stats().root_registrations, roots);
     for _ in 0..2 {
-        // Independent engine installations have independent definition contexts.
+        // Independent engines install the same verified executable separately.
         let engine = standard_engine();
         let context = ExecutionContext::default();
         let mut runtime = engine.runtime(context.clone());

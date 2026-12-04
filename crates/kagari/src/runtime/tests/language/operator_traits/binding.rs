@@ -21,7 +21,7 @@ fn arithmetic_stays_direct_and_indexing_uses_its_checked_native_binding() {
     ).unwrap();
     let checked = analysis.check(&Default::default()).unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-    let module = &artifact.records().program.modules[artifact.records().program.root.index()];
+    let module = &artifact.program.modules[artifact.program.root.index()];
     let main = module
         .functions
         .iter()
@@ -80,7 +80,7 @@ fn arithmetic_stays_direct_and_indexing_uses_its_checked_native_binding() {
         .id();
     let providers = project_provider_modules(snapshot, [file], &Default::default()).unwrap();
     let provider = &providers[0];
-    let definitions = provider.definitions;
+
     let implementations = provider
         .implementations
         .iter()
@@ -93,11 +93,7 @@ fn arithmetic_stays_direct_and_indexing_uses_its_checked_native_binding() {
                 return false;
             };
             implementation.for_type == Ty::Array(Box::new(parameter.as_type()))
-                && definitions
-                    .resolve(interface.declaration)
-                    .unwrap()
-                    .to_name()
-                    == library::trait_id("Index")
+                && interface.declaration == library::trait_id("Index")
                 && interface.arguments == [Ty::Builtin(BuiltinType::U64)]
         })
         .collect::<Vec<_>>();
@@ -108,13 +104,9 @@ fn arithmetic_stays_direct_and_indexing_uses_its_checked_native_binding() {
     );
     let implementation = implementations[0];
     let interface = implementation.trait_type.as_ref().unwrap();
-    let output = definitions
-        .lookup_child(
-            interface.declaration,
-            DefinitionKind::AssociatedType,
-            "Output",
-            0,
-        )
+    let output = interface
+        .declaration
+        .child(DefinitionKind::AssociatedType, "Output", 0)
         .unwrap();
     let item = implementation.generic_params[0].as_type();
     assert_eq!(interface.associated_types.len(), 1);
@@ -126,20 +118,12 @@ fn arithmetic_stays_direct_and_indexing_uses_its_checked_native_binding() {
         .collect::<Vec<_>>();
     assert_eq!(methods.len(), 1);
     assert_eq!(methods[0].return_type, item);
-    let CallableImplementation::Native(binding) = methods[0].implementation else {
+    let CallableImplementation::Native(expected) = &methods[0].implementation else {
         panic!("native array Index binding")
     };
-    let expected = definitions.resolve(binding).unwrap().to_name();
     assert_eq!(
         expected.module(),
         &namespaces::module("core", "array").unwrap()
     );
-    assert_eq!(
-        artifact
-            .definitions()
-            .resolve(module.native_imports[index.index()].binding)
-            .unwrap()
-            .to_name(),
-        expected,
-    );
+    assert_eq!(&module.native_imports[index.index()].binding, expected,);
 }

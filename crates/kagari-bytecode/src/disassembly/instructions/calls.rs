@@ -14,7 +14,7 @@ use std::io::{self, Write};
 
 pub(super) fn function(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     program: &BytecodeProgram,
     module: usize,
     function: FunctionRef,
@@ -37,7 +37,7 @@ pub(super) fn function(
 
 pub(super) fn target(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     resolution: &Resolution<'_>,
     module: usize,
     target: &CallTarget,

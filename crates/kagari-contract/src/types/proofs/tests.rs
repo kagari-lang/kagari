@@ -1,45 +1,21 @@
 use super::*;
 use crate::{language::primitive as intrinsic, layout::EnumVariantLayout, types::InterfaceTable};
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, table::DefinitionId,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
     callable::CallableImplementation,
     declaration::{
         AssociatedTypeDef, AssociatedTypeFamily, FnDecl, Param, module::ImplDecl,
         ownership::ReceiverOwners,
     },
-    language::{self, Protocol, binding},
+    language::{Protocol, binding},
     scalar::BuiltinType,
     ty::GenericParam,
 };
 use std::iter;
 
-// These names support intrinsic queries but carry no trait or implementation proof.
-fn proof_context() -> DefinitionContext {
-    let context = DefinitionContext::new().unwrap();
-    for protocol in Protocol::ALL {
-        context.intern(&language::identity(protocol)).unwrap();
-    }
-    for (protocol, names) in [
-        (Protocol::Iterator, &["Item"][..]),
-        (Protocol::Iterable, &["Item", "Iter"][..]),
-    ] {
-        let owner = context.lookup(&language::identity(protocol)).unwrap();
-        for name in names {
-            context
-                .intern_child(owner, DefinitionKind::AssociatedType, name, 0)
-                .unwrap();
-        }
-    }
-    context
-}
-
-fn id(context: &DefinitionContext, kind: DefinitionKind, name: &str) -> DefinitionId {
-    let root = context
-        .intern_root(&ModuleIdentity::single_file("proof.kgr"))
-        .unwrap();
-    context.intern_child(root, kind, name, 0).unwrap()
+fn id(kind: DefinitionKind, name: &str) -> DefinitionId {
+    let root = DefinitionId::root(ModuleIdentity::single_file("proof.kgr")).unwrap();
+    root.child(kind, name, 0).unwrap()
 }
 
 fn nominal(id: DefinitionId, arguments: Vec<Ty>) -> NominalTy {
@@ -50,25 +26,25 @@ fn nominal(id: DefinitionId, arguments: Vec<Ty>) -> NominalTy {
     }
 }
 
-fn wrapper_layout(context: &DefinitionContext, payload: Ty) -> EnumLayout {
-    let declaration = context.intern(&binding::option_declaration()).unwrap();
+fn wrapper_layout(payload: Ty) -> EnumLayout {
+    let declaration = binding::option_declaration().clone();
     EnumLayout {
-        declaration,
+        declaration: declaration.clone(),
         arguments: vec![payload.clone()],
         variants: vec![
             EnumVariantLayout {
                 reports_failure: false,
                 shape: Default::default(),
-                declaration: context
-                    .intern_child(declaration, DefinitionKind::Variant, "Some", 0)
+                declaration: declaration
+                    .child(DefinitionKind::Variant, "Some", 0)
                     .unwrap(),
                 payload: vec![payload],
             },
             EnumVariantLayout {
                 reports_failure: false,
                 shape: Default::default(),
-                declaration: context
-                    .intern_child(declaration, DefinitionKind::Variant, "None", 0)
+                declaration: declaration
+                    .child(DefinitionKind::Variant, "None", 0)
                     .unwrap(),
                 payload: vec![],
             },
@@ -80,15 +56,10 @@ fn scalar() -> Ty {
     Ty::Builtin(BuiltinType::I32)
 }
 
-fn table(
-    context: &DefinitionContext,
-    name: &str,
-    interface: NominalTy,
-    receiver: Ty,
-) -> InterfaceTable {
+fn table(name: &str, interface: NominalTy, receiver: Ty) -> InterfaceTable {
     InterfaceTable {
         method_origins: Vec::new(),
-        declaration: id(context, DefinitionKind::Impl, name),
+        declaration: id(DefinitionKind::Impl, name),
         name: name.into(),
         generic_params: vec![],
         bounds: vec![],
@@ -110,32 +81,21 @@ fn bound(ty: Ty, required: NominalTy) -> GenericBound {
 
 #[test]
 fn character_proofs_preserve_non_numeric_domain_and_declared_conversions() {
-    let context = proof_context();
     let cancel = CancellationToken::default();
     let character = Ty::Builtin(BuiltinType::Char);
     let integer = Ty::Builtin(BuiltinType::U32);
-    let from_char =
-        intrinsic::applied(Protocol::From, vec![character.clone()], &context.snapshot()).unwrap();
-    let try_from_integer = nominal(
-        id(&context, DefinitionKind::Trait, "TryFrom"),
-        vec![integer.clone()],
-    );
+    let from_char = intrinsic::applied(Protocol::From, vec![character.clone()]).unwrap();
+    let try_from_integer = nominal(id(DefinitionKind::Trait, "TryFrom"), vec![integer.clone()]);
     let conversions = [
-        table(&context, "char_to_u32", from_char.clone(), integer.clone()),
+        table("char_to_u32", from_char.clone(), integer.clone()),
         table(
-            &context,
             "char_to_string",
             from_char.clone(),
             Ty::Builtin(BuiltinType::String),
         ),
-        table(
-            &context,
-            "u32_to_char",
-            try_from_integer.clone(),
-            character.clone(),
-        ),
+        table("u32_to_char", try_from_integer.clone(), character.clone()),
     ];
-    let catalog = ProofCatalog::new(vec![], [], [], [], &context.snapshot(), &cancel).unwrap();
+    let catalog = ProofCatalog::new(vec![], [], [], [], &cancel).unwrap();
     for protocol in [
         Protocol::PartialEq,
         Protocol::Eq,
@@ -145,7 +105,7 @@ fn character_proofs_preserve_non_numeric_domain_and_declared_conversions() {
         Protocol::Display,
         Protocol::Debug,
     ] {
-        let interface = intrinsic::applied(protocol, vec![], &context.snapshot()).unwrap();
+        let interface = intrinsic::applied(protocol, vec![]).unwrap();
         assert!(
             catalog.holds(&interface, &character, &[], &cancel).unwrap(),
             "{protocol:?}"
@@ -158,7 +118,7 @@ fn character_proofs_preserve_non_numeric_domain_and_declared_conversions() {
         (Protocol::Neg, vec![]),
         (Protocol::Not, vec![]),
     ] {
-        let interface = intrinsic::applied(protocol, arguments, &context.snapshot()).unwrap();
+        let interface = intrinsic::applied(protocol, arguments).unwrap();
         assert!(!catalog.holds(&interface, &character, &[], &cancel).unwrap());
     }
     assert!(!catalog.holds(&from_char, &integer, &[], &cancel).unwrap());
@@ -172,7 +132,6 @@ fn character_proofs_preserve_non_numeric_domain_and_declared_conversions() {
         [],
         [],
         [],
-        &context.snapshot(),
         &cancel,
     )
     .unwrap();
@@ -189,7 +148,7 @@ fn character_proofs_preserve_non_numeric_domain_and_declared_conversions() {
     );
     assert!(
         ReceiverOwners::default()
-            .owner(&character, &context.snapshot())
+            .owner(&character)
             .unwrap()
             .path_eq(&["char"])
     );
@@ -197,14 +156,13 @@ fn character_proofs_preserve_non_numeric_domain_and_declared_conversions() {
 
 #[test]
 fn scalar_aggregation_is_not_a_source_free_intrinsic_proof() {
-    let context = proof_context();
     let cancel = CancellationToken::default();
-    let interfaces = ["Sum", "Product"]
-        .map(|name| nominal(id(&context, DefinitionKind::Trait, name), vec![scalar()]));
-    let catalog = ProofCatalog::new(vec![], [], [], [], &context.snapshot(), &cancel).unwrap();
+    let interfaces =
+        ["Sum", "Product"].map(|name| nominal(id(DefinitionKind::Trait, name), vec![scalar()]));
+    let catalog = ProofCatalog::new(vec![], [], [], [], &cancel).unwrap();
     for interface in interfaces {
         assert!(
-            intrinsic::requirements(&interface, &scalar(), &cancel, &context.snapshot())
+            intrinsic::requirements(&interface, &scalar(), &cancel)
                 .unwrap()
                 .is_none()
         );
@@ -214,30 +172,21 @@ fn scalar_aggregation_is_not_a_source_free_intrinsic_proof() {
 
 #[test]
 fn linked_proofs_discharge_generic_bounds_and_reject_ambiguity_and_cycles() {
-    let context = proof_context();
     let cancel = CancellationToken::default();
-    let marker = nominal(id(&context, DefinitionKind::Trait, "Marker"), vec![]);
-    let mut generic = table(&context, "generic", marker.clone(), scalar());
+    let marker = nominal(id(DefinitionKind::Trait, "Marker"), vec![]);
+    let mut generic = table("generic", marker.clone(), scalar());
     let parameter = GenericParam {
-        owner: generic.declaration,
+        owner: generic.declaration.clone(),
         position: 0,
     };
     generic.for_type = Ty::Array(Box::new(parameter.as_type()));
     generic.generic_params.push(parameter.clone());
     generic.bounds.push(bound(
         parameter.as_type(),
-        intrinsic::applied(Protocol::Eq, vec![], &context.snapshot()).unwrap(),
+        intrinsic::applied(Protocol::Eq, vec![]).unwrap(),
     ));
     let query = |item| Ty::Array(Box::new(item));
-    let catalog = ProofCatalog::new(
-        vec![(&generic).into()],
-        [],
-        [],
-        [],
-        &context.snapshot(),
-        &cancel,
-    )
-    .unwrap();
+    let catalog = ProofCatalog::new(vec![(&generic).into()], [], [], [], &cancel).unwrap();
     assert!(
         catalog
             .holds(&marker, &query(scalar()), &[], &cancel)
@@ -248,13 +197,12 @@ fn linked_proofs_discharge_generic_bounds_and_reject_ambiguity_and_cycles() {
             .holds(&marker, &query(Ty::Builtin(BuiltinType::F32)), &[], &cancel)
             .unwrap()
     );
-    let another = table(&context, "concrete", marker.clone(), query(scalar()));
+    let another = table("concrete", marker.clone(), query(scalar()));
     let catalog = ProofCatalog::new(
         vec![(&generic).into(), (&another).into()],
         [],
         [],
         [],
-        &context.snapshot(),
         &cancel,
     )
     .unwrap();
@@ -269,17 +217,9 @@ fn linked_proofs_discharge_generic_bounds_and_reject_ambiguity_and_cycles() {
             .holds(&marker, &query(scalar()), &[], &cancel)
             .unwrap()
     );
-    let mut recursive = table(&context, "recursive", marker.clone(), scalar());
+    let mut recursive = table("recursive", marker.clone(), scalar());
     recursive.bounds.push(bound(scalar(), marker.clone()));
-    let catalog = ProofCatalog::new(
-        vec![(&recursive).into()],
-        [],
-        [],
-        [],
-        &context.snapshot(),
-        &cancel,
-    )
-    .unwrap();
+    let catalog = ProofCatalog::new(vec![(&recursive).into()], [], [], [], &cancel).unwrap();
     assert!(!catalog.holds(&marker, &scalar(), &[], &cancel).unwrap());
     cancel.cancel();
     assert_eq!(
@@ -290,40 +230,34 @@ fn linked_proofs_discharge_generic_bounds_and_reject_ambiguity_and_cycles() {
 
 #[test]
 fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
-    let context = proof_context();
     let cancel = CancellationToken::default();
-    let root = context.intern_root(&Protocol::From.module()).unwrap();
-    let [forward, reverse] = ["TryFrom", "TryInto"].map(|name| {
-        context
-            .intern_child(root, DefinitionKind::Trait, name, 0)
-            .unwrap()
-    });
-    let [item, output] = [forward, reverse].map(|owner| {
-        context
-            .intern_child(owner, DefinitionKind::AssociatedType, "Error", 0)
+    let root = DefinitionId::root(Protocol::From.module()).unwrap();
+    let [forward, reverse] =
+        ["TryFrom", "TryInto"].map(|name| root.child(DefinitionKind::Trait, name, 0).unwrap());
+    let [item, output] = [forward.clone(), reverse.clone()].map(|owner| {
+        owner
+            .child(DefinitionKind::AssociatedType, "Error", 0)
             .unwrap()
     });
     let parameter = |owner, position| GenericParam { owner, position };
-    let mut blanket = table(&context, "reverse", nominal(reverse, vec![]), scalar());
-    blanket.declaration = context
-        .intern_child(root, DefinitionKind::Impl, "", 0)
-        .unwrap();
-    let [s, d] = [0, 1].map(|pos| parameter(blanket.declaration, pos));
-    let required = nominal(forward, vec![s.as_type()]);
-    let mut implemented = nominal(reverse, vec![d.as_type()]);
+    let mut blanket = table("reverse", nominal(reverse.clone(), vec![]), scalar());
+    blanket.declaration = root.child(DefinitionKind::Impl, "", 0).unwrap();
+    let [s, d] = [0, 1].map(|pos| parameter(blanket.declaration.clone(), pos));
+    let required = nominal(forward.clone(), vec![s.as_type()]);
+    let mut implemented = nominal(reverse.clone(), vec![d.as_type()]);
     implemented.associated_types.insert(
-        output,
+        output.clone(),
         Ty::Projection {
             receiver: Box::new(d.as_type()),
             interface: Box::new(required.clone()),
-            member: item,
+            member: item.clone(),
             arguments: vec![],
         },
     );
-    context
-        .intern_child(blanket.declaration, DefinitionKind::Method, "try_into", 0)
+    blanket
+        .declaration
+        .child(DefinitionKind::Method, "try_into", 0)
         .unwrap();
-    context.intern(&binding::result_declaration()).unwrap();
     blanket.methods.push(FnDecl {
         name: "try_into".into(),
         implementation: CallableImplementation::Script,
@@ -336,12 +270,7 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
             mutable: false,
             ty: s.as_type(),
         }],
-        return_type: binding::result(
-            &context.snapshot(),
-            d.as_type(),
-            implemented.associated_types[&output].clone(),
-        )
-        .unwrap(),
+        return_type: binding::result(d.as_type(), implemented.associated_types[&output].clone()),
     });
     blanket.bounds.push(bound(d.as_type(), required));
     blanket.trait_type = Ty::Trait(implemented);
@@ -349,7 +278,7 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
     blanket.generic_params = vec![s, d];
 
     let admitted = |table: &InterfaceTable| {
-        ProofCatalog::new(vec![table.into()], [], [], [], &context.snapshot(), &cancel)
+        ProofCatalog::new(vec![table.into()], [], [], [], &cancel)
             .unwrap()
             .overrides_valid(&cancel)
             .unwrap()
@@ -362,67 +291,73 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
     let Ty::Trait(applied) = &mut forged.trait_type else {
         unreachable!()
     };
-    applied.associated_types.insert(output, scalar());
+    applied.associated_types.insert(output.clone(), scalar());
     assert!(!admitted(&forged));
 
     // Only the trait argument binds T in `impl<T> TryFrom<T> for bool`.
     let dest = Ty::Builtin(BuiltinType::Bool);
-    let mut leaf = table(&context, "forward", nominal(forward, vec![]), dest.clone());
-    let t = parameter(leaf.declaration, 0);
-    let mut provided = nominal(forward, vec![t.as_type()]);
-    provided.associated_types.insert(item, t.as_type());
+    let mut leaf = table("forward", nominal(forward.clone(), vec![]), dest.clone());
+    let t = parameter(leaf.declaration.clone(), 0);
+    let mut provided = nominal(forward.clone(), vec![t.as_type()]);
+    provided.associated_types.insert(item.clone(), t.as_type());
     leaf.trait_type = Ty::Trait(provided);
     leaf.generic_params = vec![t.clone()];
-    let caller = id(&context, DefinitionKind::Function, "caller");
-    let definitions = context.snapshot();
-    let contracts =
-        [(forward, "TryFrom", item), (reverse, "TryInto", output)].map(|(owner, name, member)| {
-            (
-                owner,
-                TraitDef {
-                    name: name.into(),
-                    generic_params: vec![parameter(owner, 0)],
+    let caller = id(DefinitionKind::Function, "caller");
+    let contracts = [
+        (forward.clone(), "TryFrom", item.clone()),
+        (reverse.clone(), "TryInto", output.clone()),
+    ]
+    .map(|(owner, name, member)| {
+        (
+            owner.clone(),
+            TraitDef {
+                name: name.into(),
+                generic_params: vec![parameter(owner, 0)],
+                bounds: vec![],
+                supertraits: vec![],
+                methods: vec![],
+                associated_consts: vec![],
+                conversion_adapter: None,
+                associated_types: vec![AssociatedTypeDef {
+                    declaration: member,
+                    generic_params: vec![],
                     bounds: vec![],
-                    supertraits: vec![],
-                    methods: vec![],
-                    associated_consts: vec![],
-                    conversion_adapter: None,
-                    associated_types: vec![AssociatedTypeDef {
-                        declaration: member,
-                        generic_params: vec![],
-                        bounds: vec![],
-                        parameter_bounds: vec![],
-                    }],
-                },
-            )
-        });
+                    parameter_bounds: vec![],
+                }],
+            },
+        )
+    });
     let catalog = |tables| {
         ProofCatalog::new(
             tables,
             [],
-            contracts.iter().map(|(id, def)| (*id, def)),
+            contracts.iter().map(|(id, def)| (id.clone(), def)),
             [],
-            &definitions,
             &cancel,
         )
         .unwrap()
     };
     let requested = |destination, expected| {
-        let mut applied = nominal(reverse, vec![destination]);
-        applied.associated_types.insert(output, expected);
+        let mut applied = nominal(reverse.clone(), vec![destination]);
+        applied.associated_types.insert(output.clone(), expected);
         applied
     };
     let concrete = requested(dest.clone(), scalar());
     let forward_only = catalog(vec![(&leaf).into()]);
     assert!(
         forward_only
-            .holds(&nominal(forward, vec![scalar()]), &dest, &[], &cancel)
+            .holds(
+                &nominal(forward.clone(), vec![scalar()]),
+                &dest,
+                &[],
+                &cancel
+            )
             .unwrap()
     );
     assert!(
         !forward_only
             .holds(
-                &nominal(reverse, vec![dest.clone()]),
+                &nominal(reverse.clone(), vec![dest.clone()]),
                 &scalar(),
                 &[],
                 &cancel
@@ -431,8 +366,8 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
     );
     let reverse_error = Ty::Projection {
         receiver: Box::new(scalar()),
-        interface: Box::new(nominal(reverse, vec![dest.clone()])),
-        member: output,
+        interface: Box::new(nominal(reverse.clone(), vec![dest.clone()])),
+        member: output.clone(),
         arguments: vec![],
     };
     assert_eq!(
@@ -442,10 +377,10 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
     let linked = catalog(vec![(&blanket).into(), (&leaf).into()]);
     assert_eq!(linked.normalize(&reverse_error, &cancel).unwrap(), scalar());
     assert!(linked.holds(&concrete, &scalar(), &[], &cancel).unwrap());
-    let mut projected_request = nominal(forward, vec![scalar()]);
+    let mut projected_request = nominal(forward.clone(), vec![scalar()]);
     projected_request
         .associated_types
-        .insert(item, reverse_error);
+        .insert(item.clone(), reverse_error);
     assert!(
         linked
             .holds(&projected_request, &dest, &[], &cancel)
@@ -463,15 +398,15 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
     );
 
     let generic = catalog(vec![(&blanket).into()]);
-    let [src, dst] = [0, 1].map(|pos| parameter(caller, pos).as_type());
-    let mut available = nominal(forward, vec![src.clone()]);
+    let [src, dst] = [0, 1].map(|pos| parameter(caller.clone(), pos).as_type());
+    let mut available = nominal(forward.clone(), vec![src.clone()]);
     let requirement = requested(dst.clone(), scalar());
     // An unqualified TryFrom assumption proves the bound, not its concrete output.
     let unqualified = [bound(dst.clone(), available.clone())];
     assert!(
         generic
             .holds(
-                &nominal(reverse, vec![dst.clone()]),
+                &nominal(reverse.clone(), vec![dst.clone()]),
                 &src,
                 &unqualified,
                 &cancel
@@ -483,7 +418,7 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
             .holds(&requirement, &src, &unqualified, &cancel)
             .unwrap()
     );
-    available.associated_types.insert(item, scalar());
+    available.associated_types.insert(item.clone(), scalar());
     assert!(
         generic
             .holds(&requirement, &src, &[bound(dst, available)], &cancel)
@@ -508,107 +443,63 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
 
 #[test]
 fn nominal_equality_overrides_disable_defaults_and_require_owned_explicit_prerequisites() {
-    let context = proof_context();
     let cancel = CancellationToken::default();
-    let receiver = Ty::NativeObject(nominal(
-        id(&context, DefinitionKind::NativeType, "Key"),
-        vec![],
-    ));
+    let receiver = Ty::NativeObject(nominal(id(DefinitionKind::NativeType, "Key"), vec![]));
     let partial = table(
-        &context,
         "partial",
-        intrinsic::applied(Protocol::PartialEq, vec![], &context.snapshot()).unwrap(),
+        intrinsic::applied(Protocol::PartialEq, vec![]).unwrap(),
         receiver.clone(),
     );
     let eq = table(
-        &context,
         "eq",
-        intrinsic::applied(Protocol::Eq, vec![], &context.snapshot()).unwrap(),
+        intrinsic::applied(Protocol::Eq, vec![]).unwrap(),
         receiver.clone(),
     );
     let hash = table(
-        &context,
         "hash",
-        intrinsic::applied(Protocol::Hash, vec![], &context.snapshot()).unwrap(),
+        intrinsic::applied(Protocol::Hash, vec![]).unwrap(),
         receiver.clone(),
     );
     // Eq and Hash each need their explicit predecessor contracts, even when
     // the opaque receiver is owned by the implementation's module.
     for incomplete in [&eq, &hash] {
-        let catalog = ProofCatalog::new(
-            vec![incomplete.into()],
-            [],
-            [],
-            [],
-            &context.snapshot(),
-            &cancel,
-        )
-        .unwrap();
+        let catalog = ProofCatalog::new(vec![incomplete.into()], [], [], [], &cancel).unwrap();
         assert!(!catalog.overrides_valid(&cancel).unwrap());
     }
-    let catalog = ProofCatalog::new(
-        vec![(&partial).into()],
-        [],
-        [],
-        [],
-        &context.snapshot(),
-        &cancel,
-    )
-    .unwrap();
+    let catalog = ProofCatalog::new(vec![(&partial).into()], [], [], [], &cancel).unwrap();
     assert!(catalog.overrides_valid(&cancel).unwrap());
     assert!(
         !catalog
             .holds(
-                &intrinsic::applied(Protocol::Eq, vec![], &context.snapshot()).unwrap(),
+                &intrinsic::applied(Protocol::Eq, vec![]).unwrap(),
                 &receiver,
                 &[],
                 &cancel
             )
             .unwrap()
     );
-    let catalog = ProofCatalog::new(
-        vec![(&partial).into(), (&hash).into()],
-        [],
-        [],
-        [],
-        &context.snapshot(),
-        &cancel,
-    )
-    .unwrap();
+    let catalog =
+        ProofCatalog::new(vec![(&partial).into(), (&hash).into()], [], [], [], &cancel).unwrap();
     assert!(!catalog.overrides_valid(&cancel).unwrap());
     let catalog = ProofCatalog::new(
         vec![(&partial).into(), (&eq).into(), (&hash).into()],
         [],
         [],
         [],
-        &context.snapshot(),
         &cancel,
     )
     .unwrap();
     assert!(catalog.overrides_valid(&cancel).unwrap());
     let mut foreign = partial.clone();
-    foreign.declaration = context
-        .intern_child(
-            context
-                .intern_root(&ModuleIdentity::single_file("foreign.kgr"))
-                .unwrap(),
-            DefinitionKind::Impl,
-            "partial",
-            0,
-        )
+    foreign.declaration = DefinitionId::root(ModuleIdentity::single_file("foreign.kgr"))
+        .unwrap()
+        .child(DefinitionKind::Impl, "partial", 0)
         .unwrap();
     assert!(
-        !ProofCatalog::new(
-            vec![(&foreign).into()],
-            [],
-            [],
-            [],
-            &context.snapshot(),
-            &cancel
-        )
-        .unwrap()
-        .overrides_valid(&cancel)
-        .unwrap()
+        !ProofCatalog::new(vec![(&foreign).into()], [], [], [], &cancel)
+            .unwrap()
+            .overrides_valid(&cancel)
+            .unwrap()
     );
     assert!(
         ProofCatalog::new(
@@ -616,7 +507,6 @@ fn nominal_equality_overrides_disable_defaults_and_require_owned_explicit_prereq
             [],
             [],
             [],
-            &context.snapshot(),
             &cancel
         )
         .is_err()
@@ -625,32 +515,27 @@ fn nominal_equality_overrides_disable_defaults_and_require_owned_explicit_prereq
 
 #[test]
 fn family_projection_normalization_applies_both_binders_and_rejects_cycles() {
-    let context = proof_context();
     let cancel = CancellationToken::default();
-    let interface = nominal(id(&context, DefinitionKind::Trait, "Project"), vec![]);
-    let member = context
-        .intern_child(
-            interface.declaration,
-            DefinitionKind::AssociatedType,
-            "Item",
-            0,
-        )
+    let interface = nominal(id(DefinitionKind::Trait, "Project"), vec![]);
+    let member = interface
+        .declaration
+        .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
-    let mut implementation = table(&context, "family", interface.clone(), scalar());
+    let mut implementation = table("family", interface.clone(), scalar());
     let parameter = GenericParam {
-        owner: implementation.declaration,
+        owner: implementation.declaration.clone(),
         position: 0,
     };
     implementation.generic_params.push(parameter.clone());
     implementation.for_type = Ty::Array(Box::new(parameter.as_type()));
     let input = GenericParam {
-        owner: member,
+        owner: member.clone(),
         position: 0,
     };
     implementation
         .associated_type_families
         .push(AssociatedTypeFamily {
-            declaration: member,
+            declaration: member.clone(),
             generic_params: vec![input.clone()],
             bounds: vec![],
             value: Ty::Tuple(vec![parameter.as_type(), input.as_type()]),
@@ -661,46 +546,26 @@ fn family_projection_normalization_applies_both_binders_and_rejects_cycles() {
         member,
         arguments: vec![Ty::Builtin(BuiltinType::Bool)],
     };
-    let catalog = ProofCatalog::new(
-        vec![(&implementation).into()],
-        [],
-        [],
-        [],
-        &context.snapshot(),
-        &cancel,
-    )
-    .unwrap();
+    let catalog = ProofCatalog::new(vec![(&implementation).into()], [], [], [], &cancel).unwrap();
     assert_eq!(
         catalog.normalize(&projection, &cancel).unwrap(),
         Ty::Tuple(vec![scalar(), Ty::Builtin(BuiltinType::Bool)])
     );
     implementation.associated_type_families[0].value = projection.clone();
-    let catalog = ProofCatalog::new(
-        vec![(&implementation).into()],
-        [],
-        [],
-        [],
-        &context.snapshot(),
-        &cancel,
-    )
-    .unwrap();
+    let catalog = ProofCatalog::new(vec![(&implementation).into()], [], [], [], &cancel).unwrap();
     assert!(catalog.normalize(&projection, &cancel).is_err());
 }
 
 #[test]
 fn member_defaults_are_limited_to_core_enums_and_proven_payloads() {
-    let context = proof_context();
     let cancel = CancellationToken::default();
-    let user = nominal(id(&context, DefinitionKind::Enum, "Choice"), vec![]);
+    let user = nominal(id(DefinitionKind::Enum, "Choice"), vec![]);
     let user_layout = EnumLayout {
-        declaration: user.declaration,
+        declaration: user.declaration.clone(),
         arguments: vec![],
         variants: vec![],
     };
-    let object = Ty::Struct(nominal(
-        id(&context, DefinitionKind::Struct, "Object"),
-        vec![],
-    ));
+    let object = Ty::Struct(nominal(id(DefinitionKind::Struct, "Object"), vec![]));
     for (payload, partial, key) in [
         (scalar(), true, true),
         (Ty::Builtin(BuiltinType::F64), true, false),
@@ -708,17 +573,9 @@ fn member_defaults_are_limited_to_core_enums_and_proven_payloads() {
         (object, false, false),
         (Ty::Array(Box::new(scalar())), false, false),
     ] {
-        let layout = wrapper_layout(&context, payload.clone());
-        let wrapper = Ty::Enum(nominal(layout.declaration, vec![payload]));
-        let catalog = ProofCatalog::new(
-            vec![],
-            [&layout, &user_layout],
-            [],
-            [],
-            &context.snapshot(),
-            &cancel,
-        )
-        .unwrap();
+        let layout = wrapper_layout(payload.clone());
+        let wrapper = Ty::Enum(nominal(layout.declaration.clone(), vec![payload]));
+        let catalog = ProofCatalog::new(vec![], [&layout, &user_layout], [], [], &cancel).unwrap();
         for (protocol, expected) in [
             (Protocol::PartialEq, partial),
             (Protocol::Eq, key),
@@ -727,7 +584,7 @@ fn member_defaults_are_limited_to_core_enums_and_proven_payloads() {
             assert_eq!(
                 catalog
                     .holds(
-                        &intrinsic::applied(protocol, vec![], &context.snapshot()).unwrap(),
+                        &intrinsic::applied(protocol, vec![]).unwrap(),
                         &wrapper,
                         &[],
                         &cancel
@@ -742,12 +599,11 @@ fn member_defaults_are_limited_to_core_enums_and_proven_payloads() {
 
 #[test]
 fn recursive_growth_is_bounded_and_host_candidates_participate_in_uniqueness() {
-    let context = proof_context();
     let cancel = CancellationToken::default();
-    let marker = nominal(id(&context, DefinitionKind::Trait, "Marker"), vec![]);
-    let mut growing = table(&context, "growing", marker.clone(), scalar());
+    let marker = nominal(id(DefinitionKind::Trait, "Marker"), vec![]);
+    let mut growing = table("growing", marker.clone(), scalar());
     let parameter = GenericParam {
-        owner: growing.declaration,
+        owner: growing.declaration.clone(),
         position: 0,
     };
     growing.for_type = parameter.as_type();
@@ -756,32 +612,20 @@ fn recursive_growth_is_bounded_and_host_candidates_participate_in_uniqueness() {
         Ty::Array(Box::new(parameter.as_type())),
         marker.clone(),
     ));
-    let catalog = ProofCatalog::new(
-        vec![(&growing).into()],
-        [],
-        [],
-        [],
-        &context.snapshot(),
-        &cancel,
-    )
-    .unwrap();
+    let catalog = ProofCatalog::new(vec![(&growing).into()], [], [], [], &cancel).unwrap();
     assert_eq!(
         catalog.holds(&marker, &scalar(), &[], &cancel),
         Err(TypeTransformError::LimitExceeded)
     );
-    let host = id(&context, DefinitionKind::HostType, "proof_host");
-    let member = context
-        .intern_child(
-            marker.declaration,
-            DefinitionKind::AssociatedType,
-            "Item",
-            0,
-        )
+    let host = id(DefinitionKind::HostType, "proof_host");
+    let member = marker
+        .declaration
+        .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
     let receiver = Ty::Host(host);
     let mut applied = marker.clone();
-    applied.associated_types.insert(member, scalar());
-    let native_id = id(&context, DefinitionKind::Impl, "host_native");
+    applied.associated_types.insert(member.clone(), scalar());
+    let native_id = id(DefinitionKind::Impl, "host_native");
     let native = ImplDecl {
         generic_params: vec![],
         bounds: vec![],
@@ -797,7 +641,6 @@ fn recursive_growth_is_bounded_and_host_candidates_participate_in_uniqueness() {
         [],
         [],
         [],
-        &context.snapshot(),
         &cancel,
     )
     .unwrap();
@@ -814,7 +657,7 @@ fn recursive_growth_is_bounded_and_host_candidates_participate_in_uniqueness() {
         arguments: vec![],
     };
     assert_eq!(catalog.normalize(&projection, &cancel).unwrap(), scalar());
-    let script = table(&context, "host_script", applied, receiver.clone());
+    let script = table("host_script", applied, receiver.clone());
     let catalog = ProofCatalog::new(
         vec![
             (&script).into(),
@@ -826,7 +669,6 @@ fn recursive_growth_is_bounded_and_host_candidates_participate_in_uniqueness() {
         [],
         [],
         [],
-        &context.snapshot(),
         &cancel,
     )
     .unwrap();
@@ -841,86 +683,71 @@ fn recursive_growth_is_bounded_and_host_candidates_participate_in_uniqueness() {
 
 #[test]
 fn carried_native_implementations_preserve_key_bounds_and_wrapper_lifting() {
-    let context = proof_context();
     let cancel = CancellationToken::default();
     let mut set = table(
-        &context,
         "collect_set",
-        nominal(id(&context, DefinitionKind::Trait, "FromIterator"), vec![]),
+        nominal(id(DefinitionKind::Trait, "FromIterator"), vec![]),
         scalar(),
     );
     let item = GenericParam {
-        owner: set.declaration,
+        owner: set.declaration.clone(),
         position: 0,
     };
     set.generic_params.push(item.clone());
     set.for_type = Ty::Array(Box::new(item.as_type()));
     set.trait_type = Ty::Trait(nominal(
-        id(&context, DefinitionKind::Trait, "FromIterator"),
+        id(DefinitionKind::Trait, "FromIterator"),
         vec![item.as_type()],
     ));
     for kind in [Protocol::Eq, Protocol::Hash] {
         set.bounds.push(bound(
             item.as_type(),
-            intrinsic::applied(kind, vec![], &context.snapshot()).unwrap(),
+            intrinsic::applied(kind, vec![]).unwrap(),
         ));
     }
     let mut lifted = table(
-        &context,
         "collect_option",
-        nominal(id(&context, DefinitionKind::Trait, "FromIterator"), vec![]),
+        nominal(id(DefinitionKind::Trait, "FromIterator"), vec![]),
         scalar(),
     );
     let element = GenericParam {
-        owner: lifted.declaration,
+        owner: lifted.declaration.clone(),
         position: 0,
     };
     let output = GenericParam {
-        owner: lifted.declaration,
+        owner: lifted.declaration.clone(),
         position: 1,
     };
     lifted.generic_params = vec![element.clone(), output.clone()];
     let option = |ty| {
         Ty::Enum(NominalTy {
-            declaration: context.intern(&binding::option_declaration()).unwrap(),
+            declaration: binding::option_declaration().clone(),
             arguments: vec![ty],
             associated_types: Default::default(),
         })
     };
     lifted.for_type = option(output.as_type());
     lifted.trait_type = Ty::Trait(nominal(
-        id(&context, DefinitionKind::Trait, "FromIterator"),
+        id(DefinitionKind::Trait, "FromIterator"),
         vec![option(element.as_type())],
     ));
     lifted.bounds.push(bound(
         output.as_type(),
         nominal(
-            id(&context, DefinitionKind::Trait, "FromIterator"),
+            id(DefinitionKind::Trait, "FromIterator"),
             vec![element.as_type()],
         ),
     ));
     let storage = |ty| Ty::Array(Box::new(ty));
-    let requested = |ty| {
-        nominal(
-            id(&context, DefinitionKind::Trait, "FromIterator"),
-            vec![ty],
-        )
-    };
-    let empty = ProofCatalog::new(vec![], [], [], [], &context.snapshot(), &cancel).unwrap();
+    let requested = |ty| nominal(id(DefinitionKind::Trait, "FromIterator"), vec![ty]);
+    let empty = ProofCatalog::new(vec![], [], [], [], &cancel).unwrap();
     assert!(
         !empty
             .holds(&requested(scalar()), &storage(scalar()), &[], &cancel)
             .unwrap()
     );
-    let catalog = ProofCatalog::new(
-        vec![(&set).into(), (&lifted).into()],
-        [],
-        [],
-        [],
-        &context.snapshot(),
-        &cancel,
-    )
-    .unwrap();
+    let catalog =
+        ProofCatalog::new(vec![(&set).into(), (&lifted).into()], [], [], [], &cancel).unwrap();
     assert!(
         catalog
             .holds(&requested(scalar()), &storage(scalar()), &[], &cancel)
@@ -976,73 +803,47 @@ fn carried_native_implementations_preserve_key_bounds_and_wrapper_lifting() {
 
 #[test]
 fn carried_iterator_outputs_supply_identity_iterable_and_reject_forged_items() {
-    let context = proof_context();
     let cancel = CancellationToken::default();
     let iterator = Ty::Array(Box::new(scalar()));
-    let mut implemented =
-        intrinsic::applied(Protocol::Iterator, vec![], &context.snapshot()).unwrap();
+    let mut implemented = intrinsic::applied(Protocol::Iterator, vec![]).unwrap();
     implemented.associated_types.insert(
-        context
-            .intern_child(
-                implemented.declaration,
-                DefinitionKind::AssociatedType,
-                "Item",
-                0,
-            )
+        implemented
+            .declaration
+            .child(DefinitionKind::AssociatedType, "Item", 0)
             .unwrap(),
         scalar(),
     );
-    let implementation = table(&context, "iterator", implemented, iterator.clone());
-    let mut required = intrinsic::applied(Protocol::Iterable, vec![], &context.snapshot()).unwrap();
+    let implementation = table("iterator", implemented, iterator.clone());
+    let mut required = intrinsic::applied(Protocol::Iterable, vec![]).unwrap();
     required.associated_types.insert(
-        context
-            .intern_child(
-                required.declaration,
-                DefinitionKind::AssociatedType,
-                "Item",
-                0,
-            )
+        required
+            .declaration
+            .child(DefinitionKind::AssociatedType, "Item", 0)
             .unwrap(),
         scalar(),
     );
     required.associated_types.insert(
-        context
-            .intern_child(
-                required.declaration,
-                DefinitionKind::AssociatedType,
-                "Iter",
-                0,
-            )
+        required
+            .declaration
+            .child(DefinitionKind::AssociatedType, "Iter", 0)
             .unwrap(),
         iterator.clone(),
     );
-    let catalog = ProofCatalog::new(
-        vec![(&implementation).into()],
-        [],
-        [],
-        [],
-        &context.snapshot(),
-        &cancel,
-    )
-    .unwrap();
+    let catalog = ProofCatalog::new(vec![(&implementation).into()], [], [], [], &cancel).unwrap();
     assert!(catalog.holds(&required, &iterator, &[], &cancel).unwrap());
     for (member, value) in &required.associated_types {
         let projection = Ty::Projection {
             receiver: Box::new(iterator.clone()),
             interface: Box::new(required.clone()),
-            member: *member,
+            member: member.clone(),
             arguments: vec![],
         };
         assert_eq!(catalog.normalize(&projection, &cancel).unwrap(), *value);
     }
     required.associated_types.insert(
-        context
-            .intern_child(
-                required.declaration,
-                DefinitionKind::AssociatedType,
-                "Item",
-                0,
-            )
+        required
+            .declaration
+            .child(DefinitionKind::AssociatedType, "Item", 0)
             .unwrap(),
         Ty::Builtin(BuiltinType::Bool),
     );
@@ -1051,16 +852,14 @@ fn carried_iterator_outputs_supply_identity_iterable_and_reject_forged_items() {
 
 #[test]
 fn equality_composition_uses_carried_payloads_and_explicit_storage_implementations() {
-    let context = proof_context();
     let cancel = CancellationToken::default();
-    let key = Ty::Struct(nominal(id(&context, DefinitionKind::Struct, "Key"), vec![]));
+    let key = Ty::Struct(nominal(id(DefinitionKind::Struct, "Key"), vec![]));
     let partial = table(
-        &context,
         "key_partial",
-        intrinsic::applied(Protocol::PartialEq, vec![], &context.snapshot()).unwrap(),
+        intrinsic::applied(Protocol::PartialEq, vec![]).unwrap(),
         key.clone(),
     );
-    let instance = nominal(id(&context, DefinitionKind::Enum, "Chain"), vec![]);
+    let instance = nominal(id(DefinitionKind::Enum, "Chain"), vec![]);
     let chain = Ty::Enum(instance.clone());
     let layout = EnumLayout {
         declaration: instance.declaration,
@@ -1068,19 +867,11 @@ fn equality_composition_uses_carried_payloads_and_explicit_storage_implementatio
         variants: vec![EnumVariantLayout {
             reports_failure: false,
             shape: Default::default(),
-            declaration: id(&context, DefinitionKind::Variant, "Next"),
+            declaration: id(DefinitionKind::Variant, "Next"),
             payload: vec![key.clone(), chain.clone()],
         }],
     };
-    let catalog = ProofCatalog::new(
-        vec![(&partial).into()],
-        [&layout],
-        [],
-        [],
-        &context.snapshot(),
-        &cancel,
-    )
-    .unwrap();
+    let catalog = ProofCatalog::new(vec![(&partial).into()], [&layout], [], [], &cancel).unwrap();
     assert!(catalog.uses_custom_equality(&chain, &cancel).unwrap());
     assert!(
         catalog
@@ -1091,14 +882,13 @@ fn equality_composition_uses_carried_payloads_and_explicit_storage_implementatio
     let wrappers = storages
         .iter()
         .cloned()
-        .map(|ty| wrapper_layout(&context, ty))
+        .map(wrapper_layout)
         .collect::<Vec<_>>();
     let catalog = ProofCatalog::new(
         vec![(&partial).into()],
         iter::once(&layout).chain(wrappers.iter()),
         [],
         [],
-        &context.snapshot(),
         &cancel,
     )
     .unwrap();
@@ -1107,7 +897,7 @@ fn equality_composition_uses_carried_payloads_and_explicit_storage_implementatio
             !catalog
                 .uses_custom_equality(
                     &Ty::Enum(NominalTy {
-                        declaration: context.intern(&binding::option_declaration()).unwrap(),
+                        declaration: binding::option_declaration().clone(),
                         arguments: vec![storage],
                         associated_types: Default::default()
                     }),
@@ -1116,7 +906,7 @@ fn equality_composition_uses_carried_payloads_and_explicit_storage_implementatio
                 .unwrap()
         );
     }
-    let empty = ProofCatalog::new(vec![], [], [], [], &context.snapshot(), &cancel).unwrap();
+    let empty = ProofCatalog::new(vec![], [], [], [], &cancel).unwrap();
     assert_eq!(
         empty.uses_custom_equality(&chain, &cancel),
         Err(TypeTransformError::InvalidContract)

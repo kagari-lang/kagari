@@ -6,11 +6,8 @@ use crate::{
     engine::source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
     error::EmbeddingError,
 };
-use kagari_common::{cancellation::CancellationToken, identity::metadata::DefinitionMetadata};
-use kagari_runtime::{
-    error::RuntimeError,
-    native::{installation::source::HostRegistrations, storage::NativeStorage},
-};
+use kagari_common::cancellation::CancellationToken;
+use kagari_runtime::native::{installation::source::HostRegistrations, storage::NativeStorage};
 use kagari_source::package::PackageEnvironment;
 use kagari_std_source::LIBRARY;
 use kagari_stdlib::{
@@ -132,20 +129,15 @@ fn native_bindings(
             .bind_contract(
                 target,
                 move |function, catalog| {
-                    let (definitions, callable_requirements) = match entry.requirements {
-                        Some(requirements) => requirements(function, catalog)?.into_parts(),
-                        None => (function.definitions().clone(), Vec::new()),
+                    let callable_requirements = match entry.requirements {
+                        Some(requirements) => requirements(function, catalog)?,
+                        None => Vec::new(),
                     };
-                    DefinitionMetadata::checked(
-                        definitions,
-                        NativeCallableContract {
-                            host_policy: entry.host_policy,
-                            callable_requirements,
-                            ..Default::default()
-                        },
-                        &CancellationToken::default(),
-                    )
-                    .map_err(source_runtime_error)
+                    Ok(NativeCallableContract {
+                        host_policy: entry.host_policy,
+                        callable_requirements,
+                        ..Default::default()
+                    })
                 },
                 entry.pending,
             )
@@ -158,8 +150,4 @@ fn source_error(error: impl ToString) -> EmbeddingError {
     EmbeddingError::Source {
         message: error.to_string(),
     }
-}
-
-fn source_runtime_error(error: impl ToString) -> RuntimeError {
-    RuntimeError::metadata_conflict(error.to_string())
 }

@@ -215,13 +215,12 @@ pub fn make() -> Test {{ State {{ trace: 0, target: 7 }} }}
             )
             .unwrap_or_else(|error| panic!("{label}: {error:?}"));
         let decoded = BytecodeArtifact::from_bytes(
-            &artifact.records().to_bytes(artifact.definitions()).unwrap(),
+            &artifact.to_bytes().unwrap(),
         )
         .unwrap();
-        let (definitions, artifact) = decoded.into_parts();
+        let artifact = decoded;
         let program =
-            DefinitionMetadata::checked(definitions, artifact.program, &Default::default())
-                .unwrap();
+            artifact.program;
         let mut config = RuntimeConfig::default();
         config.gc.collection_threshold = Some(1);
         let mut runtime = Runtime::new(config);
@@ -235,8 +234,8 @@ pub fn make() -> Test {{ State {{ trace: 0, target: 7 }} }}
             .iter()
             .find(|contract| contract.abi.name == "Test")
             .unwrap()
-            .declaration;
-        let method = |name| ModuleDecl::method_id(declaration, name, loaded.definitions()).unwrap();
+            .declaration.clone();
+        let method = |name| ModuleDecl::method_id(&declaration, name).unwrap();
         let mut vm = runtime;
         vm.collect_garbage().unwrap();
         let baseline = vm.gc_stats();
@@ -330,11 +329,8 @@ fn main() -> i32 {
             Default::default(),
         )
         .unwrap();
-    let decoded =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
-    let (context, artifact) = editable_artifact(decoded);
-    let definitions = context.snapshot();
+    let decoded = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
+    let artifact = editable_artifact(decoded);
     let subtraction = artifact
         .program
         .modules
@@ -355,10 +351,8 @@ fn main() -> i32 {
         .flatten()
         .find_map(|operation| match operation {
             OperationWitness::Selected(selected)
-                if Protocol::from_definition(
-                    &selected.requirement.interface.declaration,
-                    &definitions,
-                ) == Some(Protocol::Sub) =>
+                if Protocol::from_definition(&selected.requirement.interface.declaration)
+                    == Some(Protocol::Sub) =>
             {
                 Some(selected.clone())
             }
@@ -397,10 +391,7 @@ fn main() -> i32 {
                             .iter()
                             .any(|operation| {
                                 matches!(operation, OperationWitness::Selected(selected)
-                                if Protocol::from_definition(
-                                    &selected.requirement.interface.declaration,
-                                    &definitions,
-                                ) == Some(Protocol::Add))
+                                if Protocol::from_definition(&selected.requirement.interface.declaration) == Some(Protocol::Add))
                             })
                             .then_some(operations)
                     })
@@ -426,19 +417,16 @@ fn main() -> i32 {
                     .flat_map(|module| &mut module.functions)
                     .filter_map(|function| function.metadata.semantic.protocol_adapter.as_mut())
                     .find(|required| {
-                        Protocol::from_definition(&required.interface.declaration, &definitions)
+                        Protocol::from_definition(&required.interface.declaration)
                             == Some(Protocol::Add)
                     })
                     .expect("the callee's independently checked primitive Add adapter");
                 match mutation {
                     OperatorForgery::AssociatedOutput => {
-                        let output = definitions
-                            .lookup_child(
-                                required.interface.declaration,
-                                DefinitionKind::AssociatedType,
-                                "Output",
-                                0,
-                            )
+                        let output = required
+                            .interface
+                            .declaration
+                            .child(DefinitionKind::AssociatedType, "Output", 0)
                             .unwrap();
                         assert_eq!(
                             required.interface.associated_types[&output],
@@ -453,7 +441,7 @@ fn main() -> i32 {
                         required.interface.arguments[0] = Ty::Builtin(BuiltinType::Bool);
                     }
                     OperatorForgery::Member => {
-                        required.member = subtraction.requirement.member;
+                        required.member = subtraction.requirement.member.clone();
                     }
                     _ => unreachable!(),
                 }
@@ -462,13 +450,8 @@ fn main() -> i32 {
         // Reconstruct verified executable data, not source diagnostics or stale
         // fingerprints: each forgery must fail the source-free contract verifier.
         assert!(
-            BytecodeArtifact::from_program(
-                program,
-                Default::default(),
-                &context,
-                &Default::default()
-            )
-            .is_err(),
+            BytecodeArtifact::from_program(program, Default::default(), &Default::default())
+                .is_err(),
             "accepted operator forgery: {mutation:?}"
         );
     }

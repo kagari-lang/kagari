@@ -19,7 +19,7 @@ use kagari_bytecode::{
     },
     program::ModuleRef,
 };
-use kagari_common::{identity::map::DefinitionContext, span::Span};
+use kagari_common::span::Span;
 use kagari_contract::ids::FunctionRef;
 use std::mem::size_of;
 
@@ -82,7 +82,6 @@ fn load_slots(
     function: BytecodeFunction,
     constants: Vec<ConstantOperand>,
 ) -> ExecutableModule {
-    let context = DefinitionContext::new().unwrap();
     let artifact = KbcArtifact::from_program(
         ProgramFixture {
             root: ModuleRef::new(0),
@@ -102,20 +101,15 @@ fn load_slots(
             }],
             exports: Default::default(),
         }
-        .build(&context),
+        .build(),
         Default::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
-    let artifact = KbcArtifact::from_bytes(&bytes)
-        .unwrap()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+    let bytes = artifact.to_bytes().unwrap();
+    let artifact = KbcArtifact::from_bytes(&bytes).unwrap();
     let verified = artifact
-        .into_verified(&Default::default(), &context, &Default::default())
+        .into_verified(&Default::default(), &Default::default())
         .unwrap();
     let program = runtime
         .load_verified_program(

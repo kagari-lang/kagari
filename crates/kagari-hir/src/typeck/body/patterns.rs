@@ -33,7 +33,7 @@ impl<'a> BodyChecker<'a> {
             alias.parameters.is_empty()
                 && !self
                     .aggregates
-                    .normalize_type(self.declarations.definitions(), &alias.target)
+                    .normalize_type(&alias.target)
                     .conflicts_with(expected)
         })
     }
@@ -139,7 +139,7 @@ impl<'a> BodyChecker<'a> {
                 if expected.conflicts_with(&domain) {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
-                            expected: display_type_id(self.declarations.definitions(), expected),
+                            expected: display_type_id(expected),
                             found: "i32 or char range pattern".into(),
                         })
                         .with_span(span),
@@ -151,10 +151,7 @@ impl<'a> BodyChecker<'a> {
                     if start.ty() != domain || end.ty() != domain {
                         self.diagnostics.push(
                             Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
-                                expected: format!(
-                                    "{} bounds",
-                                    display_type_id(self.declarations.definitions(), &domain)
-                                ),
+                                expected: format!("{} bounds", display_type_id(&domain)),
                                 found: "range bounds outside the scrutinee's scalar domain".into(),
                             })
                             .with_span(span),
@@ -190,14 +187,8 @@ impl<'a> BodyChecker<'a> {
                     if value.ty().conflicts_with(expected) {
                         self.diagnostics.push(
                             Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
-                                expected: display_type_id(
-                                    self.declarations.definitions(),
-                                    expected,
-                                ),
-                                found: display_type_id(
-                                    self.declarations.definitions(),
-                                    &value.ty(),
-                                ),
+                                expected: display_type_id(expected),
+                                found: display_type_id(&value.ty()),
                             })
                             .with_span(span),
                         );
@@ -219,7 +210,7 @@ impl<'a> BodyChecker<'a> {
                 let TypeId::Tuple(types) = expected else {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
-                            expected: display_type_id(self.declarations.definitions(), expected),
+                            expected: display_type_id(expected),
                             found: "tuple pattern".into(),
                         })
                         .with_span(span),
@@ -229,7 +220,7 @@ impl<'a> BodyChecker<'a> {
                 let Some(slots) = elements.slots(types.len()) else {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
-                            expected: display_type_id(self.declarations.definitions(), expected),
+                            expected: display_type_id(expected),
                             found: format!("tuple of {} elements", elements.elements.len()),
                         })
                         .with_span(span),
@@ -257,7 +248,7 @@ impl<'a> BodyChecker<'a> {
                 let TypeId::Struct(owner) = expected else {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
-                            expected: display_type_id(self.declarations.definitions(), expected),
+                            expected: display_type_id(expected),
                             found: format!("struct pattern `{path}`"),
                         })
                         .with_span(span),
@@ -269,7 +260,7 @@ impl<'a> BodyChecker<'a> {
                 {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
-                            expected: display_type_id(self.declarations.definitions(), expected),
+                            expected: display_type_id(expected),
                             found: format!("struct pattern `{path}`"),
                         })
                         .with_span(span),
@@ -298,10 +289,7 @@ impl<'a> BodyChecker<'a> {
                     let Some(signature) = self.resolve_field(expected, &field.name) else {
                         self.diagnostics.push(
                             Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
-                                expected: display_type_id(
-                                    self.declarations.definitions(),
-                                    expected,
-                                ),
+                                expected: display_type_id(expected),
                                 found: format!("unknown field `{}`", field.name),
                             })
                             .with_span(
@@ -318,7 +306,7 @@ impl<'a> BodyChecker<'a> {
                     self.check_pattern(field.pattern, &signature.ty, env);
                 }
                 if !has_rest {
-                    let resolved_fields = identities.iter().copied().collect::<HashSet<_>>();
+                    let resolved_fields = identities.iter().cloned().collect::<HashSet<_>>();
                     let missing = self
                         .aggregates
                         .structure(&owner.declaration)
@@ -376,14 +364,11 @@ impl<'a> BodyChecker<'a> {
                 && let Some(alias) = self.pattern_alias(owner)
                 && alias.parameters.is_empty()
             {
-                return Some(
-                    self.aggregates
-                        .normalize_type(self.declarations.definitions(), &alias.target),
-                );
+                return Some(self.aggregates.normalize_type(&alias.target));
             }
             let enumeration = self.aggregates.enumeration(&variant.owner)?;
             return Some(TypeId::Enum(NominalType {
-                declaration: variant.owner,
+                declaration: variant.owner.clone(),
                 arguments: vec![expected.clone(); enumeration.generic_params.len()],
                 associated_types: Default::default(),
             }));

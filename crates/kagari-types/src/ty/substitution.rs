@@ -1,9 +1,6 @@
 //! Bounded binder substitution over executable types, without source inference.
 use crate::ty::{GenericBound, GenericParam, NominalTy, Ty};
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use std::collections::BTreeMap;
 
 pub const MAX_TYPE_DEPTH: usize = 64;
@@ -49,12 +46,10 @@ impl<'a> TypeSubstitution<'a> {
     }
 
     /// Substitute one binder layer and merge bounds in canonical semantic order.
-    /// The table must contain all resulting identities. Foreign or stale references,
-    /// excessive type depth/node counts and cancellation return an error.
+    /// Excessive type depth/node counts and cancellation return an error.
     pub fn apply_bounds(
         &self,
         bounds: &[GenericBound],
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
     ) -> Result<Vec<GenericBound>, TypeTransformError> {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
@@ -78,8 +73,8 @@ impl<'a> TypeSubstitution<'a> {
             })
             .collect::<Result<Vec<_>, TypeTransformError>>()?;
         // Substitution can reorder receivers or collapse distinct binder subjects.
-        // The scoped normalizer owns canonical ordering and constraint merging.
-        GenericBound::normalize(applied, definitions, cancel)
+        // The normalizer owns canonical ordering and constraint merging.
+        GenericBound::normalize(applied, cancel)
     }
 
     pub fn parameter(&self, owner: &DefinitionId, position: usize) -> Option<&'a Ty> {
@@ -113,7 +108,7 @@ impl<'a> TypeSubstitution<'a> {
 impl GenericParam {
     pub fn as_type(&self) -> Ty {
         Ty::Parameter {
-            owner: self.owner,
+            owner: self.owner.clone(),
             position: self.position,
         }
     }
@@ -275,12 +270,12 @@ impl<'a, 'b> Transform<'a, 'b> {
             return Err(TypeTransformError::LimitExceeded);
         }
         Ok(NominalTy {
-            declaration: ty.declaration,
+            declaration: ty.declaration.clone(),
             arguments: self.many(&ty.arguments, depth + 1, replace)?,
             associated_types: ty
                 .associated_types
                 .iter()
-                .map(|(id, ty)| Ok((*id, self.visit(ty, depth + 1, replace)?)))
+                .map(|(id, ty)| Ok((id.clone(), self.visit(ty, depth + 1, replace)?)))
                 .collect::<Result<_, _>>()?,
         })
     }
@@ -302,10 +297,10 @@ impl<'a, 'b> Transform<'a, 'b> {
         }
         Ok(match ty {
             Ty::Builtin(kind) => Ty::Builtin(*kind),
-            Ty::Host(id) => Ty::Host(*id),
-            Ty::SelfType(id) => Ty::SelfType(*id),
+            Ty::Host(id) => Ty::Host(id.clone()),
+            Ty::SelfType(id) => Ty::SelfType(id.clone()),
             Ty::Parameter { owner, position } => Ty::Parameter {
-                owner: *owner,
+                owner: owner.clone(),
                 position: *position,
             },
             Ty::Tuple(types) => Ty::Tuple(self.many(types, depth + 1, replace)?),
@@ -377,7 +372,7 @@ impl<'a, 'b> Transform<'a, 'b> {
                 Ty::Projection {
                     receiver: Box::new(receiver),
                     interface: Box::new(interface),
-                    member: *member,
+                    member: member.clone(),
                     arguments,
                 }
             }

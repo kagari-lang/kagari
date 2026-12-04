@@ -39,7 +39,7 @@ use kagari_bytecode::{
     },
     program::ModuleRef,
 };
-use kagari_common::{cancellation::CancellationToken, identity::map::DefinitionContext};
+use kagari_common::cancellation::CancellationToken;
 use kagari_contract::{ids::FunctionRef, types::PublicItem};
 use kagari_gc::{error::GcError, heap::Phase};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -253,11 +253,7 @@ impl Fixture {
             )
             .unwrap();
         let native = native.finish().unwrap();
-        let definitions = DefinitionContext::new().unwrap();
-        let (_snapshot, mut program) = free_function_program(&native.to_declaration())
-            .import_into(&definitions, &Default::default())
-            .unwrap()
-            .into_parts();
+        let mut program = free_function_program(&native.to_declaration());
         let application = &mut program.modules[0];
         let request = application
             .native_declarations
@@ -270,10 +266,7 @@ impl Fixture {
             .position(|decl| decl.function.name == "continued")
             .unwrap();
         let future = application.native_imports[request].signature.result.clone();
-        let role_module = role_declaration
-            .import_into(&definitions, &Default::default())
-            .unwrap()
-            .into_records();
+        let role_module = role_declaration.clone();
         let slots = vec![ValueType::HeapObject, ValueType::Str, ValueType::I32];
         let mut metadata = FunctionMetadata {
             params: slots[..2].to_vec(),
@@ -340,7 +333,7 @@ impl Fixture {
         });
         application.functions.push(function);
         program.modules.push(BytecodeModule {
-            identity: role_declaration.records().identity.clone(),
+            identity: role_declaration.identity.clone(),
             public_items: role_module
                 .types
                 .into_iter()
@@ -356,9 +349,7 @@ impl Fixture {
         let module_program = load_bytecode(
             &mut runtime,
             "owned-cleanup",
-            ProgramFixture::from(program)
-                .metadata(definitions.snapshot(), &Default::default())
-                .unwrap(),
+            ProgramFixture::from(program).build(),
         )
         .unwrap();
         let module = runtime.select_program(&module_program).unwrap();

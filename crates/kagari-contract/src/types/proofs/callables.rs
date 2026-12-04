@@ -1,4 +1,5 @@
 //! Recheck a concrete trait-member selection against carried implementation facts.
+use crate::types::identity::last_segment;
 use crate::{
     callable::{
         construction::requirements::constructions_valid,
@@ -65,7 +66,7 @@ impl ProofCatalog<'_> {
         {
             return Ok(false);
         }
-        for bound in substitution.apply_bounds(table.bounds(), &self.definitions, cancel)? {
+        for bound in substitution.apply_bounds(table.bounds(), cancel)? {
             if !self.constraints_hold(&bound.ty, &bound.constraints, assumptions, cancel)? {
                 return Ok(false);
             }
@@ -115,7 +116,7 @@ impl ProofCatalog<'_> {
         {
             return Ok(false);
         }
-        let bounds = substitution.apply_bounds(table.bounds(), &self.definitions, cancel)?;
+        let bounds = substitution.apply_bounds(table.bounds(), cancel)?;
         for bound in &bounds {
             if !self.constraints_hold(&bound.ty, &bound.constraints, assumptions, cancel)? {
                 return Ok(false);
@@ -131,15 +132,10 @@ impl ProofCatalog<'_> {
         )? {
             return Ok(false);
         }
-        let requirements = required_operations(
-            &bounds,
-            &|id| self.trait_contract(id),
-            cancel,
-            &self.definitions,
-        )?
-        .iter()
-        .map(|required| normalize_requirement(required, self, cancel))
-        .collect::<Result<Vec<_>, _>>()?;
+        let requirements = required_operations(&bounds, &|id| self.trait_contract(id), cancel)?
+            .iter()
+            .map(|required| normalize_requirement(required, self, cancel))
+            .collect::<Result<Vec<_>, _>>()?;
         if requirements.len() != selected.operations.len()
             || requirements.iter().any(|required| {
                 selected
@@ -157,12 +153,7 @@ impl ProofCatalog<'_> {
                 return Ok(false);
             }
         }
-        let Some(member) = self
-            .definitions
-            .resolve(required.member)
-            .ok()
-            .and_then(|view| view.last())
-        else {
+        let Some(member) = last_segment(&required.member) else {
             return Ok(false);
         };
         Ok(table
@@ -171,7 +162,6 @@ impl ProofCatalog<'_> {
                 &selected.implementation.arguments,
                 self.trait_contract(&required.interface.declaration),
                 parameters,
-                &self.definitions,
                 cancel,
             )?
             .is_some_and(|method| {
@@ -185,10 +175,7 @@ impl ProofCatalog<'_> {
             .is_some_and(|contract| {
                 contract.generic_params.len() == requirement.interface.arguments.len()
                     && contract.methods.iter().any(|method| {
-                        self.definitions
-                            .resolve(requirement.member)
-                            .ok()
-                            .and_then(|view| view.last())
+                        last_segment(&requirement.member)
                             .is_some_and(|member| member.name == method.name)
                             && method.generic_params.len() == requirement.arguments.len()
                     })
@@ -200,16 +187,10 @@ impl ProofCatalog<'_> {
         requirement: &NativeCallableRequirement,
         cancel: &CancellationToken,
     ) -> Result<Option<NativeCallableApplication>, TypeTransformError> {
-        let Some(member) = self
-            .definitions
-            .resolve(requirement.member)
-            .ok()
-            .and_then(|view| view.last())
-        else {
+        let Some(member) = last_segment(&requirement.member) else {
             return Ok(None);
         };
-        if self.definitions.parent(requirement.member)
-            != Ok(Some(requirement.interface.declaration))
+        if (requirement.member).parent() != Some(&requirement.interface.declaration)
             || member.kind != DefinitionKind::Method
             || member.occurrence != 0
             || !self.callable_requirement_valid(requirement)
@@ -243,7 +224,6 @@ impl ProofCatalog<'_> {
             self.contracts
                 .get(&requirement.interface.declaration)
                 .copied(),
-            &self.definitions,
             cancel,
         )?
         else {
@@ -258,7 +238,7 @@ impl ProofCatalog<'_> {
         for (param, argument) in method.generic_params.iter().zip(&requirement.arguments) {
             substitution.bind(&param.owner, param.position, argument);
         }
-        for bound in substitution.apply_bounds(&method.bounds, &self.definitions, cancel)? {
+        for bound in substitution.apply_bounds(&method.bounds, cancel)? {
             if !self.constraints_hold(&bound.ty, &bound.constraints, &[], cancel)? {
                 return Ok(None);
             }
@@ -273,9 +253,10 @@ impl ProofCatalog<'_> {
             result: normalize(&method.return_type)?,
         };
         let (instance, implementation) = {
-            let declaration = self
-                .definitions
-                .lookup_child(*table.declaration(), DefinitionKind::Method, member.name, 0)
+            let declaration = table
+                .declaration()
+                .child(DefinitionKind::Method, member.name, 0)
+                .ok()
                 .ok_or(TypeTransformError::InvalidContract)?;
             (
                 ConcreteFunctionIdentity {

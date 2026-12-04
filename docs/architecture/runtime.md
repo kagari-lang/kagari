@@ -125,8 +125,8 @@ Runtime has no standard-library dependency, including build/dev dependencies,
 examples and unit tests. Its generic storage, frame, reload, borrowing and cleanup
 witnesses author small application Native providers where necessary; Runtime tests
 never compile standard-provider implementation sources. Raw private instruction
-fixtures adopt identities into their receiving Runtime. External Program/artifact
-consumers retain detached preparation and its separate identity scope.
+fixtures link against their receiving Runtime. External Program/artifact
+consumers retain detached preparation without acquiring installation authority.
 
 Standard-provider source scenarios, Native/Serde consumer expansion, allocation
 contracts, library measurements and the host-trait example belong to kagari-stdlib.
@@ -204,15 +204,15 @@ for these types and the former field record; no ignored probe file is required.
 2. Runtime `Program` shares immutable bytecode, checked call/layout facts, bounded
    historical demands, optional immutable checked source/debug metadata.
    Preparation has no Runtime, script effects or installed Rust captures.
-3. Loading adopts declaration identities into the recipient scope without remapping
-   a complete executable image. Runtime checks its own installed providers and builds
-   local state, type admissions and final call bindings. Lazy statics stay lazy.
+3. Loading keeps the verified product's declaration names unchanged. Runtime checks
+   its own installed providers and builds installation-owned state, type admissions
+   and final call bindings. Lazy statics stay lazy.
 4. Publication commits current and prepared function links together. Host entry or
    resume admits authority; ordinary direct bytecode calls consume final entries.
 5. Each Runtime retains independent heap, statics, providers, scheduler and native
    eligibility even when products, native pages or preparation inputs are shared.
 
-Sources: [identity admission](../../crates/kagari-runtime/src/module/admission.rs),
+Sources: [layout admission](../../crates/kagari-runtime/src/module/layout_admission.rs),
 [load/publication](../../crates/kagari-runtime/src/loading.rs),
 [dispatch facts](../../crates/kagari-runtime/src/module/dispatch/facts.rs),
 [linked execution](../../crates/kagari-runtime/src/module/linked_execution.rs).
@@ -245,8 +245,7 @@ CurrentPublication { program: Arc<ProgramDescriptor>, root: Root<InstallationSta
 ExecutableModule { program: Arc<ProgramDescriptor>, slot: ModuleRef }
 ProgramDescriptor {
     code: VerifiedProgram,                       typed executable product association, no SDK downcast
-    definitions: Arc<DefinitionAdmission>,
-    dispatch: Arc<PublicationDispatch>,
+    dispatch: Arc<PublicationDispatch>,          includes publication correspondence
     retained_demands, layouts, layout_admissions, source,
     installation, root, modules, ...
 }
@@ -261,12 +260,13 @@ Staging bare VerifiedProgram backing adopts the already checked history once and
 saves that owner, so repeated queries preserve identity and exact-base replacement.
 It never fabricates Compilation inputs or an SDK preparation owner.
 
-Product DefinitionIds remain lexical. `DefinitionAdmission` supplies checked
-product/local correspondence; closed Runtime types and lexical binders keep explicit
-provenance. Shared pure dispatch/layout facts grant no recipient provider authority.
-Operation requirements and associated-output lookup compare admitted Runtime keys;
-their lexical witnesses and supplying type environments remain separate. Native
-selected calls retain their prepared scoped signatures, including native types
+Product `DefinitionId`s are declaration names, not Runtime-local handles.
+[`PublicationDefinitions`](../../crates/kagari-runtime/src/module/dispatch/identity.rs)
+records checked declaration correspondence within an installation. Shared pure
+dispatch/layout facts grant no recipient provider authority. Operation requirements
+and associated-output lookup use admitted keys; their lexical witnesses and supplying
+type environments retain explicit provenance. Selected Native calls retain their
+prepared signatures, including native types
 without script nominal origins. Enum value equality and hashing normalize the same
 nominal arguments and variant IDs; payload/layout admission still checks provenance.
 Local call entries contain generational keys and metadata, not strong predecessor

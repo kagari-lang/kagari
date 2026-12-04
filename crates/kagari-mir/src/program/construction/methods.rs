@@ -3,7 +3,7 @@
 use crate::function::{MirFunction, MirModule};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, table::DefinitionTable},
+    identity::{DefinitionKind, ModuleIdentity},
 };
 use kagari_contract::{
     callable::construction::ConstructionMethod,
@@ -50,7 +50,6 @@ impl<'a> ConstructionModule<'a> {
 /// the final closed graph using the same selection rules.
 pub fn construction_methods(
     modules: &[ConstructionModule<'_>],
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<Vec<ConstructionMethod>, TypeTransformError> {
     let mut methods = Vec::new();
@@ -73,7 +72,7 @@ pub fn construction_methods(
             }) else {
                 continue;
             };
-            let Some(table) = table.instantiate(&instance.arguments, &[], definitions) else {
+            let Some(table) = table.instantiate(&instance.arguments, &[]) else {
                 continue;
             };
             let Ty::Trait(interface) = &table.trait_type else {
@@ -85,7 +84,6 @@ pub fn construction_methods(
                     &module.abi.public_items,
                     &module.abi.trait_contracts,
                     &interface.declaration,
-                    definitions,
                 )
             }) else {
                 continue;
@@ -99,12 +97,11 @@ pub fn construction_methods(
                 else {
                     continue;
                 };
-                let Some(declaration) = definitions.lookup_child(
-                    instance.declaration,
-                    DefinitionKind::Method,
-                    &method.name,
-                    0,
-                ) else {
+                let Ok(declaration) =
+                    instance
+                        .declaration
+                        .child(DefinitionKind::Method, &method.name, 0)
+                else {
                     continue;
                 };
                 let selected = match &method.implementation {
@@ -125,12 +122,12 @@ pub fn construction_methods(
                             .chain(method.generic_params.iter().map(|p| p.as_type()))
                             .collect();
                         let identity = ConcreteFunctionIdentity {
-                            declaration,
+                            declaration: declaration.clone(),
                             arguments: if shared_receiver {
                                 (0..arguments.len())
                                     .map(|position| {
                                         GenericParam {
-                                            owner: declaration,
+                                            owner: declaration.clone(),
                                             position,
                                         }
                                         .as_type()

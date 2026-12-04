@@ -18,12 +18,8 @@ fn checked_field_types_belong_to_their_own_lowering() {
         .unwrap();
     let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
-    let authoring_old_facts = old
-        .file(file)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let old_facts = authoring_old_facts.records().facts();
+    let authoring_old_facts = old.file(file).unwrap().to_unverified();
+    let old_facts = authoring_old_facts.facts();
     let old_field = old_facts.lowered.module.structs[0].fields[0].id;
     sources
         .set(
@@ -34,8 +30,8 @@ fn checked_field_types_belong_to_their_own_lowering() {
         .unwrap();
     let new = analyze(&mut db, &sources);
     let new_file = new.file(file).unwrap();
-    let authoring_new_facts = new_file.to_unverified(&Default::default()).unwrap();
-    let new_facts = authoring_new_facts.records().facts();
+    let authoring_new_facts = new_file.to_unverified();
+    let new_facts = authoring_new_facts.facts();
     let new_field = new_facts.lowered.module.structs[0].fields[0].id;
     assert_ne!(old_field.arena(), new_field.arena());
     assert!(new_facts.typed.type_table.field_type(old_field).is_none());
@@ -46,16 +42,10 @@ fn checked_field_types_belong_to_their_own_lowering() {
     );
     assert!(new_facts.typed.type_table.field_type(new_field).is_some());
     let fresh = analyze(&mut AnalysisDatabase::default(), &sources);
-    let authoring_fresh = fresh
-        .file(file)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let fresh = authoring_fresh.records().facts();
+    let authoring_fresh = fresh.file(file).unwrap().to_unverified();
+    let fresh = authoring_fresh.facts();
     new_facts.typed.type_table.assert_same_source_facts(
-        authoring_new_facts.definitions(),
         &fresh.typed.type_table,
-        authoring_fresh.definitions(),
         new_facts.lowered.module.nodes.arena(),
         fresh.lowered.module.nodes.arena(),
     );

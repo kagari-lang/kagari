@@ -16,8 +16,6 @@ use kagari_runtime::{
     value::view::ValueView,
 };
 
-use kagari_common::identity::map::DefinitionContext;
-
 use kagari_types::scalar::BuiltinType;
 use std::sync::{
     Arc,
@@ -62,17 +60,12 @@ fn runtime_primitives_follow_installed_bodies_and_exact_signatures() {
                     .returns(Type::u64()),
             )
             .unwrap();
-        let id = function
-            .definitions()
-            .resolve(function.id())
-            .unwrap()
-            .to_name();
+        let id = function.id();
         builder.bind(function, binding).unwrap();
         modules.push((builder.finish().unwrap(), id));
     }
     let source =
         include_str!("../../../../../tests/fixtures/native/function-string-primitives.kgr");
-    let context = DefinitionContext::new().unwrap();
     let verified = VerifiedProgram::new(
         round_trip_program(compile_program(
             source,
@@ -83,7 +76,7 @@ fn runtime_primitives_follow_installed_bodies_and_exact_signatures() {
                 ),
             )),
         )),
-        &context,
+        &Default::default(),
     )
     .unwrap();
     // The same verified prepared instructions link separately in both runtimes.

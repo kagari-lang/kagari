@@ -25,7 +25,7 @@ fn main() -> i32 { val eraser: Erase = 0; eraser.erase(42, true).read() }
             Default::default(),
         )
         .unwrap();
-    let (context, artifact) = editable_artifact(artifact);
+    let artifact = editable_artifact(artifact);
     for mutation in 0..5 {
         let mut program = artifact.program.clone();
         let function = program
@@ -84,13 +84,8 @@ fn main() -> i32 { val eraser: Erase = 0; eraser.erase(42, true).read() }
             }
         }
         assert!(
-            BytecodeArtifact::from_program(
-                program,
-                Default::default(),
-                &context,
-                &Default::default()
-            )
-            .is_err(),
+            BytecodeArtifact::from_program(program, Default::default(), &Default::default())
+                .is_err(),
             "mutation {mutation}"
         );
     }

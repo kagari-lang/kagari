@@ -1,6 +1,5 @@
 //! Identity migration measurements; compile and allocator passes are separate.
 use kagari::engine::{KagariEngine, source::ArtifactOptions};
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
 use kagari_runtime::{
     Runtime,
     module::{VerifiedProgram, entry::ProgramEntry},
@@ -144,19 +143,11 @@ fn main() {
             )
             .unwrap()
     });
-    println!(
-        "artifact_bytes={}",
-        artifact
-            .records()
-            .to_bytes(artifact.definitions())
-            .unwrap()
-            .len()
-    );
-    let definitions = DefinitionContext::new().unwrap();
-    let (table, records) = artifact.into_parts();
-    let program = DefinitionMetadata::checked(table, records.program, &Default::default()).unwrap();
+    println!("artifact_bytes={}", artifact.to_bytes().unwrap().len());
+    let records = artifact;
+    let program = records.program;
     let verified = measure("verified_program", || {
-        VerifiedProgram::new(program.clone(), &definitions).unwrap()
+        VerifiedProgram::new(program.clone(), &Default::default()).unwrap()
     });
     drop(measure("runtime_creation", Runtime::default));
     let engine = standard_engine();

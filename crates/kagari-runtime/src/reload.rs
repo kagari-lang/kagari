@@ -13,8 +13,7 @@ mod types;
 pub mod updates;
 
 use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{map::DefinitionContext, mapping::DefinitionMappingError, table::DefinitionTable},
+    cancellation::CancellationToken, identity::references::DefinitionReferenceError,
 };
 
 use std::{collections::HashMap, sync::Arc};
@@ -53,12 +52,7 @@ pub fn prepare_program_update(
         .iter()
         .map(Arc::as_ref)
         .collect::<Vec<_>>();
-    contracts::validate(
-        &previous_modules,
-        &candidate_modules,
-        previous.definitions(),
-        candidate.definitions(),
-    )?;
+    contracts::validate(&previous_modules, &candidate_modules, cancel)?;
     updates::prepare_history(previous, history, candidate, cancel)
 }
 
@@ -120,14 +114,12 @@ impl ReloadValidationError {
 
 pub fn validate_load_candidate(
     bytecode: BytecodeProgram,
-    context: &DefinitionContext,
+    cancel: &CancellationToken,
 ) -> Result<VerifiedBytecodeProgram, ReloadValidationError> {
-    VerifiedBytecodeProgram::new(bytecode, context, &Default::default()).map_err(
-        |error| match error {
-            ArtifactValidationError::Bytecode(error) => ReloadValidationError::Bytecode(error),
-            error => ReloadValidationError::Artifact(error),
-        },
-    )
+    VerifiedBytecodeProgram::new(bytecode, cancel).map_err(|error| match error {
+        ArtifactValidationError::Bytecode(error) => ReloadValidationError::Bytecode(error),
+        error => ReloadValidationError::Artifact(error),
+    })
 }
 
 pub fn validate_reload_artifact_candidate(
@@ -135,10 +127,10 @@ pub fn validate_reload_artifact_candidate(
     artifact: KbcArtifact,
     compatibility: &ArtifactCompatibility,
     active_latest: Option<&ExecutableModule>,
-    context: &DefinitionContext,
+    cancel: &CancellationToken,
 ) -> Result<VerifiedArtifact, ReloadValidationError> {
     let artifact = artifact
-        .into_verified(compatibility, context, &Default::default())
+        .into_verified(compatibility, cancel)
         .map_err(ReloadValidationError::Artifact)?;
     validate_reload_target(active, active_latest)?;
     let bytecode = artifact.bytecode();
@@ -150,7 +142,7 @@ pub fn validate_reload_artifact_candidate(
         active,
         &program.modules[program.root.index()],
         program.modules.iter(),
-        bytecode.definitions(),
+        cancel,
     )?;
     updates::validate_bytecode(active, bytecode)?;
     Ok(artifact)
@@ -160,10 +152,10 @@ pub fn validate_reload_candidate(
     active: &ExecutableModule,
     candidate: BytecodeProgram,
     active_latest: Option<&ExecutableModule>,
-    context: &DefinitionContext,
+    cancel: &CancellationToken,
 ) -> Result<VerifiedBytecodeProgram, ReloadValidationError> {
     validate_reload_target(active, active_latest)?;
-    let verified = validate_load_candidate(candidate, context)?;
+    let verified = validate_load_candidate(candidate, cancel)?;
     let program = verified.program();
     if active.bytecode.identity == program.modules[program.root.index()].identity {
         exports::bytecode(active.verified_program(), &verified)?;
@@ -172,7 +164,7 @@ pub fn validate_reload_candidate(
         active,
         &program.modules[program.root.index()],
         program.modules.iter(),
-        verified.definitions(),
+        cancel,
     )?;
     updates::validate_bytecode(active, &verified)?;
     Ok(verified)
@@ -189,7 +181,7 @@ pub(crate) fn validate_verified_reload_candidate(
         active,
         &candidate.modules()[candidate.root().index()],
         candidate.modules().iter().map(|module| module.as_ref()),
-        candidate.definitions(),
+        &CancellationToken::default(),
     )?;
     Ok(ReloadAdmission {
         baseline: active.key(),
@@ -232,7 +224,7 @@ fn validate_reload_contracts<'a>(
     active: &ExecutableModule,
     root: &BytecodeModule,
     modules: impl ExactSizeIterator<Item = &'a BytecodeModule>,
-    definitions: &DefinitionTable,
+    cancel: &CancellationToken,
 ) -> Result<(), ReloadValidationError> {
     if active.bytecode.identity != root.identity {
         return Err(ReloadValidationError::ModuleIdentityMismatch {
@@ -247,24 +239,25 @@ fn validate_reload_contracts<'a>(
         .map(Arc::as_ref)
         .collect::<Vec<_>>();
     let candidate = modules.collect::<Vec<_>>();
-    contracts::validate(&current, &candidate, active.definitions(), definitions)
+    contracts::validate(&current, &candidate, cancel)
 }
 
-fn identity_error(error: DefinitionMappingError) -> ReloadValidationError {
+fn identity_error(error: DefinitionReferenceError) -> ReloadValidationError {
     ReloadValidationError::Runtime(RuntimeError::module_validation(error.to_string()))
 }
 
 pub fn public_abi_fingerprints_for_module(
     module: &BytecodeModule,
-    definitions: &DefinitionTable,
-) -> Result<Vec<PublicAbiFingerprint>, DefinitionMappingError> {
+) -> Result<Vec<PublicAbiFingerprint>, DefinitionReferenceError> {
     module
         .public_items
         .iter()
         .map(|item| {
             Ok(PublicAbiFingerprint {
-                name: item.fingerprint_name(definitions)?,
-                fingerprint: ArtifactFingerprint::of_public_item(item, definitions)?,
+                name: item
+                    .fingerprint_name()
+                    .map_err(|_| DefinitionReferenceError::InvalidContract)?,
+                fingerprint: ArtifactFingerprint::of_public_item(item)?,
             })
         })
         .collect()
@@ -317,9 +310,9 @@ mod epoch_tests {
             root: ModuleRef::new(0),
             modules: vec![BytecodeModule::default(); 1_025],
         }
-        .build(&DefinitionContext::new().unwrap());
+        .build();
         assert!(matches!(
-            validate_load_candidate(oversized, &DefinitionContext::new().unwrap()),
+            validate_load_candidate(oversized, &Default::default()),
             Err(ReloadValidationError::Artifact(
                 ArtifactValidationError::ResourceLimit(_)
             ))

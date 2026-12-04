@@ -16,10 +16,7 @@ use crate::{
     value::{carriers::RootedValue, view::ValueView},
 };
 use kagari_bytecode::instruction::BinaryOp;
-use kagari_common::identity::{
-    map::DefinitionContext,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::definition::DefinitionId;
 
 use kagari_types::{
     declaration::{
@@ -254,11 +251,10 @@ impl HostPathSegment {
     }
 }
 
-/// Scoped path segments plus physical type slots from the receiving runtime.
-/// Registration imports identities, validates the complete contract, then publishes.
+/// Declared path segments plus physical type slots from the receiving runtime.
+/// Registration validates the complete contract against installed schemas.
 #[derive(Debug, Clone)]
 pub struct HostPathDescriptorRegistration {
-    pub definitions: DefinitionTable,
     pub root_type: TypeId,
     pub result_type: TypeId,
     pub segments: Vec<HostPathSegmentDeclaration>,
@@ -287,7 +283,6 @@ impl HostPathDescriptor {
         registration: HostPathDescriptorRegistration,
         segments: Vec<HostPathSegment>,
         contract: &HostPathContract,
-        definitions: &DefinitionTable,
         declaration: HostPathDeclaration,
     ) -> Result<Self, RuntimeError> {
         validate_path_access(registration.access, "path descriptor")?;
@@ -321,7 +316,7 @@ impl HostPathDescriptor {
             current_type = segment.result_type();
         }
         let abi_fingerprint = contract
-            .fingerprint(definitions)
+            .fingerprint()
             .map(AbiFingerprint)
             .map_err(|error| RuntimeError::typed_path_validation(error.to_string()))?;
         Ok(Self {
@@ -923,7 +918,6 @@ impl<'a> HostCallContext<'a> {
 
 #[derive(Debug)]
 pub struct HostRegistry {
-    definitions: DefinitionContext,
     owner: HostRegistryId,
     next_path_descriptor_id: usize,
     type_declarations: HashMap<DefinitionId, TypeId>,

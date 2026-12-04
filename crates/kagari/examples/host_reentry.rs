@@ -9,7 +9,7 @@ use kagari::{
     program::Program,
 };
 use kagari_bytecode::module::CallableTarget;
-use kagari_common::identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata};
+use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_runtime::{
     Runtime,
     error::RuntimeError,
@@ -49,17 +49,11 @@ impl ExecutionObserver for StackDepth {
                     CallableTarget::Script(_) => frame.function().unwrap().name.clone(),
                     CallableTarget::Native(import) => {
                         let owner = frame.loaded();
-                        owner
-                            .definitions()
-                            .resolve(
-                                owner.bytecode.native_imports[import.index()]
-                                    .instance
-                                    .declaration,
-                            )
-                            .expect("checked Native declaration")
-                            .last()
+                        owner.bytecode.native_imports[import.index()]
+                            .instance
+                            .declaration
+                            .name()
                             .expect("checked Native name")
-                            .name
                             .to_owned()
                     }
                 })
@@ -172,16 +166,11 @@ fn main() {
     bindings
         .bind_contract(
             NativeTarget::Function { name: "notify" },
-            move |signature, _| {
-                DefinitionMetadata::checked(
-                    signature.definitions().clone(),
-                    NativeCallableContract {
-                        host_policy: Some(notify_policy),
-                        ..Default::default()
-                    },
-                    &Default::default(),
-                )
-                .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))
+            move |_, _| {
+                Ok(NativeCallableContract {
+                    host_policy: Some(notify_policy),
+                    ..Default::default()
+                })
             },
             PendingBinding::implementation(notify),
         )

@@ -1,6 +1,6 @@
 //! Materialize native method contracts while the checked source catalog is available.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::{identity::table::DefinitionId, span::Span};
+use kagari_common::{identity::definition::DefinitionId, span::Span};
 use kagari_contract::{
     callable::generic::GenericBody, native_import::NativeImport, types::ConcreteFunctionIdentity,
 };
@@ -31,18 +31,13 @@ impl InstancePlanner<'_> {
         }
         let mut import = self.native_target_import(declaration, arguments, span)?;
         let instance = import.instance.clone();
-        let parent = self
-            .definitions()
-            .parent(*declaration)
-            .ok()
-            .flatten()
-            .ok_or_else(invalid)?;
-        if let Some(implementation) = self.catalog.implementation_signature(&parent) {
+        let parent = declaration.parent().ok_or_else(invalid)?;
+        if let Some(implementation) = self.catalog.implementation_signature(parent) {
             let count = implementation.generic_params.len();
             if arguments.len() < count {
                 return Err(invalid());
             }
-            self.record_interface(&parent, &arguments[..count], span)?;
+            self.record_interface(parent, &arguments[..count], span)?;
         }
         if self
             .native_targets
@@ -55,7 +50,7 @@ impl InstancePlanner<'_> {
             self.charge_layout_instance(span)?;
         }
         import.callables = self.native_callables(&mut import, span)?;
-        if !import.structurally_valid(&self.definitions()) {
+        if !import.structurally_valid() {
             return Err(invalid());
         }
         self.native_targets.push(import);
@@ -84,7 +79,7 @@ impl InstancePlanner<'_> {
         };
         let arguments = self.arguments(arguments, &Default::default(), span)?;
         let instance = ConcreteFunctionIdentity {
-            declaration: *declaration,
+            declaration: declaration.clone(),
             arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
         };
         let parameters = self.native_parameters(&instance)?;
@@ -101,18 +96,10 @@ impl InstancePlanner<'_> {
             let ty = substitution
                 .apply(ty, &self.options.cancel)
                 .map_err(|_| invalid())?;
-            Ok(self.encode_type(
-                &self
-                    .catalog
-                    .normalize_type(&self.definitions(), &raise_type(&ty)),
-            ))
+            Ok(self.encode_type(&self.catalog.normalize_type(&raise_type(&ty))))
         };
         let requirements = substitution
-            .apply_bounds(
-                &declared.function.bounds,
-                &self.definitions(),
-                &self.options.cancel,
-            )
+            .apply_bounds(&declared.function.bounds, &self.options.cancel)
             .map_err(|_| invalid())?;
         let import = NativeImport {
             receiver_access: declared.function.method_policy.receiver_access,
@@ -132,7 +119,7 @@ impl InstancePlanner<'_> {
             },
             requirements,
             instance,
-            binding: *binding,
+            binding: binding.clone(),
             callables: vec![],
         };
         Ok(import)
@@ -158,14 +145,14 @@ impl InstancePlanner<'_> {
             match ty {
                 Ty::Parameter { owner, position } => {
                     let parameter = GenericParam {
-                        owner: *owner,
+                        owner: owner.clone(),
                         position: *position,
                     };
                     if !parameters
                         .iter()
                         .any(|parameter: &GenericParam| parameter.owner == *owner)
                     {
-                        parameters.extend(self.native_parameter_scope(*owner)?);
+                        parameters.extend(self.native_parameter_scope(owner.clone())?);
                     }
                     if !parameters.contains(&parameter) {
                         return Err(MirLoweringError::MissingBinding(
@@ -214,10 +201,10 @@ impl InstancePlanner<'_> {
         &self,
         instance: &ConcreteFunctionIdentity,
     ) -> Option<Vec<GenericParam>> {
-        let owner = self.definitions().parent(instance.declaration).ok()??;
+        let owner = instance.declaration.parent()?;
         let outer = self
             .catalog
-            .implementation_signature(&owner)?
+            .implementation_signature(owner)?
             .generic_params
             .len();
         let (receiver, method) = instance.arguments.split_at_checked(outer)?;
@@ -231,7 +218,7 @@ impl InstancePlanner<'_> {
             .enumerate()
             .map(|(position, ty)| {
                 let parameter = GenericParam {
-                    owner: instance.declaration,
+                    owner: instance.declaration.clone(),
                     position,
                 };
                 (ty == &parameter.as_type()).then_some(parameter)
@@ -244,10 +231,7 @@ impl InstancePlanner<'_> {
         owner: DefinitionId,
     ) -> Result<Vec<GenericParam>, MirLoweringError> {
         let invalid = || MirLoweringError::MissingBinding("native application binder owner");
-        let definitions = self.definitions();
-        let count = if let Some((implementation, method)) =
-            self.catalog.default_method(&definitions, &owner)
-        {
+        let count = if let Some((implementation, method)) = self.catalog.default_method(&owner) {
             let contract = self.catalog.trait_(&method.owner).ok_or_else(invalid)?;
             // Selected defaults rebind the trait's method parameters after the
             // implementation parameters, not after the trait's applied arguments.
@@ -259,7 +243,7 @@ impl InstancePlanner<'_> {
                     .ok_or_else(invalid)?
         } else if let Some(native) = self.native_declaration(&owner) {
             native.function.generic_params.len()
-        } else if let Some(module) = self.declaration_module(owner)
+        } else if let Some(module) = self.declaration_module(&owner)
             && let Some(ResolvedName::Function(id)) = module
                 .environment()
                 .declarations()
@@ -288,7 +272,10 @@ impl InstancePlanner<'_> {
         // Shared entries canonically own their declaration's ordered binders;
         // source signatures can still refer to enclosing declaration owners.
         Ok((0..count)
-            .map(|position| GenericParam { owner, position })
+            .map(|position| GenericParam {
+                owner: owner.clone(),
+                position,
+            })
             .collect())
     }
 }
@@ -309,10 +296,8 @@ mod tests {
     ))]
     fn nested_native_application_retains_unused_leading_binder(#[case] source: &str) {
         let program = common::bytecode_ok(source);
-        let definitions = program.definitions();
         let mut nested = 0;
         for import in program
-            .records()
             .modules
             .iter()
             .flat_map(|module| &module.native_imports)
@@ -324,7 +309,7 @@ mod tests {
                 continue;
             };
             assert_eq!(
-                definitions.resolve(*owner).unwrap().last().unwrap().name,
+                owner.name().unwrap(),
                 "pack"
             );
             assert_eq!(
@@ -340,7 +325,7 @@ mod tests {
                     }
                 ]
             );
-            assert!(import.structurally_valid(definitions));
+            assert!(import.structurally_valid());
             nested += 1;
         }
         assert!(

@@ -20,7 +20,7 @@ use blake3::Hasher;
 use kagari_bytecode::artifact::{ArtifactBuildOptions, KAGARI_COMPILER_FINGERPRINT};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata, table::DefinitionId},
+    identity::{ModuleIdentity, PackageId, definition::DefinitionId},
 };
 use kagari_compiler::source::lower::instances::MirLoweringOptions;
 use kagari_core_source::{add_foundation, foundation_fingerprint, packaged_modules};
@@ -50,7 +50,7 @@ pub(super) fn analysis_error(error: AnalysisError) -> EmbeddingError {
             message: format!("invalid inline source extent for {file:?}"),
         },
         AnalysisError::Identity(error) => EmbeddingError::Source {
-            message: format!("invalid analysis definition metadata: {error}"),
+            message: format!("invalid analysis definition: {error}"),
         },
         AnalysisError::ModuleIdentity(error) => EmbeddingError::Source {
             message: error.to_string(),
@@ -554,7 +554,7 @@ impl KagariEngine {
         &self,
         checked: &CheckedModule,
         options: ArtifactOptions,
-    ) -> CompileResult<DefinitionMetadata<BytecodeArtifact>> {
+    ) -> CompileResult<BytecodeArtifact> {
         Compilation::lower(checked, &options.lowering)?.export(options)
     }
 
@@ -562,7 +562,7 @@ impl KagariEngine {
         &self,
         source: SourceFile,
         artifact_options: ArtifactOptions,
-    ) -> CompileResult<DefinitionMetadata<BytecodeArtifact>> {
+    ) -> CompileResult<BytecodeArtifact> {
         let checked = self
             .analyze_source(source, &artifact_options.lowering.cancel)?
             .check(&artifact_options.lowering.cancel)?;

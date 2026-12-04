@@ -3,7 +3,7 @@
 use crate::imports::solver::ImportSolveError;
 use kagari_common::{
     cancellation::Cancelled,
-    identity::{ModuleIdentityError, mapping::DefinitionMappingError},
+    identity::{ModuleIdentityError, references::DefinitionReferenceError},
 };
 use kagari_source::identity::FileId;
 use kagari_types::declaration::module::DeclarationError;
@@ -17,15 +17,15 @@ pub enum AnalysisError {
     /// An inline source owner exceeds the path representation limit.
     #[error("invalid module identity: {0}")]
     ModuleIdentity(#[from] ModuleIdentityError),
-    /// Cooperative cancellation interrupted preparation or identity mapping.
+    /// Cooperative cancellation interrupted analysis preparation.
     #[error("analysis cancelled")]
     Cancelled,
     /// Import fixed-point preparation failed without publishing partial facts.
     #[error("{0}")]
     Imports(ImportSolveError),
-    /// Scoped/portable definition metadata could not be mapped consistently.
-    #[error("invalid analysis identity metadata: {0}")]
-    Identity(DefinitionMappingError),
+    /// A declaration identity or reference could not be represented or validated.
+    #[error("invalid analysis definition: {0}")]
+    Identity(DefinitionReferenceError),
     /// Invalid Native API or reserved language constructor declaration.
     #[error("invalid installed native API: {0}")]
     NativeApi(#[from] DeclarationError),
@@ -37,10 +37,10 @@ impl From<Cancelled> for AnalysisError {
     }
 }
 
-impl From<DefinitionMappingError> for AnalysisError {
-    fn from(error: DefinitionMappingError) -> Self {
+impl From<DefinitionReferenceError> for AnalysisError {
+    fn from(error: DefinitionReferenceError) -> Self {
         match error {
-            DefinitionMappingError::Cancelled => Self::Cancelled,
+            DefinitionReferenceError::Cancelled => Self::Cancelled,
             error => Self::Identity(error),
         }
     }

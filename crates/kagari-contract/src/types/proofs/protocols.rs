@@ -1,4 +1,5 @@
 //! Validate generated protocol functions against carried declarations and bounds.
+use crate::types::identity::last_segment;
 use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use {
     crate::{
@@ -29,7 +30,7 @@ impl ProofCatalog<'_> {
         assumptions: &[GenericBound],
         cancel: &CancellationToken,
     ) -> Result<Option<Signature>, TypeTransformError> {
-        let Some((_, expected)) = adapter_contract(required, &self.definitions) else {
+        let Some((_, expected)) = adapter_contract(required) else {
             return Ok(None);
         };
         if !self.callable_requirement_valid(required)
@@ -42,11 +43,7 @@ impl ProofCatalog<'_> {
             return Ok(None);
         };
         let Some(method) = contract.methods.iter().find(|method| {
-            self.definitions
-                .resolve(required.member)
-                .ok()
-                .and_then(|view| view.last())
-                .is_some_and(|member| member.name == method.name)
+            last_segment(&required.member).is_some_and(|member| member.name == method.name)
         }) else {
             return Ok(None);
         };
@@ -64,7 +61,7 @@ impl ProofCatalog<'_> {
             substitution.bind(&parameter.owner, parameter.position, argument);
         }
         substitution.bind_receiver(&required.interface.declaration, &required.receiver);
-        for bound in substitution.apply_bounds(&method.bounds, &self.definitions, cancel)? {
+        for bound in substitution.apply_bounds(&method.bounds, cancel)? {
             if !self.constraints_hold(&bound.ty, &bound.constraints, assumptions, cancel)? {
                 return Ok(None);
             }
@@ -90,22 +87,23 @@ impl ProofCatalog<'_> {
         if selected.origin == NativeCallableOrigin::Implementation {
             return Ok(self.select_callable(required, cancel)?.as_ref() == Some(selected));
         }
-        let Some((kind, _)) = adapter_contract(required, &self.definitions) else {
+        let Some((kind, _)) = adapter_contract(required) else {
             return Ok(false);
         };
         let declaration = &selected.instance.declaration;
         Ok(selected.requirement == *required
             && selected.implementation == CallableImplementation::Script
             && selected.effects == EffectSet::native_call()
-            && selected.instance.arguments == adapter_arguments(required, &self.definitions)
-            && self.definitions.resolve(*declaration).is_ok_and(|view| {
-                view.segments().count() == 1
-                    && view.last().is_some_and(|part| {
+            && selected.instance.arguments == adapter_arguments(required)
+            && {
+                let view = &declaration;
+                view.depth() == 1
+                    && last_segment(view).is_some_and(|part| {
                         part.kind == DefinitionKind::Function
                             && part.occurrence == 0
                             && part.name == format!("$derived_{}", kind.name())
                     })
-            })
+            }
             && self
                 .implicit_callable_signature(required, &[], cancel)?
                 .as_ref()

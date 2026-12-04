@@ -1,11 +1,8 @@
-//! Contract tests for source-free presentation vocabulary and retained scopes.
+//! Contract tests for source-free presentation vocabulary and portable names.
 
 use crate::disassembly::presentation::{DisplayContext, effects, physical, quoted};
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity,
-    table::{DefinitionId, DefinitionTableBuilder},
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::effects::EffectSet;
 use kagari_types::{
     range::RangeKind,
@@ -18,13 +15,8 @@ fn module() -> ModuleIdentity {
     ModuleIdentity::new("game", ["model"]).unwrap()
 }
 
-fn child(
-    definitions: &mut DefinitionTableBuilder,
-    owner: DefinitionId,
-    kind: DefinitionKind,
-    name: &str,
-) -> DefinitionId {
-    definitions.intern_child(owner, kind, name, 0).unwrap()
+fn child(owner: &DefinitionId, kind: DefinitionKind, name: &str) -> DefinitionId {
+    owner.child(kind, name, 0).unwrap()
 }
 
 fn i32_ty() -> Ty {
@@ -32,32 +24,24 @@ fn i32_ty() -> Ty {
 }
 
 #[test]
-fn identity_and_associated_binding_order_are_independent_of_interning_order() {
+fn identity_and_associated_binding_order_are_independent_of_construction_order() {
     let render = |reverse: bool| {
-        let mut definitions = DefinitionTableBuilder::new().unwrap();
-        let root = definitions.intern_root(&module()).unwrap();
-        let owner = child(&mut definitions, root, DefinitionKind::Trait, "Convert");
+        let root = DefinitionId::root(module()).unwrap();
+        let owner = child(&root, DefinitionKind::Trait, "Convert");
         let names = if reverse { ["Z", "A"] } else { ["A", "Z"] };
         let mut bindings = BTreeMap::new();
         for name in names {
-            let id = child(
-                &mut definitions,
-                owner,
-                DefinitionKind::AssociatedType,
-                name,
-            );
+            let id = child(&owner, DefinitionKind::AssociatedType, name);
             bindings.insert(id, i32_ty());
         }
-        let duplicate = definitions
-            .intern_child(root, DefinitionKind::Function, "generated", 2)
+        let duplicate = root
+            .child(DefinitionKind::Function, "generated", 2)
             .unwrap();
-        let table = definitions.freeze();
-        let display = DisplayContext {
-            definitions: &table,
-        };
+
+        let display = DisplayContext;
         (
             display.module(&module()),
-            display.definition(duplicate),
+            display.definition(&duplicate),
             display.ty(&Ty::Trait(NominalTy {
                 declaration: owner,
                 arguments: vec![i32_ty()],
@@ -77,27 +61,19 @@ fn identity_and_associated_binding_order_are_independent_of_interning_order() {
 
 #[test]
 fn generic_projection_preserves_owner_receiver_interface_member_and_arguments() {
-    let mut definitions = DefinitionTableBuilder::new().unwrap();
-    let root = definitions.intern_root(&module()).unwrap();
-    let owner = child(&mut definitions, root, DefinitionKind::Function, "convert");
-    let interface = child(&mut definitions, root, DefinitionKind::Trait, "Convert");
-    let member = child(
-        &mut definitions,
-        interface,
-        DefinitionKind::AssociatedType,
-        "Output",
-    );
-    let table = definitions.freeze();
-    let display = DisplayContext {
-        definitions: &table,
-    };
+    let root = DefinitionId::root(module()).unwrap();
+    let owner = child(&root, DefinitionKind::Function, "convert");
+    let interface = child(&root, DefinitionKind::Trait, "Convert");
+    let member = child(&interface, DefinitionKind::AssociatedType, "Output");
+
+    let display = DisplayContext;
     let ty = Ty::Projection {
-        arguments: vec![Ty::SelfType(interface), Ty::Tuple(vec![i32_ty()])],
+        arguments: vec![Ty::SelfType(interface.clone()), Ty::Tuple(vec![i32_ty()])],
         receiver: Box::new(Ty::Parameter { owner, position: 3 }),
         interface: Box::new(NominalTy {
             declaration: interface,
             arguments: vec![Ty::Builtin(BuiltinType::String)],
-            associated_types: BTreeMap::from([(member, i32_ty())]),
+            associated_types: BTreeMap::from([(member.clone(), i32_ty())]),
         }),
         member,
     };
@@ -109,10 +85,9 @@ fn generic_projection_preserves_owner_receiver_interface_member_and_arguments() 
 
 #[test]
 fn nominal_categories_and_host_identity_remain_explicit() {
-    let mut definitions = DefinitionTableBuilder::new().unwrap();
-    let root = definitions.intern_root(&module()).unwrap();
-    let mut nominal = |kind| NominalTy {
-        declaration: child(&mut definitions, root, kind, "Item"),
+    let root = DefinitionId::root(module()).unwrap();
+    let nominal = |kind| NominalTy {
+        declaration: child(&root, kind, "Item"),
         arguments: vec![],
         associated_types: BTreeMap::new(),
     };
@@ -134,19 +109,12 @@ fn nominal_categories_and_host_identity_remain_explicit() {
             "trait game::model::Item",
         ),
         (
-            Ty::Host(child(
-                &mut definitions,
-                root,
-                DefinitionKind::HostType,
-                "Item",
-            )),
+            Ty::Host(child(&root, DefinitionKind::HostType, "Item")),
             "host game::model::Item",
         ),
     ];
-    let table = definitions.freeze();
-    let display = DisplayContext {
-        definitions: &table,
-    };
+
+    let display = DisplayContext;
     for (ty, expected) in cases {
         assert_eq!(display.ty(&ty), expected);
     }
@@ -154,10 +122,7 @@ fn nominal_categories_and_host_identity_remain_explicit() {
 
 #[test]
 fn containers_functions_and_ranges_keep_all_type_facts() {
-    let table = DefinitionTableBuilder::new().unwrap().freeze();
-    let display = DisplayContext {
-        definitions: &table,
-    };
+    let display = DisplayContext;
     let ty = Ty::Function {
         params: vec![
             Ty::Array(Box::new(i32_ty())),
@@ -181,10 +146,7 @@ fn containers_functions_and_ranges_keep_all_type_facts() {
 
 #[test]
 fn semantic_builtins_and_physical_representations_use_separate_vocabularies() {
-    let table = DefinitionTableBuilder::new().unwrap().freeze();
-    let display = DisplayContext {
-        definitions: &table,
-    };
+    let display = DisplayContext;
     for (builtin, expected) in [
         (BuiltinType::Never, "!"),
         (BuiltinType::Unit, "()"),

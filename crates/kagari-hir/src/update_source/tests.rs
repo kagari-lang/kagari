@@ -157,18 +157,18 @@ fn static_dynamic_calls_keep_local_facts_and_collection_limits_fail_closed() {
     budget.records = 0;
     assert_eq!(
         collect(&module, &mut budget),
-        Err(DefinitionMappingError::LimitExceeded)
+        Err(DefinitionReferenceError::LimitExceeded)
     );
     let mut budget = SourceBudget::new(&cancel);
     budget.bytes = 0;
     assert_eq!(
         collect(&module, &mut budget),
-        Err(DefinitionMappingError::LimitExceeded)
+        Err(DefinitionReferenceError::LimitExceeded)
     );
     cancel.cancel();
     assert_eq!(
         collect(&module, &mut SourceBudget::new(&cancel)),
-        Err(DefinitionMappingError::Cancelled)
+        Err(DefinitionReferenceError::Cancelled)
     );
 }
 */
@@ -218,7 +218,7 @@ fn identical_initializer_tokens_retain_direct_import_identity() {
         before_records.bodies[0].tokens,
         after_records.bodies[0].tokens
     );
-    for (program, records, path) in [
+    for (_program, records, path) in [
         (&before, &before_records, "left"),
         (&after, &after_records, "right"),
     ] {
@@ -229,8 +229,8 @@ fn identical_initializer_tokens_retain_direct_import_identity() {
         ] {
             assert!(records.bodies[0].facts.iter().any(|fact| fact.kind == kind
                 && fact.targets.iter().any(|target| {
-                    let resolved = program.root().definitions().resolve(*target).unwrap();
-                    resolved.last().unwrap().name == name && resolved.module().path_eq(&[path])
+                    let resolved = target;
+                    resolved.name().unwrap() == name && resolved.module().path_eq(&[path])
                 })));
         }
     }

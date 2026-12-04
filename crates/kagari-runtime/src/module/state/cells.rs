@@ -8,7 +8,7 @@ use crate::{
         state::compatibility,
     },
 };
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use std::collections::{HashMap, HashSet};
 
 /// Monotonic within one runtime; IDs are never reused after retirement.
@@ -68,7 +68,7 @@ impl ModuleStoreInner {
                     .ok_or_else(|| RuntimeError::resource_limit("static identity space"))?;
                 let id = CellId(next);
                 if bindings
-                    .insert(descriptor.contract.declaration, id)
+                    .insert(descriptor.contract.declaration.clone(), id)
                     .is_some()
                 {
                     return Err(RuntimeError::module_validation(
@@ -142,7 +142,7 @@ impl ModuleStore {
                     store.bound_cell(record, slot).ok_or_else(|| {
                         RuntimeError::module_validation("invalid baseline static binding")
                     })?;
-                    existing.insert(contract.declaration, record.bindings[slot]);
+                    existing.insert(contract.declaration.clone(), record.bindings[slot]);
                 }
             }
         }

@@ -22,7 +22,7 @@ use crate::{
     source::FunctionSourceTarget,
     value::carriers::RootedValue,
 };
-use kagari_common::identity::table::{DefinitionId, DefinitionTable};
+use kagari_common::identity::definition::DefinitionId;
 use kagari_types::ty::{GenericParam, Ty};
 
 /// Installed types expose public member evidence through the same resolver.
@@ -42,15 +42,9 @@ pub struct InherentMember {
 }
 
 impl InherentMember {
-    /// Returns the member ID in the retained receiver program's definition scope.
-    /// This identity does not replace the pinned generation or binding evidence.
+    /// Names the member without replacing its pinned receiver or binding evidence.
     pub fn declaration(&self) -> DefinitionId {
-        self.declaration
-    }
-
-    /// Borrows the retained scope for resolving or explicitly exporting the member ID.
-    pub fn definitions(&self) -> &DefinitionTable {
-        self.applied.owner().definitions()
+        self.declaration.clone()
     }
 }
 

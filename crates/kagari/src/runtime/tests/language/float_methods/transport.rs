@@ -3,7 +3,6 @@ use crate::{
     BytecodeArtifact, program::Compilation, runtime::tests::language::numeric_checks::NumericChecks,
 };
 use kagari_bytecode::{instruction::ConstantOperand, program::updates};
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
 use kagari_source::source::SourceFile;
 use rstest::rstest;
 
@@ -102,16 +101,12 @@ fn serialized_float_constants_reach_installed_to_bits_without_payload_changes(
     let checks = NumericChecks::new(checks);
     source.push_str(&checks.source());
     let compiler = engine();
-    let context = DefinitionContext::new().unwrap();
     let mut artifact = compiler
         .compile_to_artifact(
             SourceFile::new("float-constants.kgr", &source),
             Default::default(),
         )
-        .unwrap()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+        .unwrap();
     let root = &mut artifact.program.modules[artifact.program.root.index()];
     let mut replaced = 0;
     // Source cannot spell NaN payloads. Patch only this program's placeholders,
@@ -138,23 +133,14 @@ fn serialized_float_constants_reach_installed_to_bits_without_payload_changes(
     artifact.program.update_evidence = updates::project(
         &artifact.program.modules,
         &artifact.program.update_evidence,
-        &context.snapshot(),
-        &Default::default(),
-    )
-    .unwrap();
-    let artifact = BytecodeArtifact::from_program(
-        artifact.program,
-        Default::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
     let artifact =
-        DefinitionMetadata::checked(context.snapshot(), artifact, &Default::default()).unwrap();
-    let decoded =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
+        BytecodeArtifact::from_program(artifact.program, Default::default(), &Default::default())
             .unwrap();
-    let root = &decoded.records().program.modules[decoded.records().program.root.index()];
+    let decoded = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
+    let root = &decoded.program.modules[decoded.program.root.index()];
     let mut actual = root
         .constants
         .iter()

@@ -20,8 +20,9 @@ publication equally for source-built and source-free programs.
 segments. A package root has no segments; `mod combat` adds `"combat"`.
 The segments together may contain at most 65,535 UTF-8 bytes, excluding the
 package and display separators. Constructing, extending or decoding a longer
-path returns an error. The separate 64-segment limit is enforced at source,
-definition-table and decoding boundaries, not by in-memory construction.
+path returns an error. The separate 64-segment limit is enforced by source
+validation, declaration-name construction and portable decoding, not by
+`ModuleIdentity` construction itself.
 The wire record still contains the package string and a sequence of strings;
 shared storage, offsets and the process-local hash are not serialized.
 Physical source origins and file revisions are separate diagnostic inputs. Runtime

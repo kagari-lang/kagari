@@ -19,9 +19,9 @@ pub(super) fn matches_declaration(
     if (declaration.path_operation.is_some() && import.generic.is_some())
         || import.instance.declaration != declaration.declaration
         || import.receiver_access != function.method_policy.receiver_access
-        || function.implementation != CallableImplementation::Native(import.binding)
+        || function.implementation != CallableImplementation::Native(import.binding.clone())
         || import.instance.arguments.len() != function.generic_params.len()
-        || !import.structurally_valid(catalog.definitions())
+        || !import.structurally_valid()
     {
         return Ok(false);
     }
@@ -44,7 +44,7 @@ pub(super) fn matches_declaration(
             return Ok(false);
         }
     }
-    let bounds = substitution.apply_bounds(&function.bounds, catalog.definitions(), cancel)?;
+    let bounds = substitution.apply_bounds(&function.bounds, cancel)?;
     if bounds != import.requirements {
         return Ok(false);
     }

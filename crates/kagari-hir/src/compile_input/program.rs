@@ -23,8 +23,9 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        ModuleIdentity, definition::DefinitionId as DeclarationName, map::DefinitionContext,
-        mapping::DefinitionMappingError, metadata::DefinitionMetadata, table::DefinitionId,
+        ModuleIdentity,
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
     },
     span::Span,
 };
@@ -46,23 +47,39 @@ pub enum AdmissionError {
     /// The checked envelope lacks a required module/signature invariant.
     InvalidModule(&'static str),
     /// A source-declared Host type has no independent executable schema.
-    MissingHostSchema(DeclarationName),
+    MissingHostSchema(DefinitionId),
     /// A source-declared Native type has no independent executable storage evidence.
-    MissingNativeStorage(DeclarationName),
+    MissingNativeStorage(DefinitionId),
     /// An authored Native implementation has no independent executable declaration.
-    MissingNativeEvidence(DeclarationName),
-    /// Static provenance exceeded its shared budget or contained an invalid scoped fact.
-    Provenance(DefinitionMappingError),
+    MissingNativeEvidence(DefinitionId),
+    /// Static provenance exceeded its shared budget or contained a reference outside the checked closure.
+    Provenance(DefinitionReferenceError),
     /// A source body lacks matching ownership or positive completion evidence.
     InvalidBody { key: BodyKey, reason: &'static str },
 }
 
 impl AdmissionError {
-    pub(super) fn evidence_mapping(error: DefinitionMappingError) -> Self {
+    pub(super) fn invalid_evidence(error: DefinitionReferenceError) -> Self {
         match error {
-            DefinitionMappingError::Cancelled => Self::Cancelled,
-            _ => Self::InvalidModule("provider identity or contract missing from checked scope"),
+            DefinitionReferenceError::Cancelled => Self::Cancelled,
+            DefinitionReferenceError::LimitExceeded => {
+                Self::InvalidModule("definition reference limit exceeded")
+            }
+            DefinitionReferenceError::InvalidContract => {
+                Self::InvalidModule("definition reference or contract missing from checked scope")
+            }
         }
+    }
+}
+
+fn require_definition(
+    contains: &impl Fn(&DefinitionId) -> bool,
+    id: &DefinitionId,
+) -> Result<(), DefinitionReferenceError> {
+    if contains(id) {
+        Ok(())
+    } else {
+        Err(DefinitionReferenceError::InvalidContract)
     }
 }
 
@@ -98,14 +115,15 @@ impl<'a> CheckedModule<'a> {
     /// Bundled Core uses its separate binding contract.
     pub fn admitted_native_declaration(
         &self,
-        declaration: DefinitionId,
+        declaration: &DefinitionId,
     ) -> Option<&NativeDeclaration> {
-        self.admitted_natives.as_ref()?.get(&declaration)
+        self.admitted_natives.as_ref()?.get(declaration)
     }
 
     fn admit(
         module: &'a CheckedAnalysis,
-        evidence: Option<&DefinitionMetadata<ExecutableModule>>,
+        evidence: Option<&ExecutableModule>,
+        contains: &impl Fn(&DefinitionId) -> bool,
         cancel: &CancellationToken,
         budget: &mut SourceBudget<'_>,
     ) -> Result<Self, AdmissionError> {
@@ -124,7 +142,7 @@ impl<'a> CheckedModule<'a> {
                 ));
             }
         }
-        let provider = ProviderEvidence::admit(module, evidence, cancel)?;
+        let provider = ProviderEvidence::admit(module, evidence, contains, cancel)?;
         let mut result = Self {
             provider,
             admitted_natives: None,
@@ -135,13 +153,23 @@ impl<'a> CheckedModule<'a> {
             bodies: HashMap::default(),
         };
         result.admit_implementations(module, cancel)?;
-        result.admit_functions(module, cancel)?;
+        result.admit_functions(module, contains, cancel)?;
         result.admit_initializers(module, cancel)?;
-        result.provenance =
-            update_source::collect(module, budget).map_err(|error| match error {
-                DefinitionMappingError::Cancelled => AdmissionError::Cancelled,
+        result.provenance = update_source::collect(module, budget)
+            .and_then(|evidence| {
+                evidence
+                    .visit_definition_ids(&mut |id| require_definition(contains, id), cancel)?;
+                Ok(evidence)
+            })
+            .map_err(|error| match error {
+                DefinitionReferenceError::Cancelled => AdmissionError::Cancelled,
                 error => AdmissionError::Provenance(error),
             })?;
+        module
+            .typed
+            .type_table()
+            .visit_body_definition_ids(|id| require_definition(contains, id), cancel)
+            .map_err(AdmissionError::invalid_evidence)?;
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
         Ok(result)
     }
@@ -180,6 +208,7 @@ impl<'a> CheckedModule<'a> {
     fn admit_functions(
         &mut self,
         module: &'a CheckedAnalysis,
+        contains: &impl Fn(&DefinitionId) -> bool,
         cancel: &CancellationToken,
     ) -> Result<(), AdmissionError> {
         for function in &module.lowered.module.functions {
@@ -187,6 +216,16 @@ impl<'a> CheckedModule<'a> {
             let signature = module.typed.signatures().function(function.id).ok_or(
                 AdmissionError::InvalidModule("function signature missing from checked module"),
             )?;
+            let mut require_declaration = |id: &DefinitionId| require_definition(contains, id);
+            for ty in signature
+                .params
+                .iter()
+                .map(|param| &param.ty)
+                .chain([&signature.return_type])
+            {
+                ty.visit_definition_ids(&mut require_declaration, cancel)
+                    .map_err(AdmissionError::invalid_evidence)?;
+            }
             if signature.return_type.is_unresolved()
                 || signature
                     .params
@@ -425,7 +464,6 @@ impl<'a> CheckedModule<'a> {
 /// and lowerings instead of interpreting their numeric slots in the current module.
 pub struct CheckedCompilation<'a> {
     catalog: &'a NamespaceCatalog,
-    context: DefinitionContext,
     modules: Vec<CheckedModule<'a>>,
     root: &'a ModuleIdentity,
     by_identity: HashMap<&'a ModuleIdentity, usize>,
@@ -443,9 +481,10 @@ impl<'a> CheckedCompilation<'a> {
     /// [`AdmissionError::MissingNativeEvidence`] for authored declarations that need
     /// independent evidence. Reserved owner-local Native bindings instead match the
     /// independent Runtime ABI. Inconsistent completion, signatures or ownership return
-    /// invalid-module/body errors. Static
-    /// provenance validation shares one traversal budget across the closure; invalid
-    /// scoped references or exhaustion return [`AdmissionError::Provenance`].
+    /// invalid-module/body errors. Body fact references must name declarations in the
+    /// consuming module's reachable closure. Static provenance validation shares one
+    /// traversal budget across the closure; undeclared references or exhaustion return
+    /// [`AdmissionError::Provenance`].
     ///
     /// Failure returns no partial input. Admission never drops invalid unreachable
     /// bodies to admit a program, and does not repeat source type checking.
@@ -460,8 +499,8 @@ impl<'a> CheckedCompilation<'a> {
     ///
     /// Each key must be a unique source module identity in `program`'s checked closure.
     /// The record must name that canonical module and cover its authored Native
-    /// implementations and Host schemas. References may come from an independent
-    /// definition table. Trait defaults have one record, regardless of inheriting impls.
+    /// implementations and Host schemas. References must name declarations in the checked dependency closure. Trait
+    /// defaults have one record, regardless of inheriting impls.
     /// Names, exports and dependency edges come exclusively from `program`.
     /// Admission does not establish that a Runtime has a matching installation.
     ///
@@ -471,7 +510,7 @@ impl<'a> CheckedCompilation<'a> {
     /// owners, mismatched signatures/schemas, and invalid callable or path contracts.
     pub fn from_program_with_provider_evidence(
         program: &'a CheckedProgram,
-        evidence: &[(&ModuleIdentity, &DefinitionMetadata<ExecutableModule>)],
+        evidence: &[(&ModuleIdentity, &ExecutableModule)],
         cancel: &CancellationToken,
     ) -> Result<Self, AdmissionError> {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
@@ -493,8 +532,13 @@ impl<'a> CheckedCompilation<'a> {
         let mut root = None;
         let mut budget = SourceBudget::new(cancel);
         for module in program.modules() {
+            cancel.check().map_err(|_| AdmissionError::Cancelled)?;
             let identity = module.lowered.source.module_identity();
-            if module.definitions().lookup_root(identity).is_none() {
+            if module
+                .declarations
+                .root()
+                .is_none_or(|root| root.module() != identity)
+            {
                 return Err(AdmissionError::InvalidModule(
                     "module identity missing from checked scope",
                 ));
@@ -521,6 +565,7 @@ impl<'a> CheckedCompilation<'a> {
             let admitted = CheckedModule::admit(
                 module,
                 providers.get(identity).copied(),
+                &|id| module.aggregates.includes_module(id.module()) && program.declares(id),
                 cancel,
                 &mut budget,
             )?;
@@ -550,22 +595,12 @@ impl<'a> CheckedCompilation<'a> {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
         Ok(Self {
             catalog: &program.root().names.catalog,
-            context: program.root().definition_context(),
             modules,
             root: root.ok_or(AdmissionError::InvalidModule("root absent from closure"))?,
             by_identity,
             dependencies,
             exports: program.exports(),
         })
-    }
-
-    /// Shares the append-only definition allocator for generated compiler identities.
-    ///
-    /// Existing checked snapshots remain immutable. New identities are allocated
-    /// in their original scope; consumers must not replace this with a fresh context
-    /// or transfer local numeric IDs between independent compilations.
-    pub fn definition_context(&self) -> DefinitionContext {
-        self.context.clone()
     }
 
     /// Looks up a logical module only among the admitted members of this closure.

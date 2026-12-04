@@ -1,5 +1,6 @@
 use crate::layout::{EnumLayout, EnumVariantLayout, enum_abi_matches, validate_enum_layouts};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
+use kagari_common::identity::definition::DefinitionId;
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_types::{
     declaration::{
         TypeDef,
@@ -18,14 +19,14 @@ use {
     },
 };
 
-fn declaration(
-    context: &DefinitionContext,
-    kind: NativeTypeConstructor,
-) -> (ModuleIdentity, TypeDef) {
+fn declaration(kind: NativeTypeConstructor) -> (ModuleIdentity, TypeDef) {
     let path = kind.declaration();
-    let owner = context.intern(&path).unwrap();
+    let owner = path.clone();
     let generic_params: Vec<_> = (0..kind.arity())
-        .map(|position| GenericParam { owner, position })
+        .map(|position| GenericParam {
+            owner: owner.clone(),
+            position,
+        })
         .collect();
     let variants = Vec::new();
     (
@@ -53,35 +54,21 @@ fn native_type_templates_validate_arity_owner_and_physical_shape() {
         NativeTypeConstructor::Range(RangeKind::Full),
     ];
     for kind in constructors {
-        let context = DefinitionContext::new().unwrap();
-        let (module, ty) = declaration(&context, kind);
+        let (module, ty) = declaration(kind);
         let declaration = kind.declaration();
         assert_eq!(declaration.depth(), 1);
         assert_eq!(declaration.kind(), Some(DefinitionKind::NativeType));
         let valid = |ty: TypeDef| {
-            verify::validate(
-                &[PublicItem::Type(ty)],
-                &module,
-                &Default::default(),
-                &context.snapshot(),
-            )
-            .is_ok()
+            verify::validate(&[PublicItem::Type(ty)], &module, &Default::default()).is_ok()
         };
         assert!(valid(ty.clone()), "{kind:?}");
         if kind == NativeTypeConstructor::String {
             let other = ModuleIdentity::single_file("other.kgr");
-            let root = context.intern_root(&other).unwrap();
-            context
-                .intern_child(root, kind.declaration_kind(), &ty.name, 0)
-                .unwrap();
+            let root = DefinitionId::root(other.clone()).unwrap();
+            root.child(kind.declaration_kind(), &ty.name, 0).unwrap();
             assert!(
-                verify::validate(
-                    &[PublicItem::Type(ty.clone())],
-                    &other,
-                    &Default::default(),
-                    &context.snapshot()
-                )
-                .is_err(),
+                verify::validate(&[PublicItem::Type(ty.clone())], &other, &Default::default())
+                    .is_err(),
                 "correct shape, foreign owner"
             );
             let mut ordinary = ty.clone();
@@ -116,13 +103,9 @@ fn native_type_templates_validate_arity_owner_and_physical_shape() {
             wrong.generic_params.pop();
             assert!(!valid(wrong), "{kind:?}: missing generic argument");
             let mut wrong = ty.clone();
-            wrong.generic_params[0].owner = context
-                .intern_child(
-                    context.intern_root(&module).unwrap(),
-                    DefinitionKind::Struct,
-                    &ty.name,
-                    0,
-                )
+            wrong.generic_params[0].owner = DefinitionId::root(module.clone())
+                .unwrap()
+                .child(DefinitionKind::Struct, &ty.name, 0)
                 .unwrap();
             assert!(!valid(wrong), "{kind:?}: binder owner");
             let mut wrong = ty.clone();
@@ -131,7 +114,7 @@ fn native_type_templates_validate_arity_owner_and_physical_shape() {
         } else {
             let mut wrong = ty.clone();
             wrong.generic_params.push(GenericParam {
-                owner: context.intern_root(&module).unwrap(),
+                owner: DefinitionId::root(module.clone()).unwrap(),
                 position: 0,
             });
             assert!(!valid(wrong), "{kind:?}: unexpected generic argument");
@@ -148,16 +131,16 @@ fn native_type_templates_validate_arity_owner_and_physical_shape() {
 fn result_layouts_validate_payloads_and_reporting_facts() {
     let name = binding::result_declaration();
     let module = name.module().clone();
-    let context = DefinitionContext::new().unwrap();
-    let owner = context.intern(&name).unwrap();
-    let parameters = [0, 1].map(|position| GenericParam { owner, position });
-    let root = context.intern_root(&module).unwrap();
-    let payload = context
-        .intern_child(root, DefinitionKind::NativeType, "Payload", 0)
+    let owner = name.clone();
+    let parameters = [0, 1].map(|position| GenericParam {
+        owner: owner.clone(),
+        position,
+    });
+    let root = DefinitionId::root(module.clone()).unwrap();
+    let payload = root
+        .child(DefinitionKind::NativeType, "Payload", 0)
         .unwrap();
-    let wrong_kind = context
-        .intern_child(root, DefinitionKind::HostType, "Payload", 0)
-        .unwrap();
+    let wrong_kind = root.child(DefinitionKind::HostType, "Payload", 0).unwrap();
     let native_payload = |declaration| {
         Ty::NativeObject(NominalTy {
             declaration,
@@ -184,7 +167,7 @@ fn result_layouts_validate_payloads_and_reporting_facts() {
             .collect(),
     };
     let layout = EnumLayout {
-        declaration: owner,
+        declaration: owner.clone(),
         arguments: arguments.to_vec(),
         variants: ["Ok", "Err"]
             .into_iter()
@@ -192,47 +175,29 @@ fn result_layouts_validate_payloads_and_reporting_facts() {
             .map(|(slot, name)| EnumVariantLayout {
                 reports_failure: slot == 1,
                 shape: Default::default(),
-                declaration: context
-                    .intern_child(owner, DefinitionKind::Variant, name, 0)
-                    .unwrap(),
+                declaration: owner.child(DefinitionKind::Variant, name, 0).unwrap(),
                 payload: vec![arguments[slot].clone()],
             })
             .collect(),
     };
     // Identical member names, arguments and payloads under a different package.
-    let other = context
-        .intern_child(
-            context
-                .intern_root(&ModuleIdentity::single_file("lookalike"))
-                .unwrap(),
-            DefinitionKind::Enum,
-            "Result",
-            0,
-        )
+    let other = DefinitionId::root(ModuleIdentity::single_file("lookalike"))
+        .unwrap()
+        .child(DefinitionKind::Enum, "Result", 0)
         .unwrap();
     let mut lookalike = layout.clone();
-    lookalike.declaration = other;
+    lookalike.declaration = other.clone();
     for (variant, name) in lookalike.variants.iter_mut().zip(["Ok", "Err"]) {
-        variant.declaration = context
-            .intern_child(other, DefinitionKind::Variant, name, 0)
-            .unwrap();
+        variant.declaration = other.child(DefinitionKind::Variant, name, 0).unwrap();
     }
     let items = vec![PublicItem::Type(declaration)];
-    let table = context.snapshot();
     let cancel = Default::default();
-    assert!(verify::validate(&items, &module, &cancel, &table).is_ok());
+    assert!(verify::validate(&items, &module, &cancel).is_ok());
     let matches = |layout: &EnumLayout| {
-        enum_abi_matches(
-            std::slice::from_ref(layout),
-            &module,
-            &items,
-            &cancel,
-            &table,
-        )
-        .unwrap()
+        enum_abi_matches(std::slice::from_ref(layout), &module, &items, &cancel).unwrap()
     };
     let valid = |layout: &EnumLayout| {
-        validate_enum_layouts(std::slice::from_ref(layout), &[], &cancel, &table).is_ok()
+        validate_enum_layouts(std::slice::from_ref(layout), &[], &cancel).is_ok()
     };
     assert!(matches(&layout) && valid(&layout));
     let mut wrong = layout.clone();

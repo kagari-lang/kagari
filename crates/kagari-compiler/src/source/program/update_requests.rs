@@ -5,17 +5,20 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity,
-        map::DefinitionContext,
-        mapping::{DefinitionMapper, DefinitionMappingError, check_cancel},
-        metadata::DefinitionMetadata,
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::{DefinitionId, DefinitionTable, DefinitionTableError, DefinitionTableId},
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, check_cancel},
     },
 };
 use kagari_contract::{
     types::{
         ConcreteFunctionIdentity, PublicItem,
-        named::{NamedDeclaration, correspondence::DeclarationCorrespondence},
+        named::{
+            NamedDeclaration,
+            correspondence::{
+                DeclarationCorrespondence,
+                normalization::{DefinitionNormalization, NormalizeDefinitions},
+            },
+        },
         proofs::{ProofCatalog, implementation::Implementation},
     },
     updates::{BodyApplication, DemandEnvelope, DemandRequests, InterfaceRequest},
@@ -35,17 +38,17 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-/// Borrow only candidate proof facts, retaining the shared identity scope that also
-/// names historical caller binders. Historical declarations are not proof authority.
+/// Borrow candidate proof facts only; historical declarations are not proof authority.
 pub(super) fn proof_catalog<'a>(
     modules: &'a [VerifiedMirModule],
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<ProofCatalog<'a>, TypeTransformError> {
     let mut implementations = Vec::new();
     let mut contracts = Vec::new();
     for module in modules {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+        let root = DefinitionId::root(module.identity.clone())
+            .map_err(|_| TypeTransformError::InvalidContract)?;
         for item in &module.abi.public_items {
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
             match item {
@@ -53,12 +56,9 @@ pub(super) fn proof_catalog<'a>(
                     implementations.push(Implementation::Interface(table.as_ref()));
                 }
                 PublicItem::Trait(contract) => {
-                    let owner = definitions
-                        .lookup_root(&module.identity)
-                        .and_then(|root| {
-                            definitions.lookup_child(root, DefinitionKind::Trait, &contract.name, 0)
-                        })
-                        .ok_or(TypeTransformError::InvalidContract)?;
+                    let owner = root
+                        .child(DefinitionKind::Trait, &contract.name, 0)
+                        .map_err(|_| TypeTransformError::InvalidContract)?;
                     contracts.push((owner, contract));
                 }
                 _ => {}
@@ -69,7 +69,7 @@ pub(super) fn proof_catalog<'a>(
                 .abi
                 .trait_contracts
                 .iter()
-                .map(|contract| (contract.declaration, &contract.abi)),
+                .map(|contract| (contract.declaration.clone(), &contract.abi)),
         );
     }
     ProofCatalog::new(
@@ -79,107 +79,70 @@ pub(super) fn proof_catalog<'a>(
         modules
             .iter()
             .flat_map(|module| &module.abi.native_declarations),
-        definitions,
         cancel,
     )
 }
 
-/// Runtime supplies the metadata and its semantic implementation headers together.
-/// Only identities are imported here; an interned path never grants a callable target.
+/// Project historical implementation-owned demands onto the current authored headers.
+/// Ordinary declaration names are already portable; correspondence is not admission.
 pub(super) fn import_retained(
-    retained: &DefinitionMetadata<DemandEnvelope>,
+    retained: &DemandEnvelope,
     headers: &[NamedDeclaration],
     candidate: &[NamedDeclaration],
-    context: &DefinitionContext,
     cancel: &CancellationToken,
-) -> Result<DemandEnvelope, DefinitionMappingError> {
-    let mut correspondence = DeclarationCorrespondence::new()?;
-    let current = correspondence.import(
-        &candidate.to_vec(),
-        candidate.iter().cloned(),
-        &context.snapshot(),
-        cancel,
-    )?;
-    let old = correspondence.import(
-        retained.records(),
-        headers.iter().cloned(),
-        retained.definitions(),
-        cancel,
-    )?;
+) -> Result<DemandEnvelope, DefinitionReferenceError> {
+    let mut correspondence = DeclarationCorrespondence::new();
+    let current = correspondence.import(&candidate.to_vec(), candidate.iter().cloned(), cancel)?;
+    let old = correspondence.import(retained, headers.iter().cloned(), cancel)?;
     let mut targets = HashMap::new();
-    for (source, mapped) in candidate.iter().zip(current.records()) {
+    for (source, mapped) in candidate.iter().zip(current) {
         check_cancel(cancel)?;
         let entry = targets
             .entry(mapped.declaration)
-            .or_insert(Some(source.declaration));
-        if *entry != Some(source.declaration) {
-            // Equivalent inherent blocks can split or merge. Their unambiguous
-            // named children are mapped first; never pick an occurrence arbitrarily.
+            .or_insert(Some(&source.declaration));
+        if *entry != Some(&source.declaration) {
+            // Equivalent inherent blocks can split or merge. Prefer their unambiguous
+            // named children; never pick an occurrence arbitrarily.
             *entry = None;
         }
     }
-    let definitions = old.definitions();
-    let mut mapped = HashMap::new();
-    old.records().visit_definition_ids(
-        &mut |id| {
-            check_cancel(cancel)?;
-            if mapped.contains_key(id) {
-                return Ok(());
-            }
-            let view = definitions.resolve(*id)?;
-            let target = if view
-                .segments()
-                .next()
-                .is_some_and(|part| part.kind == DefinitionKind::Impl)
-            {
-                let mut ancestor = *id;
-                let mut suffix = Vec::new();
-                let parent = loop {
-                    if let Some(Some(target)) = targets.get(&ancestor) {
-                        break *target;
-                    }
-                    let view = definitions.resolve(ancestor)?;
-                    let segment = view.last().ok_or(DefinitionMappingError::InvalidContract)?;
-                    if segment.kind == DefinitionKind::Impl {
-                        return Err(DefinitionMappingError::InvalidContract);
-                    }
-                    suffix.push(segment);
-                    ancestor = definitions
-                        .parent(ancestor)?
-                        .ok_or(DefinitionMappingError::InvalidContract)?;
-                };
-                let mut target = parent;
-                for segment in suffix.into_iter().rev() {
-                    target = context.intern_child(
-                        target,
-                        segment.kind,
-                        segment.name,
-                        segment.occurrence,
-                    )?;
-                }
-                target
-            } else {
-                context.intern(&view.to_name())?
-            };
-            mapped.insert(*id, target);
-            Ok(())
-        },
-        cancel,
-    )?;
-    old.records().remap_definitions(&mut DefinitionMapper::new(
-        &mut |id| {
-            mapped
-                .get(id)
-                .copied()
-                .ok_or(DefinitionMappingError::InvalidContract)
-        },
-        &context.snapshot(),
+    old.normalize_definitions(&mut DefinitionNormalization::new(
+        &mut |id| project_retained(id, &targets, cancel),
         cancel,
     ))
 }
 
+fn project_retained(
+    id: &DefinitionId,
+    targets: &HashMap<DefinitionId, Option<&DefinitionId>>,
+    cancel: &CancellationToken,
+) -> Result<DefinitionId, DefinitionReferenceError> {
+    check_cancel(cancel)?;
+    let segments = id.segments();
+    if segments
+        .first()
+        .is_none_or(|part| part.kind != DefinitionKind::Impl)
+    {
+        return Ok(id.clone());
+    }
+    let mut ancestor = id;
+    while let Some(parent) = ancestor.parent() {
+        if let Some(Some(target)) = targets.get(ancestor) {
+            let mut target = (*target).clone();
+            for segment in &segments[ancestor.depth()..] {
+                check_cancel(cancel)?;
+                target = target
+                    .child(segment.kind, segment.name, segment.occurrence)
+                    .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+            }
+            return Ok(target);
+        }
+        ancestor = parent;
+    }
+    Err(DefinitionReferenceError::InvalidContract)
+}
+
 pub(super) struct RequestQueue {
-    scope: DefinitionTableId,
     modules: HashMap<ModuleIdentity, ModuleRequests>,
 }
 
@@ -220,11 +183,7 @@ impl RequestCursor {
 
 impl RequestQueue {
     pub fn new(compilation: &CheckedCompilation<'_>) -> Self {
-        let root = compilation
-            .module(compilation.root())
-            .expect("checked root module");
         Self {
-            scope: root.environment().definitions().id(),
             modules: compilation
                 .modules()
                 .iter()
@@ -279,62 +238,40 @@ impl RequestQueue {
 
     fn declaration_requests(
         &mut self,
-        id: DefinitionId,
-        definitions: &DefinitionTable,
+        id: &DefinitionId,
     ) -> Result<&mut DemandRequests, MirLoweringError> {
-        self.check_scope(definitions)?;
-        let owner = definitions
-            .resolve(id)
-            .map_err(DefinitionMappingError::from)?
-            .module();
+        let owner = id.module();
         Ok(&mut self.module_mut(owner)?.requests)
-    }
-
-    fn check_scope(&self, definitions: &DefinitionTable) -> Result<(), MirLoweringError> {
-        if self.scope != definitions.id() {
-            return Err(DefinitionMappingError::from(DefinitionTableError::ForeignTable).into());
-        }
-        Ok(())
     }
 
     pub fn function(
         &mut self,
         instance: ConcreteFunctionIdentity,
-        definitions: &DefinitionTable,
     ) -> Result<bool, MirLoweringError> {
-        let requests = self.declaration_requests(instance.declaration, definitions)?;
+        let requests = self.declaration_requests(&instance.declaration)?;
         Ok(insert(&mut requests.functions, instance))
     }
 
     pub fn construction(
         &mut self,
         instance: ConcreteFunctionIdentity,
-        definitions: &DefinitionTable,
     ) -> Result<bool, MirLoweringError> {
-        let requests = self.declaration_requests(instance.declaration, definitions)?;
+        let requests = self.declaration_requests(&instance.declaration)?;
         Ok(insert(&mut requests.constructions, instance))
     }
 
-    pub fn shared(
-        &mut self,
-        application: BodyApplication,
-        definitions: &DefinitionTable,
-    ) -> Result<bool, MirLoweringError> {
-        let requests = self.declaration_requests(application.body.declaration, definitions)?;
+    pub fn shared(&mut self, application: BodyApplication) -> Result<bool, MirLoweringError> {
+        let requests = self.declaration_requests(&application.body.declaration)?;
         Ok(insert(&mut requests.shared, application))
     }
 
-    pub fn layout(
-        &mut self,
-        ty: Ty,
-        definitions: &DefinitionTable,
-    ) -> Result<bool, MirLoweringError> {
+    pub fn layout(&mut self, ty: Ty) -> Result<bool, MirLoweringError> {
         let (Ty::Struct(nominal) | Ty::Enum(nominal)) = &ty else {
             return Err(MirLoweringError::MissingBinding(
                 "retained aggregate layout",
             ));
         };
-        let requests = self.declaration_requests(nominal.declaration, definitions)?;
+        let requests = self.declaration_requests(&nominal.declaration)?;
         Ok(insert(&mut requests.layouts, ty))
     }
 
@@ -342,31 +279,29 @@ impl RequestQueue {
         &mut self,
         batch: DemandRequests,
         catalog: &AggregateCatalog,
-        definitions: &DefinitionTable,
         root: &ModuleIdentity,
         cancel: &CancellationToken,
     ) -> Result<bool, MirLoweringError> {
-        self.check_scope(definitions)?;
         let mut changed = false;
         for instance in batch.functions {
             check_cancel(cancel)?;
-            changed |= self.function(instance, definitions)?;
+            changed |= self.function(instance)?;
         }
         for instance in batch.constructions {
             check_cancel(cancel)?;
-            changed |= self.construction(instance, definitions)?;
+            changed |= self.construction(instance)?;
         }
         for application in batch.shared {
             check_cancel(cancel)?;
-            changed |= self.shared(application, definitions)?;
+            changed |= self.shared(application)?;
         }
         for ty in batch.layouts {
             check_cancel(cancel)?;
-            changed |= self.layout(ty, definitions)?;
+            changed |= self.layout(ty)?;
         }
         for request in batch.interfaces {
             check_cancel(cancel)?;
-            changed |= self.interface(request, catalog, definitions, root, cancel)?;
+            changed |= self.interface(request, catalog, root, cancel)?;
         }
         Ok(changed)
     }
@@ -375,7 +310,6 @@ impl RequestQueue {
         &mut self,
         request: InterfaceRequest,
         catalog: &AggregateCatalog,
-        definitions: &DefinitionTable,
         root: &ModuleIdentity,
         cancel: &CancellationToken,
     ) -> Result<bool, MirLoweringError> {
@@ -417,11 +351,10 @@ impl RequestQueue {
         // Deterministic module queues preserve function placement across hash seeds.
         let mut order_error = None;
         receivers.sort_by(|left, right| {
-            left.canonical_cmp(right, definitions, cancel)
-                .unwrap_or_else(|error| {
-                    order_error = Some(error);
-                    Ordering::Equal
-                })
+            left.canonical_cmp(right, cancel).unwrap_or_else(|error| {
+                order_error = Some(error);
+                Ordering::Equal
+            })
         });
         if let Some(error) = order_error {
             return Err(match error {
@@ -433,7 +366,6 @@ impl RequestQueue {
             check_cancel(cancel)?;
             let source_receiver = raise_type(&receiver);
             let selected = catalog.concrete_interface_implementation(
-                definitions,
                 &interface,
                 &source_receiver,
                 &Default::default(),
@@ -444,9 +376,8 @@ impl RequestQueue {
                 cancel,
             )?;
             let requests = if let Some((declaration, _)) = selected {
-                self.declaration_requests(declaration, definitions)?
+                self.declaration_requests(&declaration)?
             } else if catalog.intrinsic_implementation(
-                definitions,
                 &interface,
                 &source_receiver,
                 &Default::default(),

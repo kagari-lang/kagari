@@ -31,7 +31,7 @@ use crate::{
     session::ExecutionPhase,
 };
 use kagari_bytecode::{module::CallableTarget, program::ModuleRef};
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::{
     callable::generic::GenericBody, native_import::NativeImport, types::ConcreteFunctionIdentity,
     updates::BodyClassification,
@@ -104,8 +104,8 @@ impl CallRoute {
 
     pub fn declaration(&self) -> Result<Option<StableDeclarationId>, RuntimeError> {
         let id = match self.inner.selection.as_ref() {
-            RouteSelection::Named { application, .. } => application.declaration,
-            RouteSelection::Native { import, .. } => import.instance.declaration,
+            RouteSelection::Named { application, .. } => &application.declaration,
+            RouteSelection::Native { import, .. } => &import.instance.declaration,
             RouteSelection::BodyOwned => return Ok(None),
         };
         self.inner.scope.stable_declaration(id).map(Some)
@@ -123,7 +123,7 @@ impl CallRoute {
 }
 
 /// Exact selection plus transport from the binding's original declaration scope.
-/// Signature/binders remain in `owner().definitions()`. Environment construction
+/// Signature/binders remain in the selected owner's lexical scope. Environment construction
 /// consumes caller/receiver evidence separately and must retain its original origins.
 #[derive(Debug, Clone)]
 pub struct SelectedTarget {
@@ -230,7 +230,7 @@ impl ExecutableModule {
         &self,
         id: DefinitionId,
     ) -> Result<StableDeclarationId, RuntimeError> {
-        self.program.dispatch.scope.stable_declaration(id)
+        self.program.dispatch.scope.stable_declaration(&id)
     }
 }
 

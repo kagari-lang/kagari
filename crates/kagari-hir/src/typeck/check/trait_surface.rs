@@ -69,7 +69,7 @@ pub(super) fn validate_trait_surface(
             );
             continue;
         };
-        let type_name = display_type_id(declarations.definitions(), &for_ty);
+        let type_name = display_type_id(&for_ty);
         if id.arguments.iter().any(TypeId::is_unresolved) {
             diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidTraitImpl {
@@ -87,11 +87,8 @@ pub(super) fn validate_trait_surface(
         }
 
         let header = ImplHeader::lower(&for_ty, &id.arguments);
-        if let Some(reason) = header.orphan_error(
-            lowered.source.module_identity(),
-            declarations.definitions(),
-            id.declaration,
-        ) {
+        if let Some(reason) = header.orphan_error(lowered.source.module_identity(), &id.declaration)
+        {
             diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidTraitImpl {
                     trait_name: trait_name.clone(),
@@ -119,9 +116,9 @@ pub(super) fn validate_trait_surface(
             );
             continue;
         }
-        seen_impls.push((id.declaration, header));
+        seen_impls.push((id.declaration.clone(), header));
 
-        let standard = Protocol::from_definition(&id.declaration, declarations.definitions());
+        let standard = Protocol::from_definition(&id.declaration);
         if standard
             .is_some_and(|kind| !kind.host_implementable() && matches!(for_ty, TypeId::Host(_)))
         {
@@ -150,9 +147,10 @@ pub(super) fn validate_trait_surface(
                         .find(|implementation| implementation.name == method.name)
                         .map(|implementation| {
                             (
-                                *declarations
+                                declarations
                                     .definition(ResolvedName::Function(method.function))
-                                    .expect("trait method declaration"),
+                                    .expect("trait method declaration")
+                                    .clone(),
                                 implementation.function,
                             )
                         })
@@ -167,7 +165,7 @@ pub(super) fn validate_trait_surface(
                         .methods
                         .iter()
                         .find(|implementation| implementation.name == method.name)
-                        .map(|implementation| (method.declaration, implementation.function))
+                        .map(|implementation| (method.declaration.clone(), implementation.function))
                 })
                 .collect()
         };
@@ -179,9 +177,10 @@ pub(super) fn validate_trait_surface(
         let bounds =
             constraints::implementation_bounds(&lowered.module, impl_block, declarations, table);
         table.insert_implementation(
-            *declarations
+            declarations
                 .impl_identity(impl_block.id)
-                .expect("checked impl declaration identity"),
+                .expect("checked impl declaration identity")
+                .clone(),
             id,
             for_ty,
             parameters,

@@ -15,7 +15,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::table::DefinitionTableError,
+    identity::references::DefinitionReferenceError,
 };
 use kagari_source::identity::FileSpan;
 use kagari_types::declaration::names::NameNamespace;
@@ -67,8 +67,8 @@ impl SolverLimits {
 /// A failed solve never publishes a graph or authorizes code generation.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ImportSolveError {
-    #[error("invalid module identity: {0}")]
-    Identity(#[from] DefinitionTableError),
+    #[error("invalid source definition: {0}")]
+    Identity(DefinitionReferenceError),
     #[error("invalid package environment: {0}")]
     Packages(String),
     #[error("import resolution cancelled")]
@@ -91,6 +91,15 @@ pub enum ImportSolveError {
 impl From<Cancelled> for ImportSolveError {
     fn from(_: Cancelled) -> Self {
         Self::Cancelled
+    }
+}
+
+impl From<DefinitionReferenceError> for ImportSolveError {
+    fn from(error: DefinitionReferenceError) -> Self {
+        match error {
+            DefinitionReferenceError::Cancelled => Self::Cancelled,
+            error => Self::Identity(error),
+        }
     }
 }
 

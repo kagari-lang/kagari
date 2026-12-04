@@ -2,7 +2,7 @@
 use crate::{decode_limits::MAX_TABLE_RECORDS, source::MAX_SOURCE_BYTES};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::mapping::{DefinitionMappingError, check_cancel},
+    identity::references::{DefinitionReferenceError, check_cancel},
 };
 use kagari_types::ty::{NominalTy, Ty};
 
@@ -11,24 +11,24 @@ pub(super) fn charge_types(
     bytes: &mut usize,
     nodes: &mut usize,
     cancel: &CancellationToken,
-) -> Result<(), DefinitionMappingError> {
+) -> Result<(), DefinitionReferenceError> {
     for argument in arguments {
         check_cancel(cancel)?;
         if !argument.within_wire_limits() {
-            return Err(DefinitionMappingError::LimitExceeded);
+            return Err(DefinitionReferenceError::LimitExceeded);
         }
         let mut pending = vec![argument];
         while let Some(ty) = pending.pop() {
             check_cancel(cancel)?;
             *nodes = nodes
                 .checked_add(1)
-                .ok_or(DefinitionMappingError::LimitExceeded)?;
+                .ok_or(DefinitionReferenceError::LimitExceeded)?;
             // Conservative allowance for the node tag, reference and container metadata.
             *bytes = bytes
                 .checked_add(64)
-                .ok_or(DefinitionMappingError::LimitExceeded)?;
+                .ok_or(DefinitionReferenceError::LimitExceeded)?;
             if *nodes > MAX_TABLE_RECORDS || *bytes > MAX_SOURCE_BYTES {
-                return Err(DefinitionMappingError::LimitExceeded);
+                return Err(DefinitionReferenceError::LimitExceeded);
             }
             match ty {
                 Ty::Projection {

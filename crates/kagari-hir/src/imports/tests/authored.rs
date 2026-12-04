@@ -70,7 +70,7 @@ fn authored_facades_preserve_independent_type_and_value_namespace_slots() {
                 let id = declarations
                     .definition(target.resolved(Some(&source.unit)))
                     .unwrap();
-                let definition = declarations.definitions().resolve(*id).unwrap().to_name();
+                let definition = id.clone();
                 assert!(selected.insert(namespace, definition).is_none());
             }
         }
@@ -141,7 +141,7 @@ fn authored_native_signature_can_use_a_public_reexport_but_not_a_private_sibling
     let TypeId::Struct(ty) = &function.params[0].ty else {
         panic!("Exposed must resolve to its original struct")
     };
-    let target = file.definitions().resolve(ty.declaration).unwrap();
+    let target = ty.declaration.clone();
     assert!(target.module().path_eq(&["api", "hidden"]));
-    assert_eq!(target.last().unwrap().name, "Secret");
+    assert_eq!(target.name().unwrap(), "Secret");
 }

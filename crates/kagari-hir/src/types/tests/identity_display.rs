@@ -1,28 +1,24 @@
-//! Diagnostic names belong to retained scopes; allocation order is not display order.
+//! Allocation order is not diagnostic display order.
+
 use crate::types::{NominalType, TypeId};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::scalar::BuiltinType;
-use std::panic::catch_unwind;
 
 #[test]
-fn diagnostic_names_preserve_canonical_order_and_snapshot_ownership() {
+fn diagnostic_names_preserve_canonical_order() {
     for members in [["Z", "A"], ["A", "Z"]] {
-        let context = DefinitionContext::new().unwrap();
-        let root = context
-            .intern_root(&ModuleIdentity::single_file("display.kgr"))
+        let owner = DefinitionId::root(ModuleIdentity::single_file("display.kgr"))
+            .unwrap()
+            .child(DefinitionKind::Trait, "View", 0)
             .unwrap();
-        let owner = context
-            .intern_child(root, DefinitionKind::Trait, "View", 0)
-            .unwrap();
-        let empty = context.snapshot();
         let mut interface = NominalType {
-            declaration: owner,
+            declaration: owner.clone(),
             arguments: vec![TypeId::Builtin(BuiltinType::String)],
             associated_types: Default::default(),
         };
         for member in members {
-            let id = context
-                .intern_child(owner, DefinitionKind::AssociatedType, member, 0)
+            let id = owner
+                .child(DefinitionKind::AssociatedType, member, 0)
                 .unwrap();
             interface.associated_types.insert(
                 id,
@@ -33,20 +29,9 @@ fn diagnostic_names_preserve_canonical_order_and_snapshot_ownership() {
                 }),
             );
         }
-        let ty = TypeId::Trait(interface);
-        let retained = context.snapshot();
-        let expected = "View<String, A = bool, Z = i32>";
-        assert_eq!(ty.display_name(&retained), expected);
-        assert!(catch_unwind(|| ty.display_name(&empty)).is_err());
-        assert!(
-            catch_unwind(|| ty.display_name(&DefinitionContext::new().unwrap().snapshot()))
-                .is_err()
+        assert_eq!(
+            TypeId::Trait(interface).display_name(),
+            "View<String, A = bool, Z = i32>"
         );
-        let later = context
-            .intern_child(root, DefinitionKind::Struct, "Later", 0)
-            .unwrap();
-        assert!(retained.resolve(later).is_err());
-        assert_eq!(ty.display_name(&retained), expected);
-        assert_eq!(ty.display_name(&context.snapshot()), expected);
     }
 }

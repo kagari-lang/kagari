@@ -50,7 +50,7 @@ pub fn make()->HashMap<Key,i32> {val m:HashMap<Key,i32> = HashMap::new();m.inser
             .emit_artifact(&checked.unwrap(), Default::default())
             .unwrap();
         let artifact = BytecodeArtifact::from_bytes(
-            &artifact.records().to_bytes(artifact.definitions()).unwrap(),
+            &artifact.to_bytes().unwrap(),
         )
         .unwrap();
         let context = ExecutionContext::default();

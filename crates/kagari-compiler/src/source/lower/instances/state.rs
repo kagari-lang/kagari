@@ -2,7 +2,7 @@
 
 use crate::source::lower::instances::{Instance, InstanceKey, InterfaceBridgeRequest};
 use kagari_common::{
-    identity::{ModuleIdentity, table::DefinitionId},
+    identity::{ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
 use kagari_contract::{

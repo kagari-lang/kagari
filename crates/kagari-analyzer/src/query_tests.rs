@@ -2,7 +2,7 @@
 
 use kagari_common::identity::{
     DefinitionKind, ModuleIdentity, PackageId,
-    definition::{DefinitionId as DeclarationName, DefinitionSegment},
+    definition::{DefinitionId, DefinitionSegment},
 };
 use kagari_core_source::{add_foundation, include_foundation};
 use kagari_source::{
@@ -71,8 +71,8 @@ pub(crate) fn project_packages(
 pub(crate) fn definition_path(
     module: ModuleIdentity,
     segments: &[(DefinitionKind, &str)],
-) -> DeclarationName {
-    DeclarationName::from_segments(
+) -> DefinitionId {
+    DefinitionId::from_segments(
         module,
         segments.iter().map(|&(kind, name)| DefinitionSegment {
             kind,

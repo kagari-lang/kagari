@@ -27,8 +27,8 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity,
-        scoped::DefinitionReferences,
-        table::{DefinitionId, DefinitionTable},
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
 use kagari_source::{diagnostic::Severity, identity::FileId};
@@ -53,9 +53,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// placement is represented by its impl header and the originating trait default.
 /// Host policy values do not grant access and must be supplied separately for execution.
 #[derive(Debug)]
-pub struct ProviderModule<'a> {
+pub struct ProviderModule {
     pub identity: ModuleIdentity,
-    pub definitions: &'a DefinitionTable,
     pub types: Vec<TypeDef>,
     pub traits: Vec<TraitDef>,
     pub implementations: Vec<(DefinitionId, ImplDecl)>,
@@ -73,11 +72,11 @@ pub struct ProviderModule<'a> {
 /// or facts that cannot be carried by the provider record (for example, an
 /// associated constant initializer or a parameterized associated output in an impl).
 /// This does not establish executable evidence or configure any Host capabilities.
-pub fn project_provider_modules<'a>(
-    snapshot: &'a SignatureSnapshot,
+pub fn project_provider_modules(
+    snapshot: &SignatureSnapshot,
     files: impl IntoIterator<Item = FileId>,
     cancel: &CancellationToken,
-) -> Result<Vec<ProviderModule<'a>>, AdmissionError> {
+) -> Result<Vec<ProviderModule>, AdmissionError> {
     check_cancel(cancel)?;
     let mut owners = BTreeSet::new();
     let selected = files
@@ -119,12 +118,12 @@ pub fn project_provider_modules<'a>(
                 .for_module(
                     file.source().module_identity(),
                     snapshot.module_graph(),
-                    file.definitions(),
                     cancel,
                 )
                 .map_err(|_| AdmissionError::Cancelled)?;
             Projection {
                 file,
+                snapshot,
                 catalog: &visible,
                 cancel,
             }
@@ -135,17 +134,19 @@ pub fn project_provider_modules<'a>(
 
 struct Projection<'a, 'p> {
     file: &'a FileSignatures,
+    snapshot: &'a SignatureSnapshot,
     catalog: &'p AggregateCatalog,
     cancel: &'p CancellationToken,
 }
 
 impl<'a> Projection<'a, '_> {
-    fn module(&self) -> Result<ProviderModule<'a>, AdmissionError> {
+    fn module(&self) -> Result<ProviderModule, AdmissionError> {
         let module = &self.file.lowered().module;
-        let definitions = self.file.definitions();
         let identity = self.file.source().module_identity();
-        let root = definitions
-            .lookup_root(identity)
+        let root = self
+            .file
+            .declarations()
+            .root()
             .ok_or(invalid("missing provider module identity"))?;
         let mut natives = BTreeMap::new();
         for function in &module.functions {
@@ -156,9 +157,9 @@ impl<'a> Projection<'a, '_> {
                     self.file.lowered(),
                     self.file.declarations(),
                     self.file.signatures().facts(),
-                    id,
+                    &id,
                 )?;
-                let signature = project_declared_signature(id, typed, definitions, self.cancel)?;
+                let signature = project_declared_signature(&id, typed, self.cancel)?;
                 if natives.insert(id, signature).is_some() {
                     return Err(invalid("duplicate checked Native identity"));
                 }
@@ -186,7 +187,6 @@ impl<'a> Projection<'a, '_> {
         check_cancel(self.cancel)?;
         Ok(ProviderModule {
             identity: identity.clone(),
-            definitions,
             types,
             traits,
             implementations,
@@ -272,7 +272,7 @@ impl<'a> Projection<'a, '_> {
                     path_access: PathAccess::None,
                 })
             } else {
-                native_type_kind(id, self.file.definitions())
+                native_type_kind(&id)
             };
             types.push(TypeDef {
                 name: header.name.clone(),
@@ -322,10 +322,11 @@ impl<'a> Projection<'a, '_> {
         if signature.supertraits.len() != header.supertraits.len() {
             return Err(invalid("incomplete checked supertraits"));
         }
-        let definitions = self.file.definitions();
         let member_id = |kind, name| {
-            definitions
-                .lookup_child(id, kind, name, 0)
+            self.file
+                .declarations()
+                .member(&id, kind, name, 0)
+                .cloned()
                 .ok_or(invalid("missing checked associated member identity"))
         };
         let associated_consts = header.associated_consts.iter().map(|member| {
@@ -357,8 +358,8 @@ impl<'a> Projection<'a, '_> {
                     .iter()
                     .map(|ty| self.interface(ty))
                     .collect::<Result<Vec<_>, _>>()?;
-                let bounds = NominalTy::normalize_bounds(bounds, definitions, self.cancel)
-                    .map_err(bound_error)?;
+                let bounds =
+                    NominalTy::normalize_bounds(bounds, self.cancel).map_err(bound_error)?;
                 Ok(AssociatedTypeDef {
                     declaration,
                     generic_params: inputs
@@ -378,7 +379,7 @@ impl<'a> Projection<'a, '_> {
             .iter()
             .map(|method| {
                 let mut function =
-                    self.method(id, method.function, FunctionKind::TraitMethod, natives)?;
+                    self.method(&id, method.function, FunctionKind::TraitMethod, natives)?;
                 // A nested trait method declares only its own binders and obligations.
                 // The standalone Native template still carries the entire scope.
                 function
@@ -415,7 +416,7 @@ impl<'a> Projection<'a, '_> {
 
     fn implementation(
         &self,
-        root: DefinitionId,
+        root: &DefinitionId,
         header: &Impl,
         natives: &BTreeMap<DefinitionId, FnDecl>,
     ) -> Result<(DefinitionId, ImplDecl), AdmissionError> {
@@ -428,9 +429,9 @@ impl<'a> Projection<'a, '_> {
         let declarations = self.file.declarations();
         let id = declarations
             .impl_identity(header.id)
-            .copied()
+            .cloned()
             .ok_or(invalid("missing checked impl identity"))?;
-        if self.file.definitions().parent(id) != Ok(Some(root)) {
+        if id.parent() != Some(root) {
             return Err(invalid("provider implementation identity is not local"));
         }
         let input = if header.trait_ref.is_some() {
@@ -466,7 +467,7 @@ impl<'a> Projection<'a, '_> {
         let methods = header
             .methods
             .iter()
-            .map(|method| self.method(id, method.function, FunctionKind::ImplMethod, natives))
+            .map(|method| self.method(&id, method.function, FunctionKind::ImplMethod, natives))
             .collect::<Result<_, _>>()?;
         Ok((
             id,
@@ -482,7 +483,7 @@ impl<'a> Projection<'a, '_> {
 
     fn method(
         &self,
-        owner: DefinitionId,
+        owner: &DefinitionId,
         function: FunctionId,
         kind: FunctionKind,
         natives: &BTreeMap<DefinitionId, FnDecl>,
@@ -497,7 +498,7 @@ impl<'a> Projection<'a, '_> {
             .get(function.index())
             .filter(|header| header.id == function && header.kind == kind)
             .ok_or(invalid("missing authored method header"))?;
-        if self.file.definitions().parent(id) != Ok(Some(owner)) {
+        if id.parent() != Some(owner) {
             return Err(invalid(
                 "provider method identity does not belong to its owner",
             ));
@@ -557,18 +558,17 @@ impl<'a> Projection<'a, '_> {
         self.file
             .declarations()
             .definition(name)
-            .copied()
+            .cloned()
             .ok_or(invalid("missing local provider declaration identity"))
     }
 
     fn value(&self, ty: &TypeId, normalize: bool) -> Result<Ty, AdmissionError> {
         check_cancel(self.cancel)?;
-        let definitions = self.file.definitions();
         let value = if normalize {
             self.catalog
-                .canonical_value_type(definitions, &self.catalog.normalize_type(definitions, ty))
+                .canonical_value_type(&self.catalog.normalize_type(ty))
         } else {
-            self.catalog.canonical_value_type(definitions, ty)
+            self.catalog.canonical_value_type(ty)
         };
         if value.is_unresolved() {
             return Err(invalid("unresolved provider value type"));
@@ -578,9 +578,7 @@ impl<'a> Projection<'a, '_> {
 
     fn interface(&self, ty: &NominalType) -> Result<NominalTy, AdmissionError> {
         check_cancel(self.cancel)?;
-        let application = self
-            .catalog
-            .canonical_interface_application(self.file.definitions(), ty);
+        let application = self.catalog.canonical_interface_application(ty);
         if application
             .arguments
             .iter()
@@ -606,35 +604,42 @@ impl<'a> Projection<'a, '_> {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        GenericBound::normalize(bounds, self.file.definitions(), self.cancel).map_err(bound_error)
+        GenericBound::normalize(bounds, self.cancel).map_err(bound_error)
     }
 
     fn check_scope(&self, record: &impl DefinitionReferences) -> Result<(), AdmissionError> {
         record
             .visit_definition_ids(
                 &mut |id| {
-                    self.file
-                        .definitions()
-                        .resolve(*id)
-                        .map(|_| ())
-                        .map_err(Into::into)
+                    if self.catalog.includes_module(id.module())
+                        && self
+                            .snapshot
+                            .module_graph()
+                            .node(id.module())
+                            .and_then(|node| self.snapshot.file(node.file))
+                            .is_some_and(|file| file.declarations().owns_definition(id))
+                    {
+                        Ok(())
+                    } else {
+                        Err(DefinitionReferenceError::InvalidContract)
+                    }
                 },
                 self.cancel,
             )
-            .map_err(AdmissionError::evidence_mapping)
+            .map_err(AdmissionError::invalid_evidence)
     }
 }
 
-fn native_type_kind(id: DefinitionId, definitions: &DefinitionTable) -> TypeDefKind {
-    if let Some(constructor) = NativeTypeConstructor::from_definition(id, definitions) {
+fn native_type_kind(id: &DefinitionId) -> TypeDefKind {
+    if let Some(constructor) = NativeTypeConstructor::from_definition(id) {
         return TypeDefKind::Native(constructor);
     }
     // The portable storage tag does not supply or authorize an installed layout.
-    let layout = if binding::matches(&id, &binding::future_declaration(), definitions) {
+    let layout = if binding::matches(id, &binding::future_declaration()) {
         NativeStorageLayout::Future
-    } else if language_type(id, definitions, "kagari-core", "task", "Task") {
+    } else if language_type(id, "kagari-core", "task", "Task") {
         NativeStorageLayout::Task
-    } else if language_type(id, definitions, "kagari-core", "task", "TaskScope") {
+    } else if language_type(id, "kagari-core", "task", "TaskScope") {
         NativeStorageLayout::TaskScope
     } else {
         NativeStorageLayout::Opaque
@@ -654,7 +659,7 @@ fn parameters(parameters: &[GenericParameterType]) -> Vec<GenericParam> {
     parameters
         .iter()
         .map(|param| GenericParam {
-            owner: param.owner,
+            owner: param.owner.clone(),
             position: param.position,
         })
         .collect()

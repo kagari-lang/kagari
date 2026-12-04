@@ -7,7 +7,7 @@ use crate::source::{
     lower::{MirLoweringError, instances::InstancePlanner},
     types,
 };
-use kagari_common::{identity::table::DefinitionId, span::Span};
+use kagari_common::{identity::definition::DefinitionId, span::Span};
 use kagari_contract::{
     callable::interface::InterfaceCallContract,
     numeric::{NumericConversion, NumericOperation},
@@ -96,7 +96,7 @@ impl InstancePlanner<'_> {
     ) -> Result<MethodPlan, MirLoweringError> {
         self.check()?;
 
-        let protocol = Protocol::from_definition(&interface.declaration, &self.definitions());
+        let protocol = Protocol::from_definition(&interface.declaration);
         if protocol == Some(Protocol::Fn)
             && let TypeId::Function { params, result } = &receiver
         {
@@ -108,12 +108,8 @@ impl InstancePlanner<'_> {
             });
         }
         let parents = if let TypeId::Trait(child) = &receiver {
-            self.catalog.interface_closure(
-                &self.definitions(),
-                child,
-                &receiver,
-                &self.options.cancel,
-            )?
+            self.catalog
+                .interface_closure(child, &receiver, &self.options.cancel)?
         } else {
             Vec::new()
         };
@@ -149,10 +145,9 @@ impl InstancePlanner<'_> {
                     .zip(arguments.iter().cloned()),
             )
             .collect();
-        substitution.insert_receiver(contract.id, receiver.clone());
+        substitution.insert_receiver(contract.id.clone(), receiver.clone());
         let instantiate = |ty: &TypeId| {
             self.catalog.normalize_type(
-                &self.definitions(),
                 &ty.with_self(&contract.id, &receiver)
                     .instantiate(&substitution)
                     .with_associated_types(&interface, &receiver),
@@ -287,13 +282,12 @@ impl InstancePlanner<'_> {
         }
         if protocol == Some(Protocol::Iterable)
             && result == receiver
-            && traits::iterator_requirement(&self.definitions(), &interface, &receiver).is_some_and(
+            && traits::iterator_requirement(self.catalog, &interface, &receiver).is_some_and(
                 |required| {
                     traits::intrinsic_applies(
-                        &self.definitions(),
                         &required,
                         &receiver,
-                        Some(self.catalog),
+                        self.catalog,
                         &Default::default(),
                     )
                 },

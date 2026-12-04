@@ -406,27 +406,11 @@ fn registered_variant_identities_bind_directly_and_move_with_the_runtime() {
         .type_for::<i32>()
         .unwrap();
     let applied = vm
-        .bind_enum_type_declaration(
-            &_owner_program.root(),
-            &event.definitions().resolve(event.id()).unwrap().to_name(),
-            &[element],
-        )
+        .bind_enum_type_declaration(&_owner_program.root(), &event.id(), &[element])
         .unwrap();
-    let member = applied
-        .variant_declaration(
-            &vm,
-            &data.definitions().resolve(data.id()).unwrap().to_name(),
-        )
-        .unwrap();
+    let member = applied.variant_declaration(&vm, &data.id()).unwrap();
     let variant = vm.bind_enum_variant_declaration::<(i32,)>(&member).unwrap();
-    assert!(
-        applied
-            .variant_declaration(
-                &vm,
-                &wrong.definitions().resolve(wrong.id()).unwrap().to_name()
-            )
-            .is_err()
-    );
+    assert!(applied.variant_declaration(&vm, &wrong.id()).is_err());
     let duplicate = variant.clone();
     let answer = thread::spawn(move || {
         let mut cx = vm.context(&owner).unwrap();

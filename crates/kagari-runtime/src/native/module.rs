@@ -7,20 +7,14 @@ use crate::{
     host::HostPathAdapter,
     native::{
         binding::{NativeBinding, NativeResult},
-        catalog::{DeclarationCatalog, import::CatalogImports},
+        catalog::DeclarationCatalog,
         registry::{BindingRegistration, NativeRegistry},
         storage::NativeStorage,
     },
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind,
-        definition::DefinitionId as DeclarationName,
-        map::DefinitionMap,
-        metadata::DefinitionMetadata,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_types::{
     callable::CallableImplementation,
@@ -35,19 +29,19 @@ use std::{
 
 #[derive(Debug, Clone)]
 pub struct NativeModule {
-    declaration: Arc<DefinitionMetadata<ModuleDecl>>,
+    declaration: Arc<ModuleDecl>,
     bindings: Arc<[Arc<BindingRegistration>]>,
     owned: DeclarationCatalog,
     catalog: DeclarationCatalog,
     installed_required: DeclarationCatalog,
     authored_required: Option<DeclarationCatalog>,
-    required_source_traits: Arc<BTreeSet<DeclarationName>>,
+    required_source_traits: Arc<BTreeSet<DefinitionId>>,
     // An explicit pin also constrains that owner if loaded without this importer.
     // Inferred uses constrain only programs containing the importing provider.
-    explicit_owner_pins: Arc<BTreeSet<DeclarationName>>,
+    explicit_owner_pins: Arc<BTreeSet<DefinitionId>>,
     pub(super) authored_seed: Option<DeclarationCatalog>,
-    storage: Arc<DefinitionMap<NativeStorage>>,
-    path_bindings: Arc<DefinitionMap<Vec<HostPathAdapter>>>,
+    storage: Arc<BTreeMap<DefinitionId, NativeStorage>>,
+    path_bindings: Arc<BTreeMap<DefinitionId, Vec<HostPathAdapter>>>,
 }
 
 impl NativeModule {
@@ -56,19 +50,18 @@ impl NativeModule {
         bindings: Vec<(DefinitionId, NativeBinding)>,
         storage: BTreeMap<DefinitionId, NativeStorage>,
         path_bindings: Vec<(HostPathDeclaration, HostPathAdapter)>,
-        explicit_owner_pins: BTreeSet<DeclarationName>,
+        explicit_owner_pins: BTreeSet<DefinitionId>,
         providers: &DeclarationCatalog,
     ) -> NativeResult<Self> {
-        let context = providers.types.context();
         declaration
-            .collect_definitions(context)
+            .declared_definitions(&CancellationToken::default())
             .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
         providers.validate_module_shape(&declaration)?;
 
-        let mut owned = DeclarationCatalog::declared([&declaration], context)?;
+        let mut owned = DeclarationCatalog::declared([&declaration])?;
         let mut path_bindings = path_bindings;
-        let mut indexed_paths = DefinitionMap::new(context.clone());
-        for (root, paths) in owned.paths.entries() {
+        let mut indexed_paths = BTreeMap::new();
+        for (root, paths) in owned.paths.iter() {
             let mut adapters = Vec::with_capacity(paths.len());
             for path in paths {
                 let Some(index) = path_bindings.iter().position(|(bound, _)| bound == path) else {
@@ -80,9 +73,7 @@ impl NativeModule {
                 adapter.check_access(path.access)?;
                 adapters.push(adapter);
             }
-            indexed_paths
-                .insert_id(root, adapters)
-                .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
+            indexed_paths.insert(root.clone(), adapters);
         }
         if !path_bindings.is_empty() {
             return Err(RuntimeError::metadata_conflict(
@@ -92,20 +83,20 @@ impl NativeModule {
         owned.copy_rust_types(providers)?;
         let mut entries = BTreeMap::new();
         for declaration in owned.declarations.values() {
-            let CallableImplementation::Native(binding) = declaration.function.implementation
+            let CallableImplementation::Native(binding) = &declaration.function.implementation
             else {
                 return Err(RuntimeError::metadata_conflict(
                     "native method has no Rust binding",
                 ));
             };
             entries
-                .entry(binding)
+                .entry(binding.clone())
                 .or_insert_with(Vec::new)
                 .push(declaration.clone());
         }
         let storage_types: Vec<_> = owned
             .types
-            .entries()
+            .iter()
             .filter(|(_, ty)| matches!(ty.kind, TypeDefKind::NativeStorage(_)))
             .collect();
         if storage_types.len() != storage.len()
@@ -128,8 +119,11 @@ impl NativeModule {
         // A binding extends this closed seed only with its own signature/proofs.
         let mut required_source_traits = explicit_owner_pins.clone();
 
-        let base =
-            available.dependency_closure(owned.traits.ids(), iter::empty(), [&declaration])?;
+        let base = available.dependency_closure(
+            owned.traits.keys().cloned(),
+            iter::empty(),
+            [&declaration],
+        )?;
         let dependencies = available.module_dependencies(
             &base,
             &declaration,
@@ -143,18 +137,17 @@ impl NativeModule {
         checked.validate_callable_contracts()?;
         let mut registrations = Vec::new();
         let mut registry = NativeRegistry::default();
-        let mut imports = CatalogImports::new(registry.catalog.types.context().clone());
         for (id, binding) in bindings {
             let declarations = entries.remove(&id).ok_or_else(|| {
                 RuntimeError::metadata_conflict("unknown or duplicate native binding")
             })?;
             let required_catalog = checked.binding_dependencies(&base, &declarations)?;
-            let registration = Arc::new(BindingRegistration::checked(
+            let registration = Arc::new(BindingRegistration::new(
                 declarations,
                 binding,
                 required_catalog,
-            )?);
-            registry.install(registration.clone(), &mut imports)?;
+            ));
+            registry.install(registration.clone())?;
             registrations.push(registration);
         }
         if !entries.is_empty() {
@@ -164,39 +157,28 @@ impl NativeModule {
         }
         let mut dependencies = dependencies;
         for target in declaration.exports.values() {
-            let owner = available.checked_export_owner(*target)?;
-            if let Some(contract) = available.traits.get_id(*target) {
-                dependencies.insert(*target, contract.clone())?;
+            let owner = available.checked_export_owner(target)?;
+            if let Some(contract) = available.traits.get(target) {
+                dependencies.insert(target.clone(), contract.clone())?;
             } else {
                 dependencies.insert_type(
-                    owner,
-                    available
-                        .types
-                        .get_id(owner)
-                        .expect("checked export")
-                        .clone(),
+                    owner.clone(),
+                    available.types.get(&owner).expect("checked export").clone(),
                 )?;
             }
         }
         let required = dependencies.foreign_to(&owned)?;
-        let definitions = checked.definitions();
         let mut declaration = declaration;
         declaration.dependencies.extend(
             required
                 .traits
-                .ids()
-                .chain(required.types.ids())
-                .chain(required.declarations.ids())
-                .chain(required.implementations.ids())
-                .chain(required.source_impls.ids())
-                .map(|id| {
-                    definitions
-                        .resolve(id)
-                        .map(|view| view.module().clone())
-                        .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))
-                })
-                .collect::<Result<Vec<_>, _>>()?
-                .into_iter()
+                .keys()
+                .cloned()
+                .chain(required.types.keys().cloned())
+                .chain(required.declarations.keys().cloned())
+                .chain(required.implementations.keys().cloned())
+                .chain(required.source_impls.keys().cloned())
+                .map(|id| id.module().clone())
                 .filter(|owner| *owner != declaration.identity),
         );
         available.validate_module_shape(&declaration)?;
@@ -206,18 +188,6 @@ impl NativeModule {
         } else {
             required
         };
-        let mut indexed_storage = DefinitionMap::new(owned.types.context().clone());
-        for (id, storage) in storage {
-            indexed_storage
-                .insert_id(id, storage)
-                .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
-        }
-        let declaration = DefinitionMetadata::checked(
-            checked.definitions(),
-            declaration,
-            &CancellationToken::default(),
-        )
-        .map_err(|cause| RuntimeError::metadata_conflict(cause.to_string()))?;
         Ok(Self {
             declaration: Arc::new(declaration),
             bindings: registrations.into(),
@@ -228,39 +198,32 @@ impl NativeModule {
             required_source_traits: Arc::new(required_source_traits),
             explicit_owner_pins: Arc::new(explicit_owner_pins),
             authored_seed: providers.nonempty_authored_contracts(),
-            storage: Arc::new(indexed_storage),
+            storage: Arc::new(storage),
             path_bindings: Arc::new(indexed_paths),
         })
     }
 
     pub fn declaration(&self) -> &ModuleDecl {
-        self.declaration.records()
+        &self.declaration
     }
 
-    pub fn definitions(&self) -> &DefinitionTable {
-        self.declaration.definitions()
-    }
-
-    /// Extract editable declaration records while retaining their identity scope.
+    /// Extract editable declaration records.
     /// This does not transfer installation or binding verification evidence.
-    pub fn to_declaration(&self) -> DefinitionMetadata<ModuleDecl> {
+    pub fn to_declaration(&self) -> ModuleDecl {
         self.declaration.as_ref().clone()
     }
 
     /// Canonical trait names that this importer's executable must carry, even without calls.
     /// Pass identities, not the installation's expected ABIs, to compiler contract emission.
-    pub fn required_source_traits(&self) -> &BTreeSet<DeclarationName> {
+    pub fn required_source_traits(&self) -> &BTreeSet<DefinitionId> {
         &self.required_source_traits
     }
 
     /// Return the independently verified owner ABI for a mandatory imported trait.
     ///
-    /// The returned definition table scopes all identities in the ABI. Names outside
+    /// Names outside
     /// `required_source_traits()` are rejected, even if present in the authoring catalog.
-    pub fn required_source_trait_contract(
-        &self,
-        path: &DeclarationName,
-    ) -> NativeResult<DefinitionMetadata<TraitDef>> {
+    pub fn required_source_trait_contract(&self, path: &DefinitionId) -> NativeResult<TraitDef> {
         if !self.required_source_traits.contains(path) {
             return Err(RuntimeError::metadata_conflict(format!(
                 "not a mandatory source trait for {}: {path:?}",
@@ -271,12 +234,7 @@ impl NativeModule {
             RuntimeError::metadata_conflict("missing verified source trait requirements")
         })?;
         let (_, abi) = retained_source_trait(required, path)?;
-        DefinitionMetadata::checked(
-            required.definitions(),
-            abi.clone(),
-            &CancellationToken::default(),
-        )
-        .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))
+        Ok(abi.clone())
     }
 
     pub fn catalog(&self) -> DeclarationCatalog {
@@ -307,13 +265,12 @@ impl NativeModule {
         registry: &mut NativeRegistry,
     ) -> NativeResult<()> {
         let mut staged = registry.clone();
-        let mut imports = CatalogImports::new(staged.catalog.types.context().clone());
         for module in modules {
-            module.publish_owners(&mut staged, &mut imports)?;
+            module.publish_owners(&mut staged)?;
         }
         let contracts = staged.validation_contracts()?;
         for module in modules {
-            module.publish_bindings(&mut staged, &mut imports, &contracts)?;
+            module.publish_bindings(&mut staged, &contracts)?;
         }
         contracts.validate_callable_contracts()?;
         contracts.validate_paths()?;
@@ -322,46 +279,31 @@ impl NativeModule {
         Ok(())
     }
 
-    fn publish_owners(
-        &self,
-        registry: &mut NativeRegistry,
-        imports: &mut CatalogImports,
-    ) -> NativeResult<()> {
+    fn publish_owners(&self, registry: &mut NativeRegistry) -> NativeResult<()> {
         if &self.declaration().identity == future_declaration().module() {
             return Err(RuntimeError::metadata_conflict(
                 "core Future belongs to authored core source",
             ));
         }
-        let owned = imports.import(&self.owned)?;
-        for id in owned.traits.ids() {
-            if registry.catalog.traits.get_id(id).is_some() {
+        let owned = &self.owned;
+        for id in owned.traits.keys() {
+            if registry.catalog.traits.get(id).is_some() {
                 return Err(RuntimeError::metadata_conflict(
                     "duplicate native trait owner",
                 ));
             }
         }
-        for id in owned.types.ids() {
-            if registry.catalog.types.get_id(id).is_some() {
+        for id in owned.types.keys() {
+            if registry.catalog.types.get(id).is_some() {
                 return Err(RuntimeError::metadata_conflict(
                     "duplicate native type owner",
                 ));
             }
         }
-        let storage_ids = registry
-            .storage
-            .context()
-            .import(&self.storage.context().snapshot(), self.storage.ids())
-            .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
-        for (id, storage) in self.storage.entries() {
+        for (id, storage) in self.storage.iter() {
             if registry
                 .storage
-                .insert_id(
-                    storage_ids
-                        .map(id)
-                        .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?,
-                    storage.clone(),
-                )
-                .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?
+                .insert(id.clone(), storage.clone())
                 .is_some()
             {
                 return Err(RuntimeError::metadata_conflict(
@@ -369,66 +311,36 @@ impl NativeModule {
                 ));
             }
         }
-        registry.catalog.merge(&owned)?;
+        registry.catalog.merge(owned)?;
         let mut expected = BTreeSet::new();
         if let Some(required) = &self.authored_required {
-            let required = imports.import(required)?;
             for path in self.required_source_traits() {
-                let (id, abi) = retained_source_trait(&required, path)?;
+                let (id, abi) = retained_source_trait(required, path)?;
                 if self.explicit_owner_pins.contains(path) {
-                    registry.pin_source_trait(id, abi)?;
+                    registry.pin_source_trait(id.clone(), abi)?;
                 }
                 expected.insert(id);
             }
-            registry.record_authored_requirements(&self.declaration().identity, required)?;
+            registry
+                .record_authored_requirements(&self.declaration().identity, required.clone())?;
         }
-        registry.owned_traits.extend(owned.traits.ids());
-        let referenced = self
-            .declaration
-            .import_into(
-                registry.catalog.types.context(),
-                &CancellationToken::default(),
-            )
+        registry.owned_traits.extend(owned.traits.keys().cloned());
+        registry.install_scripts(self.declaration())?;
+        let owner = DefinitionId::root(self.declaration().identity.clone())
             .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
-
-        let definitions = referenced
-            .records()
-            .collect_definitions(registry.catalog.types.context())
-            .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
-        registry.install_scripts(referenced.records())?;
-        let owner = definitions
-            .lookup_root(&referenced.records().identity)
-            .expect("collected native module root");
-        if let Some(installed) = registry.required_source_traits.get_id(owner) {
+        if let Some(installed) = registry.required_source_traits.get(&owner) {
             if installed != &expected {
                 return Err(RuntimeError::metadata_conflict(
                     "conflicting source trait reference owner",
                 ));
             }
         } else {
-            registry
-                .required_source_traits
-                .insert_id(owner, expected)
-                .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
+            registry.required_source_traits.insert(owner, expected);
         }
-        let path_ids = registry
-            .path_bindings
-            .context()
-            .import(
-                &self.path_bindings.context().snapshot(),
-                self.path_bindings.ids(),
-            )
-            .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
-        for (root, adapters) in self.path_bindings.entries() {
+        for (root, adapters) in self.path_bindings.iter() {
             if registry
                 .path_bindings
-                .insert_id(
-                    path_ids
-                        .map(root)
-                        .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?,
-                    adapters.clone(),
-                )
-                .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?
+                .insert(root.clone(), adapters.clone())
                 .is_some()
             {
                 return Err(RuntimeError::metadata_conflict(
@@ -442,7 +354,6 @@ impl NativeModule {
     fn publish_bindings(
         &self,
         registry: &mut NativeRegistry,
-        imports: &mut CatalogImports,
         contracts: &DeclarationCatalog,
     ) -> NativeResult<()> {
         if !self.installed_required.satisfied_by(&registry.catalog)? {
@@ -450,20 +361,9 @@ impl NativeModule {
                 "native module dependency is not installed",
             ));
         }
-        let declaration = self
-            .declaration
-            .import_into(
-                registry.catalog.types.context(),
-                &CancellationToken::default(),
-            )
-            .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
-        declaration
-            .records()
-            .collect_definitions(registry.catalog.types.context())
-            .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
-        contracts.check_implementations([declaration.records()])?;
+        contracts.check_implementations([self.declaration()])?;
         for registration in self.bindings.iter() {
-            registry.install(registration.clone(), imports)?;
+            registry.install(registration.clone())?;
         }
         Ok(())
     }
@@ -478,20 +378,19 @@ impl NativeModule {
             return Err(RuntimeError::metadata_conflict("unknown native trait"));
         }
         self.declaration()
-            .definition(DefinitionKind::Trait, name, self.definitions())
+            .definition(DefinitionKind::Trait, name)
             .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))
     }
 }
 
 fn retained_source_trait<'a>(
     required: &'a DeclarationCatalog,
-    path: &DeclarationName,
+    path: &DefinitionId,
 ) -> NativeResult<(DefinitionId, &'a TraitDef)> {
     required
         .traits
-        .context()
-        .lookup(path)
-        .and_then(|id| required.traits.get_id(id).map(|abi| (id, abi)))
+        .get(path)
+        .map(|abi| (path.clone(), abi))
         .ok_or_else(|| {
             RuntimeError::metadata_conflict(format!(
                 "missing verified source trait contract: {path:?}"

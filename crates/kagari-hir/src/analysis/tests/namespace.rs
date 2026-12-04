@@ -104,7 +104,7 @@ fn inherent_constant_access_uses_the_imported_type_and_member_visibility() {
             assert_eq!(
                 facts
                     .aggregates
-                    .inherent_const_site(target.member)
+                    .inherent_const_site(target.member.clone())
                     .unwrap()
                     .name,
                 "MAX"

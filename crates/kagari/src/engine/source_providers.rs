@@ -19,7 +19,7 @@ use blake3::Hasher;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        ModuleIdentity, PackageId, metadata::DefinitionMetadata, scoped::DefinitionReferences,
+        ModuleIdentity, PackageId, references::DefinitionReferences, wire::PortableDefinitionTable,
     },
 };
 use kagari_compiler::source::core_library;
@@ -209,7 +209,6 @@ impl KagariEngineBuilder {
         let catalog = DeclarationCatalog::from_checked_source(
             modules.into_iter().map(|module| CheckedSourceModule {
                 identity: module.identity,
-                definitions: module.definitions,
                 types: module.types,
                 traits: module.traits,
                 implementations: module.implementations,
@@ -230,9 +229,7 @@ impl KagariEngineBuilder {
         let configured = checked
             .into_iter()
             .map(|binding| {
-                let binding = binding
-                    .configure(catalog.definition_context(), &catalog, cancel)
-                    .map_err(binding_error)?;
+                let binding = binding.configure(&catalog, cancel).map_err(binding_error)?;
                 Ok((binding.declaration, binding.preparation))
             })
             .collect::<CompileResult<Vec<_>>>()?;
@@ -290,7 +287,7 @@ pub(super) struct SourceProviders {
     files: BTreeMap<ModuleIdentity, Arc<SourceFile>>,
     standalone: bool,
     bundled: Option<InstalledBundle>,
-    evidence: Arc<[DefinitionMetadata<ExecutableModule>]>,
+    evidence: Arc<[ExecutableModule]>,
     fingerprint: [u8; 32],
 }
 
@@ -330,7 +327,7 @@ impl SourceProviders {
         roots.extend(
             evidence
                 .iter()
-                .map(|module| module.records().identity.package().clone()),
+                .map(|module| module.identity.package().clone()),
         );
         let mut provider_packages = BTreeSet::new();
         let mut pending: Vec<&PackageId> = roots.iter().collect();
@@ -516,7 +513,7 @@ impl SourceProviders {
             let owner = module.lowered.source.module_identity();
             if let Ok(index) = self
                 .evidence
-                .binary_search_by(|record| record.records().identity.cmp(owner))
+                .binary_search_by(|record| record.identity.cmp(owner))
             {
                 evidence.push((owner, &self.evidence[index]));
             }
@@ -574,19 +571,18 @@ fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> Compi
             hasher.update(chunk);
         }
     }
-    for record in providers.evidence.iter() {
-        let module = record.records();
+    for module in providers.evidence.iter() {
         let mut ids = BTreeSet::new();
         module
             .visit_definition_ids(
                 &mut |id| {
-                    ids.insert(*id);
+                    ids.insert(id.clone());
                     Ok(())
                 },
                 cancel,
             )
             .map_err(|e| error(&e))?;
-        let encoding = record.definitions().encode(ids).map_err(|e| error(&e))?;
+        let encoding = PortableDefinitionTable::encode(&ids).map_err(|e| error(&e))?;
         let natives = module
             .native_declarations
             .iter()

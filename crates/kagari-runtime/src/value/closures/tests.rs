@@ -325,9 +325,10 @@ fn named_generic_selection_transports_live_environment_after_old_body_reclamatio
                 .generic
                 .as_ref()
                 .is_some_and(|generic| {
-                    generic.parameters.first().is_some_and(|parameter| {
-                        old.definition_name(parameter.owner) == Some("relay")
-                    })
+                    generic
+                        .parameters
+                        .first()
+                        .is_some_and(|parameter| parameter.owner.name() == Some("relay"))
                 })
         })
         .expect("checked shared relay body");
@@ -339,8 +340,7 @@ fn named_generic_selection_transports_live_environment_after_old_body_reclamatio
     let environment = runtime
         .alloc_environment(
             execution,
-            EnvironmentRecord::new(old.definitions(), generic.parameters.clone(), arguments)
-                .unwrap(),
+            EnvironmentRecord::new(&old, generic.parameters.clone(), arguments).unwrap(),
             &[],
         )
         .unwrap();

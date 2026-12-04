@@ -8,7 +8,7 @@ use crate::{
     },
     native::catalog::DeclarationCatalog,
 };
-use kagari_common::identity::table::{DefinitionId, DefinitionTable};
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::host::external;
 use kagari_types::{
     declaration::path::HostPathSegmentDeclaration,
@@ -49,7 +49,7 @@ impl MetadataSnapshot {
                     unreachable!("checked external metadata")
                 };
                 (
-                    *declaration,
+                    declaration.clone(),
                     *id,
                     policy,
                     self.inner.by_id[id.index()].abi_fingerprint,
@@ -64,22 +64,16 @@ impl MetadataSnapshot {
     }
 
     pub(crate) fn prepare(&self, catalog: &DeclarationCatalog) -> Result<Self, RuntimeError> {
-        let definitions = catalog.definitions();
-        let mut records = catalog
+        let records = catalog
             .types
-            .entries()
+            .iter()
             .filter(|(_, definition)| matches!(definition.kind, TypeDefKind::Host(_)))
             .map(|(declaration, definition)| TypeDeclaration {
-                declaration,
+                declaration: declaration.clone(),
                 definition: definition.clone(),
             })
             .collect::<Vec<_>>();
-        records.sort_by(|a, b| {
-            definitions
-                .compare(a.declaration, b.declaration)
-                .expect("checked native catalog identities")
-        });
-        external::validate(&records, &Default::default(), &definitions).map_err(conflict)?;
+        external::validate(&records, &Default::default()).map_err(conflict)?;
         let mut staged = self.inner.clone();
         // Reserve every root before building fields, including mutually recursive
         // schemas. No partially prepared rows can escape this local candidate.
@@ -90,8 +84,7 @@ impl MetadataSnapshot {
                 }
                 continue;
             }
-            let view = definitions.resolve(record.declaration).map_err(conflict)?;
-            let owner = view.module();
+            let owner = record.declaration.module();
             let name = if owner.is_root() {
                 format!("{}::{}", owner.package().as_str(), record.definition.name)
             } else {
@@ -100,17 +93,13 @@ impl MetadataSnapshot {
             if staged.by_name.contains_key(&name) {
                 return Err(conflict("external metadata name is already registered"));
             }
-            let fingerprint = fingerprint::schema(
-                record.declaration,
-                &record.definition,
-                &definitions,
-                &Default::default(),
-            )
-            .map(AbiFingerprint)
-            .map_err(conflict)?;
+            let fingerprint =
+                fingerprint::schema(&record.declaration, &record.definition, &Default::default())
+                    .map(AbiFingerprint)
+                    .map_err(conflict)?;
             let id = reserve(
                 &mut staged,
-                Ty::Host(record.declaration),
+                Ty::Host(record.declaration.clone()),
                 name.clone(),
                 TypeKind::HostObject,
                 fingerprint,
@@ -118,23 +107,22 @@ impl MetadataSnapshot {
             staged.by_name.insert(name, id);
             staged
                 .native_external
-                .insert(record.declaration, (record.definition.clone(), id));
+                .insert(record.declaration.clone(), (record.definition.clone(), id));
         }
         let mut builder = Builder {
             inner: &mut staged,
             catalog,
-            definitions,
         };
         for record in &records {
             let id = builder.inner.native_external[&record.declaration].1;
             let fields = builder.fields(
                 &record.definition,
-                record.declaration,
+                &record.declaration,
                 &TypeSubstitution::default(),
                 0,
             )?;
             builder.inner.by_id[id.index()].fields = fields;
-            builder.members(record.declaration, id)?;
+            builder.members(&record.declaration, id)?;
         }
         for paths in catalog.paths.values() {
             for path in paths {
@@ -164,7 +152,7 @@ impl TypeRegistry {
             .native_external
             .iter()
             .map(|(declaration, (definition, _))| TypeDeclaration {
-                declaration: *declaration,
+                declaration: declaration.clone(),
                 definition: definition.clone(),
             })
             .collect()
@@ -202,7 +190,6 @@ impl TypeRegistry {
 struct Builder<'registry> {
     inner: &'registry mut TypeRegistryInner,
     catalog: &'registry DeclarationCatalog,
-    definitions: DefinitionTable,
 }
 
 impl Builder<'_> {
@@ -215,7 +202,7 @@ impl Builder<'_> {
         if let Some(id) = self.inner.native_values.get(ty) {
             return Ok(*id);
         }
-        let fingerprint = fingerprint::value(ty, &self.definitions, &Default::default())
+        let fingerprint = fingerprint::value(ty, &Default::default())
             .map(AbiFingerprint)
             .map_err(conflict)?;
         match ty {
@@ -256,13 +243,9 @@ impl Builder<'_> {
                         writable: false,
                         visibility: Visibility::Public,
                         path_access: PathAccess::None,
-                        abi_fingerprint: fingerprint::value(
-                            element,
-                            &self.definitions,
-                            &Default::default(),
-                        )
-                        .map(AbiFingerprint)
-                        .map_err(conflict)?,
+                        abi_fingerprint: fingerprint::value(element, &Default::default())
+                            .map(AbiFingerprint)
+                            .map_err(conflict)?,
                     });
                 }
                 self.inner.by_id[id.index()].fields = fields;
@@ -291,7 +274,7 @@ impl Builder<'_> {
                 let contract = self
                     .catalog
                     .traits
-                    .get_id(nominal.declaration)
+                    .get(&nominal.declaration)
                     .ok_or_else(|| conflict("interface metadata target is not installed"))?;
                 if contract.generic_params.len() != nominal.arguments.len() {
                     return Err(conflict("interface metadata argument count"));
@@ -327,7 +310,7 @@ impl Builder<'_> {
         let record = self
             .catalog
             .types
-            .get_id(nominal.declaration)
+            .get(&nominal.declaration)
             .ok_or_else(|| conflict("nominal metadata target is not installed"))?;
         let kind = match (ty, record.kind) {
             (Ty::Struct(_), TypeDefKind::Struct) => TypeKind::Struct,
@@ -350,7 +333,7 @@ impl Builder<'_> {
         for (parameter, argument) in record.generic_params.iter().zip(&nominal.arguments) {
             substitution.bind(&parameter.owner, parameter.position, argument);
         }
-        let fields = self.fields(&record, nominal.declaration, &substitution, depth + 1)?;
+        let fields = self.fields(&record, &nominal.declaration, &substitution, depth + 1)?;
         let mut variants = Vec::new();
         for (slot, variant) in record.variants.iter().enumerate() {
             let mut payload = Vec::new();
@@ -376,7 +359,7 @@ impl Builder<'_> {
     fn fields(
         &mut self,
         record: &TypeDef,
-        owner: DefinitionId,
+        owner: &DefinitionId,
         substitution: &TypeSubstitution<'_>,
         depth: usize,
     ) -> Result<Vec<FieldInfo>, RuntimeError> {
@@ -394,16 +377,9 @@ impl Builder<'_> {
                 writable: field.mutable,
                 visibility: field.visibility,
                 path_access: policy.map_or(PathAccess::None, |policy| policy.path_access),
-                abi_fingerprint: fingerprint::field(
-                    owner,
-                    record,
-                    slot,
-                    &ty,
-                    &self.definitions,
-                    &Default::default(),
-                )
-                .map(AbiFingerprint)
-                .map_err(conflict)?,
+                abi_fingerprint: fingerprint::field(owner, record, slot, &ty, &Default::default())
+                    .map(AbiFingerprint)
+                    .map_err(conflict)?,
             });
         }
         Ok(fields)

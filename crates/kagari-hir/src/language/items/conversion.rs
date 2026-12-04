@@ -1,25 +1,22 @@
 //! Identify the forward conversion from its defining scope and resolved method.
 use crate::{aggregates::traits::MethodSignature, types::TypeId};
-use kagari_common::identity::{
-    DefinitionKind,
-    table::{DefinitionId, DefinitionTable},
-};
-use kagari_types::{
-    declaration::conversion::ConversionAdapter,
-    language::{Protocol, binding},
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_types::{declaration::conversion::ConversionAdapter, language::binding};
 
-pub(crate) fn try_from(definitions: &DefinitionTable) -> Option<DefinitionId> {
-    let root = definitions.lookup_root(&Protocol::From.module())?;
-    definitions.lookup_child(root, DefinitionKind::Trait, "TryFrom", 0)
+pub(crate) fn is_try_from(owner: &DefinitionId) -> bool {
+    owner.depth() == 1
+        && owner.module().package() == "kagari-core"
+        && owner.module().path_eq(&["convert"])
+        && owner.kind() == Some(DefinitionKind::Trait)
+        && owner.name() == Some("TryFrom")
+        && owner.occurrence() == Some(0)
 }
 
 /// Extract the member IDs from the checked return type. `valid_in` separately checks
 /// the input binder, `Self`, the projection receiver/interface and the complete shape.
 pub(crate) fn relationship(
-    owner: DefinitionId,
+    owner: &DefinitionId,
     methods: &[MethodSignature],
-    definitions: &DefinitionTable,
 ) -> Option<ConversionAdapter> {
     let [method] = methods else { return None };
     let TypeId::Enum(result) = &method.return_type else {
@@ -34,13 +31,15 @@ pub(crate) fn relationship(
     (method.name == "try_from"
         && method.default.is_none()
         && input.name != "self"
-        && definitions.lookup_child(owner, DefinitionKind::AssociatedType, "Error", 0)
-            == Some(*member)
-        && definitions.lookup(&binding::result_declaration()) == Some(result.declaration))
+        && member.parent() == Some(owner)
+        && member.kind() == Some(DefinitionKind::AssociatedType)
+        && member.name() == Some("Error")
+        && member.occurrence() == Some(0)
+        && result.declaration == binding::result_declaration())
     .then_some(ConversionAdapter {
-        method: method.id,
-        error: *member,
-        result: result.declaration,
+        method: method.id.clone(),
+        error: member.clone(),
+        result: result.declaration.clone(),
     })
 }
 
@@ -83,15 +82,16 @@ mod tests {
         let mut db = AnalysisDatabase::new("/app").unwrap();
         let snapshot = db.snapshot(sources, &cancel).unwrap();
         let file = snapshot.file(id).unwrap();
-        let definitions = file.definitions();
+        let definitions = file.declarations();
         let signature = file
             .result()
             .facts()
             .aggregates
-            .trait_(&super::try_from(definitions).unwrap())
+            .traits()
+            .find(|item| super::is_try_from(&item.id))
             .unwrap();
         assert!(
-            matches!(&signature.methods[0].return_type, TypeId::Enum(result) if Some(result.declaration) == definitions.lookup(&binding::control_flow_declaration()))
+            matches!(&signature.methods[0].return_type, TypeId::Enum(result) if &result.declaration == definitions.canonical_source_name(&binding::control_flow_declaration()).unwrap())
         );
         let diagnostics = file.result().diagnostics();
         assert!(diagnostics.iter().any(|d| matches!(&d.kind, DiagnosticKind::InvalidLanguageRole { reason, .. } if reason == "invalid static conversion relationship")), "{diagnostics:?}");
@@ -123,28 +123,34 @@ mod tests {
         snapshot.check_program(ordinary.id(), &cancel).unwrap();
         for (file, canonical) in [(convert.id(), true), (ordinary.id(), false)] {
             let file = snapshot.file(file).unwrap();
-            let definitions = file.definitions();
+            let definitions = file.declarations();
             let facts = file.result().facts();
             let root = definitions
-                .lookup_root(file.source().module_identity())
+                .source_root(file.source().module_identity())
                 .unwrap();
             let owner = definitions
-                .lookup_child(root, DefinitionKind::Trait, "TryFrom", 0)
-                .unwrap();
+                .member(root, DefinitionKind::Trait, "TryFrom", 0)
+                .unwrap()
+                .clone();
             let method = definitions
-                .lookup_child(owner, DefinitionKind::Method, "try_from", 0)
-                .unwrap();
+                .member(&owner, DefinitionKind::Method, "try_from", 0)
+                .unwrap()
+                .clone();
             let adapter = &facts.aggregates.trait_(&owner).unwrap().conversion_adapter;
             if canonical {
                 let adapter = adapter.as_ref().unwrap();
-                assert_eq!(adapter.method, method);
+                assert_eq!(adapter.method, method.clone());
                 assert_eq!(
-                    Some(adapter.error),
-                    definitions.lookup_child(owner, DefinitionKind::AssociatedType, "Error", 0)
+                    Some(adapter.error.clone()),
+                    definitions
+                        .member(&owner, DefinitionKind::AssociatedType, "Error", 0)
+                        .cloned()
                 );
                 assert_eq!(
-                    Some(adapter.result),
-                    definitions.lookup(&binding::result_declaration())
+                    Some(adapter.result.clone()),
+                    definitions
+                        .canonical_source_name(&binding::result_declaration())
+                        .cloned()
                 );
             } else {
                 assert!(adapter.is_none());
@@ -154,7 +160,8 @@ mod tests {
                 .functions
                 .iter()
                 .find(|f| f.name == "try_into" && f.implementation.script_body().is_some())
-                .unwrap();
+                .unwrap()
+                .clone();
             let call = hir
                 .block(forwarder.implementation.script_body().unwrap())
                 .tail_expr

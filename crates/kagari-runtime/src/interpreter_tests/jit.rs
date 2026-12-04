@@ -21,7 +21,7 @@ use kagari_bytecode::{
         BytecodeModule, InstructionSourceSpan, LineTableEntry, SafeDebugPoint, SafeDebugPointKind,
     },
 };
-use kagari_common::{identity::metadata::DefinitionMetadata, span::Span};
+use kagari_common::span::Span;
 use kagari_contract::ids::{DebugPointId, FunctionRef};
 use std::num::NonZeroUsize;
 
@@ -344,8 +344,8 @@ fn jit_runtime() -> Runtime {
     })
 }
 
-fn debug_test_module(value: i32) -> DefinitionMetadata<BytecodeModule> {
-    let (definitions, mut module) = common::test_function_module(
+fn debug_test_module(value: i32) -> BytecodeModule {
+    let mut module = common::test_function_module(
         "main",
         vec![
             BytecodeInstruction::LoadConst {
@@ -357,8 +357,7 @@ fn debug_test_module(value: i32) -> DefinitionMetadata<BytecodeModule> {
         ValueType::I32,
         vec![ValueType::I32],
         vec![ConstantOperand::I32(value)],
-    )
-    .into_parts();
+    );
     let span = Span::new(0, 4);
     let function = &mut module.functions[0];
     function.metadata.debug.source_spans = vec![InstructionSourceSpan {
@@ -377,5 +376,5 @@ fn debug_test_module(value: i32) -> DefinitionMetadata<BytecodeModule> {
         span,
         kind: SafeDebugPointKind::FunctionEntry,
     }];
-    DefinitionMetadata::checked(definitions, module, &Default::default()).unwrap()
+    module
 }

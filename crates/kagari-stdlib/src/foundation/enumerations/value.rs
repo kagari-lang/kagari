@@ -142,24 +142,13 @@ pub(crate) fn read<'call, R>(
 ) -> NativeResult<R> {
     let (layout, count) = cx.enum_shape(value)?;
     let enumeration = &symbols.enumeration(name)?.declaration;
-    let expected = enumeration
-        .definitions()
-        .resolve(enumeration.id())
-        .map_err(|error| RuntimeError::module_validation(error.to_string()))?;
-    let actual = layout
-        .module()
-        .definitions()
-        .resolve(layout.layout().declaration)
-        .map_err(|error| RuntimeError::module_validation(error.to_string()))?;
-    if actual.module() != expected.module() || !actual.segments().eq(expected.segments()) {
+    if layout.layout().declaration != enumeration.id() {
         return Err(RuntimeError::module_validation("foreign library enum"));
     }
     let member = layout
-        .module()
-        .definitions()
-        .resolve(layout.variant().declaration)
-        .ok()
-        .and_then(|member| member.segments().last().map(|segment| segment.name))
+        .variant()
+        .declaration
+        .name()
         .ok_or_else(|| RuntimeError::module_validation("library enum member"))?;
     if count == 0 {
         return Ok(read(member, &[]));

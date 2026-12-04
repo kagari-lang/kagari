@@ -1,5 +1,6 @@
 //! Bounded source-independent validation of authored declaration contracts.
 
+use crate::types::identity::last_segment;
 use crate::{
     decode_limits::{MAX_NESTED_RECORDS, MAX_TABLE_RECORDS},
     layout::LayoutValidationError,
@@ -12,10 +13,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::{
     declaration::{
@@ -66,7 +64,6 @@ pub fn validate(
     records: &[NamedDeclaration],
     public: &[PublicItem],
     module: &ModuleIdentity,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<(), LayoutValidationError> {
     let invalid = LayoutValidationError::Invalid;
@@ -81,11 +78,13 @@ pub fn validate(
         cancel
             .check()
             .map_err(|_| LayoutValidationError::Cancelled)?;
-        let view = definitions
-            .resolve(record.declaration)
-            .map_err(|_| invalid.clone())?;
-        let part = view.last().ok_or_else(|| invalid.clone())?;
-        if view.module() != module || declarations.insert(record.declaration, record).is_some() {
+        let view = &record.declaration;
+        let part = last_segment(view).ok_or_else(|| invalid.clone())?;
+        if view.module() != module
+            || declarations
+                .insert(record.declaration.clone(), record)
+                .is_some()
+        {
             return Err(invalid);
         }
         let valid = match &record.contract {
@@ -93,7 +92,7 @@ pub fn validate(
                 let mut owners = BTreeMap::<_, Vec<_>>::new();
                 for parameter in &function.generic_params {
                     owners
-                        .entry(parameter.owner)
+                        .entry(parameter.owner.clone())
                         .or_default()
                         .push(parameter.position);
                 }
@@ -103,46 +102,35 @@ pub fn validate(
                     && function.bounds.len() <= MAX_NESTED_RECORDS;
                 for (owner, positions) in owners {
                     valid &= positions.iter().copied().eq(0..positions.len())
-                        && definitions.contains(owner, record.declaration) == Ok(true);
+                        && (owner).contains(&record.declaration);
                     if owner != record.declaration {
-                        outer.extend(positions.into_iter().map(|position| (owner, position)));
+                        outer.extend(
+                            positions
+                                .into_iter()
+                                .map(|position| (owner.clone(), position)),
+                        );
                     }
                 }
                 let mut signature = function.clone();
                 signature
                     .generic_params
                     .retain(|param| param.owner == record.declaration);
-                let mut parent = definitions
-                    .parent(record.declaration)
-                    .map_err(|_| invalid.clone())?;
+                let mut parent = (record.declaration).parent();
                 let mut self_owner = None;
                 while let Some(id) = parent {
-                    if definitions
-                        .resolve(id)
-                        .ok()
-                        .and_then(|view| view.last())
-                        .is_some_and(|part| part.kind == DefinitionKind::Trait)
-                    {
+                    if last_segment(id).is_some_and(|part| part.kind == DefinitionKind::Trait) {
                         self_owner = Some(id);
                         break;
                     }
-                    parent = definitions.parent(id).map_err(|_| invalid.clone())?;
+                    parent = (id).parent();
                 }
-                valid
-                    && function_valid(
-                        &signature,
-                        record.declaration,
-                        &outer,
-                        self_owner.as_ref(),
-                        cancel,
-                        definitions,
-                    )
+                valid && function_valid(&signature, &record.declaration, &outer, self_owner, cancel)
             }
             NamedContract::Constant(value) => {
                 part.kind == DefinitionKind::Const
                     && part.name == value.name
                     && value.value.len() <= 64 * 1024 * 1024
-                    && type_valid(&value.ty, &Parameters::new(), None, cancel, definitions)
+                    && type_valid(&value.ty, &Parameters::new(), None, cancel)
             }
             NamedContract::Alias(value) => {
                 part.kind == DefinitionKind::TypeAlias
@@ -156,15 +144,15 @@ pub fn validate(
                         &Parameters::new(),
                     )
                     .is_some_and(|params| {
-                        bounds_valid(&value.bounds, &params, cancel, definitions)
+                        bounds_valid(&value.bounds, &params, cancel)
                             && value.target.within_wire_limits()
-                            && type_valid(&value.target, &params, None, cancel, definitions)
+                            && type_valid(&value.target, &params, None, cancel)
                     })
             }
             NamedContract::Implementation(value) => {
                 part.kind == DefinitionKind::Impl
                     && value.bridge.is_none()
-                    && view.segments().count() == 1
+                    && view.depth() == 1
                     && value.generic_params.len() <= MAX_NESTED_RECORDS
                     && value.bounds.len() <= MAX_NESTED_RECORDS
                     && parameters(
@@ -173,32 +161,28 @@ pub fn validate(
                         &Parameters::new(),
                     )
                     .is_some_and(|params| {
-                        bounds_valid(&value.bounds, &params, cancel, definitions)
-                            && type_valid(&value.receiver, &params, None, cancel, definitions)
+                        bounds_valid(&value.bounds, &params, cancel)
+                            && type_valid(&value.receiver, &params, None, cancel)
                             && value.trait_type.as_ref().is_none_or(|ty| {
                                 let Ty::Trait(interface) = ty else {
                                     return false;
                                 };
-                                type_valid(ty, &params, None, cancel, definitions)
+                                type_valid(ty, &params, None, cancel)
                                     && trait_impl_orphan_error(
                                         module,
-                                        definitions,
-                                        interface.declaration,
+                                        &interface.declaration,
                                         &value.receiver,
                                         &interface.arguments,
                                     )
                                     .is_none()
-                                    && (!is_library_forwarding_trait(
-                                        definitions,
-                                        interface.declaration,
-                                    ) || library_forwarding_header_valid(
-                                        definitions,
-                                        record.declaration,
-                                        &value.generic_params,
-                                        &value.receiver,
-                                        interface,
-                                        &value.bounds,
-                                    ))
+                                    && (!is_library_forwarding_trait(&interface.declaration)
+                                        || library_forwarding_header_valid(
+                                            &record.declaration,
+                                            &value.generic_params,
+                                            &value.receiver,
+                                            interface,
+                                            &value.bounds,
+                                        ))
                             })
                     })
             }
@@ -212,24 +196,18 @@ pub fn validate(
     }
     let mut locals = HashMap::new();
     for record in records {
-        let parent = definitions
-            .parent(record.declaration)
-            .map_err(|_| invalid.clone())?;
+        let parent = (record.declaration).parent();
         let local = matches!(&record.contract, NamedContract::Function(_))
             && parent.is_some_and(|id| {
-                definitions
-                    .resolve(id)
-                    .ok()
-                    .and_then(|view| view.last())
-                    .is_some_and(|part| {
-                        matches!(
-                            part.kind,
-                            DefinitionKind::Function
-                                | DefinitionKind::Method
-                                | DefinitionKind::Static
-                                | DefinitionKind::Const
-                        )
-                    })
+                last_segment(id).is_some_and(|part| {
+                    matches!(
+                        part.kind,
+                        DefinitionKind::Function
+                            | DefinitionKind::Method
+                            | DefinitionKind::Static
+                            | DefinitionKind::Const
+                    )
+                })
             });
         if local {
             let NamedContract::Function(function) = &record.contract else {
@@ -256,7 +234,7 @@ pub fn validate(
             return Err(invalid);
         }
     }
-    let root = definitions.lookup_root(module);
+    let root = DefinitionId::root((module).clone()).ok();
     for item in public {
         let (kind, expected) = match item {
             PublicItem::Function(value) => (
@@ -303,7 +281,8 @@ pub fn validate(
             _ => continue,
         };
         let record = root
-            .and_then(|root| definitions.lookup_child(root, kind, item.name(), 0))
+            .clone()
+            .and_then(|root| (root).child(kind, item.name(), 0).ok())
             .and_then(|id| declarations.get(&id))
             .ok_or_else(|| invalid.clone())?;
         if record.visibility != Visibility::Public || record.contract != expected {
@@ -332,7 +311,7 @@ pub(super) fn validate_impl_coherence(
         let Some(Ty::Trait(interface)) = &header.trait_type else {
             continue;
         };
-        let prior = by_trait.entry(interface.declaration).or_default();
+        let prior = by_trait.entry(interface.declaration.clone()).or_default();
         for &(receiver, arguments) in prior.iter() {
             cancel
                 .check()
@@ -367,10 +346,9 @@ pub fn signature_matches(
     records: &[NamedDeclaration],
     identity: &ConcreteFunctionIdentity,
     semantic: &impl FunctionTypeFacts,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> bool {
-    signature_matches_with_lookup(scope, identity, semantic, definitions, cancel, &|id| {
+    signature_matches_with_lookup(scope, identity, semantic, cancel, &|id| {
         records.iter().find(|record| record.declaration == id)
     })
 }
@@ -379,11 +357,10 @@ pub(super) fn signature_matches_with_lookup<'a>(
     scope: SignatureScope<'_, '_>,
     identity: &ConcreteFunctionIdentity,
     semantic: &impl FunctionTypeFacts,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
     lookup: &impl Fn(DefinitionId) -> Option<&'a NamedDeclaration>,
 ) -> bool {
-    let Some(record) = lookup(identity.declaration) else {
+    let Some(record) = lookup(identity.declaration.clone()) else {
         return true;
     };
     let NamedContract::Function(function) = &record.contract else {
@@ -423,14 +400,8 @@ pub(super) fn signature_matches_with_lookup<'a>(
             .zip(semantic.result())
             .is_some_and(|(expected, actual)| scope.matches(&expected, actual, cancel))
         && semantic.generic().is_none_or(|body| {
-            bounds::requirements_match(
-                record,
-                &body.bounds,
-                &substitution,
-                definitions,
-                cancel,
-                lookup,
-            ) == Ok(true)
+            bounds::requirements_match(record, &body.bounds, &substitution, cancel, lookup)
+                == Ok(true)
         })
 }
 

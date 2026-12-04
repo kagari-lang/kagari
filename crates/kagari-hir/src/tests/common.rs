@@ -13,13 +13,7 @@ use crate::{
         definition_registration,
     },
 };
-use kagari_common::identity::{
-    DefinitionKind,
-    map::DefinitionContext,
-    metadata::DefinitionMetadata,
-    scoped::RemapDefinitions,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_source::source::SourceFile;
 use kagari_syntax::parser::{ParseOptions, parse};
 use std::sync::Arc;
@@ -37,47 +31,39 @@ pub fn lower_ok(text: &str) -> LoweredModule {
 }
 
 pub fn definition(
-    definitions: &DefinitionTable,
+    declarations: &Declarations,
     lowered: &LoweredModule,
     kind: DefinitionKind,
     name: &str,
 ) -> DefinitionId {
-    let root = definitions
-        .lookup_root(lowered.source.module_identity())
-        .unwrap();
-    definitions.lookup_child(root, kind, name, 0).unwrap()
+    declarations
+        .top_level(lowered.source.module_identity(), kind, name)
+        .unwrap()
+        .clone()
 }
 
-/// Check a source fixture in its caller-owned identity scope. The caller retains
-/// the context for subsequent nominal queries and independent fixture comparison.
-pub fn check_module(
-    context: &DefinitionContext,
-    lowered: &LoweredModule,
-    names: &ResolvedNames,
-) -> AnalysisResult<ModuleFacts> {
+/// Check a source fixture using the exact declaration records owned by its graph.
+pub fn check_module(lowered: &LoweredModule, names: &ResolvedNames) -> AnalysisResult<ModuleFacts> {
     let names = names.clone();
-    let mut declarations = Declarations::collect_named(
-        &lowered.source,
-        lowered,
+    let mut declarations = Declarations::new(
         &DeclarationNames {
             catalog: names.catalog.clone(),
             items: names.items.clone(),
             imports: names.imports.clone(),
         },
-        context,
-        &Default::default(),
+        lowered,
     )
-    .unwrap()
     .with_bindings(lowered, &names, &Default::default());
     let mut signatures = check_signatures(lowered, &declarations, &Default::default()).unwrap();
-    let definitions = definition_registration::implementation_members(
+    let mut budget = names.catalog.remaining_declarations;
+    definition_registration::implementation_members(
         lowered,
-        &declarations,
+        &mut declarations,
         signatures.facts(),
+        &mut budget,
         &Default::default(),
     )
     .unwrap();
-    declarations.publish_definitions(definitions);
     let mut aggregates = AggregateCatalog::default();
     aggregates
         .add_module(
@@ -121,20 +107,4 @@ pub fn check_module(
         &Default::default(),
     )
     .unwrap()
-}
-
-/// Import checked semantic facts into a test-owned comparison scope. Source-local
-/// analysis/arena identities remain intact and must be checked separately.
-pub(crate) fn import_facts<T>(
-    facts: &T,
-    definitions: &DefinitionTable,
-    context: &DefinitionContext,
-) -> DefinitionMetadata<T>
-where
-    T: Clone + RemapDefinitions,
-{
-    DefinitionMetadata::checked(definitions.clone(), facts.clone(), &Default::default())
-        .unwrap()
-        .import_into(context, &Default::default())
-        .unwrap()
 }

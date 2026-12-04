@@ -27,16 +27,12 @@ struct SharedFixture {
 impl SharedFixture {
     fn new() -> Self {
         let f = Fixture::new();
-        let declaration = f
-            .context
-            .intern_child(f.root, DefinitionKind::Trait, "Read", 0)
-            .unwrap();
-        let member = f
-            .context
-            .intern_child(declaration, DefinitionKind::Method, "read", 0)
+        let declaration = f.root.child(DefinitionKind::Trait, "Read", 0).unwrap();
+        let member = declaration
+            .child(DefinitionKind::Method, "read", 0)
             .unwrap();
         let interface = NominalTy {
-            declaration,
+            declaration: declaration.clone(),
             arguments: vec![],
             associated_types: Default::default(),
         };
@@ -64,12 +60,9 @@ impl SharedFixture {
             associated_consts: vec![],
             methods: vec![method.clone()],
         };
-        let implementation_id = f
-            .context
-            .intern_child(f.root, DefinitionKind::Impl, "ReadForI32", 0)
-            .unwrap();
-        f.context
-            .intern_child(implementation_id, DefinitionKind::Method, "read", 0)
+        let implementation_id = f.root.child(DefinitionKind::Impl, "ReadForI32", 0).unwrap();
+        implementation_id
+            .child(DefinitionKind::Method, "read", 0)
             .unwrap();
         let implementation = InterfaceTable {
             method_origins: Vec::new(),
@@ -105,9 +98,8 @@ impl SharedFixture {
         ProofCatalog::new(
             vec![Implementation::Interface(&self.implementation)],
             [],
-            [(self.interface.declaration, &self.contract)],
+            [(self.interface.declaration.clone(), &self.contract)],
             [],
-            &self.f.context.snapshot(),
             &self.f.cancel,
         )
         .unwrap()
@@ -124,7 +116,7 @@ impl SharedFixture {
         OperationWitness::Forward(Box::new(NativeCallableRequirement {
             receiver,
             interface: self.interface.clone(),
-            member: self.member,
+            member: self.member.clone(),
             arguments: vec![],
         }))
     }
@@ -132,7 +124,7 @@ impl SharedFixture {
     fn callee(&self, constrained: bool) -> BodyRecord {
         let mut body = self.f.body("callee", vec![]);
         let parameter = GenericParam {
-            owner: body.requirement.origin.declaration,
+            owner: body.requirement.origin.declaration.clone(),
             position: 0,
         };
         body.requirement.generic = Some(GenericBody {
@@ -157,7 +149,7 @@ impl SharedFixture {
         let mut body = self.f.body("removed_closure", vec![]);
         body.classification = BodyClassification::Closure(self.f.identity("owner"));
         let parameter = GenericParam {
-            owner: body.requirement.origin.declaration,
+            owner: body.requirement.origin.declaration.clone(),
             position: 0,
         };
         let argument = if forwarded {
@@ -222,7 +214,6 @@ impl SharedFixture {
         union_demands(
             &publication_demands(old, &mut self.f.budget()).unwrap(),
             &publication_demands(candidate, &mut self.f.budget()).unwrap(),
-            &self.f.context.snapshot(),
             &mut self.f.budget(),
         )
         .unwrap()
@@ -246,17 +237,22 @@ fn verified_dynamic_interface_allows_empty_targets_but_preserves_known_history()
                 normalizations: vec![],
             },
         )));
-    let definitions = f.f.context.snapshot();
     let catalog = ProofCatalog::new(
         vec![],
         [],
-        [(f.interface.declaration, &f.contract)],
+        [(f.interface.declaration.clone(), &f.contract)],
         [],
-        &definitions,
         &f.f.cancel,
     )
     .unwrap();
-    validate_semantics(&candidate, [], &catalog, &mut f.f.budget()).unwrap();
+    validate_semantics(
+        &candidate,
+        &f.f.direct_declarations(),
+        [],
+        &catalog,
+        &mut f.f.budget(),
+    )
+    .unwrap();
     let envelope = publication_demands(&candidate, &mut f.f.budget()).unwrap();
     check_coverage(
         &envelope,
@@ -293,7 +289,6 @@ fn verified_dynamic_interface_allows_empty_targets_but_preserves_known_history()
         [],
         [(f.interface.declaration, &f.contract)],
         [],
-        &f.f.context.snapshot(),
         &f.f.cancel,
     )
     .unwrap();
@@ -314,7 +309,7 @@ fn verified_concrete_interface_still_requires_executable_coverage() {
     let receiver = Ty::Builtin(BuiltinType::I32);
     let mut caller = f.f.body("read_selected", vec![]);
     let parameter = GenericParam {
-        owner: caller.requirement.origin.declaration,
+        owner: caller.requirement.origin.declaration.clone(),
         position: 0,
     };
     caller.requirement.generic = Some(GenericBody {
@@ -341,7 +336,14 @@ fn verified_concrete_interface_still_requires_executable_coverage() {
     };
     candidate.bodies.push(caller);
     let catalog = f.catalog();
-    validate_semantics(&candidate, [], &catalog, &mut f.f.budget()).unwrap();
+    validate_semantics(
+        &candidate,
+        &f.f.direct_declarations(),
+        [],
+        &catalog,
+        &mut f.f.budget(),
+    )
+    .unwrap();
     let mut envelope = publication_demands(&candidate, &mut f.f.budget()).unwrap();
     envelope.applications.push(application);
     assert_eq!(
@@ -405,7 +407,7 @@ fn retained_witnessless_shared_call_rejects_stronger_candidate_after_caller_remo
     let old = f.evidence(old_callee.clone(), Some(caller.clone()));
     let unchanged = f.evidence(old_callee, None);
     let catalog = f.catalog();
-    validate_semantics(&old, [], &catalog, &mut f.f.budget()).unwrap();
+    validate_semantics(&old, &HashSet::new(), [], &catalog, &mut f.f.budget()).unwrap();
     let envelope = f.envelope(&old, &unchanged);
     check_coverage(
         &envelope,
@@ -424,7 +426,7 @@ fn retained_witnessless_shared_call_rejects_stronger_candidate_after_caller_remo
     );
     // Local verification passes: the candidate body's forwarded operation has its
     // new declared bound. The removed historical caller is absent from this check.
-    validate_semantics(&candidate, [], &catalog, &mut f.f.budget()).unwrap();
+    validate_semantics(&candidate, &HashSet::new(), [], &catalog, &mut f.f.budget()).unwrap();
     assert!(
         catalog
             .holds(
@@ -465,7 +467,7 @@ fn retained_shared_forwarding_uses_the_historical_caller_scope_and_complete_witn
     let old = f.evidence(callee.clone(), Some(f.caller(&callee, true)));
     let candidate = f.evidence(callee, None);
     let catalog = f.catalog();
-    validate_semantics(&old, [], &catalog, &mut f.f.budget()).unwrap();
+    validate_semantics(&old, &HashSet::new(), [], &catalog, &mut f.f.budget()).unwrap();
     let envelope = f.envelope(&old, &candidate);
     check_coverage(
         &envelope,
@@ -517,7 +519,7 @@ fn retained_shared_call_checks_the_current_instantiated_signature() {
     let mut candidate = f.evidence(callee, None);
     candidate.bodies[0].signature.result = Ty::Builtin(BuiltinType::Bool);
     let catalog = f.catalog();
-    validate_semantics(&candidate, [], &catalog, &mut f.f.budget()).unwrap();
+    validate_semantics(&candidate, &HashSet::new(), [], &catalog, &mut f.f.budget()).unwrap();
     let envelope = f.envelope(&old, &candidate);
     assert_eq!(
         check_coverage(

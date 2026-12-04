@@ -18,7 +18,7 @@ use crate::{
         TypeSubstitution,
     },
 };
-use kagari_common::identity::table::{DefinitionId, DefinitionTable};
+use kagari_common::identity::definition::DefinitionId;
 
 /// Declaration/binder identity selected for a source type reference, separate from its resulting type.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,9 +167,8 @@ pub struct ResolvedIteration {
 /// an unvisited one, although the public getter flattens both to `None`.
 ///
 /// Temporary inference holes and recursion guards belong to the private checking
-/// workspace and cannot be stored in this table. Semantic definition mapping does
-/// not remap lowering-local IDs; body and signature reuse remap through matching record origins
-/// for local IDs.
+/// workspace. Declaration names are shared values, but local keys still belong
+/// to the lowering that produced these facts.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TypeTable {
     iterations: HashMap<ExprId, ResolvedIteration>,
@@ -333,14 +332,12 @@ impl TypeTable {
     pub fn implementation_method(
         &self,
         catalog: &AggregateCatalog,
-        definitions: &DefinitionTable,
         method: &DefinitionId,
         trait_type: &NominalType,
         ty: &TypeId,
         context: ImplementationSearchContext<'_>,
     ) -> Result<Option<(FunctionId, Vec<TypeId>)>, ImplementationSearchError> {
         let Some((declaration, arguments)) = catalog.concrete_interface_implementation(
-            definitions,
             trait_type,
             ty,
             context.assumptions,
@@ -469,9 +466,9 @@ impl TypeTable {
     }
 
     /// The produced value type includes checked capability and callable conversions.
-    pub fn coerced_expr_type(&self, definitions: &DefinitionTable, id: ExprId) -> Option<TypeId> {
+    pub fn coerced_expr_type(&self, id: ExprId) -> Option<TypeId> {
         self.callable_coercion(id)
-            .and_then(|(_, interface)| traits::callable_signature(definitions, interface))
+            .and_then(|(_, interface)| traits::callable_signature(interface))
             .or_else(|| {
                 self.interface_coercion(id)
                     .map(|coercion| TypeId::Trait(coercion.interface_type.clone()))
@@ -615,7 +612,7 @@ pub(crate) fn match_implementation_header(
     .then_some(bindings)
 }
 
-mod mapping;
+mod body_references;
 pub mod propagation;
 
 impl TypeTable {

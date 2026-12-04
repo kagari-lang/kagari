@@ -17,13 +17,12 @@ fn fixture() -> (Runtime, ExecutableModule, BTreeMap<String, usize>) {
         &Default::default(),
     )
     .into_unverified();
-    let slots = program.records().modules[program.records().root.index()]
+    let slots = program.modules[program.root.index()]
         .native_imports
         .iter()
         .enumerate()
         .map(|(slot, import)| {
-            let name = program.definitions().resolve(import.binding).unwrap();
-            let name = name.last().unwrap().name;
+            let name = import.binding.name().unwrap();
             let key =
                 if name == "insert" && import.signature.result == Ty::Builtin(BuiltinType::Unit) {
                     "insert_unit"

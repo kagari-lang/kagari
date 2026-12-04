@@ -75,7 +75,7 @@ impl ConversionContext<'_> {
         } = &mut *self.runtime;
         let result = native_entries
             .storage
-            .get_id(nominal.declaration)
+            .get(&nominal.declaration)
             .ok_or(GcError::Representation)
             .and_then(|storage| {
                 memory.scope(resources, |cx, roots| {

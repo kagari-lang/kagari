@@ -1,12 +1,10 @@
 //! Nominal aggregate layouts used to verify field operands before bytecode emission.
 
 use crate::types::PublicItem;
+use crate::types::identity::last_segment;
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{
-        DefinitionKind, ModuleIdentity,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::{
     declaration::{TypeDef, TypeDefKind, VariantShape, verify::DeclarationValidationError},
@@ -41,18 +39,16 @@ pub fn struct_abi_matches(
     identity: &ModuleIdentity,
     items: &[PublicItem],
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<bool, Cancelled> {
     let templates = public_templates(items, TypeDefKind::Struct, cancel)?;
     for layout in layouts {
         cancel.check()?;
-        let Ok(declaration) = definitions.resolve(layout.declaration) else {
-            return Ok(false);
-        };
+        let declaration = &layout.declaration;
         if declaration.module() != identity {
             continue;
         }
-        let Some(template) = declaration.last().and_then(|part| templates.get(part.name)) else {
+        let Some(template) = last_segment(declaration).and_then(|part| templates.get(part.name))
+        else {
             continue;
         };
         if layout.arguments.len() != template.generic_params.len()
@@ -83,19 +79,17 @@ pub fn enum_abi_matches(
     identity: &ModuleIdentity,
     items: &[PublicItem],
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<bool, Cancelled> {
     let templates = public_templates(items, TypeDefKind::Enum, cancel)?;
     let mut instantiated = HashSet::new();
     for layout in layouts {
         cancel.check()?;
-        let Ok(declaration) = definitions.resolve(layout.declaration) else {
-            return Ok(false);
-        };
+        let declaration = &layout.declaration;
         if declaration.module() != identity {
             continue;
         }
-        let Some(template) = declaration.last().and_then(|part| templates.get(part.name)) else {
+        let Some(template) = last_segment(declaration).and_then(|part| templates.get(part.name))
+        else {
             continue;
         };
         instantiated.insert(template.name.as_str());
@@ -106,11 +100,7 @@ pub fn enum_abi_matches(
         }
         for (variant, abi) in layout.variants.iter().zip(&template.variants) {
             cancel.check()?;
-            if !definitions
-                .resolve(variant.declaration)
-                .ok()
-                .and_then(|view| view.last())
-                .is_some_and(|part| part.name == abi.name)
+            if !last_segment(&variant.declaration).is_some_and(|part| part.name == abi.name)
                 || variant.shape != abi.shape
                 || variant.payload.len() != abi.payload.len()
                 || variant.reports_failure != abi.reports_failure
@@ -158,15 +148,19 @@ fn public_templates<'a>(
 }
 
 // A layout may be an imported or private instance with no public template here.
-fn result_payloads_valid(layout: &EnumLayout, definitions: &DefinitionTable) -> bool {
+fn result_payloads_valid(layout: &EnumLayout) -> bool {
     let ([ok, err], [success, failure]) = (layout.variants.as_slice(), layout.arguments.as_slice())
     else {
         return false;
     };
-    definitions.lookup_child(layout.declaration, DefinitionKind::Variant, "Ok", 0)
-        == Some(ok.declaration)
-        && definitions.lookup_child(layout.declaration, DefinitionKind::Variant, "Err", 0)
-            == Some(err.declaration)
+    (layout.declaration)
+        .child(DefinitionKind::Variant, "Ok", 0)
+        .ok()
+        == Some(ok.declaration.clone())
+        && (layout.declaration)
+            .child(DefinitionKind::Variant, "Err", 0)
+            .ok()
+            == Some(err.declaration.clone())
         && ok.payload.as_slice() == slice::from_ref(success)
         && err.payload.as_slice() == slice::from_ref(failure)
 }
@@ -175,17 +169,12 @@ pub fn validate_enum_layouts(
     layouts: &[EnumLayout],
     structures: &[StructLayout],
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<(), LayoutValidationError> {
     cancel
         .check()
         .map_err(|_| LayoutValidationError::Cancelled)?;
-    if structures
-        .iter()
-        .any(|layout| !layout.types_valid(cancel, definitions))
-        || layouts
-            .iter()
-            .any(|layout| !layout.types_valid(cancel, definitions))
+    if structures.iter().any(|layout| !layout.types_valid(cancel))
+        || layouts.iter().any(|layout| !layout.types_valid(cancel))
     {
         cancel
             .check()
@@ -232,19 +221,19 @@ pub fn validate_enum_layouts(
         .chain(layouts.iter().flat_map(|e| &e.arguments))
         .collect::<Vec<_>>();
     let mut identities = HashSet::new();
-    let result = definitions.lookup(&binding::result_declaration());
+    let result = Some(binding::result_declaration());
     for layout in layouts {
         cancel
             .check()
             .map_err(|_| LayoutValidationError::Cancelled)?;
         let id = &layout.declaration;
-        if !top_level(*id, DefinitionKind::Enum, Some(0), definitions)
+        if !top_level(id.clone(), DefinitionKind::Enum, Some(0))
             || !identities.insert((id, &layout.arguments))
         {
             return Err(LayoutValidationError::Invalid);
         }
-        let is_result = Some(*id) == result;
-        if is_result && !result_payloads_valid(layout, definitions) {
+        let is_result = Some(id.clone()) == result;
+        if is_result && !result_payloads_valid(layout) {
             return Err(LayoutValidationError::Invalid);
         }
         let mut names = HashSet::new();
@@ -262,17 +251,13 @@ pub fn validate_enum_layouts(
             if !variant.shape.valid_for(variant.payload.len())
                 || (is_result && variant.shape.labels().is_some())
                 || variant.reports_failure != (is_result && slot == 1)
-                || definitions.parent(*child) != Ok(Some(*id))
-                || !definitions
-                    .resolve(*child)
-                    .ok()
-                    .and_then(|view| view.last())
-                    .is_some_and(|p| {
-                        p.kind == DefinitionKind::Variant
-                            && p.occurrence == 0
-                            && !p.name.is_empty()
-                            && names.insert(p.name)
-                    })
+                || (child).parent() != Some(id)
+                || !last_segment(child).is_some_and(|p| {
+                    p.kind == DefinitionKind::Variant
+                        && p.occurrence == 0
+                        && !p.name.is_empty()
+                        && names.insert(p.name)
+                })
             {
                 return Err(LayoutValidationError::Invalid);
             }
@@ -310,7 +295,7 @@ pub fn validate_enum_layouts(
                     Ty::Enum(_) => DefinitionKind::Enum,
                     _ => DefinitionKind::Trait,
                 };
-                if !top_level(*id, kind, None, definitions) {
+                if !top_level(id.clone(), kind, None) {
                     return Err(LayoutValidationError::Invalid);
                 }
                 if (kind == DefinitionKind::Struct
@@ -338,12 +323,8 @@ pub struct StructLayout {
 }
 
 impl StructLayout {
-    pub fn name<'a>(&self, definitions: &'a DefinitionTable) -> Option<&'a str> {
-        definitions
-            .resolve(self.declaration)
-            .ok()?
-            .last()
-            .map(|part| part.name)
+    pub fn name(&self) -> Option<&str> {
+        self.declaration.name()
     }
 }
 
@@ -369,7 +350,6 @@ pub enum LayoutValidationError {
 pub fn validate_layouts(
     layouts: &[StructLayout],
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<(), LayoutValidationError> {
     let limit = |count: usize, resource| {
         if count <= u32::MAX as usize {
@@ -392,7 +372,7 @@ pub fn validate_layouts(
             .check()
             .map_err(|_| LayoutValidationError::Cancelled)?;
         let id = &structure.declaration;
-        if !top_level(*id, DefinitionKind::Struct, Some(0), definitions)
+        if !top_level(id.clone(), DefinitionKind::Struct, Some(0))
             || !identities.insert((id, &structure.arguments))
         {
             return Err(LayoutValidationError::Invalid);
@@ -407,16 +387,12 @@ pub fn validate_layouts(
                 .check()
                 .map_err(|_| LayoutValidationError::Cancelled)?;
             let field_id = &field.declaration;
-            if definitions.parent(*field_id) != Ok(Some(*id))
-                || !definitions
-                    .resolve(*field_id)
-                    .ok()
-                    .and_then(|view| view.last())
-                    .is_some_and(|part| {
-                        part.kind == DefinitionKind::Field
-                            && part.occurrence == 0
-                            && part.name == field.name
-                    })
+            if (field_id).parent() != Some(id)
+                || !last_segment(field_id).is_some_and(|part| {
+                    part.kind == DefinitionKind::Field
+                        && part.occurrence == 0
+                        && part.name == field.name
+                })
                 || field.name.is_empty()
                 || !names.insert(&field.name)
             {
@@ -427,25 +403,21 @@ pub fn validate_layouts(
     Ok(())
 }
 
-fn top_level(
-    id: DefinitionId,
-    kind: DefinitionKind,
-    occurrence: Option<u32>,
-    definitions: &DefinitionTable,
-) -> bool {
-    definitions.resolve(id).is_ok_and(|view| {
-        view.segments().count() == 1
+fn top_level(id: DefinitionId, kind: DefinitionKind, occurrence: Option<u32>) -> bool {
+    {
+        let view = &id;
+        view.depth() == 1
             && !view.module().package().as_str().is_empty()
             && !view.module().segments().any(str::is_empty)
-            && view.last().is_some_and(|part| {
+            && last_segment(view).is_some_and(|part| {
                 part.kind == kind
                     && occurrence.is_none_or(|value| part.occurrence == value)
                     && !part.name.is_empty()
             })
-    })
+    }
 }
 
-mod mapping;
+mod references;
 
 impl From<DeclarationValidationError> for LayoutValidationError {
     fn from(error: DeclarationValidationError) -> Self {

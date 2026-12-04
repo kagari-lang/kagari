@@ -1,15 +1,11 @@
 //! Match required registration authority against the verified executable closure.
 use crate::{
     error::RuntimeError,
-    module::{VerifiedProgram, admission::DefinitionAdmission},
+    module::VerifiedProgram,
     native::{catalog::DeclarationCatalog, registry::matching},
 };
 use kagari_bytecode::module::BytecodeModule;
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity,
-    map::DefinitionMap,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::types::{
     InterfaceTable, PublicItem, inherent::InherentTable, named::NamedContract, trait_contract,
     type_contract,
@@ -28,11 +24,11 @@ use kagari_types::{
     range::RangeKind,
     ty::Ty,
 };
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Only follow the requesting module's verified edges. A layout in that module,
 /// or a declaration in another branch of the program, is not an imported owner.
-fn reachable_owner<'a>(
+pub(super) fn reachable_owner<'a>(
     module: &BytecodeModule,
     owner: &ModuleIdentity,
     program: &'a VerifiedProgram,
@@ -51,18 +47,10 @@ fn reachable_owner<'a>(
     None
 }
 
-fn public_enum_valid(
-    required: CoreEnum,
-    module: &BytecodeModule,
-    source: &DefinitionTable,
-) -> bool {
-    source
-        .lookup(&required.declaration())
-        .and_then(|owner| {
-            type_contract(&module.identity, &module.public_items, &owner, source)
-                .map(|record| required.shape_valid(owner, record, source))
-        })
-        .unwrap_or(false)
+fn public_enum_valid(required: CoreEnum, module: &BytecodeModule) -> bool {
+    let id = required.declaration();
+    type_contract(&module.identity, &module.public_items, &id)
+        .is_some_and(|record| required.shape_valid(&id, record))
 }
 
 /// Registered value/external schemas and checked source storage remain exact
@@ -72,16 +60,11 @@ pub(super) fn validate_installed_values(
     checked_source: Option<&DeclarationCatalog>,
     module: &BytecodeModule,
     program: &VerifiedProgram,
-    admission: &DefinitionAdmission,
 ) -> Result<(), RuntimeError> {
-    let definitions = installed.definitions();
-    let source = admission.source();
     let future = future_declaration();
     if &module.identity == future.module()
-        && !source.lookup(&future).is_some_and(|id| {
-            type_contract(&module.identity, &module.public_items, &id, source)
-                .is_some_and(|ty| future_shape_valid(id, ty, source))
-        })
+        && !type_contract(&module.identity, &module.public_items, &future)
+            .is_some_and(|ty| future_shape_valid(&future, ty))
     {
         return Err(RuntimeError::module_validation(
             "missing or invalid public core Future declaration",
@@ -95,7 +78,7 @@ pub(super) fn validate_installed_values(
         ));
     }
     // Every reached owner is checked on its own module, including Option when
-    // loaded without cmp. Read product records only in the product's table.
+    // loaded without cmp.
     let authored = !installed.contains_module(&module.identity);
     if authored {
         if module.identity == Protocol::From.module() {
@@ -110,8 +93,7 @@ pub(super) fn validate_installed_values(
             // An installed owner may legitimately be partial. When another module
             // uses the source operation, its signature still needs this public type.
             if installed.contains_module(&owner.identity)
-                && (!installed.types.contains_key(&name)
-                    || !public_enum_valid(required, owner, source))
+                && (!installed.types.contains_key(&name) || !public_enum_valid(required, owner))
             {
                 return Err(RuntimeError::module_validation(format!(
                     "installed dependency lacks the required public {required:?} schema"
@@ -120,10 +102,10 @@ pub(super) fn validate_installed_values(
         }
         if module.identity == Protocol::Try.module() {
             for kind in RangeKind::ALL {
-                validate_constructor(NativeTypeConstructor::Range(kind), module, source)?;
+                validate_constructor(NativeTypeConstructor::Range(kind), module)?;
             }
         } else if &module.identity == NativeTypeConstructor::String.declaration().module() {
-            validate_constructor(NativeTypeConstructor::String, module, source)?;
+            validate_constructor(NativeTypeConstructor::String, module)?;
         }
     }
     for required in CoreEnum::COMPARISON
@@ -140,7 +122,7 @@ pub(super) fn validate_installed_values(
                 name.module()
             )));
         }
-        if !public_enum_valid(required, module, source) {
+        if !public_enum_valid(required, module) {
             return Err(RuntimeError::module_validation(format!(
                 "missing or invalid public {} enum {required:?} in {}",
                 if CoreEnum::COMPARISON.contains(&required) {
@@ -152,9 +134,9 @@ pub(super) fn validate_installed_values(
             )));
         }
     }
-    for (id, expected) in installed.types.entries() {
+    for (id, expected) in installed.types.iter() {
         let source_storage = matches!(expected.kind, TypeDefKind::NativeStorage(_))
-            && checked_source.is_some_and(|catalog| catalog.types.get_id(id).is_some());
+            && checked_source.is_some_and(|catalog| catalog.types.get(id).is_some());
         if !source_storage
             && !matches!(
                 expected.kind,
@@ -163,28 +145,19 @@ pub(super) fn validate_installed_values(
         {
             continue;
         }
-        let owner = definitions
-            .resolve(id)
-            .map_err(|error| RuntimeError::module_validation(error.to_string()))?;
-        if owner.module() != &module.identity {
+        if id.module() != &module.identity {
             continue;
         }
-        let actual = source.lookup(&owner.to_name()).and_then(|product| {
-            type_contract(&module.identity, &module.public_items, &product, source).or_else(|| {
-                if !source_storage {
-                    return None;
-                }
-                module.private_types.iter().find_map(|record| {
-                    (record.declaration == product).then_some(&record.definition)
+        let actual = type_contract(&module.identity, &module.public_items, id).or_else(|| {
+            source_storage
+                .then(|| {
+                    module.private_types.iter().find_map(|record| {
+                        (record.declaration == *id).then_some(&record.definition)
+                    })
                 })
-            })
+                .flatten()
         });
-        if actual
-            .map(|record| admission.runtime(record, &Default::default()))
-            .transpose()?
-            .as_ref()
-            != Some(expected)
-        {
+        if actual != Some(expected) {
             return Err(RuntimeError::module_validation(if source_storage {
                 "checked source Native storage differs from its installed contract"
             } else {
@@ -193,8 +166,7 @@ pub(super) fn validate_installed_values(
         }
     }
     for required in &module.external_types {
-        let required = admission.runtime(required, &Default::default())?;
-        if installed.types.get_id(required.declaration) != Some(&required.definition) {
+        if installed.types.get(&required.declaration) != Some(&required.definition) {
             return Err(RuntimeError::module_validation(
                 "external type dependency lacks its exact installed contract",
             ));
@@ -206,13 +178,11 @@ pub(super) fn validate_installed_values(
 fn validate_constructor(
     constructor: NativeTypeConstructor,
     module: &BytecodeModule,
-    source: &DefinitionTable,
 ) -> Result<(), RuntimeError> {
     let path = constructor.declaration();
-    if !source.lookup(&path).is_some_and(|owner| {
-        type_contract(&module.identity, &module.public_items, &owner, source)
-            .is_some_and(|record| constructor_shape_valid(owner, record, source))
-    }) {
+    if !type_contract(&module.identity, &module.public_items, &path)
+        .is_some_and(|record| constructor_shape_valid(&path, record))
+    {
         return Err(RuntimeError::module_validation(format!(
             "missing or invalid public language constructor: {constructor:?}"
         )));
@@ -225,12 +195,9 @@ fn validate_constructor(
 /// contracts. This never authorizes a native function or storage provider.
 pub(super) fn validate_installed_traits(
     installed: &DeclarationCatalog,
-    pins: &DefinitionMap<TraitDef>,
+    pins: &BTreeMap<DefinitionId, TraitDef>,
     module: &BytecodeModule,
-    admission: &DefinitionAdmission,
 ) -> Result<(), RuntimeError> {
-    let definitions = installed.definitions();
-    let source = admission.source();
     let authored = !installed.contains_module(&module.identity);
     let mut companions = if authored {
         requirements::companions(&module.identity).to_vec()
@@ -246,19 +213,14 @@ pub(super) fn validate_installed_traits(
             continue;
         };
 
-        let lexical = source
-            .lookup_root(&module.identity)
-            .and_then(|root| source.lookup_child(root, DefinitionKind::Trait, &contract.name, 0));
+        let id = DefinitionId::root(module.identity.clone())
+            .and_then(|root| root.child(DefinitionKind::Trait, &contract.name, 0))
+            .map_err(|error| RuntimeError::module_validation(error.to_string()))?;
         let role = missing
             .iter()
             .position(|protocol| protocol.name() == contract.name);
-        let id = definitions.lookup_root(&module.identity).and_then(|root| {
-            definitions.lookup_child(root, DefinitionKind::Trait, &contract.name, 0)
-        });
         let comparison_role = role.is_some_and(|index| missing[index].comparison());
-        if comparison_role
-            && !lexical.is_some_and(|id| comparison::trait_shape_valid(id, contract, source))
-        {
+        if comparison_role && !comparison::trait_shape_valid(&id, contract) {
             return Err(RuntimeError::module_validation(format!(
                 "invalid public comparison trait: {}",
                 contract.name
@@ -267,24 +229,18 @@ pub(super) fn validate_installed_traits(
         let companion = companions.iter().position(|name| *name == contract.name);
         let operation = authored
             && (role.is_some_and(|i| missing[i].source_operation()) || companion.is_some());
-        if operation
-            && !lexical.is_some_and(|id| requirements::trait_shape_valid(id, contract, source))
-        {
+        if operation && !requirements::trait_shape_valid(&id, contract) {
             return Err(RuntimeError::module_validation(format!(
                 "invalid public operation trait: {}",
                 contract.name
             )));
         }
-        let valid = if let Some(id) = id
-            && let Some(expected) = installed.traits.get_id(id).or_else(|| pins.get_id(id))
-        {
-            let actual = admission.runtime(contract, &Default::default())?;
-            matching::trait_contract(id, expected, &actual, &definitions)
+        let valid = if let Some(expected) = installed.traits.get(&id).or_else(|| pins.get(&id)) {
+            matching::trait_contract(&id, expected, contract)
         } else if role.is_some() || companion.is_some() {
             operation || (authored && comparison_role)
         } else {
-            contract.conversion_adapter.is_none()
-                && !lexical.is_some_and(|id| is_library_forwarding_trait(source, id))
+            contract.conversion_adapter.is_none() && !is_library_forwarding_trait(&id)
         };
         if !valid {
             return Err(RuntimeError::module_validation(format!(
@@ -300,30 +256,27 @@ pub(super) fn validate_installed_traits(
         }
     }
     for contract in &module.trait_contracts {
-        let id = admission.runtime_id(contract.declaration)?;
-        if pins.get_id(id).is_some() {
+        let id = &contract.declaration;
+        if pins.get(id).is_some() {
             return Err(RuntimeError::module_validation(format!(
                 "pinned source trait must be public: {}",
                 contract.abi.name
             )));
         }
-        let valid = if let Some(expected) = installed.traits.get_id(id) {
-            matching::trait_contract(
-                id,
-                expected,
-                &admission.runtime(&contract.abi, &Default::default())?,
-                &definitions,
-            )
+        let valid = if let Some(expected) = installed.traits.get(id) {
+            matching::trait_contract(id, expected, &contract.abi)
         } else {
-            Protocol::from_definition(&contract.declaration, source).is_none()
-                && !is_library_forwarding_trait(source, contract.declaration)
+            Protocol::from_definition(id).is_none()
+                && !is_library_forwarding_trait(id)
                 && contract.abi.conversion_adapter.is_none()
                 && !(authored
                     && requirements::companions(&module.identity)
                         .contains(&contract.abi.name.as_str())
-                    && source.lookup_root(&module.identity).and_then(|root| {
-                        source.lookup_child(root, DefinitionKind::Trait, &contract.abi.name, 0)
-                    }) == Some(contract.declaration))
+                    && id.module() == &module.identity
+                    && id.depth() == 1
+                    && id.kind() == Some(DefinitionKind::Trait)
+                    && id.occurrence() == Some(0)
+                    && id.name() == Some(contract.abi.name.as_str()))
         };
         if !valid {
             return Err(RuntimeError::module_validation(
@@ -343,16 +296,13 @@ pub(super) fn validate_installed_traits(
 /// owner. The compiler may add private interface requirements beyond this installed subset.
 pub(super) fn validate_expected_traits(
     expected: &BTreeSet<DefinitionId>,
-    pins: &DefinitionMap<TraitDef>,
+    pins: &BTreeMap<DefinitionId, TraitDef>,
     module: &BytecodeModule,
-    admission: &DefinitionAdmission,
 ) -> Result<(), RuntimeError> {
     let mut matched = 0;
     for reference in &module.trait_references {
-        let id = admission.runtime_id(reference.declaration)?;
-        if expected.contains(&id)
-            && pins.get_id(id) == Some(&admission.runtime(&reference.abi, &Default::default())?)
-        {
+        let id = &reference.declaration;
+        if expected.contains(id) && pins.get(id) == Some(&reference.abi) {
             matched += 1;
         }
     }
@@ -367,136 +317,80 @@ pub(super) fn validate_expected_traits(
 pub(super) fn validate(
     required: &DeclarationCatalog,
     program: &VerifiedProgram,
-    admission: &DefinitionAdmission,
+    provider: &BytecodeModule,
     checked_source: bool,
 ) -> Result<(), RuntimeError> {
-    // Select the exact identity (or identity-bearing type shape) before adopting
-    // a candidate contract. Equality remains authoritative; scanning must not
-    // repeatedly remap unrelated declarations for every installed binding.
-    let definitions = required.definitions();
-    for (id, expected) in required.types.entries() {
-        let owner = definitions
-            .resolve(id)
-            .map_err(|cause| RuntimeError::module_validation(cause.to_string()))?;
-        if !program.modules().iter().any(|module| {
-            if &module.identity != owner.module() {
-                return false;
-            }
-            // Public type records carry a lexical identity, not a definition ID.
-            // Builtin String can require its public contract without referencing
-            // the corresponding nominal ID in the executable.
-            let public = type_contract(&module.identity, &module.public_items, &id, &definitions);
-            let actual = public.or_else(|| {
-                if !checked_source || required.authored_origin(owner.module()).is_some() {
+    // Each dependency must be carried by the importing provider or reachable
+    // through its checked dependency edges, not merely present in the image.
+    let mut owners = HashMap::from([(&provider.identity, provider)]);
+    let mut pending = provider.dependencies.clone();
+    while let Some(slot) = pending.pop() {
+        let module = &program.modules()[slot.index()];
+        if owners.insert(&module.identity, module).is_none() {
+            pending.extend_from_slice(&module.dependencies);
+        }
+    }
+    let owner = |id: &DefinitionId| owners.get(id.module()).copied();
+    for (id, expected) in required.types.iter() {
+        let actual = owner(id).and_then(|module| {
+            type_contract(&module.identity, &module.public_items, id).or_else(|| {
+                if !checked_source || required.authored_origin(id.module()).is_some() {
                     return None;
                 }
-                let product = admission.product_id(id)?;
-                module.private_types.iter().find_map(|record| {
-                    (record.declaration == product).then_some(&record.definition)
-                })
-            });
-            actual.is_some_and(|declaration| {
-                admission.runtime(declaration, &Default::default()).as_ref() == Ok(expected)
+                module
+                    .private_types
+                    .iter()
+                    .find_map(|record| (record.declaration == *id).then_some(&record.definition))
             })
-        }) {
+        });
+        if actual != Some(expected) {
             return Err(RuntimeError::module_validation(format!(
                 "native type {} differs from its registered contract",
                 expected.name
             )));
         }
     }
-    for (id, expected) in required.traits.entries() {
-        let owner = definitions
-            .resolve(id)
-            .map_err(|cause| RuntimeError::module_validation(cause.to_string()))?;
-        if !program.modules().iter().any(|module| {
-            &module.identity == owner.module()
-                && trait_contract(
+    for (id, expected) in required.traits.iter() {
+        if !owner(id)
+            .and_then(|module| {
+                trait_contract(
                     &module.identity,
                     &module.public_items,
                     &module.trait_contracts,
-                    &match admission.product_id(id) {
-                        Some(id) => id,
-                        None => return false,
-                    },
-                    program.definitions(),
+                    id,
                 )
-                .is_some_and(|actual| {
-                    admission
-                        .runtime(actual, &Default::default())
-                        .as_ref()
-                        .is_ok_and(|actual| {
-                            matching::trait_contract(id, expected, actual, &definitions)
-                        })
-                })
-        }) {
+            })
+            .is_some_and(|actual| matching::trait_contract(id, expected, actual))
+        {
             return Err(RuntimeError::module_validation(format!(
                 "native dependency {} differs from its registered trait contract",
                 expected.name
             )));
         }
     }
-    for (id, expected) in required.declarations.entries() {
-        let owner = definitions
-            .resolve(id)
-            .map_err(|cause| RuntimeError::module_validation(cause.to_string()))?;
-        if !program.modules().iter().any(|module| {
-            &module.identity == owner.module()
-                && module.native_declarations.iter().any(|declaration| {
-                    if admission.runtime_id(declaration.declaration).ok() != Some(id) {
-                        return false;
-                    }
-                    admission
-                        .runtime(declaration, &Default::default())
-                        .as_ref()
-                        .is_ok_and(|actual| matching::declaration(expected, actual, &definitions))
-                })
+    for (id, expected) in required.declarations.iter() {
+        if !owner(id).is_some_and(|module| {
+            module
+                .native_declarations
+                .iter()
+                .any(|actual| actual.declaration == *id && matching::declaration(expected, actual))
         }) {
             return Err(RuntimeError::module_validation(
                 "native dependency differs from its registered template contract",
             ));
         }
     }
-    for (id, expected) in required.implementations.entries() {
-        let owner = definitions
-            .resolve(id)
-            .map_err(|cause| RuntimeError::module_validation(cause.to_string()))?;
-        let matching_table = program
-            .modules()
-            .iter()
-            .filter(|module| &module.identity == owner.module())
-            .flat_map(|module| &module.public_items)
-            .any(|item| match item {
-                PublicItem::InterfaceTable(actual)
-                    if admission.runtime_id(actual.declaration).ok() == Some(id) =>
-                {
-                    admission
-                        .runtime(actual.as_ref(), &Default::default())
-                        .as_ref()
-                        .is_ok_and(|actual| {
-                            implementation_matches(&id, expected, actual, &definitions)
-                        })
-                }
-                PublicItem::InherentTable(actual)
-                    if admission.runtime_id(actual.declaration).ok() == Some(id) =>
-                {
-                    admission
-                        .runtime(actual.as_ref(), &Default::default())
-                        .as_ref()
-                        .is_ok_and(|actual| inherent_matches(id, expected, actual, &definitions))
-                }
+    for (id, expected) in required.implementations.iter() {
+        let matches = owner(id).is_some_and(|module| {
+            module.public_items.iter().any(|item| match item {
+                PublicItem::InterfaceTable(actual) => implementation_matches(id, expected, actual),
+                PublicItem::InherentTable(actual) => inherent_matches(id, expected, actual),
                 _ => false,
-            });
-        if matching_table {
-            continue;
-        }
-        let matching_private_header = checked_source
-            && expected.trait_type.is_none()
-            && program.modules().iter().any(|module| {
-                &module.identity == owner.module()
-                    && source_inherent_header_matches(id, expected, module, admission)
-            });
-        if !matching_private_header {
+            }) || (checked_source
+                && expected.trait_type.is_none()
+                && source_inherent_header_matches(id, expected, module))
+        });
+        if !matches {
             return Err(RuntimeError::module_validation(
                 "native dependency differs from its registered implementation contract",
             ));
@@ -505,31 +399,22 @@ pub(super) fn validate(
     Ok(())
 }
 
-// Private inherent methods are not in the public inherent table. Their checked
-// Native declarations are compared independently; the scoped named record owns
-// the impl header without granting exports or bypassing the verifier.
+// Private inherent methods are checked independently as Native declarations;
+// the named record owns the header without granting exports.
 fn source_inherent_header_matches(
-    id: DefinitionId,
+    id: &DefinitionId,
     expected: &ImplDecl,
     module: &BytecodeModule,
-    admission: &DefinitionAdmission,
 ) -> bool {
     module.named_declarations.iter().any(|record| {
-        if admission.runtime_id(record.declaration).ok() != Some(id) {
-            return false;
-        }
-        admission
-            .runtime(record, &Default::default())
-            .is_ok_and(|record| {
-                let NamedContract::Implementation(header) = record.contract else {
-                    return false;
-                };
-                header.bridge.is_none()
-                    && header.trait_type.is_none()
-                    && header.receiver == expected.for_type
-                    && header.generic_params == expected.generic_params
-                    && header.bounds == expected.bounds
-            })
+        &record.declaration == id
+            && matches!(&record.contract,
+                NamedContract::Implementation(header)
+                    if header.bridge.is_none() && header.trait_type.is_none()
+                        && header.receiver == expected.for_type
+                        && header.generic_params == expected.generic_params
+                        && header.bounds == expected.bounds
+            )
     })
 }
 
@@ -537,7 +422,6 @@ pub(super) fn implementation_matches(
     id: &DefinitionId,
     expected: &ImplDecl,
     actual: &InterfaceTable,
-    definitions: &DefinitionTable,
 ) -> bool {
     // The compiler materializes omitted defaults on its real executable table.
     // Match the registered header and every explicit native method; defaults are
@@ -550,38 +434,30 @@ pub(super) fn implementation_matches(
         && actual.associated_type_families.is_empty()
         && actual.associated_consts.is_empty()
         && matches!(&actual.trait_type, Ty::Trait(interface) if Some(interface) == expected.trait_type.as_ref())
-        && matching::implementation_methods(*id, expected, &actual.methods, definitions)
+        && matching::implementation_methods(id, expected, &actual.methods)
 }
 
-fn inherent_matches(
-    id: DefinitionId,
-    expected: &ImplDecl,
-    actual: &InherentTable,
-    definitions: &DefinitionTable,
-) -> bool {
+fn inherent_matches(id: &DefinitionId, expected: &ImplDecl, actual: &InherentTable) -> bool {
     expected.trait_type.is_none()
-        && actual.declaration == id
+        && &actual.declaration == id
         && actual.generic_params == expected.generic_params
         && actual.bounds == expected.bounds
         && actual.for_type == expected.for_type
-        && matching::implementation_methods(id, expected, &actual.methods, definitions)
+        && matching::implementation_methods(id, expected, &actual.methods)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::inherent_matches;
+    use super::{inherent_matches, validate_installed_values};
     use crate::test_support::bytecode::load_bytecode;
     use crate::test_support::native::program::ProgramFixture;
     use crate::{Runtime, RuntimeConfig, module::VerifiedProgram};
     use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
-    use kagari_common::identity::{
-        DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
-        table::DefinitionId,
-    };
+    use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
     use kagari_compiler::source::lower::module_contract;
     use kagari_contract::{
         layout::{EnumLayout, EnumVariantLayout},
-        types::{PublicItem, inherent::InherentTable, type_contract},
+        types::{PublicItem, inherent::InherentTable},
     };
     use kagari_core_source::{include_foundation, packaged_modules};
     use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
@@ -599,25 +475,22 @@ mod tests {
 
     #[test]
     fn registered_impl_methods_drop_only_exact_enclosing_obligations() {
-        let context = DefinitionContext::new().unwrap();
-        let root = context
-            .intern_root(&ModuleIdentity::single_file("bounded.kgr"))
-            .unwrap();
-        let child = |parent, kind, name| context.intern_child(parent, kind, name, 0).unwrap();
-        let implementation = child(root, DefinitionKind::Impl, "");
-        let method = child(implementation, DefinitionKind::Method, "check");
-        let interface = child(root, DefinitionKind::Trait, "Check");
+        let root = DefinitionId::root(ModuleIdentity::single_file("bounded.kgr").clone()).unwrap();
+        let child = |parent: &DefinitionId, kind, name| parent.child(kind, name, 0).unwrap();
+        let implementation = child(&root, DefinitionKind::Impl, "");
+        let method = child(&implementation, DefinitionKind::Method, "check");
+        let interface = child(&root, DefinitionKind::Trait, "Check");
         let outer = GenericParam {
-            owner: implementation,
+            owner: implementation.clone(),
             position: 0,
         };
         let local = GenericParam {
-            owner: method,
+            owner: method.clone(),
             position: 0,
         };
         let receiver = Ty::Array(Box::new(outer.as_type()));
         let constraint = |argument| NominalTy {
-            declaration: interface,
+            declaration: interface.clone(),
             arguments: vec![argument],
             associated_types: Default::default(),
         };
@@ -642,7 +515,7 @@ mod tests {
             return_type: Ty::Builtin(BuiltinType::Bool),
         };
         let mut table = InherentTable {
-            declaration: implementation,
+            declaration: implementation.clone(),
             name: "array".into(),
             generic_params: vec![outer.clone()],
             bounds: vec![bound(vec![inherited.clone()])],
@@ -660,10 +533,7 @@ mod tests {
                 ..member
             }],
         };
-        let definitions = context.snapshot();
-        let matches = |table: &InherentTable| {
-            inherent_matches(implementation, &registered, table, &definitions)
-        };
+        let matches = |table: &InherentTable| inherent_matches(&implementation, &registered, table);
         assert!(matches(&table));
         let missing = table.methods[0].bounds.pop().unwrap();
         assert!(!matches(&table), "method-only obligation was lost");
@@ -699,10 +569,9 @@ mod tests {
 
     #[test]
     fn source_option_requires_a_public_schema_with_the_canonical_payload() {
-        let context = DefinitionContext::new().unwrap();
         let name = binding::option_declaration();
-        let owner = context.intern(&name).unwrap();
-        let mut option = option_schema(owner);
+        let owner = name.clone();
+        let mut option = option_schema(owner.clone());
         let load = |public_items, private_types| {
             let program = ProgramFixture {
                 root: ModuleRef::new(0),
@@ -714,10 +583,8 @@ mod tests {
                     ..Default::default()
                 }],
             }
-            .build(&context);
-            let input =
-                DefinitionMetadata::checked(context.snapshot(), program, &Default::default())
-                    .unwrap();
+            .build();
+            let input = program;
             load_bytecode(&mut Runtime::default(), "option", input)
         };
         load(vec![PublicItem::Type(option.clone())], vec![]).unwrap();
@@ -742,7 +609,7 @@ mod tests {
         );
     }
 
-    fn comparison_fixture(context: &DefinitionContext, option: DefinitionId) -> BytecodeModule {
+    fn comparison_fixture() -> BytecodeModule {
         let cancel = Default::default();
         let sources = packaged_modules();
         let identity = Protocol::Ord.module();
@@ -757,54 +624,44 @@ mod tests {
         let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
         let items = module_contract(input.module(input.root()).unwrap(), &cancel)
             .unwrap()
-            .import_into(context, &cancel)
-            .unwrap()
-            .into_records()
             .public_items;
-        let ordering = context.intern(&binding::ordering_declaration()).unwrap();
-        let variants = &type_contract(&identity, &items, &ordering, &context.snapshot())
-            .unwrap()
-            .variants;
-        let order = Ty::Enum(NominalTy {
-            declaration: ordering,
+        let ordering = binding::ordering_declaration();
+        let schema = items
+            .into_iter()
+            .find_map(|item| match item {
+                PublicItem::Type(ty) if ty.name == "Ordering" => Some(ty),
+                _ => None,
+            })
+            .unwrap();
+        let layout = EnumLayout {
+            declaration: ordering.clone(),
             arguments: vec![],
-            associated_types: Default::default(),
-        });
-        let layout = |declaration, arguments, variants: &[VariantDef]| EnumLayout {
-            declaration,
-            arguments,
-            variants: variants
+            variants: schema
+                .variants
                 .iter()
-                .map(|v| EnumVariantLayout {
-                    declaration: context
-                        .intern_child(declaration, DefinitionKind::Variant, &v.name, 0)
+                .map(|variant| EnumVariantLayout {
+                    declaration: ordering
+                        .child(DefinitionKind::Variant, &variant.name, 0)
                         .unwrap(),
-                    reports_failure: v.reports_failure,
-                    shape: v.shape.clone(),
-                    payload: v.payload.clone(),
+                    reports_failure: variant.reports_failure,
+                    payload: variant.payload.clone(),
+                    shape: variant.shape.clone(),
                 })
                 .collect(),
         };
-        let mut option_variants = option_schema(option).variants;
-        option_variants[0].payload = vec![order.clone()];
-        let enumerations = vec![
-            layout(ordering, vec![], variants),
-            layout(option, vec![order], &option_variants),
-        ];
         BytecodeModule {
             identity,
-            public_items: items,
-            enumerations,
+            public_items: vec![PublicItem::Type(schema)],
+            enumerations: vec![layout],
             ..Default::default()
         }
     }
 
     #[test]
     fn comparison_requires_option_in_its_own_dependency_closure() {
-        let context = DefinitionContext::new().unwrap();
         let name = binding::option_declaration();
-        let option = context.intern(&name).unwrap();
-        let mut cmp = comparison_fixture(&context, option);
+        let option = name.clone();
+        let mut cmp = comparison_fixture();
         cmp.dependencies.push(ModuleRef::new(2));
         let mut modules = vec![
             BytecodeModule {
@@ -830,17 +687,13 @@ mod tests {
                 modules,
                 exports: Default::default(),
             }
-            .build(&context);
-            let metadata =
-                DefinitionMetadata::checked(context.snapshot(), program, &Default::default())
-                    .unwrap();
-            let verified =
-                VerifiedProgram::new(metadata, &DefinitionContext::new().unwrap()).unwrap();
-            Runtime::default().load_verified_program("comparison", verified)
+            .build();
+            let verified = VerifiedProgram::new(program, &Default::default()).unwrap();
+            validate_installed_values(&Default::default(), None, &verified.modules()[1], &verified)
         };
         load(modules.clone()).unwrap();
-        // The root still reaches both owners, and cmp still carries a valid applied
-        // Option<Ordering> layout. Only the importer's path to the schema is lost.
+        // The root still reaches both owners. Only the comparison owner's verified
+        // dependency path to the Option schema is lost.
         modules[2].dependencies.clear();
         let error = load(modules).unwrap_err();
         assert!(
@@ -853,7 +706,6 @@ mod tests {
 
     #[test]
     fn uninstalled_external_schema_cannot_publish_a_source_free_module() {
-        let context = DefinitionContext::new().unwrap();
         let mut declaration = ModuleDecl::new(ModuleIdentity::new("example", ["roots"]).unwrap());
         let definition = TypeDef {
             name: "Player".into(),
@@ -868,9 +720,9 @@ mod tests {
             variants: vec![],
         };
         declaration.types.push(definition.clone());
-        declaration.collect_definitions(&context).unwrap();
+
         let id = declaration
-            .definition(DefinitionKind::HostType, "Player", &context.snapshot())
+            .definition(DefinitionKind::HostType, "Player")
             .unwrap();
         let program = ProgramFixture {
             root: ModuleRef::new(0),
@@ -885,9 +737,8 @@ mod tests {
             }],
             exports: Default::default(),
         }
-        .build(&context);
-        let input =
-            DefinitionMetadata::checked(context.snapshot(), program, &Default::default()).unwrap();
+        .build();
+        let input = program;
         let mut runtime = Runtime::new(RuntimeConfig::default());
         let error = load_bytecode(&mut runtime, "external", input).unwrap_err();
         assert!(

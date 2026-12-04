@@ -6,9 +6,7 @@ use crate::{
 };
 use kagari_abi::representation::ValueType;
 use kagari_bytecode::instruction::BytecodeInstruction;
-use kagari_common::identity::{
-    DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_gc::heap::HeapStats;
 use kagari_runtime::{
     error::{RuntimeErrorKind, reason::ErrorReason},
@@ -192,54 +190,39 @@ fn player_registrations(
     declaration: &ModuleDecl,
     players: Arc<Mutex<Players>>,
 ) -> HostRegistrations {
-    let definitions = DefinitionContext::new().unwrap();
-    let owner = definitions.intern_root(declaration.identity()).unwrap();
-    let player = definitions
-        .intern_child(owner, DefinitionKind::HostType, "Player", 0)
-        .unwrap();
-    let hp = definitions
-        .intern_child(player, DefinitionKind::Field, "hp", 0)
-        .unwrap();
-    let schema = DefinitionMetadata::checked(
-        definitions.snapshot(),
-        TypeDeclaration {
-            declaration: player,
-            definition: TypeDef {
-                name: "Player".into(),
-                kind: TypeDefKind::Host(HostTypePolicy {
-                    ownership: HostTypeOwnership::HostRoot,
-                    reflection: HostReflectionPolicy::Hidden,
+    let owner = DefinitionId::root(declaration.identity().clone()).unwrap();
+    let player = owner.child(DefinitionKind::HostType, "Player", 0).unwrap();
+    let hp = player.child(DefinitionKind::Field, "hp", 0).unwrap();
+    let schema = TypeDeclaration {
+        declaration: player.clone(),
+        definition: TypeDef {
+            name: "Player".into(),
+            kind: TypeDefKind::Host(HostTypePolicy {
+                ownership: HostTypeOwnership::HostRoot,
+                reflection: HostReflectionPolicy::Hidden,
+                path_access: PathAccess::ReadOnly,
+            }),
+            generic_params: vec![],
+            bounds: vec![],
+            fields: vec![FieldDef {
+                name: "hp".into(),
+                ty: Ty::Builtin(BuiltinType::I32),
+                mutable: false,
+                visibility: Visibility::Public,
+                host_policy: Some(HostFieldPolicy {
+                    readable: true,
                     path_access: PathAccess::ReadOnly,
                 }),
-                generic_params: vec![],
-                bounds: vec![],
-                fields: vec![FieldDef {
-                    name: "hp".into(),
-                    ty: Ty::Builtin(BuiltinType::I32),
-                    mutable: false,
-                    visibility: Visibility::Public,
-                    host_policy: Some(HostFieldPolicy {
-                        readable: true,
-                        path_access: PathAccess::ReadOnly,
-                    }),
-                }],
-                variants: vec![],
-            },
+            }],
+            variants: vec![],
         },
-        &Default::default(),
-    )
-    .unwrap();
-    let path = DefinitionMetadata::checked(
-        definitions.snapshot(),
-        HostPathDeclaration {
-            root: player,
-            segments: vec![HostPathSegmentDeclaration::Field(hp)],
-            access: PathAccess::ReadOnly,
-            schema_epoch: 0,
-        },
-        &Default::default(),
-    )
-    .unwrap();
+    };
+    let path = HostPathDeclaration {
+        root: player,
+        segments: vec![HostPathSegmentDeclaration::Field(hp)],
+        access: PathAccess::ReadOnly,
+        schema_epoch: 0,
+    };
     let adapter = HostPathAdapter::new().with_read(move |_, path| {
         let id = path.root.object_id();
         let mut players = players.lock().unwrap();

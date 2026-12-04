@@ -1,6 +1,6 @@
 //! Work accounting and deterministic interruption of structural preparation.
 use super::*;
-use kagari_common::identity::map::DefinitionContext;
+use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
 
 thread_local! {
     static WORK: Cell<(usize, Option<usize>)> = const { Cell::new((0, None)) };
@@ -27,13 +27,8 @@ fn empty_module<'a>() -> ProofModule<'a> {
 
 #[test]
 fn shared_graph_resources_prepare_once_and_poll_during_admission() {
-    let context = DefinitionContext::new().unwrap();
-    let root = context
-        .intern_root(&ModuleIdentity::single_file("shared.kgr"))
-        .unwrap();
-    let id = context
-        .intern_child(root, DefinitionKind::Trait, "Shared", 0)
-        .unwrap();
+    let root = DefinitionId::root(ModuleIdentity::single_file("shared.kgr")).unwrap();
+    let id = root.child(DefinitionKind::Trait, "Shared", 0).unwrap();
     let contract = TraitDef {
         name: "Shared".into(),
         associated_consts: vec![],
@@ -48,10 +43,10 @@ fn shared_graph_resources_prepare_once_and_poll_during_admission() {
         WORK.set((0, None));
         let mut modules = (0..count).map(|_| empty_module()).collect::<Vec<_>>();
         for module in &mut modules {
-            module.contracts.push((id, &contract));
+            module.contracts.push((id.clone(), &contract));
         }
         let cancel = CancellationToken::default();
-        let graph = resources::ProgramProofs::new(modules, &context.snapshot(), &cancel).unwrap();
+        let graph = resources::ProgramProofs::new(modules, &cancel).unwrap();
         for index in 0..count {
             let view = graph.view([0, index], &cancel).unwrap();
             assert_eq!(view.trait_contract(&id), Some(&contract));
@@ -65,13 +60,13 @@ fn shared_graph_resources_prepare_once_and_poll_during_admission() {
     let mut module = empty_module();
     module.contracts = (0..32)
         .map(|index| {
-            let id = context
-                .intern_child(root, DefinitionKind::Trait, &format!("Trait{index}"), 0)
+            let id = root
+                .child(DefinitionKind::Trait, &format!("Trait{index}"), 0)
                 .unwrap();
             (id, &contract)
         })
         .collect();
-    let result = resources::ProgramProofs::new(vec![module], &context.snapshot(), &cancel);
+    let result = resources::ProgramProofs::new(vec![module], &cancel);
     assert!(matches!(result, Err(TypeTransformError::Cancelled)));
     assert_eq!(WORK.get().0, 2);
     WORK.set((0, None));

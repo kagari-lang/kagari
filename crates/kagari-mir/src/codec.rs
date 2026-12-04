@@ -1,9 +1,6 @@
 //! Versioned portable native input. Analysis seals are never serialized.
 use bincode::{DefaultOptions, Options};
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{map::DefinitionContext, metadata::DefinitionMetadata},
-};
+use kagari_common::cancellation::CancellationToken;
 use serde::{Deserialize, Deserializer, Serialize};
 use smallvec::{Array, SmallVec};
 use std::io::{self, Error as IoError, Read, Write};
@@ -114,18 +111,13 @@ pub fn encode_program(
 }
 
 /// Decode untrusted native input, then verify every module and cross-module link.
-/// Liveness, roots, debug availability, safepoints and logical charges are rebuilt.
+/// Liveness, roots, debug availability and safepoints are rebuilt.
 pub fn decode_program(
     bytes: &[u8],
     cancel: &CancellationToken,
 ) -> Result<VerifiedMirProgram, MirCodecError> {
     let raw = read_raw(bytes, cancel)?;
-    let context = DefinitionContext::new().map_err(|error| encoding(error, cancel))?;
-    let raw = raw
-        .import_into(&context, cancel)
-        .map_err(|error| encoding(error, cancel))?
-        .into_records();
-    verify_program(raw, &context, cancel).map_err(|error| {
+    verify_program(raw, cancel).map_err(|error| {
         if cancel.check().is_err() {
             MirCodecError::Cancelled
         } else {
@@ -134,10 +126,7 @@ pub fn decode_program(
     })
 }
 
-fn read_raw(
-    bytes: &[u8],
-    cancel: &CancellationToken,
-) -> Result<DefinitionMetadata<MirProgram>, MirCodecError> {
+fn read_raw(bytes: &[u8], cancel: &CancellationToken) -> Result<MirProgram, MirCodecError> {
     check_cancel(cancel)?;
     if bytes.len() > MAX_MIR_BYTES {
         return Err(MirCodecError::SizeLimit);
@@ -161,7 +150,7 @@ fn read_raw(
     let raw = portable
         .decode(cancel)
         .map_err(|error| encoding(error, cancel))?;
-    check_counts(raw.records().modules.iter(), cancel)?;
+    check_counts(raw.modules.iter(), cancel)?;
     Ok(raw)
 }
 

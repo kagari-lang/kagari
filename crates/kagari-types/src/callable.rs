@@ -1,7 +1,7 @@
 //! Callable implementation selectors with scoped definition identities. Signatures belong to the
 //! declarations lowered from HIR; these identities never reconstruct a signature.
 use crate::{reference::ReferenceAccess, ty::Ty};
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use serde::{Deserialize, Serialize};
 
 /// Declaration policy is independent of the implementation's provider or entry.
@@ -30,7 +30,7 @@ pub fn receiver_type_valid(ty: &Ty) -> bool {
     )
 }
 
-mod mapping;
+mod references;
 
 /// Parameter and result semantics, independent of an executable target.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

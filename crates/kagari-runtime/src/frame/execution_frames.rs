@@ -35,9 +35,7 @@ use kagari_bytecode::{
     },
     program::ModuleRef,
 };
-use kagari_common::{
-    cancellation::CancellationToken, identity::map::DefinitionContext, span::Span,
-};
+use kagari_common::{cancellation::CancellationToken, span::Span};
 use kagari_contract::ids::FunctionRef;
 use kagari_gc::error::GcError;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -111,7 +109,6 @@ fn loaded_function(
     runtime: &mut Runtime,
     function: BytecodeFunction,
 ) -> (InstalledProgram, ExecutableModule) {
-    let context = DefinitionContext::new().unwrap();
     let program = load_bytecode(
         runtime,
         "frames",
@@ -132,8 +129,7 @@ fn loaded_function(
                 ..Default::default()
             }],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .unwrap();
     let selected = runtime.select_program(&program).unwrap();
@@ -244,10 +240,7 @@ fn call_argument_admission_preserves_failure_precedence_and_atomicity(
         }
     });
     let candidate = candidate_phase.then(|| {
-        let (definitions, module) = baseline
-            .to_unverified(&Default::default())
-            .unwrap()
-            .into_parts();
+        let module = baseline.to_unverified();
         runtime
             .stage_reload_program(
                 &baseline_program,
@@ -257,8 +250,7 @@ fn call_argument_admission_preserves_failure_precedence_and_atomicity(
                     root: ModuleRef::new(0),
                     modules: vec![module],
                 }
-                .metadata(definitions, &Default::default())
-                .unwrap(),
+                .build(),
             )
             .unwrap()
     });
@@ -721,7 +713,7 @@ fn ending_a_suspended_session_does_not_count_candidate_frames_as_leaks() {
             RevisionSource::Current,
         )
         .unwrap();
-    let (definitions, module) = old.to_unverified(&Default::default()).unwrap().into_parts();
+    let module = old.to_unverified();
     let candidate = runtime
         .stage_reload_program(
             &old_program,
@@ -731,8 +723,7 @@ fn ending_a_suspended_session_does_not_count_candidate_frames_as_leaks() {
                 root: ModuleRef::new(0),
                 modules: vec![module],
             }
-            .metadata(definitions, &Default::default())
-            .unwrap(),
+            .build(),
         )
         .unwrap();
     let old_object = runtime
@@ -802,8 +793,7 @@ fn suspended_session_frames_cannot_be_used_during_candidate_initialization() {
             outer
                 .push(runtime, old.slot(), FunctionRef::new(0), &[], None)
                 .unwrap();
-            let (definitions, module) =
-                old.to_unverified(&Default::default()).unwrap().into_parts();
+            let module = old.to_unverified();
             let candidate = runtime
                 .stage_reload_program(
                     &old_program,
@@ -813,8 +803,7 @@ fn suspended_session_frames_cannot_be_used_during_candidate_initialization() {
                         root: ModuleRef::new(0),
                         modules: vec![module],
                     }
-                    .metadata(definitions, &Default::default())
-                    .unwrap(),
+                    .build(),
                 )
                 .unwrap();
             let mut initialization = runtime.begin_candidate_initialization(&candidate).unwrap();

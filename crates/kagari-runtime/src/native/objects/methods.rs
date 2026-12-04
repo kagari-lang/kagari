@@ -15,7 +15,7 @@ use crate::{
     scheduler::result::ScheduledResult,
     session::ExecutionOptions,
 };
-use kagari_common::identity::definition::DefinitionId as DeclarationName;
+use kagari_common::identity::definition::DefinitionId;
 
 impl ObjectType {
     fn method_receiver(&self) -> NativeResult<AppliedReceiver> {
@@ -33,10 +33,7 @@ impl ObjectType {
         self.method_receiver()?.method(name)
     }
 
-    pub fn method_declaration(
-        &self,
-        declaration: &DeclarationName,
-    ) -> NativeResult<InherentMember> {
+    pub fn method_declaration(&self, declaration: &DefinitionId) -> NativeResult<InherentMember> {
         self.method_receiver()?.method_declaration(declaration)
     }
 }

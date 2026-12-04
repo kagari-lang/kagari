@@ -1,4 +1,8 @@
 //! Structural protocol operations supplied through ordinary shared call contracts.
+use crate::types::identity::last_segment;
+use crate::types::named::correspondence::normalization::{
+    DefinitionNormalization, NormalizeDefinitions,
+};
 use crate::{
     callable::{generic::GenericBody, shared::SharedCall},
     types::proofs::ProofCatalog,
@@ -7,9 +11,8 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind,
-        mapping::{DefinitionMapper, DefinitionMappingError},
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::{DefinitionId, DefinitionTable},
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
 use kagari_types::{
@@ -29,14 +32,11 @@ pub struct SharedAdapterWitness {
 
 impl SharedAdapterWitness {
     /// Recover the exact generic adapter contract, without selecting implementations.
-    pub fn template(
-        &self,
-        definitions: &DefinitionTable,
-    ) -> Option<(GenericBody, NativeCallableRequirement, Signature)> {
+    pub fn template(&self) -> Option<(GenericBody, NativeCallableRequirement, Signature)> {
         let Ty::Tuple(items) = &self.requirement.receiver else {
             return None;
         };
-        let (kind, signature) = adapter_contract(&self.requirement, definitions)?;
+        let (kind, signature) = adapter_contract(&self.requirement)?;
         if items.is_empty()
             || items.len() > 4096
             || !matches!(kind, Protocol::PartialEq | Protocol::Hash)
@@ -44,22 +44,21 @@ impl SharedAdapterWitness {
             || self.call.arguments != *items
             || self.call.signature != signature
             || !self.call.instance.arguments.is_empty()
-            || !definitions
-                .resolve(self.call.instance.declaration)
-                .is_ok_and(|view| {
-                    view.segments().count() == 1
-                        && view.last().is_some_and(|part| {
-                            part.kind == DefinitionKind::Function
-                                && part.name == format!("$derived_tuple_{}", kind.name())
-                                && part.occurrence as usize == items.len()
-                        })
-                })
+            || !{
+                let view = &self.call.instance.declaration;
+                view.depth() == 1
+                    && last_segment(view).is_some_and(|part| {
+                        part.kind == DefinitionKind::Function
+                            && part.name == format!("$derived_tuple_{}", kind.name())
+                            && part.occurrence as usize == items.len()
+                    })
+            }
         {
             return None;
         }
         let parameters: Vec<_> = (0..items.len())
             .map(|position| GenericParam {
-                owner: self.call.instance.declaration,
+                owner: self.call.instance.declaration.clone(),
                 position,
             })
             .collect();
@@ -74,7 +73,7 @@ impl SharedAdapterWitness {
             receiver: Ty::Tuple(parameters.iter().map(GenericParam::as_type).collect()),
             ..self.requirement.clone()
         };
-        let (_, signature) = adapter_contract(&required, definitions)?;
+        let (_, signature) = adapter_contract(&required)?;
         Some((GenericBody { parameters, bounds }, required, signature))
     }
 
@@ -85,7 +84,7 @@ impl SharedAdapterWitness {
         assumptions: &[GenericBound],
         cancel: &CancellationToken,
     ) -> Result<bool, TypeTransformError> {
-        let Some((body, required, signature)) = self.template(catalog.definitions()) else {
+        let Some((body, required, signature)) = self.template() else {
             return Ok(false);
         };
         Ok(catalog
@@ -98,15 +97,15 @@ impl SharedAdapterWitness {
     }
 }
 
-impl RemapDefinitions for SharedAdapterWitness {
-    fn remap_definitions(
+impl NormalizeDefinitions for SharedAdapterWitness {
+    fn normalize_definitions(
         &self,
-        mapper: &mut DefinitionMapper<'_>,
-    ) -> Result<Self, DefinitionMappingError> {
+        mapper: &mut DefinitionNormalization<'_>,
+    ) -> Result<Self, DefinitionReferenceError> {
         mapper.check()?;
         Ok(Self {
-            requirement: self.requirement.remap_definitions(mapper)?,
-            call: self.call.remap_definitions(mapper)?,
+            requirement: self.requirement.normalize_definitions(mapper)?,
+            call: self.call.normalize_definitions(mapper)?,
         })
     }
 }
@@ -114,9 +113,9 @@ impl RemapDefinitions for SharedAdapterWitness {
 impl DefinitionReferences for SharedAdapterWitness {
     fn visit_definition_ids(
         &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionMappingError>,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
         cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         self.requirement.visit_definition_ids(visit, cancel)?;
         self.call.visit_definition_ids(visit, cancel)
     }

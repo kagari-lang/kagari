@@ -26,7 +26,6 @@ pub mod catalog;
 pub mod constants;
 
 pub mod functions;
-mod mapping;
 mod participation;
 mod resolve;
 pub mod solver;

@@ -8,7 +8,6 @@ use kagari_bytecode::{
     artifact::{ArtifactBuildOptions, KbcArtifact},
     native_input::PortableMir,
 };
-use kagari_common::identity::map::DefinitionContext;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode, native_input::verify_native_input,
     source::program::lower_program_to_mir,
@@ -45,15 +44,10 @@ fn source_exports_matching_native_input_or_explicit_bytecode_only_artifacts() {
                 },
             )
             .unwrap();
-        let artifact =
-            KbcArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-                .unwrap();
-        let definitions = DefinitionContext::new().unwrap();
+        let artifact = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
         let verified = artifact
-            .import_into(&definitions, &Default::default())
-            .unwrap()
-            .into_records()
-            .into_verified(&Default::default(), &definitions, &Default::default())
+            .clone()
+            .into_verified(&Default::default(), &Default::default())
             .unwrap();
         match native_input {
             NativeInputExport::PortableMir => {
@@ -64,7 +58,7 @@ fn source_exports_matching_native_input_or_explicit_bytecode_only_artifacts() {
                 )
                 .unwrap();
             }
-            NativeInputExport::BytecodeOnly => assert!(artifact.records().portable_mir.is_none()),
+            NativeInputExport::BytecodeOnly => assert!(artifact.portable_mir.is_none()),
         }
         let context = ExecutionContext::default();
         let mut runtime = engine.runtime(context.clone());

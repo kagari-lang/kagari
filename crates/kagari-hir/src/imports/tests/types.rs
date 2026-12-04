@@ -105,9 +105,7 @@ fn unchanged_signature_imports_observe_transitive_type_visibility_edits() {
     assert_eq!(file.source().revision(), old_file.source().revision());
     let fresh = analyze(&db);
     file.signatures().as_ref().facts().assert_same_source_facts(
-        file.definitions(),
         fresh.file(root).unwrap().signatures().as_ref().facts(),
-        fresh.file(root).unwrap().definitions(),
         file.result().facts().lowered.module.nodes.arena(),
         fresh
             .file(root)
@@ -139,6 +137,6 @@ fn unchanged_signature_imports_observe_transitive_type_visibility_edits() {
     let TypeId::Struct(ty) = &pass.return_type else {
         panic!("the retained signature must still resolve Data");
     };
-    assert_eq!(data.id, DeclarationId::Definition(ty.declaration));
+    assert_eq!(data.id, DeclarationId::Definition(ty.declaration.clone()));
     assert!(old_file.result().diagnostics().is_empty());
 }

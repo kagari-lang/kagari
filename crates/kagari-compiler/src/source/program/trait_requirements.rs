@@ -6,9 +6,8 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity,
-        mapping::{DefinitionMappingError, check_cancel},
-        scoped::DefinitionReferences,
-        table::{DefinitionId, DefinitionTable},
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
 use kagari_contract::types::{PublicItem, TraitContract};
@@ -18,7 +17,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub(super) fn attach(
     modules: &mut [MirModule],
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<(), SourceProgramError> {
     let error = |module: &ModuleIdentity, error: MirLoweringError| SourceProgramError::Lowering {
@@ -28,26 +26,25 @@ pub(super) fn attach(
     let mut owners = HashMap::new();
     let source_owners: HashSet<_> = modules.iter().map(|module| &module.identity).collect();
     for module in modules.iter() {
-        let root = definitions
-            .lookup_root(&module.identity)
-            .expect("checked module");
+        let root = DefinitionId::root(module.identity.clone())
+            .map_err(|e| error(&module.identity, e.into()))?;
         for item in &module.abi.public_items {
             check_cancel(cancel).map_err(|e| error(&module.identity, e.into()))?;
             if let PublicItem::Trait(abi) = item {
-                let id = definitions
-                    .lookup_child(root, DefinitionKind::Trait, &abi.name, 0)
-                    .expect("checked public trait");
+                let id = root
+                    .child(DefinitionKind::Trait, &abi.name, 0)
+                    .map_err(|e| error(&module.identity, e.into()))?;
                 owners.insert(id, abi);
             }
         }
         for contract in &module.abi.trait_contracts {
-            owners.insert(contract.declaration, &contract.abi);
+            owners.insert(contract.declaration.clone(), &contract.abi);
         }
     }
     let mut products = Vec::with_capacity(modules.len());
     for module in modules.iter() {
         products.push(
-            collect(module, &owners, &source_owners, definitions, cancel)
+            collect(module, &owners, &source_owners, cancel)
                 .map_err(|e| error(&module.identity, e))?,
         );
     }
@@ -62,7 +59,6 @@ fn collect(
     module: &MirModule,
     owners: &HashMap<DefinitionId, &TraitDef>,
     source_owners: &HashSet<&ModuleIdentity>,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<(Vec<TraitContract>, Vec<ModuleIdentity>), MirLoweringError> {
     let mut required = HashSet::new();
@@ -77,10 +73,10 @@ fn collect(
     // Generic arguments and witnesses can also introduce module dependencies.
     module.visit_definition_ids(
         &mut |id| {
-            let owner = definitions.resolve(*id)?.module();
+            let owner = id.module();
             if owner != &module.identity {
                 retain_owner(owner);
-                if let Some(id) = enclosing_trait(*id, definitions)? {
+                if let Some(id) = enclosing_trait(id) {
                     required.insert(id);
                 }
             }
@@ -93,13 +89,13 @@ fn collect(
         check_cancel(cancel)?;
         // Protocols and Native adapters have separate executable contracts. The
         // portable source-trait expectation cannot authorize their dispatch.
-        if Protocol::from_definition(&id, definitions).is_some() {
+        if Protocol::from_definition(&id).is_some() {
             continue;
         }
         let abi = owners
             .get(&id)
             .copied()
-            .ok_or(DefinitionMappingError::InvalidContract)?;
+            .ok_or(DefinitionReferenceError::InvalidContract)?;
         if abi.conversion_adapter.is_none()
             && abi.methods.iter().all(|method| {
                 method.host_policy.is_none()
@@ -118,36 +114,22 @@ fn collect(
     for reference in &references {
         reference.visit_definition_ids(
             &mut |id| {
-                retain_owner(definitions.resolve(*id)?.module());
+                retain_owner(id.module());
                 Ok(())
             },
             cancel,
         )?;
     }
-    references.sort_unstable_by(|a, b| {
-        definitions
-            .compare(a.declaration, b.declaration)
-            .expect("checked trait identities")
-    });
+    references.sort_unstable_by(|a, b| a.declaration.cmp(&b.declaration));
     Ok((references, dependencies.into_iter().collect()))
 }
 
 /// A use may name just a method, an associated member, or a binder below one.
-fn enclosing_trait(
-    mut id: DefinitionId,
-    definitions: &DefinitionTable,
-) -> Result<Option<DefinitionId>, DefinitionMappingError> {
+fn enclosing_trait(mut id: &DefinitionId) -> Option<DefinitionId> {
     loop {
-        if definitions
-            .resolve(id)?
-            .last()
-            .is_some_and(|s| s.kind == DefinitionKind::Trait)
-        {
-            return Ok(Some(id));
+        if id.kind() == Some(DefinitionKind::Trait) {
+            return Some(id.clone());
         }
-        let Some(parent) = definitions.parent(id)? else {
-            return Ok(None);
-        };
-        id = parent;
+        id = id.parent()?;
     }
 }

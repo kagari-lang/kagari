@@ -33,7 +33,7 @@ fn lexical_generated_bodies_are_local_but_retained_calls_do_not_establish_owners
             arguments: vec![],
         }));
     old.bodies.push(helper_closure);
-    validate_shape(&old, &f.context.snapshot(), &mut f.budget()).unwrap();
+    validate_shape(&old, &mut f.budget()).unwrap();
     let mut candidate = old.clone();
     candidate.bodies.last_mut().unwrap().actual_instructions[0].opcode = 99;
     compare_initializers(&old, &candidate, &mut f.budget()).unwrap();
@@ -41,7 +41,7 @@ fn lexical_generated_bodies_are_local_but_retained_calls_do_not_establish_owners
     reordered.sources[0].bodies.reverse();
     reordered.bodies.reverse();
     reordered.targets.reverse();
-    validate_shape(&reordered, &f.context.snapshot(), &mut f.budget()).unwrap();
+    validate_shape(&reordered, &mut f.budget()).unwrap();
     compare_initializers(&old, &reordered, &mut f.budget()).unwrap();
     for index in first_owned..first_owned + 4 {
         let mut changed = candidate.clone();
@@ -49,7 +49,7 @@ fn lexical_generated_bodies_are_local_but_retained_calls_do_not_establish_owners
         assert_eq!(
             compare_initializers(&old, &changed, &mut f.budget()),
             Err(UpdateError::InitializerChange {
-                declaration: old.sources[0].declaration,
+                declaration: old.sources[0].declaration.clone(),
             }),
         );
     }
@@ -58,7 +58,7 @@ fn lexical_generated_bodies_are_local_but_retained_calls_do_not_establish_owners
     let foreign = forged.bodies.last().unwrap().requirement.origin.clone();
     forged.sources[0].bodies.push(foreign);
     assert_eq!(
-        validate_shape(&forged, &f.context.snapshot(), &mut f.budget()),
+        validate_shape(&forged, &mut f.budget()),
         Err(UpdateError::InvalidEvidence),
     );
     assert_eq!(
@@ -71,7 +71,7 @@ fn lexical_generated_bodies_are_local_but_retained_calls_do_not_establish_owners
 fn static_inventory_source_and_owned_recipe_cannot_be_omitted_or_reclassified() {
     let f = Fixture::new();
     let old = f.initializer_evidence();
-    validate_shape(&old, &f.context.snapshot(), &mut f.budget()).unwrap();
+    validate_shape(&old, &mut f.budget()).unwrap();
     for case in 0..6 {
         let mut candidate = old.clone();
         match case {
@@ -79,8 +79,9 @@ fn static_inventory_source_and_owned_recipe_cannot_be_omitted_or_reclassified() 
             1 => candidate.sources.clear(),
             2 => candidate.sources[0].bodies.clear(),
             3 => {
-                candidate.bodies[0].classification =
-                    BodyClassification::Named(candidate.bodies[0].requirement.origin.declaration);
+                candidate.bodies[0].classification = BodyClassification::Named(
+                    candidate.bodies[0].requirement.origin.declaration.clone(),
+                );
             }
             4 => candidate
                 .initializers
@@ -91,7 +92,7 @@ fn static_inventory_source_and_owned_recipe_cannot_be_omitted_or_reclassified() 
             }
             _ => unreachable!(),
         }
-        assert!(validate_shape(&candidate, &f.context.snapshot(), &mut f.budget()).is_err());
+        assert!(validate_shape(&candidate, &mut f.budget()).is_err());
         assert!(compare_initializers(&old, &candidate, &mut f.budget()).is_err());
     }
 }
@@ -102,13 +103,13 @@ fn new_statics_are_allowed_without_replacing_existing_recipes() {
     let old = f.initializer_evidence();
     let mut candidate = old.clone();
     let mut body = f.body("new_static", vec![]);
-    let declaration = body.requirement.origin.declaration;
-    body.classification = BodyClassification::StaticInitializer(declaration);
-    candidate
-        .initializers
-        .push(StaticInitializer { declaration });
+    let declaration = body.requirement.origin.declaration.clone();
+    body.classification = BodyClassification::StaticInitializer(declaration.clone());
+    candidate.initializers.push(StaticInitializer {
+        declaration: declaration.clone(),
+    });
     candidate.sources.push(SourceRecord {
-        declaration,
+        declaration: declaration.clone(),
         generic: None,
         tokens: vec![SourceToken {
             kind: 2,
@@ -119,7 +120,7 @@ fn new_statics_are_allowed_without_replacing_existing_recipes() {
         bodies: vec![body.requirement.origin.clone()],
     });
     candidate.bodies.push(body);
-    validate_shape(&candidate, &f.context.snapshot(), &mut f.budget()).unwrap();
+    validate_shape(&candidate, &mut f.budget()).unwrap();
     compare_initializers(&old, &candidate, &mut f.budget()).unwrap();
     assert!(matches!(
         compare_initializers(&candidate, &old, &mut f.budget()),
@@ -159,7 +160,7 @@ fn checked_calls_preserved_instructions_and_owned_provenance_are_expression_iden
         assert_eq!(
             compare_initializers(&old, &candidate, &mut f.budget()),
             Err(UpdateError::InitializerChange {
-                declaration: old.sources[0].declaration,
+                declaration: old.sources[0].declaration.clone(),
             }),
         );
     }

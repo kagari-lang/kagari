@@ -112,8 +112,7 @@ fn emit_artifact(path: &Path, output: &Path) -> Result<(), CliError> {
         .compile_to_artifact(source, ArtifactOptions::default())
         .map_err(|error| print_source_error(&engine, error))?;
     let bytes = artifact
-        .records()
-        .to_bytes(artifact.definitions())
+        .to_bytes()
         .map_err(|error| CliError::message(1, error.to_string()))?;
     fs::write(output, bytes).map_err(|error| {
         CliError::message(
@@ -489,7 +488,7 @@ mod tests {
         let emitted =
             BytecodeArtifact::from_bytes(&fs::read(&artifact).expect("artifact should exist"))
                 .expect("artifact should decode");
-        let program = &emitted.records().program;
+        let program = &emitted.program;
         let root = program.root.index();
         let main = program.modules[root]
             .functions

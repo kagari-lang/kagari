@@ -116,17 +116,13 @@ fn begin_trace(
     call: &mut NativeCall<'_>,
     values: &[ValueView<'_>],
 ) -> NativeResult<Option<(SessionId, usize)>> {
-    let owner = call.owner;
     let function = call.function;
     call.runtime
-        .begin_host_call_trace(|| trace_symbol(owner, function), values)
+        .begin_host_call_trace(|| trace_symbol(function), values)
 }
 
-fn trace_symbol(owner: &ExecutableModule, function: &LinkedNativeFunction) -> NativeResult<String> {
-    let definition = owner
-        .definitions()
-        .resolve(function.declaration)
-        .map_err(|_| RuntimeError::module_validation("host trace declaration identity"))?;
+fn trace_symbol(function: &LinkedNativeFunction) -> NativeResult<String> {
+    let definition = &function.declaration;
     let module = definition.module();
     let mut symbol = module.package().as_str().to_owned();
     for part in module.segments() {

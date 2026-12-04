@@ -16,9 +16,7 @@ use kagari_abi::representation::ValueType;
 use kagari_analyzer::AnalyzerQueries;
 use kagari_bytecode::{artifact::KbcArtifact, program::verify_program};
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_common::identity::{
-    DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::DefinitionKind;
 use kagari_contract::{representation::semantic_representation, types::PublicItem};
 use kagari_hir::declarations::DeclarationId;
 use kagari_runtime::{error::RuntimeErrorKind, execution::reentry::reenter};
@@ -61,11 +59,11 @@ fn offline_host_type_navigation_is_available_from_signature_query() {
         let signature = signatures.file(file).unwrap();
         let declaration = signature.queries().definition_at(annotation).unwrap();
         assert_eq!(declaration.name, "Item");
-        let DeclarationId::Definition(id) = declaration.id else {
+        let DeclarationId::Definition(id) = &declaration.id else {
             panic!("common external declaration")
         };
-        let target = signature.declarations().definitions().resolve(id).unwrap();
-        assert_eq!(target.last().unwrap().name, "Item");
+        let target = id;
+        assert_eq!(target.name().unwrap(), "Item");
         assert_eq!(target.module().package(), "left");
         assert!(signature.queries().definition_at(annotation - 1).is_none());
         if type_start != annotation {
@@ -175,17 +173,15 @@ fn declared_methods_link_by_identity_and_evaluate_receiver_then_arguments_once()
     );
     assert!(trace.lock().unwrap().is_empty());
     let contract = artifact
-        .records()
         .program
         .modules
         .iter()
         .flat_map(|module| &module.native_declarations)
         .find(|entry| {
-            let path = artifact.definitions().resolve(entry.declaration).unwrap();
+            let path = &entry.declaration;
             path.module().package() == "left"
-                && path
-                    .last()
-                    .is_some_and(|part| part.kind == DefinitionKind::Method && part.name == "add")
+                && path.kind() == Some(DefinitionKind::Method)
+                && path.name() == Some("add")
         })
         .unwrap();
     assert_eq!(
@@ -276,16 +272,15 @@ fn source_host_handles_link_offline_contracts_and_execute_across_backends() {
             Ok(ValueView::from(42))
         }),
     );
-    let definitions = DefinitionContext::new().unwrap();
-    let expected = schema.required_types(&definitions);
+    let expected = schema.required_types();
     let engine = schema.engine(bindings, None).unwrap();
     let artifact = schema.artifact(
         &engine,
         "nominal.kgr",
         "use left::Item; use left as api; pub fn pass(value: Item) -> api::Item { value } fn id<T>(value: T) -> T { value } fn main() -> i32 { val value: Item = api::make(); api::take(pass(id(value))) }",
     );
-    let artifact = adopt_artifact(&definitions, artifact);
-    let module = &artifact.records().program.modules[artifact.records().program.root.index()];
+    let artifact = adopt_artifact(artifact);
+    let module = &artifact.program.modules[artifact.program.root.index()];
     assert_eq!(module.external_types.len(), expected.len());
     for schema in &expected {
         assert!(module.external_types.contains(schema));
@@ -293,22 +288,14 @@ fn source_host_handles_link_offline_contracts_and_execute_across_backends() {
     let PublicItem::Function(pass) = &module.public_items[0] else {
         panic!("public pass")
     };
-    assert_eq!(pass.return_type, Ty::Host(expected[0].declaration));
+    assert_eq!(pass.return_type, Ty::Host(expected[0].declaration.clone()));
     assert_eq!(
         semantic_representation(&pass.return_type),
         ValueType::HostHandle
     );
-    let mut invalid = artifact.records().program.clone();
+    let mut invalid = artifact.program.clone();
     invalid.modules[invalid.root.index()].external_types.clear();
-    assert!(
-        KbcArtifact::from_program(
-            invalid,
-            Default::default(),
-            &definitions,
-            &Default::default()
-        )
-        .is_err()
-    );
+    assert!(KbcArtifact::from_program(invalid, Default::default(), &Default::default()).is_err());
     for (encoded, jit) in [(false, false), (true, false), (true, true)] {
         trace.lock().unwrap().clear();
         let context = context(jit);
@@ -360,16 +347,15 @@ fn annotation_only_host_dependencies_are_verified_and_linked() {
         include_str!("../../../../../tests/fixtures/embedding/host/nominal-left-provider.kgr"),
         None,
     );
-    let definitions = DefinitionContext::new().unwrap();
-    let expected = schema.required_types(&definitions);
+    let expected = schema.required_types();
     let engine = schema.engine(schema.bindings(), None).unwrap();
     let artifact = schema.artifact(
         &engine,
         "annotation.kgr",
         "use left; pub fn pass(value: left::Item) -> left::Item { value } fn main() -> i32 { 7 }",
     );
-    let artifact = adopt_artifact(&definitions, artifact);
-    let module = &artifact.records().program.modules[artifact.records().program.root.index()];
+    let artifact = adopt_artifact(artifact);
+    let module = &artifact.program.modules[artifact.program.root.index()];
     assert!(module.native_imports.is_empty());
     assert_eq!(module.external_types.len(), expected.len());
     for schema in &expected {
@@ -397,9 +383,9 @@ fn annotation_only_host_dependencies_are_verified_and_linked() {
             .unwrap(),
         7
     );
-    let mut invalid = artifact.records().program.clone();
+    let mut invalid = artifact.program.clone();
     invalid.modules[invalid.root.index()].external_types.clear();
-    assert!(verify_program(&invalid, artifact.definitions(), &Default::default()).is_err());
+    assert!(verify_program(&invalid, &Default::default()).is_err());
 }
 
 fn context(jit: bool) -> ExecutionContext {
@@ -413,13 +399,9 @@ fn context(jit: bool) -> ExecutionContext {
     }
 }
 
-fn round_trip(
-    artifact: &DefinitionMetadata<KbcArtifact>,
-    encoded: bool,
-) -> DefinitionMetadata<KbcArtifact> {
+fn round_trip(artifact: &KbcArtifact, encoded: bool) -> KbcArtifact {
     if encoded {
-        KbcArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap()
+        KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
     } else {
         artifact.clone()
     }

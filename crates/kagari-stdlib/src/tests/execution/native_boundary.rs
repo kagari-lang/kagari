@@ -28,7 +28,6 @@ use kagari_runtime::{
 };
 
 use kagari_bytecode::program::BytecodeProgram;
-use kagari_common::identity::metadata::DefinitionMetadata;
 
 use kagari_gc::{
     error::GcError,
@@ -56,10 +55,7 @@ mod native_boundary_storage;
 mod native_boundary_transfer;
 mod support;
 
-fn compile_program(
-    text: &str,
-    provider: Option<Provider<'_>>,
-) -> DefinitionMetadata<BytecodeProgram> {
+fn compile_program(text: &str, provider: Option<Provider<'_>>) -> BytecodeProgram {
     authored_standard::compile_with(
         "main.kgr",
         text,
@@ -74,7 +70,7 @@ fn compile_program(
 pub(super) fn compile_without_foundation(
     text: &str,
     provider: Option<Provider<'_>>,
-) -> DefinitionMetadata<BytecodeProgram> {
+) -> BytecodeProgram {
     authored::compile("main.kgr", text, provider.as_slice()).into_unverified()
 }
 

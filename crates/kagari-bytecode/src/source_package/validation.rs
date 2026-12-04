@@ -2,11 +2,7 @@
 use crate::{program::BytecodeProgram, source_package::SourcePackageError};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind,
-        mapping::check_cancel,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, definition::DefinitionId, references::check_cancel},
 };
 use kagari_contract::{
     source::{
@@ -26,12 +22,12 @@ pub(super) fn executable_sources(
     let mut source_ids = HashSet::new();
     for source in &evidence.sources {
         check_cancel(cancel)?;
-        source_ids.insert(source.declaration);
+        source_ids.insert(&source.declaration);
         for body in &source.bodies {
             check_cancel(cancel)?;
             if owners
-                .insert(body, source.declaration)
-                .is_some_and(|old| old != source.declaration)
+                .insert(body, &source.declaration)
+                .is_some_and(|old| old != &source.declaration)
             {
                 return Err(SourcePackageError::OriginMismatch);
             }
@@ -41,7 +37,7 @@ pub(super) fn executable_sources(
         .modules
         .iter()
         .flat_map(|module| &module.function_origins)
-        .map(|origin| (origin.placement, origin.authored))
+        .map(|origin| (&origin.placement, &origin.authored))
         .collect::<HashMap<_, _>>();
     let mut result = Vec::new();
     let mut seen = HashSet::new();
@@ -96,7 +92,7 @@ pub(super) fn executable_sources(
             BodyClassification::Adapter(_) => ExecutableOrigin::Adapter,
             BodyClassification::IntrinsicAdapter(_) => unreachable!("handled above"),
             BodyClassification::StaticInitializer(id) => {
-                if *id != authored {
+                if id != authored {
                     return Err(SourcePackageError::OriginMismatch);
                 }
                 ExecutableOrigin::StaticInitializer
@@ -107,7 +103,7 @@ pub(super) fn executable_sources(
         }
         result.push(ExecutableSource {
             target: target.clone(),
-            authored: Some(authored),
+            authored: Some(authored.clone()),
             native_binding: None,
             origin,
         });
@@ -120,8 +116,8 @@ pub(super) fn executable_sources(
                     target: native.instance.clone(),
                     authored: source_ids
                         .contains(&native.instance.declaration)
-                        .then_some(native.instance.declaration),
-                    native_binding: Some(native.binding),
+                        .then(|| native.instance.declaration.clone()),
+                    native_binding: Some(native.binding.clone()),
                     origin: ExecutableOrigin::Native,
                 });
             }
@@ -133,7 +129,6 @@ pub(super) fn executable_sources(
 pub(super) fn validate(
     package: &SourcePackage,
     program: &BytecodeProgram,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<(), SourcePackageError> {
     let mut origins = HashSet::new();
@@ -171,9 +166,7 @@ pub(super) fn validate(
         if checked_text_fingerprint(text, cancel)? != declaration.fingerprint {
             return Err(SourcePackageError::InvalidDocument);
         }
-        let view = definitions
-            .resolve(declaration.declaration)
-            .map_err(|_| SourcePackageError::DeclarationMismatch)?;
+        let view = &declaration.declaration;
         if !document_modules[declaration.document as usize].contains(view.module()) {
             return Err(SourcePackageError::InvalidDocument);
         }
@@ -181,9 +174,9 @@ pub(super) fn validate(
             .modules
             .iter()
             .any(|module| &module.identity == view.module())
-            || !kind_matches(declaration.kind, view.last().map(|part| part.kind))
+            || !kind_matches(declaration.kind, view.kind())
             || declarations
-                .insert(declaration.declaration, declaration)
+                .insert(&declaration.declaration, declaration)
                 .is_some()
         {
             return Err(SourcePackageError::DeclarationMismatch);
@@ -231,7 +224,7 @@ pub(super) fn validate(
         .map(|record| {
             (
                 (&record.target, record.origin),
-                (record.authored, record.native_binding),
+                (record.authored.as_ref(), record.native_binding.as_ref()),
             )
         })
         .collect::<HashMap<_, _>>();
@@ -243,11 +236,12 @@ pub(super) fn validate(
         check_cancel(cancel)?;
         let key = (&record.target, record.origin);
         if !seen.insert(key)
-            || expected.get(&key) != Some(&(record.authored, record.native_binding))
+            || expected.get(&key)
+                != Some(&(record.authored.as_ref(), record.native_binding.as_ref()))
         {
             return Err(SourcePackageError::OriginMismatch);
         }
-        if let Some(authored) = record.authored {
+        if let Some(authored) = &record.authored {
             validate_body_owner(&declarations, authored, record.origin)?;
         } else if !matches!(
             record.origin,
@@ -283,8 +277,8 @@ fn kind_matches(kind: AuthoredKind, identity: Option<DefinitionKind>) -> bool {
 }
 
 fn validate_body_owner(
-    declarations: &HashMap<DefinitionId, &AuthoredDeclaration>,
-    authored: DefinitionId,
+    declarations: &HashMap<&DefinitionId, &AuthoredDeclaration>,
+    authored: &DefinitionId,
     origin: ExecutableOrigin,
 ) -> Result<(), SourcePackageError> {
     let kind = declarations

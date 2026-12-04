@@ -369,7 +369,7 @@ fn generic_templates_construct_and_project_distinct_instances() {
         result.diagnostics()
     );
     let facts = result.facts();
-    let definitions = facts.declarations.definitions();
+    let definitions = &facts.declarations;
     let cell = definition(definitions, &facts.lowered, DefinitionKind::Struct, "Cell");
     let packet = definition(definitions, &facts.lowered, DefinitionKind::Enum, "Packet");
     let structure = facts.aggregates.structure(&cell).unwrap();
@@ -530,15 +530,11 @@ fn failed_generic_inference_retains_known_members_inside_each_type_argument() {
             TypeId::Tuple(vec![
                 TypeId::Builtin(BuiltinType::I32),
                 TypeId::NativeObject(NominalType {
-                    declaration: facts
-                        .names
-                        .catalog
-                        .definitions()
-                        .lookup(&kagari_stdlib::identity::type_id(
-                            "HashMap",
-                            kagari_common::identity::DefinitionKind::NativeType
-                        ))
-                        .unwrap(),
+                    declaration: facts.declarations.top_level(
+                        &ModuleIdentity::new("kagari-std", ["collections"]).unwrap(),
+                        DefinitionKind::NativeType,
+                        "HashMap",
+                    ).unwrap().clone(),
                     arguments: vec![TypeId::Error, TypeId::Error],
                     associated_types: Default::default()
                 }),

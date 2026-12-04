@@ -1,5 +1,6 @@
+use crate::types::identity::last_segment;
 use crate::types::verify::*;
-use kagari_common::identity::{map::DefinitionContext, table::DefinitionId};
+use kagari_common::identity::definition::DefinitionId;
 use kagari_types::{
     callable::CallableImplementation,
     declaration::{
@@ -13,25 +14,18 @@ use kagari_types::{
     },
 };
 
-fn owner(
-    context: &DefinitionContext,
-    module: &ModuleIdentity,
-    kind: DefinitionKind,
-    name: &str,
-) -> DefinitionId {
-    let root = context.intern_root(module).unwrap();
-    context.intern_child(root, kind, name, 0).unwrap()
+fn owner(module: &ModuleIdentity, kind: DefinitionKind, name: &str) -> DefinitionId {
+    let root = DefinitionId::root(module.clone()).unwrap();
+    root.child(kind, name, 0).unwrap()
 }
 
 #[test]
 fn frontend_native_fields_do_not_authorize_executable_schemas() {
-    let context = DefinitionContext::new().unwrap();
     let module = ModuleIdentity::single_file("native-fields.kgr");
-    let declaration = owner(&context, &module, DefinitionKind::NativeType, "Object");
-    context
-        .intern_child(declaration, DefinitionKind::Field, "value", 0)
+    let declaration = owner(&module, DefinitionKind::NativeType, "Object");
+    declaration
+        .child(DefinitionKind::Field, "value", 0)
         .unwrap();
-    let definitions = context.snapshot();
     let cancel = CancellationToken::default();
     let mut definition = TypeDef {
         name: "Object".into(),
@@ -42,26 +36,20 @@ fn frontend_native_fields_do_not_authorize_executable_schemas() {
         variants: vec![],
     };
     assert_eq!(
-        validate(
-            &[PublicItem::Type(definition.clone())],
-            &module,
-            &cancel,
-            &definitions
-        ),
+        validate(&[PublicItem::Type(definition.clone())], &module, &cancel),
         Ok(())
     );
     assert_eq!(
         private_types::validate(
             &[TypeDeclaration {
-                declaration,
+                declaration: declaration.clone(),
                 definition: definition.clone()
             }],
             &[],
             &module,
             &[],
             &[],
-            &cancel,
-            &definitions
+            &cancel
         ),
         Ok(())
     );
@@ -73,16 +61,11 @@ fn frontend_native_fields_do_not_authorize_executable_schemas() {
         mutable: true,
     });
     assert!(
-        type_definition_valid(&definition, declaration, &cancel, &definitions),
+        type_definition_valid(&definition, &declaration, &cancel),
         "valid static interface must reach the executable gate"
     );
     assert_eq!(
-        validate(
-            &[PublicItem::Type(definition.clone())],
-            &module,
-            &cancel,
-            &definitions
-        ),
+        validate(&[PublicItem::Type(definition.clone())], &module, &cancel),
         Err(LayoutValidationError::Invalid)
     );
     assert_eq!(
@@ -95,8 +78,7 @@ fn frontend_native_fields_do_not_authorize_executable_schemas() {
             &module,
             &[],
             &[],
-            &cancel,
-            &definitions
+            &cancel
         ),
         Err(LayoutValidationError::Invalid)
     );
@@ -104,12 +86,9 @@ fn frontend_native_fields_do_not_authorize_executable_schemas() {
 
 #[test]
 fn character_public_and_associated_constants_validate_their_domain() {
-    let context = DefinitionContext::new().unwrap();
     let module = ModuleIdentity::single_file("char-constants.kgr");
-    let trait_id = owner(&context, &module, DefinitionKind::Trait, "Marker");
-    let member = context
-        .intern_child(trait_id, DefinitionKind::Const, "VALUE", 0)
-        .unwrap();
+    let trait_id = owner(&module, DefinitionKind::Trait, "Marker");
+    let member = trait_id.child(DefinitionKind::Const, "VALUE", 0).unwrap();
     let cancel = CancellationToken::default();
     for (ty, value, valid) in [
         (BuiltinType::Char, "const-v1:char:00000000", true),
@@ -135,14 +114,14 @@ fn character_public_and_associated_constants_validate_their_domain() {
             associated_types: vec![],
             conversion_adapter: None,
             associated_consts: vec![AssociatedConstDef {
-                declaration: member,
+                declaration: member.clone(),
                 ty: Ty::Builtin(ty),
                 default_value: Some(value.into()),
             }],
         });
         for item in [constant, interface] {
             assert_eq!(
-                validate(&[item], &module, &cancel, &context.snapshot()).is_ok(),
+                validate(&[item], &module, &cancel).is_ok(),
                 valid,
                 "{ty:?}: {value}"
             );
@@ -152,21 +131,20 @@ fn character_public_and_associated_constants_validate_their_domain() {
 
 #[test]
 fn conversion_adapters_validate_shapes_and_member_ownership() {
-    let context = DefinitionContext::new().unwrap();
     let module = ModuleIdentity::single_file("adapter.kgr");
-    let interface = owner(&context, &module, DefinitionKind::Trait, "Convert");
-    let method = context
-        .intern_child(interface, DefinitionKind::Method, "convert", 0)
+    let interface = owner(&module, DefinitionKind::Trait, "Convert");
+    let method = interface
+        .child(DefinitionKind::Method, "convert", 0)
         .unwrap();
-    let error = context
-        .intern_child(interface, DefinitionKind::AssociatedType, "Error", 0)
+    let error = interface
+        .child(DefinitionKind::AssociatedType, "Error", 0)
         .unwrap();
-    let result = owner(&context, &module, DefinitionKind::Enum, "Outcome");
+    let result = owner(&module, DefinitionKind::Enum, "Outcome");
     let parameter = GenericParam {
-        owner: interface,
+        owner: interface.clone(),
         position: 0,
     };
-    let this = Ty::SelfType(interface);
+    let this = Ty::SelfType(interface.clone());
     let failure = Ty::Projection {
         receiver: Box::new(this.clone()),
         interface: Box::new(NominalTy {
@@ -174,7 +152,7 @@ fn conversion_adapters_validate_shapes_and_member_ownership() {
             arguments: vec![parameter.as_type()],
             associated_types: Default::default(),
         }),
-        member: error,
+        member: error.clone(),
         arguments: vec![],
     };
     let contract = TraitDef {
@@ -192,7 +170,7 @@ fn conversion_adapters_validate_shapes_and_member_ownership() {
                 ty: parameter.as_type(),
             }],
             return_type: Ty::Enum(NominalTy {
-                declaration: result,
+                declaration: result.clone(),
                 arguments: vec![this, failure],
                 associated_types: Default::default(),
             }),
@@ -202,7 +180,7 @@ fn conversion_adapters_validate_shapes_and_member_ownership() {
         supertraits: vec![],
         associated_consts: vec![],
         associated_types: vec![AssociatedTypeDef {
-            declaration: error,
+            declaration: error.clone(),
             generic_params: vec![],
             bounds: vec![],
             parameter_bounds: vec![],
@@ -215,13 +193,7 @@ fn conversion_adapters_validate_shapes_and_member_ownership() {
     };
     let cancel = CancellationToken::default();
     let valid = |contract: &TraitDef| {
-        validate(
-            &[PublicItem::Trait(contract.clone())],
-            &module,
-            &cancel,
-            &context.snapshot(),
-        )
-        .is_ok()
+        validate(&[PublicItem::Trait(contract.clone())], &module, &cancel).is_ok()
     };
     assert!(valid(&contract));
     let mut changed = contract.clone();
@@ -229,32 +201,25 @@ fn conversion_adapters_validate_shapes_and_member_ownership() {
     assert!(!valid(&changed));
     changed = contract.clone();
     let method = &mut changed.conversion_adapter.as_mut().unwrap().method;
-    let parent = context.snapshot().parent(*method).unwrap().unwrap();
-    *method = context
-        .intern_child(parent, DefinitionKind::Method, "undeclared", 0)
+    let parent = method.parent().unwrap();
+    *method = parent
+        .child(DefinitionKind::Method, "undeclared", 0)
         .unwrap();
     assert!(!valid(&changed));
     changed = contract.clone();
     let method = &mut changed.conversion_adapter.as_mut().unwrap().method;
-    let definitions = context.snapshot();
-    let parent = definitions.parent(*method).unwrap().unwrap();
-    let segment = definitions.resolve(*method).unwrap().last().unwrap();
-    *method = context
-        .intern_child(
-            parent,
-            DefinitionKind::Function,
-            segment.name,
-            segment.occurrence,
-        )
+    let parent = method.parent().unwrap();
+    let segment = last_segment(method).unwrap();
+    *method = parent
+        .child(DefinitionKind::Function, segment.name, segment.occurrence)
         .unwrap();
     assert!(!valid(&changed));
 }
 
 #[test]
 fn requirements_are_not_executable_functions_or_forged_native_entries() {
-    let context = DefinitionContext::new().unwrap();
     let module = ModuleIdentity::single_file("requirements.kgr");
-    owner(&context, &module, DefinitionKind::Function, "read");
+    owner(&module, DefinitionKind::Function, "read");
     let cancel = CancellationToken::default();
     let mut function = FnDecl {
         host_policy: None,
@@ -267,37 +232,28 @@ fn requirements_are_not_executable_functions_or_forged_native_entries() {
         return_type: Ty::Builtin(BuiltinType::I32),
     };
     let valid = |function: &FnDecl| {
-        validate(
-            &[PublicItem::Function(function.clone())],
-            &module,
-            &cancel,
-            &context.snapshot(),
-        )
-        .is_ok()
+        validate(&[PublicItem::Function(function.clone())], &module, &cancel).is_ok()
     };
     assert!(!valid(&function));
     function.implementation = CallableImplementation::Script;
     assert!(valid(&function));
     function.implementation =
-        CallableImplementation::Native(owner(&context, &module, DefinitionKind::Trait, "forged"));
+        CallableImplementation::Native(owner(&module, DefinitionKind::Trait, "forged"));
     assert!(!valid(&function));
 }
 
 #[test]
 fn interface_method_contract_substitutes_self_and_method_binders_inside_containers() {
-    let context = DefinitionContext::new().unwrap();
     let module = ModuleIdentity::single_file("interface.kgr");
-    let trait_owner = owner(&context, &module, DefinitionKind::Trait, "Read");
-    let impl_owner = owner(&context, &module, DefinitionKind::Impl, "");
-    let trait_method = context
-        .intern_child(trait_owner, DefinitionKind::Method, "read", 0)
+    let trait_owner = owner(&module, DefinitionKind::Trait, "Read");
+    let impl_owner = owner(&module, DefinitionKind::Impl, "");
+    let trait_method = trait_owner
+        .child(DefinitionKind::Method, "read", 0)
         .unwrap();
-    let impl_method = context
-        .intern_child(impl_owner, DefinitionKind::Method, "read", 0)
-        .unwrap();
+    let impl_method = impl_owner.child(DefinitionKind::Method, "read", 0).unwrap();
     let for_type = Ty::Struct(NominalTy {
         associated_types: Default::default(),
-        declaration: owner(&context, &module, DefinitionKind::Struct, "Player"),
+        declaration: owner(&module, DefinitionKind::Struct, "Player"),
         arguments: Vec::new(),
     });
     let mut declared = FnDecl {
@@ -306,16 +262,16 @@ fn interface_method_contract_substitutes_self_and_method_binders_inside_containe
         implementation: CallableImplementation::Required,
         name: "read".into(),
         generic_params: vec![GenericParam {
-            owner: trait_method,
+            owner: trait_method.clone(),
             position: 0,
         }],
         bounds: Vec::new(),
         params: vec![Param {
             name: "input".into(),
             ty: Ty::Array(Box::new(Ty::Tuple(vec![
-                Ty::SelfType(trait_owner),
+                Ty::SelfType(trait_owner.clone()),
                 Ty::Parameter {
-                    owner: trait_method,
+                    owner: trait_method.clone(),
                     position: 0,
                 },
             ]))),
@@ -329,7 +285,7 @@ fn interface_method_contract_substitutes_self_and_method_binders_inside_containe
         implementation: CallableImplementation::Script,
         name: "read".into(),
         generic_params: vec![GenericParam {
-            owner: impl_method,
+            owner: impl_method.clone(),
             position: 0,
         }],
         bounds: Vec::new(),
@@ -338,7 +294,7 @@ fn interface_method_contract_substitutes_self_and_method_binders_inside_containe
             ty: Ty::Array(Box::new(Ty::Tuple(vec![
                 for_type.clone(),
                 Ty::Parameter {
-                    owner: impl_method,
+                    owner: impl_method.clone(),
                     position: 0,
                 },
             ]))),
@@ -357,7 +313,7 @@ fn interface_method_contract_substitutes_self_and_method_binders_inside_containe
         name: "Read".into(),
         associated_type_families: Vec::new(),
         associated_consts: Vec::new(),
-        declaration: impl_owner,
+        declaration: impl_owner.clone(),
         for_type: for_type.clone(),
         trait_type: Ty::Trait(trait_instance.clone()),
         generic_params: Vec::new(),
@@ -387,18 +343,18 @@ fn interface_method_contract_substitutes_self_and_method_binders_inside_containe
     implemented.params[0].ty = original_param;
     declared.bounds.push(GenericBound {
         ty: Ty::Parameter {
-            owner: trait_method,
+            owner: trait_method.clone(),
             position: 0,
         },
         constraints: vec![NominalTy {
-            declaration: owner(&context, &module, DefinitionKind::Trait, "Key"),
+            declaration: owner(&module, DefinitionKind::Trait, "Key"),
             arguments: vec![],
             associated_types: Default::default(),
         }],
     });
     implemented.bounds.push(GenericBound {
         ty: Ty::Parameter {
-            owner: impl_method,
+            owner: impl_method.clone(),
             position: 0,
         },
         constraints: declared.bounds[0].constraints.clone(),
@@ -418,10 +374,10 @@ fn interface_method_contract_substitutes_self_and_method_binders_inside_containe
         &make_table(),
         &cancel
     ));
-    let marker = owner(&context, &module, DefinitionKind::Trait, "Marker");
+    let marker = owner(&module, DefinitionKind::Trait, "Marker");
     let applied = |parameter_owner| NominalTy {
         associated_types: Default::default(),
-        declaration: marker,
+        declaration: marker.clone(),
         arguments: vec![Ty::Array(Box::new(Ty::Parameter {
             owner: parameter_owner,
             position: 0,
@@ -449,17 +405,15 @@ fn interface_method_contract_substitutes_self_and_method_binders_inside_containe
 
 #[test]
 fn dependency_projection_deferral_requires_a_successful_linked_comparison() {
-    let context = DefinitionContext::new().unwrap();
     let module = ModuleIdentity::single_file("caller.kgr");
-    let interface_id = owner(&context, &module, DefinitionKind::Trait, "Read");
+    let interface_id = owner(&module, DefinitionKind::Trait, "Read");
     let dependency_id = owner(
-        &context,
         &ModuleIdentity::single_file("dependency.kgr"),
         DefinitionKind::Trait,
         "Value",
     );
-    let member = context
-        .intern_child(dependency_id, DefinitionKind::AssociatedType, "Item", 0)
+    let member = dependency_id
+        .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
     let receiver = Ty::Builtin(BuiltinType::I32);
     let dependency_view = NominalTy {
@@ -467,11 +421,11 @@ fn dependency_projection_deferral_requires_a_successful_linked_comparison() {
         arguments: vec![],
         associated_types: BTreeMap::new(),
     };
-    let output = context
-        .intern_child(interface_id, DefinitionKind::AssociatedType, "Output", 0)
+    let output = interface_id
+        .child(DefinitionKind::AssociatedType, "Output", 0)
         .unwrap();
     let view = NominalTy {
-        declaration: interface_id,
+        declaration: interface_id.clone(),
         arguments: vec![],
         associated_types: BTreeMap::new(),
     };
@@ -486,7 +440,7 @@ fn dependency_projection_deferral_requires_a_successful_linked_comparison() {
         return_type: Ty::Projection {
             receiver: Box::new(Ty::SelfType(interface_id)),
             interface: Box::new(view.clone()),
-            member: output,
+            member: output.clone(),
             arguments: vec![],
         },
     };
@@ -500,11 +454,11 @@ fn dependency_projection_deferral_requires_a_successful_linked_comparison() {
     // Read::Output is the dependency's Item, not a concrete type until linking.
     let view = NominalTy {
         associated_types: [(
-            output,
+            output.clone(),
             Ty::Projection {
                 receiver: Box::new(receiver.clone()),
                 interface: Box::new(dependency_view.clone()),
-                member,
+                member: member.clone(),
                 arguments: vec![],
             },
         )]
@@ -514,7 +468,7 @@ fn dependency_projection_deferral_requires_a_successful_linked_comparison() {
     let table = InterfaceTable {
         method_origins: Vec::new(),
         name: "Read".into(),
-        declaration: owner(&context, &module, DefinitionKind::Impl, ""),
+        declaration: owner(&module, DefinitionKind::Impl, ""),
         generic_params: vec![],
         bounds: vec![],
         for_type: receiver.clone(),
@@ -571,7 +525,7 @@ fn dependency_projection_deferral_requires_a_successful_linked_comparison() {
         bounds: vec![],
         supertraits: vec![],
         associated_types: vec![AssociatedTypeDef {
-            declaration: output,
+            declaration: output.clone(),
             generic_params: vec![],
             bounds: vec![],
             parameter_bounds: vec![],
@@ -582,7 +536,7 @@ fn dependency_projection_deferral_requires_a_successful_linked_comparison() {
     let mut table = table;
     table.methods.push(implemented);
     let linked = |table: &InterfaceTable, contract: &TraitDef| {
-        interface_methods_match(table, contract, &normalize, &cancel, &context.snapshot())
+        interface_methods_match(table, contract, &normalize, &cancel)
     };
     assert!(!linked(&table, &contract));
     // The declaration cannot make a bool method agree with an i32 output by

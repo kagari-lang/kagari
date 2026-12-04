@@ -5,7 +5,9 @@ use kagari_bytecode::{
     instruction::NativeImportId,
     module::{CallableTarget, InterfaceMethodSlot, InterfaceTableRecord},
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionSegment, table::DefinitionId};
+use kagari_common::identity::{
+    DefinitionKind, definition::DefinitionId, definition::DefinitionSegment,
+};
 use kagari_contract::{
     ids::FunctionRef,
     native_import::NativeImport,
@@ -34,7 +36,7 @@ pub(super) fn interface_instances(
                 return None;
             };
             Some(ConcreteFunctionIdentity {
-                declaration: table.declaration,
+                declaration: table.declaration.clone(),
                 arguments: vec![],
             })
         })
@@ -57,7 +59,7 @@ pub(super) fn interface_instances(
                     },
                 ..
             } => Some(ConcreteFunctionIdentity {
-                declaration: *implementation,
+                declaration: implementation.clone(),
                 arguments: arguments.clone(),
             }),
             _ => None,
@@ -66,13 +68,7 @@ pub(super) fn interface_instances(
         .iter()
         .flat_map(|owner| owner.interface_instances.iter().cloned());
     for mut instance in allocations.chain(demands) {
-        if ir
-            .definitions()
-            .resolve(instance.declaration)
-            .expect("verified interface owner")
-            .module()
-            != &ir.identity
-        {
+        if instance.declaration.module() != &ir.identity {
             continue;
         }
         instance.arguments = table_arguments(ir, &instance.declaration, &instance.arguments);
@@ -151,8 +147,8 @@ pub(super) fn collect_interface_tables(
                     name: &method.name,
                     occurrence: 0,
                 };
-                let declaration = child(ir, abi.declaration, segment)?;
-                let member = child(ir, interface.declaration, segment)?;
+                let declaration = child(&abi.declaration, segment)?;
+                let member = child(&interface.declaration, segment)?;
                 let entry_arguments: Vec<_> = if shared_receiver {
                     instance
                         .arguments
@@ -179,7 +175,7 @@ pub(super) fn collect_interface_tables(
                                 .enumerate()
                                 .map(|(position, _)| {
                                     GenericParam {
-                                        owner: declaration,
+                                        owner: declaration.clone(),
                                         position,
                                     }
                                     .as_type()
@@ -230,7 +226,7 @@ pub(super) fn collect_interface_tables(
                                 }
                         {
                             methods.push(InterfaceMethodSlot {
-                                method: member,
+                                method: member.clone(),
                                 target: CallableTarget::Script(FunctionRef::new(
                                     function.id.index(),
                                 )),
@@ -252,11 +248,10 @@ pub(super) fn collect_interface_tables(
 }
 
 fn child(
-    ir: &VerifiedMirModule,
-    owner: DefinitionId,
+    owner: &DefinitionId,
     segment: DefinitionSegment<'_>,
 ) -> Result<DefinitionId, BytecodeLoweringError> {
-    ir.definitions()
-        .lookup_child(owner, segment.kind, segment.name, segment.occurrence)
-        .ok_or(BytecodeLoweringError::InvalidNativeInterface)
+    owner
+        .child(segment.kind, segment.name, segment.occurrence)
+        .map_err(|_| BytecodeLoweringError::InvalidNativeInterface)
 }

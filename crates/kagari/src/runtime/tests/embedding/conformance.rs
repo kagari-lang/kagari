@@ -14,9 +14,7 @@ use kagari_runtime::module::entry::ProgramEntry;
 use kagari_runtime::reload::ReloadValidationError;
 
 use {
-    kagari_common::identity::{
-        ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
-    },
+    kagari_common::identity::ModuleIdentity,
     kagari_source::{source::SourceFile, source_database::SourceLayer},
 };
 
@@ -70,20 +68,16 @@ fn embedding_conformance_preserves_module_identity_through_artifact_loading() {
         .expect("checked module should emit bytecode");
 
     assert_eq!(checked.module_identity(), &identity);
-    assert_eq!(artifact.records().header.module_identity, identity);
-    assert_eq!(
-        artifact.records().verification.loader.module_identity,
-        identity
-    );
+    assert_eq!(artifact.header.module_identity, identity);
+    assert_eq!(artifact.verification.loader.module_identity, identity);
     let mut expected_dependencies: Vec<_> = artifact
-        .records()
         .program
         .modules
         .iter()
         .filter(|module| module.identity != identity)
         .map(|module| DependencyFingerprint {
             module_id: module.identity.clone(),
-            fingerprint: ArtifactFingerprint::of_module(module, artifact.definitions()).unwrap(),
+            fingerprint: ArtifactFingerprint::of_module(module).unwrap(),
         })
         .collect();
     expected_dependencies.sort_by(|left, right| left.module_id.cmp(&right.module_id));
@@ -93,21 +87,13 @@ fn embedding_conformance_preserves_module_identity_through_artifact_loading() {
             .any(|dependency| { dependency.module_id == dependency_identity })
     );
     assert_eq!(
-        artifact
-            .records()
-            .verification
-            .loader
-            .dependency_fingerprints,
+        artifact.verification.loader.dependency_fingerprints,
         expected_dependencies
     );
 
-    let compatibility = exact_compatibility(artifact.records(), identity.clone());
-    let definitions = DefinitionContext::new().unwrap();
+    let compatibility = exact_compatibility(&artifact, identity.clone());
     artifact
-        .import_into(&definitions, &Default::default())
-        .unwrap()
-        .records()
-        .validate_for_loader(&compatibility, &definitions, &Default::default())
+        .validate_for_loader(&compatibility, &Default::default())
         .expect("artifact should satisfy exact loader compatibility");
 
     let context = ExecutionContext::default();
@@ -132,10 +118,8 @@ fn preparation_rejects_incompatible_runtime_and_helper_abis() {
             ArtifactOptions::default(),
         )
         .expect("source should compile to an artifact");
-    let (definitions, mut incompatible) = artifact.clone().into_parts();
+    let mut incompatible = artifact.clone();
     incompatible.header.runtime_abi_version = "wrong-runtime-abi".to_owned();
-    let incompatible =
-        DefinitionMetadata::checked(definitions, incompatible, &Default::default()).unwrap();
     let error = Program::from_artifact(incompatible, &Default::default(), &Default::default())
         .expect_err("incompatible runtime ABI should be rejected during preparation");
     let ProgramPreparationError::Artifact(error) = error else {
@@ -147,10 +131,8 @@ fn preparation_rejects_incompatible_runtime_and_helper_abis() {
         ArtifactValidationError::RuntimeAbiMismatch { .. }
     ));
 
-    let (definitions, mut incompatible) = artifact.into_parts();
+    let mut incompatible = artifact;
     incompatible.header.runtime_helper_abi_version = "wrong-helper-abi".to_owned();
-    let incompatible =
-        DefinitionMetadata::checked(definitions, incompatible, &Default::default()).unwrap();
     let error = Program::from_artifact(incompatible, &Default::default(), &Default::default())
         .expect_err("incompatible helper ABI should be rejected during preparation");
     let ProgramPreparationError::Artifact(error) = error else {
@@ -235,9 +217,8 @@ pub fn main() -> u64 {
             ArtifactOptions::default(),
         )
         .expect("second standard artifact should compile");
-    let (definitions, mut invalid) = second.clone().into_parts();
+    let mut invalid = second.clone();
     invalid.header.runtime_helper_abi_version = "wrong-helper-abi".to_owned();
-    let invalid = DefinitionMetadata::checked(definitions, invalid, &Default::default()).unwrap();
 
     let mut runtime = engine.runtime(context.clone());
     let loaded = runtime

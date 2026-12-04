@@ -7,7 +7,7 @@ use crate::{
     frame::types::{arguments::TypeArgument, bindings::TypeBindings, compatibility::TypeIdentity},
     module::{ExecutableModule, descriptor_index::DescriptorIndex},
 };
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_types::ty::{GenericParam, Ty};
 use std::{num::NonZeroUsize, sync::Arc};
 
@@ -33,7 +33,7 @@ impl LayoutScope {
     pub(super) fn accepts(
         &self,
         owner: &ExecutableModule,
-        declaration: DefinitionId,
+        declaration: &DefinitionId,
         arguments: &[Ty],
     ) -> bool {
         self.owner.registry_owner == owner.registry_owner
@@ -41,7 +41,7 @@ impl LayoutScope {
             && self.arguments.len() == arguments.len()
             && arguments.iter().enumerate().all(|(position, ty)| {
                 self.bindings
-                    .argument(&declaration, position)
+                    .argument(declaration, position)
                     .is_some_and(|argument| {
                         argument.ty() == ty && argument.view(owner).belongs_to_installation(owner)
                     })
@@ -103,15 +103,11 @@ impl Runtime {
         diagnostics::record(Event::LayoutScopePreparation);
         let parameters = (0..arguments.len())
             .map(|position| GenericParam {
-                owner: declaration,
+                owner: declaration.clone(),
                 position,
             })
             .collect();
-        let bindings = Arc::new(TypeBindings::new(
-            owner.definitions(),
-            parameters,
-            arguments.to_vec(),
-        )?);
+        let bindings = Arc::new(TypeBindings::new(owner, parameters, arguments.to_vec())?);
         let mut scope = LayoutScope {
             owner: root,
             id: None,

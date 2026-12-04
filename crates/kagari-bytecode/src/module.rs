@@ -5,10 +5,7 @@ use crate::{
 use kagari_abi::representation::ValueType;
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        ModuleIdentity,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
 
@@ -161,23 +158,17 @@ impl BytecodeSemanticSlots {
         &self,
         identity: Option<&ConcreteFunctionIdentity>,
         cancel: &CancellationToken,
-        definitions: &DefinitionTable,
     ) -> bool {
-        semantic_slots::types_valid(self, identity, cancel, definitions)
+        semantic_slots::types_valid(self, identity, cancel)
     }
 
-    pub fn protocol_adapter_valid(
-        &self,
-        identity: Option<&ConcreteFunctionIdentity>,
-        definitions: &DefinitionTable,
-    ) -> bool {
+    pub fn protocol_adapter_valid(&self, identity: Option<&ConcreteFunctionIdentity>) -> bool {
         semantic_slots::protocol_adapter_valid(
             self.protocol_adapter.as_ref(),
             self.generic.as_ref(),
             &self.params,
             self.result.as_ref(),
             identity,
-            definitions,
         )
     }
 
@@ -377,9 +368,10 @@ pub type LocalLiveRangeBuffer = Vec<LocalLiveRange>;
 
 pub type CapturedBindingDebugBuffer = Vec<CapturedBindingDebugInfo>;
 
-mod mapping;
+pub mod indexed_comparison;
 mod origins;
 mod paths;
+mod references;
 
 pub(crate) mod slots;
 

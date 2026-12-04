@@ -7,18 +7,39 @@ use crate::{
     tests::with_foundation_sources,
     types::{TypeId, TypeSubstitution},
 };
-use kagari_common::identity::DefinitionKind;
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_source::{
     identity::FileId,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_stdlib::identity as library;
 use kagari_types::{language::Protocol, scalar::BuiltinType};
 
+fn fixture_trait(name: &str) -> DefinitionId {
+    let (package, module) = match name {
+        "List" | "Map" | "Set" | "MutableList" | "MutableMap" => ("kagari-std", "collections"),
+        "Sum" | "Product" | "FromIterator" => ("kagari-core", "iter"),
+        _ => panic!("unexpected fixture trait {name}"),
+    };
+    DefinitionId::root(ModuleIdentity::new(package, [module]).unwrap())
+        .unwrap()
+        .child(DefinitionKind::Trait, name, 0)
+        .unwrap()
+}
+
 /* stdlib test support paused (NC01-NC06).
-fn foundation_interface(definitions: &DefinitionTable, name: &str) -> NominalType {
+fn fixture_native(name: &str, kind: DefinitionKind) -> DefinitionId {
+    let (package, module) = match name {
+        "Vec" => ("kagari-alloc", "vec"),
+        "CollectionCursor" => ("kagari-core", "iter"),
+        "HashMap" => ("kagari-std", "collections"),
+        _ => panic!("unexpected fixture type {name}"),
+    };
+    DefinitionId::root(ModuleIdentity::new(package, [module]).unwrap()).unwrap().child(kind, name, 0).unwrap()
+}
+
+fn foundation_interface(definitions: &Declarations, name: &str) -> NominalType {
     NominalType {
-        declaration: definitions.lookup(&library::trait_id(name)).unwrap(),
+        declaration: definitions.canonical_source_name(&fixture_trait(name)).cloned().unwrap(),
         arguments: vec![],
         associated_types: Default::default(),
     }
@@ -45,14 +66,12 @@ fn native_receivers_require_installed_impls_and_exact_host_access() {
     let authoring_catalog = snapshot
         .file(root)
         .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let definitions = authoring_catalog.definitions();
-    let catalog = &authoring_catalog.records().facts().aggregates;
+        .to_unverified();
+    let definitions = &authoring_catalog.facts().declarations;
+    let catalog = &authoring_catalog.facts().aggregates;
     let item = TypeId::Builtin(BuiltinType::I32);
     let mutable = TypeId::NativeObject(NominalType {
-        declaration: definitions
-            .lookup(&library::type_id("Vec", DefinitionKind::NativeType))
+        declaration: definitions.canonical_source_name(&fixture_native("Vec", DefinitionKind::NativeType)).cloned()
             .unwrap(),
         arguments: vec![item.clone()],
         associated_types: Default::default(),
@@ -63,7 +82,7 @@ fn native_receivers_require_installed_impls_and_exact_host_access() {
         interface.arguments.push(item.clone());
         assert!(
             AggregateCatalog::default()
-                .declared_implementation(definitions, &interface, &mutable, &Default::default())
+                .declared_implementation( &interface, &mutable, &Default::default())
                 .is_none()
         );
         assert!(!traits::intrinsic_applies(
@@ -75,19 +94,18 @@ fn native_receivers_require_installed_impls_and_exact_host_access() {
         ));
         assert!(
             catalog
-                .declared_implementation(definitions, &interface, &mutable, &Default::default())
+                .declared_implementation( &interface, &mutable, &Default::default())
                 .is_some()
         );
         // Fixed arrays cannot acquire List/MutableList from shared buffer layout.
         assert!(
             catalog
-                .declared_implementation(definitions, &interface, &array, &Default::default())
+                .declared_implementation( &interface, &array, &Default::default())
                 .is_none()
         );
         assert!(
             catalog
                 .concrete_interface_implementation(
-                    definitions,
                     &interface,
                     &array,
                     &Default::default(),
@@ -106,8 +124,7 @@ fn native_receivers_require_installed_impls_and_exact_host_access() {
             definitions,
             Protocol::Iterator,
             &TypeId::NativeObject(NominalType {
-                declaration: definitions
-                    .lookup(&library::type_id(
+                declaration: definitions.canonical_source_name(&fixture_native(
                         "CollectionCursor",
                         DefinitionKind::NativeType
                     ))
@@ -122,8 +139,7 @@ fn native_receivers_require_installed_impls_and_exact_host_access() {
     );
     let key = TypeId::Builtin(BuiltinType::F64);
     let target = TypeId::NativeObject(NominalType {
-        declaration: definitions
-            .lookup(&library::type_id("HashMap", DefinitionKind::NativeType))
+        declaration: definitions.canonical_source_name(&fixture_native("HashMap", DefinitionKind::NativeType)).cloned()
             .unwrap(),
         arguments: vec![key.clone(), TypeId::Builtin(BuiltinType::I32)],
         associated_types: Default::default(),
@@ -137,7 +153,7 @@ fn native_receivers_require_installed_impls_and_exact_host_access() {
     );
     assert!(
         catalog
-            .declared_implementation(definitions, &interface, &target, &Default::default())
+            .declared_implementation( &interface, &target, &Default::default())
             .is_none()
     );
 }
@@ -146,40 +162,28 @@ fn native_receivers_require_installed_impls_and_exact_host_access() {
 #[test]
 fn algorithm_trait_names_are_ordinary_user_contracts() {
     let (snapshot, root) = snapshot(
-        "trait Sum<T> { fn sum(self, value: T) -> T; } struct Values {} impl Sum<i32> for Values { fn sum(self, value: i32) -> i32 { value } }",
+        "use core::iter::{Sum as CoreSum, Product, FromIterator}; trait Sum<T> { fn sum(self, value: T) -> T; } struct Values {} impl Sum<i32> for Values { fn sum(self, value: i32) -> i32 { value } }",
     );
-    let authoring_facts = snapshot
-        .file(root)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let definitions = authoring_facts.definitions();
-    let facts = authoring_facts.records().facts();
+    let authoring_facts = snapshot.file(root).unwrap().to_unverified();
+    let definitions = &authoring_facts.facts().declarations;
+    let facts = authoring_facts.facts();
     let implementation = facts
         .aggregates
         .implementations()
-        .find(|item| {
-            definitions.resolve(item.id).unwrap().module() == facts.lowered.source.module_identity()
-        })
+        .find(|item| item.id.module() == facts.lowered.source.module_identity())
         .unwrap();
     let interface = &implementation.trait_type;
-    assert!(Protocol::from_definition(&interface.declaration, definitions).is_none());
+    assert!(Protocol::from_definition(&interface.declaration).is_none());
     assert!(
         facts
             .aggregates
-            .declared_implementation(
-                definitions,
-                interface,
-                &implementation.for_type,
-                &Default::default()
-            )
+            .declared_implementation(interface, &implementation.for_type, &Default::default())
             .is_some()
     );
     assert!(
         facts
             .aggregates
             .concrete_interface_implementation(
-                definitions,
                 interface,
                 &implementation.for_type,
                 &Default::default(),
@@ -198,7 +202,6 @@ fn algorithm_trait_names_are_ordinary_user_contracts() {
         facts
             .aggregates
             .concrete_interface_implementation(
-                definitions,
                 &wrong,
                 &implementation.for_type,
                 &Default::default(),
@@ -214,7 +217,12 @@ fn algorithm_trait_names_are_ordinary_user_contracts() {
     for kind in ["Sum", "Product", "FromIterator"] {
         let contract = facts
             .aggregates
-            .trait_(&definitions.lookup(&library::trait_id(kind)).unwrap())
+            .trait_(
+                &definitions
+                    .canonical_source_name(&fixture_trait(kind))
+                    .cloned()
+                    .unwrap(),
+            )
             .expect("foundation construction contract");
         assert_eq!(contract.methods.len(), 1);
         assert_eq!(contract.methods[0].generic_params.len(), 2);
@@ -236,28 +244,20 @@ impl Iterator for Cursor {
 fn main() {}
 "#,
     );
-    let authoring_facts = snapshot
-        .file(root)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let definitions = authoring_facts.definitions();
-    let facts = authoring_facts.records().facts();
+    let authoring_facts = snapshot.file(root).unwrap().to_unverified();
+    let definitions = &authoring_facts.facts().declarations;
+    let facts = authoring_facts.facts();
     let implementation = facts
         .aggregates
         .implementations()
-        .find(|implementation| {
-            definitions.resolve(implementation.id).unwrap().module()
-                == facts.lowered.source.module_identity()
-        })
+        .find(|implementation| implementation.id.module() == facts.lowered.source.module_identity())
         .unwrap();
     let receiver = &implementation.for_type;
-    let interface = Protocol::Iterator.nominal(definitions).unwrap();
+    let interface = Protocol::Iterator.nominal(&facts.aggregates).unwrap();
     assert!(
         facts
             .aggregates
             .concrete_interface_implementation(
-                definitions,
                 &interface,
                 receiver,
                 &Default::default(),
@@ -273,30 +273,28 @@ fn main() {}
     assert!(
         facts
             .aggregates
-            .declared_implementation(definitions, &interface, receiver, &Default::default())
+            .declared_implementation(&interface, receiver, &Default::default())
             .is_some()
     );
     // Iteration is a language protocol, even when its selected body is script.
     assert!(traits::intrinsic_applies(
-        definitions,
         &interface,
         receiver,
-        Some(&facts.aggregates),
+        &facts.aggregates,
         &Default::default()
     ));
     let outputs = traits::iteration_outputs(
-        definitions,
         Protocol::Iterable,
         receiver,
-        Some(&facts.aggregates),
+        &facts.aggregates,
         &Default::default(),
     )
     .unwrap();
-    let iterable = Protocol::Iterable.nominal(definitions).unwrap();
+    let iterable = Protocol::Iterable.nominal(&facts.aggregates).unwrap();
     assert_eq!(
-        outputs[&definitions
-            .lookup_child(
-                iterable.declaration,
+        outputs[definitions
+            .member(
+                &iterable.declaration,
                 DefinitionKind::AssociatedType,
                 "Item",
                 0
@@ -305,9 +303,9 @@ fn main() {}
         TypeId::Builtin(BuiltinType::I32)
     );
     assert_eq!(
-        outputs[&definitions
-            .lookup_child(
-                iterable.declaration,
+        outputs[definitions
+            .member(
+                &iterable.declaration,
                 DefinitionKind::AssociatedType,
                 "Iter",
                 0
@@ -374,14 +372,11 @@ fn every_native_signature_retains_resolved_public_types() {
 
 #[test]
 fn checked_native_enum_signatures_preserve_slots_and_payloads() {
-    let (snapshot, root) = snapshot("fn main() {}");
-    let authoring_catalog = snapshot
-        .file(root)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let definitions = authoring_catalog.definitions();
-    let catalog = &authoring_catalog.records().facts().aggregates;
+    let (snapshot, root) = snapshot(
+        "use core::option::Option; use core::result::Result; use core::cmp::Ordering; fn main() {}",
+    );
+    let authoring_catalog = snapshot.file(root).unwrap().to_unverified();
+    let catalog = &authoring_catalog.facts().aggregates;
     for (kind, arity, expected) in [
         ("Option", 1, vec![("Some", 1), ("None", 0)]),
         ("Result", 2, vec![("Ok", 1), ("Err", 1)]),
@@ -393,13 +388,7 @@ fn checked_native_enum_signatures_preserve_slots_and_payloads() {
     ] {
         let enumeration = catalog
             .enumerations()
-            .find(|item| {
-                definitions
-                    .resolve(item.id)
-                    .unwrap()
-                    .last()
-                    .is_some_and(|part| part.name == kind)
-            })
+            .find(|item| item.id.name() == Some(kind))
             .unwrap();
         assert_eq!(enumeration.generic_params.len(), arity);
         assert_eq!(

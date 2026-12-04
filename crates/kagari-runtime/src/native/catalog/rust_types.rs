@@ -23,7 +23,6 @@ impl DeclarationCatalog {
     }
 
     pub(crate) fn insert_rust_type<T: 'static>(&mut self, ty: Type) -> NativeResult<()> {
-        let ty = Type::from_semantic(ty.adopt(self.types.context())?, &self.definitions())?;
         if self.has_rust_type::<T>() {
             return Err(RuntimeError::metadata_conflict(
                 "duplicate Rust type registration",
@@ -33,19 +32,8 @@ impl DeclarationCatalog {
         Ok(())
     }
 
-    pub(crate) fn import_rust_types(&self, other: &Self) -> NativeResult<RustTypes> {
-        let mut result = HashMap::new();
-        for (rust, mapping) in other.rust_types.iter() {
-            let ty =
-                Type::from_semantic(mapping.adopt(self.types.context())?, &self.definitions())?;
-            result.insert(*rust, ty);
-        }
-        Ok(Arc::new(result))
-    }
-
     pub(crate) fn merge_rust_types(&mut self, other: &Self) -> NativeResult<()> {
-        let imported = self.import_rust_types(other)?;
-        for (rust, mapping) in imported.iter() {
+        for (rust, mapping) in other.rust_types.iter() {
             if let Some(previous) = self.rust_types.get(rust)
                 && previous.abi() != mapping.abi()
             {
@@ -54,20 +42,24 @@ impl DeclarationCatalog {
                 ));
             }
         }
-        Arc::make_mut(&mut self.rust_types)
-            .extend(imported.iter().map(|(rust, ty)| (*rust, ty.clone())));
+        Arc::make_mut(&mut self.rust_types).extend(
+            other
+                .rust_types
+                .iter()
+                .map(|(rust, ty)| (*rust, ty.clone())),
+        );
         Ok(())
     }
 
     /// Retain mappings only for declaration records owned by this catalog view.
     pub(crate) fn copy_rust_types(&mut self, other: &Self) -> NativeResult<()> {
-        let imported = self.import_rust_types(other)?;
         self.rust_types = Arc::new(
-            imported
+            other
+                .rust_types
                 .iter()
                 .filter(|(_, mapping)| match mapping.abi() {
                     Ty::Struct(nominal) | Ty::Enum(nominal) | Ty::NativeObject(nominal) => {
-                        self.types.get_id(nominal.declaration).is_some()
+                        self.types.get(&nominal.declaration).is_some()
                     }
                     _ => false,
                 })

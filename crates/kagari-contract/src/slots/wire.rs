@@ -3,8 +3,8 @@ use crate::{callable::wire::GenericBodyRecord, slots::SemanticSlots};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
 use kagari_types::{
@@ -30,12 +30,12 @@ pub struct SemanticSlotsRecord {
 
 impl SemanticSlotsRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn encode(
         value: &SemanticSlots,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             generic: value
@@ -53,7 +53,7 @@ impl SemanticSlotsRecord {
                 .result
                 .as_ref()
                 .map(|value| {
-                    Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                    Ok::<_, DefinitionReferenceError>(WireType::encode(value, encoding, cancel)?)
                 })
                 .transpose()?,
             locals: encode_slots(&value.locals, encoding, cancel)?,
@@ -62,12 +62,12 @@ impl SemanticSlotsRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<SemanticSlots, DefinitionMappingError> {
+    ) -> Result<SemanticSlots, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(SemanticSlots {
             generic: self
@@ -81,7 +81,7 @@ impl SemanticSlotsRecord {
             params: decode_slots(self.params, decoding, cancel)?,
             result: self
                 .result
-                .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                 .transpose()?,
             locals: decode_slots(self.locals, decoding, cancel)?,
             registers: decode_slots(self.registers, decoding, cancel)?,
@@ -94,7 +94,7 @@ fn encode_slots(
     values: &BTreeMap<usize, Ty>,
     encoding: &DefinitionEncoding,
     cancel: &CancellationToken,
-) -> Result<BTreeMap<usize, WireType>, DefinitionMappingError> {
+) -> Result<BTreeMap<usize, WireType>, DefinitionReferenceError> {
     values
         .iter()
         .map(|(&key, value)| Ok((key, WireType::encode(value, encoding, cancel)?)))
@@ -105,7 +105,7 @@ fn decode_slots(
     values: BTreeMap<usize, WireType>,
     decoding: &DefinitionDecoding,
     cancel: &CancellationToken,
-) -> Result<BTreeMap<usize, Ty>, DefinitionMappingError> {
+) -> Result<BTreeMap<usize, Ty>, DefinitionReferenceError> {
     values
         .into_iter()
         .map(|(key, value)| Ok((key, value.decode(decoding, cancel)?)))

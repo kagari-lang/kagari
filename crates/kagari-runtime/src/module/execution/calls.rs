@@ -12,7 +12,6 @@ use kagari_bytecode::{
     module::CallableTarget,
     program::{BytecodeProgram, ModuleRef},
 };
-use kagari_common::identity::table::DefinitionTable;
 use kagari_contract::callable::{interface::InterfaceCallContract, witness::OperationWitness};
 use kagari_types::ty::Ty;
 
@@ -61,12 +60,7 @@ pub(crate) enum PreparedClosureSignature {
 impl ExecutionModule {
     /// Physical slots refer to the containing verified program. Runtime linking
     /// binds ordinary routes once; activation selects their current implementation.
-    pub(crate) fn prepare_calls(
-        &mut self,
-        slot: ModuleRef,
-        program: &BytecodeProgram,
-        definitions: &DefinitionTable,
-    ) {
+    pub(crate) fn prepare_calls(&mut self, slot: ModuleRef, program: &BytecodeProgram) {
         let module = &program.modules[slot.index()];
         for (prepared, function) in self.functions.iter_mut().zip(&module.functions) {
             let mut calls = Vec::new();
@@ -103,7 +97,6 @@ impl ExecutionModule {
                                 &owner.public_items,
                                 &owner.trait_contracts,
                                 &Default::default(),
-                                definitions,
                             )
                             .expect("verified interface signature");
                         let closed = closed_interface_contract(contract);

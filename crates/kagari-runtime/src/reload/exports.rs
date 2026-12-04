@@ -5,19 +5,15 @@ use crate::{module::VerifiedProgram, reload::ReloadValidationError};
 use kagari_bytecode::{module::BytecodeModule, program::verified::VerifiedBytecodeProgram};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity,
-        map::DefinitionContext,
-        mapping::DefinitionMapper,
-        metadata::DefinitionMetadata,
-        scoped::RemapDefinitions,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_contract::{
     decode_limits::MAX_TABLE_RECORDS,
     exports::{ProgramExports, TypeExport},
-    types::named::NamedContract,
+    types::named::{
+        NamedContract,
+        correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
+    },
 };
 use kagari_types::{callable::Signature, declaration::FnDecl, ty::GenericBound};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -46,7 +42,6 @@ struct FunctionContract {
 }
 
 struct Comparison<'a> {
-    context: DefinitionContext,
     binder: DefinitionId,
     signatures: HashMap<FunctionContract, usize>,
     namespaces: Vec<Namespace<'a>>,
@@ -54,17 +49,14 @@ struct Comparison<'a> {
 
 impl<'a> Comparison<'a> {
     fn new() -> Result<Self, ReloadValidationError> {
-        let context = DefinitionContext::new().map_err(|_| invalid())?;
         // Comparison-only binder: equivalent generic aliases may name different
         // declarations, but their parameter positions and constraints must agree.
-        let root = context
-            .intern_root(&ModuleIdentity::single_file("reload-export-signature"))
+        let root = DefinitionId::root(ModuleIdentity::single_file("reload-export-signature"))
             .map_err(|_| invalid())?;
-        let binder = context
-            .intern_child(root, DefinitionKind::Function, "binder", 0)
+        let binder = root
+            .child(DefinitionKind::Function, "binder", 0)
             .map_err(|_| invalid())?;
         Ok(Self {
-            context,
             binder,
             signatures: HashMap::new(),
             namespaces: Vec::new(),
@@ -75,7 +67,6 @@ impl<'a> Comparison<'a> {
         &mut self,
         root: &ModuleIdentity,
         exports: &'a ProgramExports,
-        definitions: &DefinitionTable,
         modules: impl Iterator<Item = &'module BytecodeModule>,
         signature: impl Fn(DefinitionId) -> Option<Signature>,
     ) -> Result<Contract, ReloadValidationError> {
@@ -85,7 +76,7 @@ impl<'a> Comparison<'a> {
             .flat_map(|module| &module.named_declarations)
             .filter_map(|record| match &record.contract {
                 NamedContract::Function(function) if !function.generic_params.is_empty() => {
-                    Some((record.declaration, function))
+                    Some((record.declaration.clone(), function))
                 }
                 _ => None,
             })
@@ -98,30 +89,22 @@ impl<'a> Comparison<'a> {
             .map(|(index, id)| (id, offset + index))
             .collect::<HashMap<_, _>>();
         let mut signatures = HashMap::new();
-        // Each distinct declaration is imported once. Equal nominal spellings in
-        // different tables are compared only after explicit contextual adoption.
+        // Each distinct declaration is compared once. Only the function-local
+        // generic binder is alpha-normalized; nominal identities are unchanged.
         for id in exports
             .namespaces
             .values()
             .flat_map(|namespace| namespace.functions.values())
-            .copied()
-            .chain(exports.entry)
+            .cloned()
+            .chain(exports.entry.clone())
         {
             if signatures.contains_key(&id) {
                 continue;
             }
             let signature = if let Some(function) = generic_declarations.get(&id) {
-                self.generic_signature(function, definitions)?
+                self.generic_signature(function)?
             } else {
-                let signature = signature(id).ok_or_else(invalid)?;
-                let signature = DefinitionMetadata::checked(
-                    definitions.clone(),
-                    signature,
-                    &CancellationToken::default(),
-                )
-                .and_then(|value| value.import_into(&self.context, &CancellationToken::default()))
-                .map_err(|_| invalid())?
-                .into_records();
+                let signature = signature(id.clone()).ok_or_else(invalid)?;
                 FunctionContract {
                     signature,
                     parameters: 0,
@@ -137,20 +120,7 @@ impl<'a> Comparison<'a> {
             let types = namespace
                 .types
                 .iter()
-                .map(|(name, export)| {
-                    let target = declarations.normalize(export, definitions)?;
-                    let target = DefinitionMetadata::checked(
-                        definitions.clone(),
-                        target,
-                        &CancellationToken::default(),
-                    )
-                    .and_then(|value| {
-                        value.import_into(&self.context, &CancellationToken::default())
-                    })
-                    .map_err(|_| invalid())?
-                    .into_records();
-                    Ok((name.as_str(), target))
-                })
+                .map(|(name, export)| Ok((name.as_str(), declarations.normalize(export)?)))
                 .collect::<Result<_, ReloadValidationError>>()?;
             self.namespaces.push(Namespace {
                 types,
@@ -190,7 +160,7 @@ impl<'a> Comparison<'a> {
         };
         Ok(Contract {
             root,
-            entry: exports.entry.map(|id| signatures[&id]),
+            entry: exports.entry.as_ref().map(|id| signatures[id]),
             canonical,
         })
     }
@@ -198,29 +168,22 @@ impl<'a> Comparison<'a> {
     fn generic_signature(
         &self,
         function: &FnDecl,
-        definitions: &DefinitionTable,
     ) -> Result<FunctionContract, ReloadValidationError> {
         let cancel = CancellationToken::default();
-        let function = DefinitionMetadata::checked(definitions.clone(), function.clone(), &cancel)
-            .and_then(|value| value.import_into(&self.context, &cancel))
-            .map_err(|_| invalid())?
-            .into_records();
         let owners = function
             .generic_params
             .iter()
-            .map(|parameter| parameter.owner)
+            .map(|parameter| &parameter.owner)
             .collect::<HashSet<_>>();
-        let definitions = self.context.snapshot();
         let function = function
-            .remap_definitions(&mut DefinitionMapper::new(
+            .normalize_definitions(&mut DefinitionNormalization::new(
                 &mut |id| {
                     Ok(if owners.contains(id) {
-                        self.binder
+                        self.binder.clone()
                     } else {
-                        *id
+                        id.clone()
                     })
                 },
-                &definitions,
                 &cancel,
             ))
             .map_err(|_| invalid())?;
@@ -317,14 +280,12 @@ pub(super) fn runtime(
     let left = comparison.capture(
         &active.modules()[active.root().index()].identity,
         active.export_graph(),
-        active.definitions(),
         active.modules().iter().map(|module| module.as_ref()),
         |id| active.export_signature(id),
     )?;
     let right = comparison.capture(
         &candidate.modules()[candidate.root().index()].identity,
         candidate.export_graph(),
-        candidate.definitions(),
         candidate.modules().iter().map(|module| module.as_ref()),
         |id| candidate.export_signature(id),
     )?;
@@ -339,7 +300,6 @@ pub(super) fn bytecode(
     let left = comparison.capture(
         &active.modules()[active.root().index()].identity,
         active.export_graph(),
-        active.definitions(),
         active.modules().iter().map(|module| module.as_ref()),
         |id| active.export_signature(id),
     )?;
@@ -347,7 +307,6 @@ pub(super) fn bytecode(
     let right = comparison.capture(
         &program.modules[program.root.index()].identity,
         &program.exports,
-        candidate.definitions(),
         program.modules.iter(),
         |id| {
             let target = candidate.export_targets().get(&id)?;

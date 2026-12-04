@@ -13,7 +13,7 @@ use crate::{
         conversion::arguments::ArgumentValues,
         declarations::MethodDecl,
         module::NativeModule,
-        types::{Type, same_definition},
+        types::Type,
     },
     value::{
         place::{PublishedResult, ResultPlace},
@@ -75,9 +75,9 @@ fn no_script_reentry<'result>(
 fn distinct_scalar_impls_reuse_one_algorithm_without_merging_checked_or_applied_targets() {
     let assembly = assembly(false);
     let snapshot = assembly.declarations();
-    let module = snapshot.modules()[0].records();
-    let definitions = snapshot.modules()[0].definitions();
-    let declarations = module.native_declarations(definitions).unwrap();
+    let module = &snapshot.modules()[0];
+
+    let declarations = module.native_declarations().unwrap();
     assert_eq!(module.implementations.len(), 2);
     assert_eq!(declarations.len(), 2);
     assert_ne!(declarations[0].declaration, declarations[1].declaration);
@@ -87,22 +87,22 @@ fn distinct_scalar_impls_reuse_one_algorithm_without_merging_checked_or_applied_
         assert_eq!(declaration.function.return_type, *scalar.abi());
         assert_eq!(
             declaration.function.implementation,
-            CallableImplementation::Native(declaration.declaration),
+            CallableImplementation::Native(declaration.declaration.clone()),
             "each declaration owns its binding target even though its callback is the same Rust function"
         );
     }
     let modules = assembly.into_modules().unwrap();
     assert_eq!(
-        modules[0]
-            .declaration()
-            .native_declarations(modules[0].definitions())
-            .unwrap(),
+        modules[0].declaration().native_declarations().unwrap(),
         declarations,
         "checked module preparation must preserve both exact declaration/target contracts"
     );
     let bytecode = authored::compile(
         "scalar-targets.kgr",
-        include_str!("../../../../tests/fixtures/native/scalar-targets.kgr"),
+        concat!(
+            "use core::num;\n",
+            include_str!("../../../../tests/fixtures/native/scalar-targets.kgr")
+        ),
         &[(
             &modules[0],
             include_str!("../../../../tests/fixtures/providers/scalar-targets.kgr"),
@@ -128,13 +128,8 @@ fn distinct_scalar_impls_reuse_one_algorithm_without_merging_checked_or_applied_
                     .iter()
                     .enumerate()
                     .filter_map(|(slot, import)| {
-                        same_definition(
-                            import.instance.declaration,
-                            owner.definitions(),
-                            declaration.declaration,
-                            definitions,
-                        )
-                        .then_some((owner.clone(), NativeImportId::new(slot)))
+                        (import.instance.declaration == declaration.declaration)
+                            .then_some((owner.clone(), NativeImportId::new(slot)))
                     })
                     .collect::<Vec<_>>()
             })
@@ -152,7 +147,7 @@ fn distinct_scalar_impls_reuse_one_algorithm_without_merging_checked_or_applied_
             [declaration.function.params[0].ty.clone()]
         );
         assert_eq!(import.signature.result, declaration.function.return_type);
-        assert!(import.structurally_valid(owner.definitions()));
+        assert!(import.structurally_valid());
         let linked = runtime.modules.native_binding(owner, *slot).unwrap();
         assert_eq!(linked.declaration, import.instance.declaration);
         assert_eq!(linked.signature, import.signature);
@@ -165,7 +160,7 @@ fn distinct_scalar_impls_reuse_one_algorithm_without_merging_checked_or_applied_
         assert!(
             matches!(&linked.binding.result, Codec::Exact(ty) if ty.abi() == &declaration.function.return_type)
         );
-        applied.push((import.instance.clone(), import.binding));
+        applied.push((import.instance.clone(), import.binding.clone()));
         let mut stack_activation = runtime.enter_execution_stack(owner).unwrap();
         stack_activation
             .with(|runtime, stack| {

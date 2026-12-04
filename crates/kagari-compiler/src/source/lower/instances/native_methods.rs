@@ -6,7 +6,7 @@ use crate::source::lower::{
         methods::{MethodOperation, MethodPlan},
     },
 };
-use kagari_common::{identity::table::DefinitionId, span::Span};
+use kagari_common::{identity::definition::DefinitionId, span::Span};
 use kagari_contract::{native_import::NativeImport, types::ConcreteFunctionIdentity};
 use kagari_hir::{
     aggregates::traits::MethodDefault,
@@ -39,7 +39,7 @@ impl InstancePlanner<'_> {
             ))
         } else {
             import.callables = self.native_callables(&mut import, span)?;
-            if !import.structurally_valid(&self.definitions()) {
+            if !import.structurally_valid() {
                 return Err(MirLoweringError::MissingBinding(
                     "concrete native entry application",
                 ));
@@ -121,7 +121,6 @@ impl InstancePlanner<'_> {
         substitution.insert_receiver(signature.owner, receiver.clone());
         let instantiate = |ty: &TypeId| {
             self.catalog.normalize_type(
-                &self.definitions(),
                 &ty.instantiate(&substitution)
                     .with_associated_types(interface, receiver),
             )
@@ -139,10 +138,10 @@ impl InstancePlanner<'_> {
                 generic: None,
                 callables: vec![],
                 instance: ConcreteFunctionIdentity {
-                    declaration: *method,
+                    declaration: method.clone(),
                     arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
                 },
-                binding: *method,
+                binding: method.clone(),
                 signature: Signature {
                     params: params.iter().map(|ty| self.encode_type(ty)).collect(),
                     result: self.encode_type(&result),

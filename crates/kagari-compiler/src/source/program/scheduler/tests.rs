@@ -79,7 +79,6 @@ fn closed_tuple_bridge_does_not_root_caller_private_layout_in_provider() {
     let checked = shared_tuple_bridge();
     lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
 
-    let context = checked.root().definition_context();
     let root_identity = checked.root().lowered.source.module_identity();
     let input = compilation(&checked);
     let modules = input.modules();
@@ -92,13 +91,7 @@ fn closed_tuple_bridge_does_not_root_caller_private_layout_in_provider() {
         .position(|module| module.source().module_identity().path_eq(&["provider"]))
         .unwrap();
     let options = MirLoweringOptions::default();
-    let mut scheduler = Scheduler::new(
-        &input,
-        &context,
-        root_identity,
-        &options,
-        RequestQueue::new(&input),
-    );
+    let mut scheduler = Scheduler::new(&input, root_identity, &options, RequestQueue::new(&input));
     scheduler.process_pending().unwrap();
     let before = scheduler.states[provider_index].usage;
     scheduler
@@ -106,7 +99,6 @@ fn closed_tuple_bridge_does_not_root_caller_private_layout_in_provider() {
         .scan(
             &scheduler.states,
             modules,
-            &context.snapshot(),
             &mut scheduler.requests,
             root_identity,
             &options,
@@ -120,12 +112,7 @@ fn closed_tuple_bridge_does_not_root_caller_private_layout_in_provider() {
         .iter()
         .find(|layout| {
             layout.arguments == [Ty::Builtin(BuiltinType::I32)]
-                && context
-                    .snapshot()
-                    .resolve(layout.declaration)
-                    .unwrap()
-                    .last()
-                    .is_some_and(|part| part.name == "Key")
+                && layout.declaration.name().is_some_and(|name| name == "Key")
         })
         .expect("the caller still owns its concrete private layout");
 
@@ -152,7 +139,7 @@ fn closed_tuple_bridge_does_not_root_caller_private_layout_in_provider() {
         before.deferred_generic_products + 1
     );
     let key = Ty::Struct(NominalTy {
-        declaration: key.declaration,
+        declaration: key.declaration.clone(),
         arguments: key.arguments.clone(),
         associated_types: Default::default(),
     });

@@ -6,7 +6,6 @@ use crate::value::{
     scalar,
 };
 
-use kagari_common::identity::table::DefinitionTable;
 use kagari_contract::operations;
 use kagari_gc::{
     access::Scope,
@@ -73,12 +72,11 @@ impl RangeValue {
 
     pub(crate) fn bound<'gc>(
         &self,
-        definitions: &DefinitionTable,
         range: &Ty,
         bound: &Ty,
         upper: bool,
     ) -> Result<Bound<ScopedValue<'gc>>, RangeError> {
-        if !self.matches(range) || !operations::range_bound_valid(range, bound, definitions) {
+        if !self.matches(range) || !operations::range_bound_valid(range, bound) {
             return Err(RangeError::InvalidShape);
         }
         let value = if upper {
@@ -181,14 +179,13 @@ mod tests {
         let bytecode = lower_program_to_bytecode(&mir, &cancel).unwrap();
         let compiled = bytecode.into_unverified();
         let decoded = round_trip_bytecode(compiled.clone());
-        let mut foreign = decoded.records().clone();
-        let definitions = decoded.definitions();
+        let mut foreign = decoded.clone();
         let import = foreign
             .modules
             .iter()
             .flat_map(|module| &module.native_imports)
             .find(|import| {
-                FoundationNative::for_id(import.binding, definitions)
+                FoundationNative::for_id(&import.binding)
                     == Some(FoundationNative::RangeBound(RangeKind::Exclusive))
             })
             .expect("the packaged Range<T> bounds call a private Native entry")
@@ -196,7 +193,7 @@ mod tests {
         let root = foreign.root.index();
         foreign.modules[root].native_imports.push(import);
         assert!(matches!(
-            verify_program(&foreign, definitions, &cancel),
+            verify_program(&foreign, &cancel),
             Err(BytecodeVerificationError::InvalidHostInterface(_))
         ));
         for program in [compiled, decoded] {

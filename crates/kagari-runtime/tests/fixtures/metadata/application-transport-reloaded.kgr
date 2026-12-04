@@ -1,3 +1,5 @@
+struct LaterType {}
+
 trait Read {
     fn read(self) -> i32;
 }

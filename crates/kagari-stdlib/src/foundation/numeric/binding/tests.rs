@@ -76,11 +76,8 @@ fn import(
     let mut matches = Vec::new();
     for owner in loaded.members() {
         for (slot, import) in owner.bytecode.native_imports.iter().enumerate() {
-            let path = owner
-                .definitions()
-                .resolve(import.instance.declaration)
-                .unwrap();
-            if path.last().is_some_and(|segment| segment.name == method)
+            let path = &import.instance.declaration;
+            if path.name() == Some(method)
                 && import.signature.params.first() == Some(&Ty::Builtin(parameter))
             {
                 assert_eq!(path.module(), &namespaces::module("core", "num").unwrap());

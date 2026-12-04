@@ -39,8 +39,7 @@ fn native_generic_scalar_calls_keep_their_exact_declared_types() {
         "{:?}",
         analysis.result().diagnostics()
     );
-    let authoring_facts = analysis.to_unverified(&Default::default()).unwrap();
-    let facts = authoring_facts.records().facts();
+    let facts = analysis.result().facts();
     let mut seen = 0;
     for function in &facts.lowered.module.functions {
         let expected = TypeId::Builtin(if function.name == "narrow" {
@@ -65,15 +64,7 @@ fn native_generic_scalar_calls_keep_their_exact_declared_types() {
                 panic!("checked native declaration");
             };
             let imported = facts.imported_functions.target(id).unwrap();
-            assert_eq!(
-                *facts
-                    .declarations
-                    .definitions()
-                    .resolve(imported.declaration)
-                    .unwrap()
-                    .module(),
-                bindings_module()
-            );
+            assert_eq!(*imported.declaration.module(), bindings_module());
             assert_eq!(
                 imported.signature.implementation,
                 FunctionImplementation::Native(Default::default())
@@ -135,8 +126,7 @@ fn native_generic_calls_use_source_signatures_and_ordinary_inference() {
         "{:?}",
         analysis.result().diagnostics()
     );
-    let authoring_facts = analysis.to_unverified(&Default::default()).unwrap();
-    let facts = authoring_facts.records().facts();
+    let facts = analysis.result().facts();
     let mut seen = Vec::new();
     for (id, expression) in facts.lowered.module.nodes.expressions() {
         let ExprKind::Call { callee, .. } = &expression.kind else {
@@ -163,15 +153,7 @@ fn native_generic_calls_use_source_signatures_and_ordinary_inference() {
             CallTarget::SourceFunction(target) if name != "identity" => {
                 let imported = facts.imported_functions.target(target).unwrap();
                 assert_eq!(imported.site.source_location().unwrap().file, provider);
-                assert_eq!(
-                    *facts
-                        .declarations
-                        .definitions()
-                        .resolve(imported.declaration)
-                        .unwrap()
-                        .module(),
-                    bindings_module()
-                );
+                assert_eq!(*imported.declaration.module(), bindings_module());
                 &imported.signature
             }
             other => panic!("{name} must retain its checked declaration target: {other:?}"),
@@ -270,10 +252,7 @@ fn call_signature_queries_keep_declared_types_for_invalid_source_trait_and_host_
         .queries()
         .call_signature_at(text.find("demo::echo").unwrap())
         .unwrap();
-    assert_eq!(
-        signature.declaration,
-        DeclarationId::Definition(file.definitions().lookup(&expected).unwrap())
-    );
+    assert_eq!(signature.declaration, DeclarationId::Definition(expected));
     assert_eq!(
         signature.parameters,
         [("input".into(), TypeId::Builtin(BuiltinType::I32))]
@@ -288,8 +267,7 @@ fn call_signature_queries_keep_declared_types_for_invalid_source_trait_and_host_
         [("flag".into(), TypeId::Builtin(BuiltinType::Bool))]
     );
     assert_eq!(method.result, TypeId::Builtin(BuiltinType::I32));
-    let authoring_facts = file.to_unverified(&Default::default()).unwrap();
-    let facts = authoring_facts.records().facts();
+    let facts = file.result().facts();
     let mut checked = 0;
     for (site, expression) in facts.lowered.module.nodes.expressions() {
         let ExprKind::Call { callee, .. } = &expression.kind else {

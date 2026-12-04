@@ -78,7 +78,7 @@ fn std_tasks_from_cli_artifact_run_in_a_host_scope() {
     fs::remove_file(project.0.join("tasks.kgr")).unwrap();
     let artifact = BytecodeArtifact::from_bytes(&fs::read(project.0.join("tasks.kbc")).unwrap())
         .expect("decode the artifact emitted by kg");
-    assert!(artifact.records().source.is_none());
+    assert!(artifact.source.is_none());
     let program = Program::from_artifact(artifact, &Default::default(), &Default::default())
         .expect("prepare the source-free program");
 

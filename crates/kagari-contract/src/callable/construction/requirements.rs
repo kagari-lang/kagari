@@ -7,7 +7,7 @@ use crate::{
     },
     types::proofs::ProofCatalog,
 };
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionId};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::ty::{
     GenericBound, GenericParam, Ty, inheritance::trait_closure, substitution::TypeTransformError,
 };
@@ -25,7 +25,6 @@ pub fn required_constructions(
     cancel: &CancellationToken,
 ) -> Result<Vec<ConstructionRequirement>, TypeTransformError> {
     let lookup = &|id: &DefinitionId| catalog.trait_contract(id);
-    let definitions = catalog.definitions();
     let expanded = expanded_bounds(bounds, lookup, cancel)?;
     let mut requirements = Vec::new();
     for bound in &expanded {
@@ -41,11 +40,11 @@ pub fn required_constructions(
                     if member.generic_params.is_empty() {
                         interface
                             .associated_types
-                            .entry(member.declaration)
+                            .entry(member.declaration.clone())
                             .or_insert_with(|| Ty::Projection {
                                 receiver: Box::new(bound.ty.clone()),
                                 interface: Box::new(declared.clone()),
-                                member: member.declaration,
+                                member: member.declaration.clone(),
                                 arguments: vec![],
                             });
                     }
@@ -57,13 +56,7 @@ pub fn required_constructions(
                 .normalize(catalog, cancel)?;
                 // Closed associated projections must resolve before dynamic eligibility.
                 // Otherwise a methodless provider loses its capability at application.
-                if !dynamic_interface_valid(
-                    parameters,
-                    &required.interface,
-                    lookup,
-                    definitions,
-                    cancel,
-                )? {
+                if !dynamic_interface_valid(parameters, &required.interface, lookup, cancel)? {
                     continue;
                 }
                 if !requirements.contains(&required) {
@@ -79,14 +72,11 @@ pub fn required_constructions(
     requirements.sort_by(|left, right| {
         let order = left
             .receiver
-            .canonical_cmp(&right.receiver, definitions, cancel)
+            .canonical_cmp(&right.receiver, cancel)
             .and_then(|order| {
                 if order.is_eq() {
-                    Ty::Trait(left.interface.clone()).canonical_cmp(
-                        &Ty::Trait(right.interface.clone()),
-                        definitions,
-                        cancel,
-                    )
+                    Ty::Trait(left.interface.clone())
+                        .canonical_cmp(&Ty::Trait(right.interface.clone()), cancel)
                 } else {
                     Ok(order)
                 }

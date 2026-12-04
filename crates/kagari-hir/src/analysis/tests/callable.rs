@@ -348,8 +348,8 @@ fn inherent_method_selection_checks_receiver_owner_before_same_named_members() {
         "{:?}",
         analysis.result().diagnostics()
     );
-    let authoring_facts = analysis.to_unverified(&Default::default()).unwrap();
-    let facts = authoring_facts.records().facts();
+    let authoring_facts = analysis.to_unverified();
+    let facts = authoring_facts.facts();
     let (id, _) = facts
         .lowered
         .module
@@ -399,8 +399,8 @@ fn run(callback: fn(i32) -> bool) {
         "{:?}",
         analysis.result().diagnostics()
     );
-    let authoring_facts = analysis.to_unverified(&Default::default()).unwrap();
-    let facts = authoring_facts.records().facts();
+    let authoring_facts = analysis.to_unverified();
+    let facts = authoring_facts.facts();
     let mut seen = Vec::new();
     for (site, expression) in facts.lowered.module.nodes.expressions() {
         let ExprKind::Call { callee, args, .. } = &expression.kind else {

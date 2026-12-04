@@ -33,8 +33,7 @@ fn core_and_local_variants_share_checked_constructor_and_pattern_facts() {
         "{:?}",
         analysis.result().diagnostics()
     );
-    let authoring_facts = analysis.to_unverified(&Default::default()).unwrap();
-    let facts = authoring_facts.records().facts();
+    let facts = analysis.result().facts();
     let mut checked = 0;
     for (id, expression) in facts.lowered.module.nodes.expressions() {
         let ExprKind::Call { callee, .. } = &expression.kind else {
@@ -56,16 +55,10 @@ fn core_and_local_variants_share_checked_constructor_and_pattern_facts() {
             .aggregates
             .enumeration(&constructor.enumeration)
             .unwrap();
-        assert_eq!(
-            Some(owner.id)
-                == analysis
-                    .definitions()
-                    .lookup(&binding::option_declaration()),
-            name == "Some"
-        );
+        assert_eq!(owner.id == binding::option_declaration(), name == "Some");
         let actual = facts.typed.type_table().expr_type(id).unwrap();
         assert_eq!(
-            matches!(&actual, TypeId::Enum(nominal) if Some(nominal.declaration) == analysis.definitions().lookup(&binding::option_declaration())),
+            matches!(&actual, TypeId::Enum(nominal) if nominal.declaration == binding::option_declaration()),
             name == "Some"
         );
         assert!(matches!(actual, TypeId::Enum(_)));
@@ -99,16 +92,7 @@ fn core_and_local_variants_share_checked_constructor_and_pattern_facts() {
             .unwrap();
         let variant = facts.typed.type_table().pattern_variant(pattern).unwrap();
         let variant = facts.aggregates.variant(variant).unwrap();
-        assert_eq!(
-            analysis
-                .definitions()
-                .resolve(variant.owner)
-                .unwrap()
-                .module()
-                .package()
-                .as_str(),
-            "kagari-core"
-        );
+        assert_eq!(variant.owner.module().package().as_str(), "kagari-core");
     }
     let core = snapshot
         .queries()
@@ -142,8 +126,7 @@ fn explicit_variant_imports_shadow_prelude_in_calls_patterns_and_navigation() {
         "{:?}",
         analysis.result().diagnostics()
     );
-    let authoring_facts = analysis.to_unverified(&Default::default()).unwrap();
-    let facts = authoring_facts.records().facts();
+    let facts = analysis.result().facts();
     for (needle, spelling, core) in [
         ("Some(value)", "Some", false),
         ("None =>", "None", false),
@@ -168,10 +151,7 @@ fn explicit_variant_imports_shadow_prelude_in_calls_patterns_and_navigation() {
         let variant = facts.aggregates.variant(id).unwrap();
         let enumeration = facts.aggregates.enumeration(&variant.owner).unwrap();
         assert_eq!(
-            Some(enumeration.id)
-                == analysis
-                    .definitions()
-                    .lookup(&binding::option_declaration()),
+            enumeration.id == binding::option_declaration(),
             core,
             "{needle}"
         );
@@ -222,9 +202,8 @@ fn explicit_enum_navigation_separates_owner_arguments_and_variant_after_errors()
     assert!(new.check_program(file, &Default::default()).is_err());
     for (snapshot, text) in [(&old, text), (&new, changed.as_str())] {
         let analysis = snapshot.file(file).unwrap();
-        let authoring_enumeration = analysis.to_unverified(&Default::default()).unwrap();
-        let enumeration = authoring_enumeration
-            .records()
+        let enumeration = analysis
+            .result()
             .facts()
             .aggregates
             .enumerations()
@@ -295,8 +274,7 @@ fn constructors_retain_nominal_targets_through_argument_errors() {
         .unwrap();
     let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let analysis = snapshot.file(file).unwrap();
-    let authoring_facts = analysis.to_unverified(&Default::default()).unwrap();
-    let facts = authoring_facts.records().facts();
+    let facts = analysis.result().facts();
     let enumeration = facts
         .aggregates
         .enumerations()
@@ -313,7 +291,7 @@ fn constructors_retain_nominal_targets_through_argument_errors() {
         analysis.queries().type_at(good),
         Some(TypeId::Enum(kagari_hir::types::NominalType {
             associated_types: Default::default(),
-            declaration: enumeration.id,
+            declaration: enumeration.id.clone(),
             arguments: Vec::new()
         }))
     );
@@ -505,12 +483,7 @@ fn selected_body_queries_keep_constructor_targets_and_detect_payload_changes() {
         .unwrap();
     let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
-    let authoring_old_facts = old
-        .file(file)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let old_facts = authoring_old_facts.records().facts();
+    let old_facts = old.file(file).unwrap().result().facts();
     let DeclarationId::Definition(owner) = &old_facts
         .declarations
         .iter()

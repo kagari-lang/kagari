@@ -10,7 +10,6 @@ use crate::{
     program::Compilation,
 };
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_runtime::module::entry::ProgramEntry;
 
 #[derive(Clone, Copy, Debug)]
@@ -36,10 +35,7 @@ pub fn assert_returns_i32(
         .any(|route| !matches!(route, Route::Source))
         .then(|| {
             let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-            let decoded = BytecodeArtifact::from_bytes(
-                &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-            )
-            .unwrap();
+            let decoded = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
             Compilation::from_artifact(decoded, &Default::default(), &Default::default()).unwrap()
         });
     assert_prepared_returns_i32(engine, direct.as_ref(), encoded.as_ref(), routes, expected);
@@ -47,12 +43,10 @@ pub fn assert_returns_i32(
 
 pub fn assert_artifact_returns_i32(
     engine: &KagariEngine,
-    artifact: DefinitionMetadata<BytecodeArtifact>,
+    artifact: BytecodeArtifact,
     expected: i32,
 ) {
-    let decoded =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
+    let decoded = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     let program =
         Compilation::from_artifact(decoded, &Default::default(), &Default::default()).unwrap();
     assert_prepared_returns_i32(

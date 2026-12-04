@@ -5,9 +5,7 @@ use super::{
 use crate::declaration_export::ModuleDecl;
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
-    },
+    identity::{DefinitionKind, ModuleIdentity},
 };
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::native::{
@@ -98,51 +96,39 @@ fn checked_signatures_keep_default_override_and_inherent_targets_distinct() {
         .iter()
         .map(|binding| &binding.declaration)
         .collect::<Vec<_>>();
-    let signature = |index: usize| records[index].records();
+    let signature = |index: usize| records[index];
     let i32_ty = Ty::Builtin(BuiltinType::I32);
     assert_eq!(signature(0).params[0].ty, i32_ty);
     for record in &records {
-        assert_eq!(record.records().return_type, i32_ty);
+        assert_eq!(record.return_type, i32_ty);
     }
     let ids = records
         .iter()
-        .map(|entry| match entry.records().implementation {
+        .map(|entry| match &entry.implementation {
             CallableImplementation::Native(id) => id,
             ref other => panic!("expected direct Native target, got {other:?}"),
         })
         .collect::<Vec<_>>();
-    let definitions = records[0].definitions();
-    let trait_id = definitions.parent(ids[1]).unwrap().unwrap();
-    assert_eq!(
-        definitions.resolve(trait_id).unwrap().last().unwrap().name,
-        "Read"
-    );
-    assert_eq!(signature(1).params[0].ty, Ty::SelfType(trait_id));
+    let trait_id = ids[1].parent().unwrap();
+    assert_eq!(trait_id.name().unwrap(), "Read");
+    assert_eq!(signature(1).params[0].ty, Ty::SelfType(trait_id.clone()));
 
-    let override_impl = definitions.parent(ids[2]).unwrap().unwrap();
-    let inherent_impl = definitions.parent(ids[3]).unwrap().unwrap();
+    let override_impl = ids[2].parent().unwrap();
+    let inherent_impl = ids[3].parent().unwrap();
     assert_ne!(override_impl, inherent_impl);
     assert_eq!(signature(2).generic_params.len(), 1);
-    assert_eq!(signature(2).generic_params[0].owner, override_impl);
+    assert_eq!(&signature(2).generic_params[0].owner, override_impl);
     let Ty::Struct(receiver) = &signature(2).params[0].ty else {
         panic!("expected Packet<T>")
     };
     let parameter = Ty::Parameter {
-        owner: override_impl,
+        owner: override_impl.clone(),
         position: 0,
     };
     assert_eq!(receiver.arguments.as_slice(), slice::from_ref(&parameter));
     assert_eq!(signature(2).bounds[0].ty, parameter);
-    let constraint = signature(2).bounds[0].constraints[0].declaration;
-    assert_eq!(
-        definitions
-            .resolve(constraint)
-            .unwrap()
-            .last()
-            .unwrap()
-            .name,
-        "Marker"
-    );
+    let constraint = &signature(2).bounds[0].constraints[0].declaration;
+    assert_eq!(constraint.name().unwrap(), "Marker");
 
     let Ty::Struct(receiver) = &signature(3).params[0].ty else {
         panic!("expected Packet<i32>")
@@ -293,31 +279,23 @@ fn configuration_runs_only_for_checked_unique_targets_and_keeps_requirement_slot
                 target,
                 move |signature, _| {
                     configured.set(configured.get() + 1);
-                    let definitions = signature.definitions();
-                    let Ty::SelfType(owner) = signature.records().params[0].ty else {
+                    let Ty::SelfType(owner) = &signature.params[0].ty else {
                         panic!("expected trait receiver")
                     };
                     let operation = NativeCallableRequirement {
-                        receiver: Ty::SelfType(owner),
+                        receiver: Ty::SelfType(owner.clone()),
                         interface: NominalTy {
-                            declaration: owner,
+                            declaration: owner.clone(),
                             arguments: vec![],
                             associated_types: Default::default(),
                         },
-                        member: definitions
-                            .lookup_child(owner, DefinitionKind::Method, "read", 0)
-                            .unwrap(),
+                        member: owner.child(DefinitionKind::Method, "read", 0).unwrap(),
                         arguments: vec![],
                     };
-                    Ok(DefinitionMetadata::checked(
-                        definitions.clone(),
-                        NativeCallableContract {
-                            callable_requirements: vec![operation.clone(), operation],
-                            ..Default::default()
-                        },
-                        &Default::default(),
-                    )
-                    .unwrap())
+                    Ok(NativeCallableContract {
+                        callable_requirements: vec![operation.clone(), operation],
+                        ..Default::default()
+                    })
                 },
                 PendingBinding::implementation_with(move |_| {
                     prepared.set(prepared.get() + 10);
@@ -341,19 +319,17 @@ fn configuration_runs_only_for_checked_unique_targets_and_keeps_requirement_slot
     let (_, mut checked) =
         check_bindings(&mut analysis, source, vec![bind()], &Default::default()).unwrap();
     let checked = checked.pop().unwrap();
-    let original_scope = checked.declaration.definitions().id();
-    let context = DefinitionContext::new().unwrap();
+    let implementation = checked.declaration.implementation.clone();
     let configured = checked
         .configure(
-            &context,
             &DeclarationCatalog::default(),
             &CancellationToken::default(),
         )
         .unwrap();
     assert_eq!(stages.get(), 1);
 
-    assert_ne!(configured.declaration.definitions().id(), original_scope);
-    let record = configured.declaration.records();
+    let record = &configured.declaration;
+    assert_eq!(record.function.implementation, implementation);
     assert_eq!(record.callable_requirements.len(), 2);
     assert_eq!(
         record.callable_requirements[0],

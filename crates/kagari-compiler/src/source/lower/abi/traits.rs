@@ -1,11 +1,11 @@
 //! Trait declaration order paired with canonical checked member contracts.
 
 use super::{abi_parameters, checked_bounds, const_abi_value, constraint_abi, method_abi};
-use kagari_common::identity::DefinitionKind;
 use kagari_contract::types::TraitContract;
 use kagari_hir::{
     aggregates::traits::{MethodDefault, MethodSignature},
     compile_input::program::CheckedModule,
+    declarations::DeclarationId,
     hir::item::behavior::TraitDef as HirTraitDef,
     resolver::resolved::ResolvedName,
     types::semantic::lower_type,
@@ -19,17 +19,16 @@ use kagari_types::{
 /// A trait header retains its own associated projections. Body normalization may
 /// select a blanket output; that describes an application, not the declared ABI.
 pub(super) fn declared_method(module: &CheckedModule<'_>, method: &MethodSignature) -> FnDecl {
-    if let Some(native) = module.admitted_native_declaration(method.id) {
+    if let Some(native) = module.admitted_native_declaration(&method.id) {
         return native.function.clone();
     }
     let environment = module.environment();
     let catalog = environment.aggregates();
-    let definitions = environment.definitions();
-    let value_type = |ty| lower_type(&catalog.canonical_value_type(definitions, ty));
+    let value_type = |ty| lower_type(&catalog.canonical_value_type(ty));
     let implementation = match &method.default {
         None => CallableImplementation::Required,
         Some(MethodDefault::Script) => CallableImplementation::Script,
-        Some(MethodDefault::Native(_)) => CallableImplementation::Native(method.id),
+        Some(MethodDefault::Native(_)) => CallableImplementation::Native(method.id.clone()),
     };
     FnDecl {
         name: method.name.clone(),
@@ -37,7 +36,7 @@ pub(super) fn declared_method(module: &CheckedModule<'_>, method: &MethodSignatu
         host_policy: None,
         method_policy: MethodPolicy::default(),
         generic_params: abi_parameters(&method.generic_params),
-        bounds: checked_bounds(catalog, definitions, &method.bounds),
+        bounds: checked_bounds(catalog, &method.bounds),
         params: method
             .params
             .iter()
@@ -53,29 +52,30 @@ pub(super) fn declared_method(module: &CheckedModule<'_>, method: &MethodSignatu
 
 pub(super) fn lower(module: &CheckedModule<'_>, header: &HirTraitDef) -> TraitContract {
     let environment = module.environment();
-    let definitions = environment.definitions();
     let catalog = environment.aggregates();
     let declaration = environment
         .definition(ResolvedName::Trait(header.id))
         .expect("admitted trait identity");
     let signature = catalog
-        .trait_(&declaration)
+        .trait_(declaration)
         .expect("admitted trait contract");
-    let member_id = |kind, name: &str| {
-        definitions
-            .lookup_child(declaration, kind, name, 0)
-            .expect("admitted associated member")
-    };
+    let declarations = environment.declarations();
     let abi = TraitDef {
         conversion_adapter: signature.conversion_adapter.clone(),
         associated_consts: header
             .associated_consts
             .iter()
             .map(|member| {
-                let declaration = member_id(DefinitionKind::Const, &member.name);
-                let constant = &signature.associated_consts[&declaration];
+                let DeclarationId::Definition(declaration) = &declarations
+                    .associated_const(member.name_ref)
+                    .expect("admitted associated constant")
+                    .id
+                else {
+                    unreachable!("associated constant identity")
+                };
+                let constant = &signature.associated_consts[declaration];
                 AssociatedConstDef {
-                    declaration,
+                    declaration: declaration.clone(),
                     ty: lower_type(&constant.ty),
                     default_value: member.initializer.map(|id| {
                         const_abi_value(
@@ -83,7 +83,6 @@ pub(super) fn lower(module: &CheckedModule<'_>, header: &HirTraitDef) -> TraitCo
                                 .local_constant(id)
                                 .expect("admitted default constant")
                                 .value,
-                            definitions,
                         )
                     }),
                 }
@@ -93,35 +92,41 @@ pub(super) fn lower(module: &CheckedModule<'_>, header: &HirTraitDef) -> TraitCo
             .supertraits
             .iter()
             .cloned()
-            .map(|parent| constraint_abi(catalog, definitions, parent))
+            .map(|parent| constraint_abi(catalog, parent))
             .collect(),
         associated_types: header
             .associated_types
             .iter()
             .map(|member| {
-                let declaration = member_id(DefinitionKind::AssociatedType, &member.name);
-                let inputs = signature.associated_type_parameters.get(&declaration);
-                let bounds: Vec<_> = signature.associated_types[&declaration]
+                let DeclarationId::Definition(declaration) = &declarations
+                    .associated_type(member.name_ref)
+                    .expect("admitted associated type")
+                    .id
+                else {
+                    unreachable!("associated type identity")
+                };
+                let inputs = signature.associated_type_parameters.get(declaration);
+                let bounds: Vec<_> = signature.associated_types[declaration]
                     .iter()
                     .cloned()
-                    .map(|constraint| constraint_abi(catalog, definitions, constraint))
+                    .map(|constraint| constraint_abi(catalog, constraint))
                     .collect();
                 AssociatedTypeDef {
-                    declaration,
+                    declaration: declaration.clone(),
                     generic_params: inputs
                         .map(|inputs| abi_parameters(&inputs.parameters))
                         .unwrap_or_default(),
                     parameter_bounds: inputs
-                        .map(|inputs| checked_bounds(catalog, definitions, &inputs.bounds))
+                        .map(|inputs| checked_bounds(catalog, &inputs.bounds))
                         .unwrap_or_default(),
-                    bounds: NominalTy::normalize_bounds(bounds, definitions, &Default::default())
+                    bounds: NominalTy::normalize_bounds(bounds, &Default::default())
                         .expect("checked associated constraint identities"),
                 }
             })
             .collect(),
         name: header.name.clone(),
         generic_params: abi_parameters(&signature.generic_params),
-        bounds: checked_bounds(catalog, definitions, &signature.bounds),
+        bounds: checked_bounds(catalog, &signature.bounds),
         methods: header
             .methods
             .iter()
@@ -136,5 +141,8 @@ pub(super) fn lower(module: &CheckedModule<'_>, header: &HirTraitDef) -> TraitCo
             })
             .collect(),
     };
-    TraitContract { declaration, abi }
+    TraitContract {
+        declaration: declaration.clone(),
+        abi,
+    }
 }

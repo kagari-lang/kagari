@@ -14,10 +14,7 @@ use crate::{
     resolver::resolved::ResolvedName,
     types::TypeId,
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, map::DefinitionContext},
-};
+use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_source::{
     diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceDatabase,
 };
@@ -281,19 +278,20 @@ fn type_alias_rejects_native_only_attributes() {
         );
         let lowered = lower_module_controlled(source, &parsed.module(), &cancel);
         let lowered = Arc::new(lowered);
-        let context = DefinitionContext::new().unwrap();
-        let graph = ModuleGraph::build([lowered.as_ref()], &context, &cancel).unwrap();
+
+        let graph = ModuleGraph::build([lowered.as_ref()], &cancel).unwrap();
         let imports = graph
             .node(lowered.source.module_identity())
             .unwrap()
             .imports
             .clone();
-        let declared =
-            declare_analysis(lowered, imports, graph.catalog.clone(), &context, &cancel).unwrap();
+        let declared = declare_analysis(lowered, imports, graph.catalog.clone(), &cancel).unwrap();
         let types = TypeCatalog::new([&declared])
             .bindings(&declared.record.names.facts, &cancel)
             .unwrap();
-        let prepared = declared.check_signatures(types, &cancel).unwrap();
+        let prepared = declared
+            .check_signatures(types, &mut Default::default(), &cancel)
+            .unwrap();
         assert!(prepared.record.signatures.diagnostics().iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidTypeAlias { reason, .. } if reason.contains("attribute"))), "{attribute}: {:?}", prepared.record.signatures.diagnostics());
     }
 }
@@ -313,21 +311,11 @@ fn type_alias_transparency_substitution_and_nominal_construction() {
         .declarations
         .target(ResolvedName::TypeAlias(alias.id))
         .unwrap();
-    let DeclarationId::Definition(id) = declaration.id else {
+    let DeclarationId::Definition(id) = &declaration.id else {
         panic!("alias definition");
     };
-    assert_eq!(
-        facts
-            .declarations
-            .definitions()
-            .resolve(id)
-            .unwrap()
-            .last()
-            .unwrap()
-            .kind,
-        DefinitionKind::TypeAlias
-    );
-    let canonical = facts.declarations.imported_types().alias(&id).unwrap();
+    assert_eq!(id.kind(), Some(DefinitionKind::TypeAlias));
+    let canonical = facts.declarations.imported_types().alias(id).unwrap();
     assert_eq!(canonical.target, TypeId::Builtin(BuiltinType::I32));
     assert!(facts.lowered.module.native_types.is_empty());
     assert!(result.into_codegen().is_ok());

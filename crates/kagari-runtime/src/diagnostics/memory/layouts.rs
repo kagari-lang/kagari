@@ -10,7 +10,7 @@ use kagari_bytecode::{
     instruction::{EnumId, StructId},
     program::BytecodeProgram,
 };
-use kagari_common::identity::metadata::DefinitionMetadata;
+
 use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
@@ -31,7 +31,7 @@ const SOURCE: &str = r#"
 "#;
 
 fn layout_lifecycle(
-    code: &DefinitionMetadata<BytecodeProgram>,
+    code: &BytecodeProgram,
     count: usize,
     enumeration: bool,
     prepare: bool,
@@ -53,17 +53,18 @@ fn layout_lifecycle(
             .position(|layout| !layout.arguments.iter().all(Ty::is_concrete))
             .unwrap();
         let declaration = if enumeration {
-            loaded.bytecode.enumerations[variant].declaration
+            loaded.bytecode.enumerations[variant].declaration.clone()
         } else {
-            loaded.bytecode.structures[structure].declaration
+            loaded.bytecode.structures[structure].declaration.clone()
         };
         let marker = loaded
             .bytecode
             .structures
             .iter()
-            .find(|layout| loaded.definition_name(layout.declaration) == Some("Marker"))
+            .find(|layout| layout.declaration.name() == Some("Marker"))
             .unwrap()
-            .declaration;
+            .declaration
+            .clone();
         let nominal = Ty::Struct(NominalTy {
             declaration: marker,
             arguments: vec![],
@@ -85,7 +86,7 @@ fn layout_lifecycle(
             if prepare {
                 for (ty, arguments) in &inputs {
                     let scope = runtime
-                        .prepare_layout_scope(&loaded, declaration, arguments)
+                        .prepare_layout_scope(&loaded, declaration.clone(), arguments)
                         .unwrap();
                     assert!(scope.is_some());
                     if enumeration {
@@ -130,11 +131,7 @@ fn layout_lifecycle(
     })
 }
 
-fn admission_lifecycle(
-    code: &DefinitionMetadata<BytecodeProgram>,
-    count: usize,
-    prepare: bool,
-) -> (Phases, Counts) {
+fn admission_lifecycle(code: &BytecodeProgram, count: usize, prepare: bool) -> (Phases, Counts) {
     allocations::measure(|| {
         let mut runtime = Runtime::default();
         let program = load_bytecode(&mut runtime, "memory", code.clone()).unwrap();

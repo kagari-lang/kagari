@@ -45,7 +45,7 @@ impl<'a> BodyChecker<'a> {
                 if local {
                     CallTarget::Function(imported.id.function().expect("function target"))
                 } else {
-                    CallTarget::SourceFunction(imported.declaration)
+                    CallTarget::SourceFunction(imported.declaration.clone())
                 },
                 None,
             );
@@ -118,7 +118,7 @@ impl<'a> BodyChecker<'a> {
             if !callee_ty.is_unresolved() {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::InvalidCallTarget {
-                        type_name: display_type_id(self.declarations.definitions(), &callee_ty),
+                        type_name: display_type_id(&callee_ty),
                     })
                     .with_span(self.lowered.module.expr(callee).origin.diagnostic_span()),
                 );
@@ -184,21 +184,10 @@ impl<'a> BodyChecker<'a> {
             return None;
         }
         let mut methods = self.aggregates.inherent_methods().filter(|method| {
-            members::inherent_substitution(
-                self.declarations.definitions(),
-                self.aggregates,
-                method,
-                &ty,
-                self.cancel,
-            )
-            .is_some()
+            members::inherent_substitution(self.aggregates, method, &ty, self.cancel).is_some()
                 && method.function.name == member
                 && method.visibility.allows(
-                    self.declarations
-                        .definitions()
-                        .resolve(method.declaration)
-                        .expect("scoped member owner")
-                        .module(),
+                    method.declaration.module(),
                     self.lowered.source.module_identity(),
                 )
         });
@@ -239,7 +228,6 @@ impl<'a> BodyChecker<'a> {
                 &mut substitution,
                 self.cancel,
                 Some(inference::Context {
-                    definitions: self.declarations.definitions(),
                     aggregates: self.aggregates,
                     assumptions: &env.generic_bounds,
                 }),
@@ -312,22 +300,17 @@ impl<'a> BodyChecker<'a> {
         }
         let declaration = match self.type_table.call_resolution(call)?.target {
             CallTarget::SourceFunction(id) => id,
-            CallTarget::Function(id) => {
-                *self.declarations.definition(ResolvedName::Function(id))?
-            }
+            CallTarget::Function(id) => self
+                .declarations
+                .definition(ResolvedName::Function(id))?
+                .clone(),
             _ => return None,
         };
         let method = self
             .aggregates
             .inherent_methods()
             .find(|method| method.declaration == declaration)?;
-        members::inherent_substitution(
-            self.declarations.definitions(),
-            self.aggregates,
-            method,
-            &alias.target,
-            self.cancel,
-        )
+        members::inherent_substitution(self.aggregates, method, &alias.target, self.cancel)
     }
 
     pub(super) fn record_callable_application(
@@ -340,16 +323,13 @@ impl<'a> BodyChecker<'a> {
             params: function
                 .parameters()
                 .map(|(_, ty)| {
-                    self.aggregates.normalize_type(
-                        self.declarations.definitions(),
-                        &ty.instantiate(substitution),
-                    )
+                    self.aggregates
+                        .normalize_type(&ty.instantiate(substitution))
                 })
                 .collect(),
-            return_type: self.aggregates.normalize_type(
-                self.declarations.definitions(),
-                &function.return_type().instantiate(substitution),
-            ),
+            return_type: self
+                .aggregates
+                .normalize_type(&function.return_type().instantiate(substitution)),
         };
         self.record_applied_signature(site, signature)
     }
@@ -386,7 +366,7 @@ impl<'a> BodyChecker<'a> {
                 .cloned()
                 .zip(call.type_arguments),
         );
-        substitution.insert_receiver(owner.id, receiver.clone());
+        substitution.insert_receiver(owner.id.clone(), receiver.clone());
         self.record_applied_signature(
             site,
             AppliedCallSignature {
@@ -395,7 +375,6 @@ impl<'a> BodyChecker<'a> {
                     .iter()
                     .map(|parameter| {
                         self.aggregates.normalize_type(
-                            self.declarations.definitions(),
                             &parameter
                                 .ty
                                 .instantiate(&substitution)
@@ -428,9 +407,7 @@ impl<'a> BodyChecker<'a> {
     ) {
         for (target, constraints) in bounds {
             let receiver = target.instantiate(substitution);
-            let actual_owned = self
-                .aggregates
-                .normalize_type(self.declarations.definitions(), &receiver);
+            let actual_owned = self.aggregates.normalize_type(&receiver);
             let actual = &actual_owned;
             // A diverging argument produces no value that must satisfy a bound.
             if actual.is_never() {
@@ -440,7 +417,6 @@ impl<'a> BodyChecker<'a> {
                 let trait_type = constraint.instantiate(substitution);
                 self.constrain_declared_bound(actual, &trait_type, env);
                 let satisfied = match self.aggregates.proves_requirement(
-                    self.declarations.definitions(),
                     &trait_type,
                     &receiver,
                     ImplementationSearchContext {
@@ -468,28 +444,17 @@ impl<'a> BodyChecker<'a> {
                 if !satisfied
                     && !matches!(actual, TypeId::Unknown | TypeId::Error)
                     && (!actual.is_unresolved()
-                        || Protocol::from_definition(
-                            &trait_type.declaration,
-                            self.declarations.definitions(),
-                        )
-                        .is_some())
+                        || Protocol::from_definition(&trait_type.declaration).is_some())
                 {
                     let trait_name = self
                         .aggregates
                         .trait_(&trait_type.declaration)
                         .map(|contract| contract.declaration.name.clone())
-                        .or_else(|| {
-                            self.declarations
-                                .definitions()
-                                .resolve(trait_type.declaration)
-                                .expect("scoped trait")
-                                .last()
-                                .map(|segment| segment.name.to_owned())
-                        })
+                        .or_else(|| trait_type.declaration.name().map(str::to_owned))
                         .unwrap_or_default();
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::GenericBoundNotSatisfied {
-                            type_name: actual.display_name(self.declarations.definitions()),
+                            type_name: actual.display_name(),
                             trait_name,
                         })
                         .with_span(self.lowered.module.expr(callee).origin.diagnostic_span()),
@@ -524,10 +489,8 @@ impl<'a> BodyChecker<'a> {
             self.check_arg_type(
                 function.name(),
                 name,
-                self.aggregates.normalize_type(
-                    self.declarations.definitions(),
-                    &ty.instantiate(substitution),
-                ),
+                self.aggregates
+                    .normalize_type(&ty.instantiate(substitution)),
                 index,
                 arg_tys,
             );
@@ -563,8 +526,8 @@ impl<'a> BodyChecker<'a> {
                 Diagnostic::error(DiagnosticKind::ArgumentTypeMismatch {
                     function_name: function_name.to_owned(),
                     parameter_name: parameter_name.to_owned(),
-                    expected: display_type_id(self.declarations.definitions(), &expected),
-                    found: display_type_id(self.declarations.definitions(), found),
+                    expected: display_type_id(&expected),
+                    found: display_type_id(found),
                 })
                 .with_span(self.lowered.module.expr(*arg_expr).origin.diagnostic_span()),
             );
@@ -643,8 +606,7 @@ impl<'a> BodyChecker<'a> {
         substitution: &mut TypeSubstitution,
     ) {
         if !bounds.values().flatten().any(|interface| {
-            Protocol::from_definition(&interface.declaration, self.declarations.definitions())
-                == Some(Protocol::Fn)
+            Protocol::from_definition(&interface.declaration) == Some(Protocol::Fn)
                 || !interface.associated_types.is_empty()
         }) {
             return;
@@ -680,16 +642,10 @@ impl<'a> BodyChecker<'a> {
             let callable = parameter
                 .as_ref()
                 .and_then(|parameter| bounds.get(parameter))
-                .and_then(|constraints| {
-                    constraints.iter().find_map(|interface| {
-                        traits::callable_signature(self.declarations.definitions(), interface)
-                    })
-                });
+                .and_then(|constraints| constraints.iter().find_map(traits::callable_signature));
             let expected = callable.as_ref().or(parameter.as_ref()).map(|ty| {
-                self.aggregates.normalize_type(
-                    self.declarations.definitions(),
-                    &ty.argument_context(substitution, generics),
-                )
+                self.aggregates
+                    .normalize_type(&ty.argument_context(substitution, generics))
             });
             let ty = if callable.is_some() {
                 self.infer_expr_type_expected(*argument, env, expected.as_ref())
@@ -720,7 +676,6 @@ impl<'a> BodyChecker<'a> {
                     substitution,
                     self.cancel,
                     Some(inference::Context {
-                        definitions: self.declarations.definitions(),
                         aggregates: self.aggregates,
                         assumptions: &env.generic_bounds,
                     }),
@@ -746,7 +701,6 @@ impl<'a> BodyChecker<'a> {
                         substitution,
                         self.cancel,
                         Some(inference::Context {
-                            definitions: self.declarations.definitions(),
                             aggregates: self.aggregates,
                             assumptions: &env.generic_bounds,
                         }),
@@ -767,10 +721,9 @@ impl<'a> BodyChecker<'a> {
                 if self.type_table.interface_coercion(*argument).is_some() {
                     continue;
                 }
-                let expected = self.aggregates.normalize_type(
-                    self.declarations.definitions(),
-                    &parameter.argument_context(substitution, generics),
-                );
+                let expected = self
+                    .aggregates
+                    .normalize_type(&parameter.argument_context(substitution, generics));
                 *ty = self.apply_interface_coercion(*argument, ty.clone(), Some(&expected), env);
             }
         }

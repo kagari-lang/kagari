@@ -13,7 +13,7 @@ use crate::{
 use authored::AuthoredMethods;
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, table::DefinitionId},
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_types::{
     declaration::{
@@ -46,9 +46,7 @@ impl<'module> ImplementationBuilder<'module> {
         if !self
             .module
             .declaration
-            .owns_inherent_receiver(self.receiver.abi(), &|receiver| {
-                owners.owner(receiver, &self.module.providers.definitions())
-            })
+            .owns_inherent_receiver(self.receiver.abi(), &|receiver| owners.owner(receiver))
         {
             return Err(RuntimeError::metadata_conflict(
                 "inherent methods belong to the type's defining module",
@@ -56,7 +54,6 @@ impl<'module> ImplementationBuilder<'module> {
         }
         let owner = self.module.next_implementation_id()?;
         let mut methods = InherentMethodsBuilder {
-            context: self.module.context().clone(),
             catalog: self.module.providers.clone(),
             owner,
             receiver: self.receiver.clone(),
@@ -99,29 +96,25 @@ impl<'module> ImplementationBuilder<'module> {
     ) -> NativeResult<Self> {
         let owner = module.next_implementation_id()?;
         let (receiver, parameters, parameter_names) = match receiver {
-            Receiver::Concrete(ty) => (
-                Type::from_semantic(ty.adopt(module.context())?, &module.providers.definitions())?,
-                vec![],
-                vec![],
-            ),
+            Receiver::Concrete(ty) => (Type::from_semantic(ty.abi().clone()), vec![], vec![]),
             Receiver::Declaration(reference) => {
-                let reference = reference.adopt(module.context())?;
-                if module.providers.types.get_id(reference.id)
-                    != Some(reference.declaration.as_ref())
+                let reference = reference;
+                if module.providers.types.get(&reference.id) != Some(reference.declaration.as_ref())
                 {
                     return Err(RuntimeError::metadata_conflict(
                         "native receiver declaration is not in the provider catalog",
                     ));
                 }
                 let parameters: Vec<_> = (0..reference.parameter_names.len())
-                    .map(|position| GenericParam { owner, position })
+                    .map(|position| GenericParam {
+                        owner: owner.clone(),
+                        position,
+                    })
                     .collect();
                 let arguments = parameters
                     .iter()
-                    .map(|parameter| {
-                        Type::from_semantic(parameter.as_type(), &module.providers.definitions())
-                    })
-                    .collect::<NativeResult<Vec<_>>>()?;
+                    .map(|parameter| Type::from_semantic(parameter.as_type()))
+                    .collect::<Vec<_>>();
                 let ty = reference.apply(arguments)?;
                 (ty, parameters, reference.parameter_names)
             }
@@ -146,16 +139,13 @@ impl<'module> ImplementationBuilder<'module> {
             .position(|parameter| parameter == name)
             .ok_or_else(|| RuntimeError::metadata_conflict("unknown receiver parameter"))?;
         Ok(ParameterRef {
-            ty: Type::from_semantic(
-                self.parameters[index].as_type(),
-                &self.module.providers.definitions(),
-            )?,
+            ty: Type::from_semantic(self.parameters[index].as_type()),
         })
     }
 
     pub fn receiver_codec(&mut self, codec: Codec) -> NativeResult<()> {
         let receiver = self.receiver.abi();
-        if !codec.accepts(receiver, &self.module.providers.definitions()) {
+        if !codec.accepts(receiver) {
             return Err(RuntimeError::metadata_conflict(
                 "receiver codec differs from the Kagari type",
             ));
@@ -169,16 +159,12 @@ impl<'module> ImplementationBuilder<'module> {
         applied: AppliedTrait,
         configure: impl FnOnce(&mut MethodsBuilder<'_>) -> NativeResult<T>,
     ) -> NativeResult<T> {
-        let contract = applied.contract.adopt(self.module.context())?;
-        let Ty::Trait(ty) = applied.ty().adopt(self.module.context())? else {
+        let contract = applied.contract.clone();
+        let Ty::Trait(ty) = applied.ty().abi().clone() else {
             unreachable!("trait input")
         };
-        let applied = AppliedTrait {
-            contract,
-            ty,
-            definitions: self.module.providers.definitions(),
-        };
-        if self.module.providers.traits.get_id(applied.contract.id)
+        let applied = AppliedTrait { contract, ty };
+        if self.module.providers.traits.get(&applied.contract.id)
             != Some(applied.contract.contract.as_ref())
         {
             return Err(RuntimeError::metadata_conflict(
@@ -190,7 +176,7 @@ impl<'module> ImplementationBuilder<'module> {
             .parameters
             .iter()
             .map(|parameter| GenericParam {
-                owner: id,
+                owner: id.clone(),
                 position: parameter.position,
             })
             .collect();
@@ -210,7 +196,7 @@ impl<'module> ImplementationBuilder<'module> {
         let requires_declaration = self
             .module
             .providers
-            .is_source_requirement(applied.contract.id, &self.module.declaration.identity);
+            .is_source_requirement(&applied.contract.id, &self.module.declaration.identity);
         let mut methods = MethodsBuilder {
             applied,
             requires_declaration,
@@ -228,7 +214,7 @@ impl<'module> ImplementationBuilder<'module> {
         let result = configure(&mut methods)?;
         // The authoring closure uses its group binder. Each emitted impl owns a
         // fresh binder, including associated outputs configured in the closure.
-        let Ty::Trait(applied_type) = methods.applied.ty().adopt(self.module.context())? else {
+        let Ty::Trait(applied_type) = methods.applied.ty().abi().clone() else {
             unreachable!("trait input")
         };
         let applied_type = substitution
@@ -238,14 +224,14 @@ impl<'module> ImplementationBuilder<'module> {
             .bindings
             .keys()
             .map(|name| {
-                self.module
-                    .context()
-                    .intern_child(methods.id, DefinitionKind::Method, name, 0)
+                methods
+                    .id
+                    .child(DefinitionKind::Method, name, 0)
                     .map(|id| (name.as_str(), id))
                     .map_err(conflict)
             })
             .collect::<NativeResult<_>>()?;
-        let context = self.module.context().clone();
+
         self.module
             .declaration
             .implement_trait(
@@ -258,7 +244,6 @@ impl<'module> ImplementationBuilder<'module> {
                     methods: methods.authored.methods,
                 },
                 &identities,
-                &context,
             )
             .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
         self.module
@@ -284,18 +269,9 @@ impl<'module> ImplementationBuilder<'module> {
             }
         }
         for method in &methods.applied.contract.contract.methods {
-            let target = ModuleDecl::method_id(
-                methods.id,
-                &method.name,
-                &self.module.providers.definitions(),
-            )
-            .map_err(conflict)?;
-            let source = ModuleDecl::method_id(
-                methods.applied.contract.id,
-                &method.name,
-                &self.module.providers.definitions(),
-            )
-            .map_err(conflict)?;
+            let target = ModuleDecl::method_id(&methods.id, &method.name).map_err(conflict)?;
+            let source = ModuleDecl::method_id(&methods.applied.contract.id, &method.name)
+                .map_err(conflict)?;
             if let Some(text) = methods
                 .documentation
                 .get(&method.name)
@@ -309,7 +285,7 @@ impl<'module> ImplementationBuilder<'module> {
         }
         for (name, binding) in methods.bindings {
             self.module.bindings.insert(
-                ModuleDecl::method_id(methods.id, &name, &context.snapshot()).map_err(conflict)?,
+                ModuleDecl::method_id(&methods.id, &name).map_err(conflict)?,
                 binding,
             );
         }

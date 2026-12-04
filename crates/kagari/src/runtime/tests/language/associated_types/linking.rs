@@ -72,7 +72,6 @@ fn imported_generic_interfaces_materialize_all_methods_in_the_owning_module() {
         .unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     let model = artifact
-        .records()
         .program
         .modules
         .iter()

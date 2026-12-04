@@ -15,9 +15,7 @@ use kagari_bytecode::{
     artifact::{ArtifactBuildOptions, ArtifactCompatibility, KbcArtifact},
     program::verified::VerifiedBytecodeProgram,
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, table::DefinitionId,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::types::{PublicItem, verify};
 use kagari_hir::{
     analysis::AnalysisDatabase,
@@ -66,29 +64,23 @@ fn sealed_host_type_does_not_authorize_a_new_native_entry() {
         .unwrap()
         .source();
     let catalog = provider::catalog(&signatures, [game.id()]);
-    let definitions = signatures.file(game.id()).unwrap().definitions();
-    let owner = definitions.lookup_root(game.module_identity()).unwrap();
-    let player = definitions
-        .lookup_child(owner, DefinitionKind::HostType, "Player", 0)
-        .unwrap();
-    let schema = provider::scoped(
-        definitions,
-        TypeDeclaration {
-            declaration: player,
-            definition: TypeDef {
-                name: "Player".into(),
-                kind: TypeDefKind::Host(HostTypePolicy {
-                    ownership: HostTypeOwnership::Opaque,
-                    reflection: HostReflectionPolicy::Hidden,
-                    path_access: PathAccess::None,
-                }),
-                generic_params: vec![],
-                bounds: vec![],
-                fields: vec![],
-                variants: vec![],
-            },
+    let owner = DefinitionId::root(game.module_identity().clone()).unwrap();
+    let player = owner.child(DefinitionKind::HostType, "Player", 0).unwrap();
+    let schema = TypeDeclaration {
+        declaration: player.clone(),
+        definition: TypeDef {
+            name: "Player".into(),
+            kind: TypeDefKind::Host(HostTypePolicy {
+                ownership: HostTypeOwnership::Opaque,
+                reflection: HostReflectionPolicy::Hidden,
+                path_access: PathAccess::None,
+            }),
+            generic_params: vec![],
+            bounds: vec![],
+            fields: vec![],
+            variants: vec![],
         },
-    );
+    };
     let installation = NativeInstallation::prepare_checked_source(
         &[],
         catalog,
@@ -171,20 +163,11 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
     ));
     let mut database = AnalysisDatabase::default();
     let signatures = database.signatures(source.clone(), &cancel).unwrap();
-    let source_defs = signatures.file(api).unwrap().definitions();
-    let player = source_defs
-        .lookup_child(
-            source_defs.lookup_root(&provider_owner).unwrap(),
-            DefinitionKind::HostType,
-            "Player",
-            0,
-        )
+    let player = DefinitionId::root(provider_owner.clone())
+        .unwrap()
+        .child(DefinitionKind::HostType, "Player", 0)
         .unwrap();
-    let field = |name| {
-        source_defs
-            .lookup_child(player, DefinitionKind::Field, name, 0)
-            .unwrap()
-    };
+    let field = |name| player.child(DefinitionKind::Field, name, 0).unwrap();
     let schema = TypeDef {
         name: "Player".into(),
         kind: TypeDefKind::Host(HostTypePolicy {
@@ -205,14 +188,14 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
             ),
             (
                 "parent",
-                Ty::Host(player),
+                Ty::Host(player.clone()),
                 Visibility::Private,
                 false,
                 PathAccess::ReadOnly,
             ),
             (
                 "baseline",
-                Ty::Host(player),
+                Ty::Host(player.clone()),
                 Visibility::Public,
                 false,
                 PathAccess::ReadOnly,
@@ -233,7 +216,7 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
     };
     // Only the complete path has an adapter: reading an intermediate view is not equivalent.
     let path = HostPathDeclaration {
-        root: player,
+        root: player.clone(),
         segments: [field("baseline"), field("hp")]
             .map(HostPathSegmentDeclaration::Field)
             .into(),
@@ -246,17 +229,11 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
             provider::catalog(&signatures, [api]),
             [],
             HostRegistrations {
-                types: vec![provider::scoped(
-                    source_defs,
-                    TypeDeclaration {
-                        declaration: player,
-                        definition: schema.clone(),
-                    },
-                )],
-                paths: vec![(
-                    provider::scoped(source_defs, path),
-                    provider::i32_path(false),
-                )],
+                types: vec![TypeDeclaration {
+                    declaration: player.clone(),
+                    definition: schema.clone(),
+                }],
+                paths: vec![(path, provider::i32_path(false))],
             },
             &cancel,
         )
@@ -271,8 +248,6 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
         .iter()
         .find(|module| module.source().module_identity() == &provider_owner)
         .unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let definitions = provider.environment().definitions();
     let abi = collect_module_abi(provider).unwrap();
     let [PublicItem::Type(ty)] = abi.public_items.as_slice() else {
         panic!("external type ABI")
@@ -281,37 +256,25 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
     assert_eq!(ty.fields[0], schema.fields[0]);
     assert_eq!(ty.fields[1].host_policy, schema.fields[1].host_policy);
     assert_eq!(ty.fields[1].visibility, Visibility::Private);
-    let Ty::Host(parent) = ty.fields[1].ty else {
+    let Ty::Host(parent) = &ty.fields[1].ty else {
         panic!("nominal external member")
     };
-    assert_eq!(
-        definitions.resolve(parent).unwrap().to_name(),
-        source_defs.resolve(player).unwrap().to_name()
-    );
-    verify::validate(
-        &abi.public_items,
-        &provider_owner,
-        &Default::default(),
-        definitions,
-    )
-    .unwrap();
+    assert_eq!(parent, &player);
+    verify::validate(&abi.public_items, &provider_owner, &Default::default()).unwrap();
     // This exercises the previously failing recursive external dependency through
     // both portable products and rejects schema copies that disagree with providers.
     let mir = lower_program_to_mir(&input, &Default::default()).unwrap();
-    let expected = &provider::scoped(source_defs, path.clone())
-        .import_into(&input.definition_context(), &cancel)
-        .unwrap()
-        .into_records();
-    let expanded = |owner: DefinitionId, fields: &[(DefinitionId, TypeId)]| {
-        assert_eq!(owner, expected.root);
+    let expected = &path;
+    let expanded = |owner: &DefinitionId, fields: &[(DefinitionId, TypeId)]| {
+        assert_eq!(owner, &expected.root);
         assert_eq!(
             fields
                 .iter()
-                .map(|(field, _)| HostPathSegmentDeclaration::Field(*field))
+                .map(|(field, _)| HostPathSegmentDeclaration::Field(field.clone()))
                 .collect::<Vec<_>>(),
             expected.segments
         );
-        assert_eq!(fields[0].1, TypeId::Host(owner));
+        assert_eq!(fields[0].1, TypeId::Host(owner.clone()));
         assert_eq!(fields[1].1, TypeId::Builtin(BuiltinType::I32));
     };
     let mut expanded_paths = 0;
@@ -325,7 +288,7 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
                         &module.source().text()[value.span.start..value.span.end],
                         "players[index()].baseline.hp"
                     );
-                    expanded(path.owner, &path.fields);
+                    expanded(&path.owner, &path.fields);
                     expanded_paths += 1;
                 }
             }
@@ -336,7 +299,7 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
                         &module.source().text()[span.start..span.end],
                         "players[index()].baseline.hp"
                     );
-                    expanded(path.owner, &path.fields);
+                    expanded(&path.owner, &path.fields);
                     expanded_paths += 1;
                 }
             }
@@ -350,9 +313,9 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
         .unwrap();
     let relay = caller.functions.iter().find(|f| f.name == "relay").unwrap();
     let fingerprint = expected
-        .contract(&caller.external_types, mir.definitions())
+        .contract(&caller.external_types)
         .unwrap()
-        .fingerprint(mir.definitions())
+        .fingerprint()
         .unwrap();
     let steps = |stop| {
         let mut steps = Vec::new();
@@ -383,15 +346,7 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
                     callee: CallTarget::Native(import),
                     ..
                 } => {
-                    assert_eq!(
-                        mir.definitions()
-                            .resolve(import.instance.declaration)
-                            .unwrap()
-                            .last()
-                            .unwrap()
-                            .name,
-                        "index"
-                    );
+                    assert_eq!(import.instance.declaration.name().unwrap(), "index");
                     steps.push("index read");
                 }
                 Instruction::ModifyPath { root_or_view, .. } => {
@@ -428,41 +383,23 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
     let bytecode = lower_program_to_bytecode(&restored, &Default::default())
         .map(|program| program.into_unverified())
         .unwrap();
-    let bytecode = bytecode
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
-    VerifiedBytecodeProgram::new(bytecode.clone(), &context, &Default::default()).unwrap();
+    let bytecode = bytecode;
+    VerifiedBytecodeProgram::new(bytecode.clone(), &Default::default()).unwrap();
     let artifact = KbcArtifact::from_program(
         bytecode.clone(),
         ArtifactBuildOptions::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let decoded = KbcArtifact::from_bytes(&bytes).unwrap();
-    assert_eq!(
-        bytes,
-        decoded.records().to_bytes(decoded.definitions()).unwrap()
-    );
-    let decoded = decoded
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+    assert_eq!(bytes, decoded.to_bytes().unwrap());
+    let decoded = decoded;
     decoded
-        .validate_for_loader(
-            &ArtifactCompatibility::default(),
-            &context,
-            &Default::default(),
-        )
+        .validate_for_loader(&ArtifactCompatibility::default(), &Default::default())
         .unwrap();
 
-    let mut forged_mir = restored
-        .into_unverified()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+    let mut forged_mir = restored.into_unverified();
     let caller = forged_mir
         .modules
         .iter_mut()
@@ -475,7 +412,7 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
         .as_mut()
         .unwrap()
         .path_access = PathAccess::ReadOnly;
-    assert!(verify_mir_program(forged_mir, &context, &Default::default()).is_err());
+    assert!(verify_mir_program(forged_mir, &Default::default()).is_err());
 
     let mut forged_bytecode = bytecode;
     let caller_index = forged_bytecode.root.index();
@@ -490,10 +427,10 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
         .as_mut()
         .unwrap()
         .path_access = PathAccess::ReadOnly;
-    assert!(VerifiedBytecodeProgram::new(forged_bytecode, &context, &Default::default()).is_err());
+    assert!(VerifiedBytecodeProgram::new(forged_bytecode, &Default::default()).is_err());
 
     // A valid adapter for the same leaf on a different chain cannot implement this operation.
-    let mut wrong_chain = path;
+    let mut wrong_chain = path.clone();
     wrong_chain.segments.remove(0);
     let wrong_installation = install(wrong_chain);
     let admitted = compilation_with(&checked, wrong_installation.executable_modules());

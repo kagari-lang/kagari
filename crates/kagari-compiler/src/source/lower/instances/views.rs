@@ -1,9 +1,6 @@
 //! Materialize the concrete iterator witness used by an erased dynamic result.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::{
-    identity::{DefinitionKind, table::DefinitionId},
-    span::Span,
-};
+use kagari_common::{identity::definition::DefinitionId, span::Span};
 use kagari_hir::{
     aggregates::implementations::ImplementationSearchLimits,
     types::{TypeId, TypeSubstitution},
@@ -20,8 +17,7 @@ impl InstancePlanner<'_> {
         let Some(contract) = self.catalog.implementation_signature(declaration) else {
             return Ok(());
         };
-        if Some(contract.trait_type.declaration)
-            != Protocol::Iterable.definition(&self.definitions())
+        if contract.trait_type.declaration != Protocol::Iterable.definition()
             || contract.generic_params.len() != arguments.len()
         {
             return Ok(());
@@ -35,29 +31,27 @@ impl InstancePlanner<'_> {
         let mut interface = contract.trait_type.instantiate(&substitution);
         let receiver = contract.for_type.instantiate(&substitution);
         let output = self
-            .definitions()
-            .lookup_child(
-                interface.declaration,
-                DefinitionKind::AssociatedType,
-                "Iter",
-                0,
-            )
-            .expect("registered associated member");
-        let Some(iterator) = interface.associated_types.remove(&output) else {
+            .catalog
+            .trait_(&interface.declaration)
+            .and_then(|signature| {
+                signature
+                    .associated_types
+                    .keys()
+                    .find(|id| id.name() == Some("Iter"))
+            })
+            .ok_or(MirLoweringError::MissingBinding(
+                "registered associated member",
+            ))?;
+        let Some(iterator) = interface.associated_types.remove(output) else {
             return Ok(());
         };
         let invalid = || MirLoweringError::MissingBinding("dynamic iterator result witness");
         let view = self
             .catalog
-            .interface_closure(
-                &self.definitions(),
-                &interface,
-                &receiver,
-                &self.options.cancel,
-            )
+            .interface_closure(&interface, &receiver, &self.options.cancel)
             .map_err(|_| invalid())?
             .remove(0);
-        let Some(TypeId::Trait(bound)) = view.associated_types.get(&output) else {
+        let Some(TypeId::Trait(bound)) = view.associated_types.get(output) else {
             return Err(invalid());
         };
         if iterator == TypeId::Trait(bound.clone()) {
@@ -66,7 +60,6 @@ impl InstancePlanner<'_> {
         let (implementation, arguments) = self
             .catalog
             .concrete_interface_implementation(
-                &self.definitions(),
                 bound,
                 &iterator,
                 &Default::default(),
@@ -79,15 +72,12 @@ impl InstancePlanner<'_> {
             .map_err(|_| invalid())?
             .ok_or_else(invalid)?;
         self.record_interface(&implementation, &arguments, span)?;
-        if self.owns(implementation) {
+        if self.owns(&implementation) {
             let contract = self
                 .catalog
                 .implementation_signature(&implementation)
                 .ok_or_else(invalid)?;
-            for method in self
-                .catalog
-                .implementation_methods(&self.definitions(), contract)
-            {
+            for method in self.catalog.implementation_methods(contract) {
                 self.enqueue_interface_method(&method, &arguments, span)?;
             }
         }

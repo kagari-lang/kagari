@@ -12,7 +12,7 @@ use kagari_bytecode::{
     module::{BytecodeFunction, BytecodeModule, FunctionMetadata, FunctionRecord, RootSlotLayout},
     program::{BytecodeProgram, ModuleRef, verified::VerifiedBytecodeProgram},
 };
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
+
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{lower::instances::MirLoweringOptions, program::lower_program_to_mir},
@@ -22,73 +22,49 @@ use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedComp
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use std::iter;
 
-pub fn load_bytecode_module(
-    name: &str,
-    bytecode: DefinitionMetadata<BytecodeModule>,
-) -> (Runtime, InstalledProgram) {
+pub fn load_bytecode_module(name: &str, bytecode: BytecodeModule) -> (Runtime, InstalledProgram) {
     load_bytecode_module_with_runtime(test_runtime(Default::default()), name, bytecode)
 }
 
 pub fn load_bytecode_module_with_runtime(
     mut runtime: Runtime,
     name: &str,
-    bytecode: DefinitionMetadata<BytecodeModule>,
+    bytecode: BytecodeModule,
 ) -> (Runtime, InstalledProgram) {
     let loaded = load_bytecode(&mut runtime, name, module_program(bytecode))
         .expect("test module should load");
     (runtime, loaded)
 }
 
-/// Retain a module's identity table while creating a single-member program.
-pub fn module_program(
-    module: DefinitionMetadata<BytecodeModule>,
-) -> DefinitionMetadata<BytecodeProgram> {
-    let (definitions, module) = module.into_parts();
+/// Author one source-free program around a module fixture.
+pub fn module_program(module: BytecodeModule) -> BytecodeProgram {
     ProgramFixture {
         exports: Default::default(),
         root: ModuleRef::new(0),
         modules: vec![module],
     }
-    .metadata(definitions, &Default::default())
-    .unwrap()
+    .build()
 }
 
-/// Exercise the actual source-free codec and loader validation with a fresh receiving context.
-pub fn round_trip_bytecode(
-    program: DefinitionMetadata<BytecodeProgram>,
-) -> DefinitionMetadata<BytecodeProgram> {
-    let context = DefinitionContext::new().unwrap();
-    let program = program
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+/// Exercise the actual source-free codec and loader validation on the decoded plain records.
+pub fn round_trip_bytecode(program: BytecodeProgram) -> BytecodeProgram {
     let artifact =
-        KbcArtifact::from_program(program, Default::default(), &context, &Default::default())
-            .unwrap();
-    let encoded = artifact.to_bytes(&context.snapshot()).unwrap();
-    let decoded = KbcArtifact::from_bytes(&encoded).unwrap();
-    let receiver = DefinitionContext::new().unwrap();
-    let decoded = decoded
-        .import_into(&receiver, &Default::default())
-        .unwrap()
-        .into_records();
+        KbcArtifact::from_program(program, Default::default(), &Default::default()).unwrap();
+    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     decoded
-        .validate_for_loader(&Default::default(), &receiver, &Default::default())
+        .validate_for_loader(&Default::default(), &Default::default())
         .unwrap();
-    DefinitionMetadata::checked(receiver.snapshot(), decoded.program, &Default::default()).unwrap()
+    decoded.program
 }
 
-pub fn load_bytecode_program(
-    name: &str,
-    program: DefinitionMetadata<BytecodeProgram>,
-) -> (Runtime, InstalledProgram) {
+pub fn load_bytecode_program(name: &str, program: BytecodeProgram) -> (Runtime, InstalledProgram) {
     load_bytecode_program_with_runtime(test_runtime(Default::default()), name, program)
 }
 
 pub fn load_bytecode_program_with_runtime(
     mut runtime: Runtime,
     name: &str,
-    program: DefinitionMetadata<BytecodeProgram>,
+    program: BytecodeProgram,
 ) -> (Runtime, InstalledProgram) {
     let loaded = load_bytecode(&mut runtime, name, program).expect("test program should load");
     (runtime, loaded)
@@ -98,22 +74,19 @@ pub fn load_test_module(source_text: &str) -> (Runtime, InstalledProgram) {
     let program = compile(source_text, &Default::default());
     let mut runtime = test_runtime(Default::default());
     let loaded = runtime
-        .load_verified_program(
-            "test.kgr",
-            VerifiedProgram::new(program.into_unverified(), runtime.definition_context()).unwrap(),
-        )
+        .load_verified_program("test.kgr", VerifiedProgram::from_bytecode(program))
         .expect("test program should load");
     (runtime, loaded)
 }
 
-pub fn compile_test_bytecode(source_text: &str) -> DefinitionMetadata<BytecodeProgram> {
+pub fn compile_test_bytecode(source_text: &str) -> BytecodeProgram {
     compile_test_bytecode_with_options(source_text, &Default::default())
 }
 
 pub fn compile_test_bytecode_with_options(
     source_text: &str,
     options: &MirLoweringOptions,
-) -> DefinitionMetadata<BytecodeProgram> {
+) -> BytecodeProgram {
     compile(source_text, options).into_unverified()
 }
 
@@ -144,14 +117,14 @@ pub fn test_function_module(
     return_type: ValueType,
     registers: Vec<ValueType>,
     constants: Vec<ConstantOperand>,
-) -> DefinitionMetadata<BytecodeModule> {
+) -> BytecodeModule {
     let metadata = FunctionMetadata {
         roots: RootSlotLayout::from_types(&[registers.to_vec(), [].to_vec()].concat()),
         return_type,
         slots: registers,
         ..FunctionMetadata::default()
     };
-    let module = BytecodeModule {
+    BytecodeModule {
         constants,
         types: unique_types(
             iter::once(ValueType::Unit)
@@ -191,13 +164,7 @@ pub fn test_function_module(
             }
         }],
         ..BytecodeModule::default()
-    };
-    DefinitionMetadata::checked(
-        DefinitionContext::new().unwrap().snapshot(),
-        module,
-        &Default::default(),
-    )
-    .unwrap()
+    }
 }
 
 pub fn unique_types(types: impl IntoIterator<Item = ValueType>) -> Vec<ValueType> {

@@ -8,7 +8,6 @@ use crate::{
     module::{
         ExecutableModule, Installation, InstalledProgram, LinkedHostBindings,
         LinkedProgramBindings, ModuleEpochRetention, VerifiedProgram,
-        admission::DefinitionAdmission,
         managed::{revision::RevisionState, source::RevisionSource},
         retention::{ProgramLease, RetentionOrigin},
         staging::{ManagedProgramError, StagedProgram},
@@ -23,12 +22,13 @@ use crate::{
 };
 
 use kagari_bytecode::{
-    artifact::{ArtifactCompatibility, KbcArtifact, validate_program_resource_limits},
+    artifact::{ArtifactCompatibility, KbcArtifact},
     instruction::NativeImportId,
     module::BytecodeModule,
     program::BytecodeProgram,
 };
-use kagari_common::{cancellation::CancellationToken, identity::metadata::DefinitionMetadata};
+use kagari_common::cancellation::CancellationToken;
+use kagari_contract::types::trait_contract;
 use kagari_gc::root::Root;
 use std::sync::Arc;
 
@@ -85,18 +85,17 @@ impl Runtime {
         &self,
         module: &BytecodeModule,
         program: &VerifiedProgram,
-        admission: &DefinitionAdmission,
         validated: &mut DependencyValidation,
     ) -> Result<LinkedHostBindings, RuntimeError> {
         self.native_entries
-            .validate_installed_contracts(module, program, admission)?;
-        let (mut bindings, paths) = self.host.link_module(module, &self.types, admission)?;
+            .validate_installed_contracts(module, program)?;
+        let (mut bindings, paths) = self.host.link_module(module, &self.types)?;
         bindings.native = module
             .native_imports
             .iter()
             .map(|import| {
                 self.native_entries
-                    .link(import, module, program, admission, validated, &paths)
+                    .link(import, module, program, validated, &paths)
             })
             .collect::<Result<_, _>>()?;
         Ok(bindings)
@@ -106,16 +105,11 @@ impl Runtime {
         &self,
         program: &VerifiedProgram,
     ) -> Result<LinkedProgramBindings, RuntimeError> {
-        let definitions = DefinitionAdmission::prepare(
-            program,
-            self.definition_context(),
-            &self.execution_options().cancellation,
-        )?;
         let mut validated = DependencyValidation::default();
         let members = program
             .modules()
             .iter()
-            .map(|module| self.link_native_module(module, program, &definitions, &mut validated))
+            .map(|module| self.link_native_module(module, program, &mut validated))
             .collect::<Result<_, _>>()?;
         // Provider authority comes from installed registrations, never merely
         // from declarations or requirements carried by the product.
@@ -123,16 +117,25 @@ impl Runtime {
             .native_entries
             .owned_traits
             .iter()
-            .filter_map(|id| definitions.product_id(*id))
+            .filter(|id| {
+                program.modules().iter().any(|module| {
+                    trait_contract(
+                        &module.identity,
+                        &module.public_items,
+                        &module.trait_contracts,
+                        id,
+                    )
+                    .is_some()
+                })
+            })
+            .cloned()
             .collect();
-        let conversion_catalog = self.native_entries.catalog.for_conversions(
-            program,
-            &definitions,
-            &self.execution_options().cancellation,
-        )?;
+        let conversion_catalog = self
+            .native_entries
+            .catalog
+            .for_conversions(program, &self.execution_options().cancellation)?;
         Ok(LinkedProgramBindings {
             conversion_catalog,
-            definitions,
             members,
             shared_traits,
         })
@@ -297,7 +300,6 @@ impl Runtime {
             let current = self.link_native_module(
                 &member.bytecode,
                 member.verified_program(),
-                member.identity_admission(),
                 &mut validated,
             )?;
             if current.paths != member.host_paths {
@@ -313,23 +315,11 @@ impl Runtime {
         &mut self,
         target: &InstalledProgram,
         program_name: Option<String>,
-        bytecode: DefinitionMetadata<BytecodeProgram>,
+        bytecode: BytecodeProgram,
     ) -> Result<StagedReload, ReloadValidationError> {
         self.select_program(target)
             .map_err(ReloadValidationError::Runtime)?;
-        validate_program_resource_limits(
-            bytecode.records(),
-            bytecode.definitions(),
-            &Default::default(),
-        )
-        .map_err(ReloadValidationError::Artifact)?;
-        let bytecode = bytecode
-            .import_into(self.definition_context(), &CancellationToken::default())
-            .map_err(|error| {
-                ReloadValidationError::Runtime(RuntimeError::module_validation(error.to_string()))
-            })?;
-
-        let verified = validate_load_candidate(bytecode.into_records(), self.definition_context())?;
+        let verified = validate_load_candidate(bytecode, &self.execution_options().cancellation)?;
         let program = VerifiedProgram::from_bytecode(verified);
         self.stage_reload_verified_program(target, program_name, program)
     }
@@ -338,27 +328,13 @@ impl Runtime {
         &mut self,
         target: &InstalledProgram,
         program_name: Option<String>,
-        artifact: DefinitionMetadata<KbcArtifact>,
+        artifact: KbcArtifact,
         compatibility: &ArtifactCompatibility,
     ) -> Result<StagedReload, ReloadValidationError> {
         self.select_program(target)
             .map_err(ReloadValidationError::Runtime)?;
-        artifact
-            .records()
-            .validate_resource_limits(artifact.definitions(), &Default::default())
-            .map_err(ReloadValidationError::Artifact)?;
-        let artifact = artifact
-            .import_into(self.definition_context(), &CancellationToken::default())
-            .map_err(|error| {
-                ReloadValidationError::Runtime(RuntimeError::module_validation(error.to_string()))
-            })?;
         let verified = artifact
-            .into_records()
-            .into_verified(
-                compatibility,
-                self.definition_context(),
-                &Default::default(),
-            )
+            .into_verified(compatibility, &self.execution_options().cancellation)
             .map_err(ReloadValidationError::Artifact)?;
         let (bytecode, _, source) = verified.into_parts();
         let mut program = VerifiedProgram::from_bytecode(bytecode);
@@ -429,7 +405,7 @@ impl Runtime {
         let mut validated = DependencyValidation::default();
         for (module, prepared) in program.modules().iter().zip(&bindings.members) {
             let current = self
-                .link_native_module(module, &program, &bindings.definitions, &mut validated)
+                .link_native_module(module, &program, &mut validated)
                 .map_err(ReloadValidationError::Runtime)?;
             if current.paths != prepared.paths {
                 return Err(ReloadValidationError::Runtime(

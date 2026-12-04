@@ -39,7 +39,7 @@ use kagari_bytecode::{
     module::{BytecodeFunction, BytecodeModule, FunctionMetadata, FunctionRecord, RootSlotLayout},
     program::ModuleRef,
 };
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
+
 use kagari_contract::{
     ids::FunctionRef,
     native_import::NativeImport,
@@ -132,7 +132,6 @@ impl Fixture {
     }
 
     fn with_functions(edit: impl FnOnce(&mut Vec<BytecodeFunction>)) -> Self {
-        let context = DefinitionContext::new().unwrap();
         let sent = Arc::new(Mutex::new(Vec::new()));
         let starts = Arc::new(AtomicUsize::new(0));
         let cancels = Arc::new(AtomicUsize::new(0));
@@ -141,15 +140,7 @@ impl Fixture {
         future.type_parameter("T").unwrap();
         future.native_storage(NativeStorage::future()).unwrap();
         let future = future.finish().unwrap().apply([Type::i32()]).unwrap();
-        let future = DefinitionMetadata::checked(
-            future.definitions().unwrap().clone(),
-            future.abi().clone(),
-            &Default::default(),
-        )
-        .unwrap()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+        let future = future.abi().clone();
         let (sent_to, started, cancelled) = (sent.clone(), starts.clone(), cancels.clone());
         {
             let registered_function = builder
@@ -223,14 +214,8 @@ impl Fixture {
         }
         .unwrap();
         let native = builder.finish().unwrap();
-        let declaration = native
-            .to_declaration()
-            .import_into(&context, &Default::default())
-            .unwrap()
-            .into_records();
-        let mut native_declarations = declaration
-            .native_declarations(&context.snapshot())
-            .unwrap();
+        let declaration = native.to_declaration();
+        let mut native_declarations = declaration.native_declarations().unwrap();
         native_declarations.sort_by_key(|entry| entry.function.name != "request");
         let request = &native_declarations[0];
         let array = request.function.params[0].ty.clone();
@@ -283,10 +268,10 @@ impl Fixture {
                 .map(|entry| NativeImport {
                     receiver_access: entry.function.method_policy.receiver_access,
                     instance: ConcreteFunctionIdentity {
-                        declaration: entry.declaration,
+                        declaration: entry.declaration.clone(),
                         arguments: vec![],
                     },
-                    binding: entry.declaration,
+                    binding: entry.declaration.clone(),
                     signature: Signature {
                         params: entry.function.params.iter().map(|p| p.ty.clone()).collect(),
                         result: entry.function.return_type.clone(),
@@ -306,7 +291,7 @@ impl Fixture {
             named_declarations: native_declarations
                 .iter()
                 .map(|entry| NamedDeclaration {
-                    declaration: entry.declaration,
+                    declaration: entry.declaration.clone(),
                     visibility: Visibility::Public,
                     ambiguous_local_body: None,
                     contract: NamedContract::Function(entry.function.clone()),
@@ -334,8 +319,7 @@ impl Fixture {
                 root: ModuleRef::new(0),
                 modules: vec![module],
             }
-            .metadata(context.snapshot(), &Default::default())
-            .unwrap(),
+            .build(),
         );
         let mut config = RuntimeConfig::default();
         config.async_limits.max_pending_operations = NonZeroUsize::new(1).unwrap();

@@ -1,8 +1,6 @@
 use crate::tests::support::bytecode::load_bytecode;
 use crate::{authored_standard, test_library};
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_runtime::{
     Runtime, RuntimeConfig,
     error::{RuntimeError, RuntimeErrorKind},
@@ -590,8 +588,8 @@ impl FromKagari for NodeView {
     }
 }
 
-fn node_identity() -> DeclarationName {
-    DeclarationName::root(ModuleIdentity::new("fixture", ["conversion"]).unwrap())
+fn node_identity() -> DefinitionId {
+    DefinitionId::root(ModuleIdentity::new("fixture", ["conversion"]).unwrap())
         .unwrap()
         .child(DefinitionKind::Enum, "Node", 0)
         .unwrap()

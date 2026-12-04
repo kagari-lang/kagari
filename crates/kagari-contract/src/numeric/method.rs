@@ -1,6 +1,5 @@
 //! Closed integer-method contracts shared by verification and native execution.
 
-use kagari_common::identity::table::DefinitionTable;
 use kagari_types::integer::IntegerMethod;
 use kagari_types::{language::binding, scalar::BuiltinType, ty::Ty};
 
@@ -58,10 +57,10 @@ impl IntegerMethodContract {
 
     /// Resolve the semantic result using the retained declaration scope.
     /// Returns None for checked methods if core Option is not registered.
-    pub fn result(self, definitions: &DefinitionTable) -> Option<Ty> {
+    pub fn result(self) -> Option<Ty> {
         let value = Ty::Builtin(self.receiver);
         if self.method.checked() {
-            binding::option(definitions, value)
+            Some(binding::option(value))
         } else if self.method.overflowing() {
             Some(Ty::Tuple(vec![value, Ty::Builtin(BuiltinType::Bool)]))
         } else {

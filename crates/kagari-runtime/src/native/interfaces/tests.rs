@@ -10,10 +10,7 @@ use crate::{
     value_check,
 };
 use kagari_bytecode::{artifact::KbcArtifact, program::verified::VerifiedBytecodeProgram};
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
-    table::DefinitionId,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_contract::types::PublicItem;
 use kagari_hir::analysis::AnalysisDatabase;
@@ -60,7 +57,7 @@ fn fixture() -> (Runtime, VerifiedProgram, DefinitionId, DefinitionId) {
         .catalog()
         .with_verified_modules(&baseline, [owner])
         .unwrap();
-    let path = DeclarationName::root(owner.clone())
+    let path = DefinitionId::root(owner.clone())
         .unwrap()
         .child(DefinitionKind::Trait, "Counter", 0)
         .unwrap();
@@ -85,44 +82,30 @@ fn fixture() -> (Runtime, VerifiedProgram, DefinitionId, DefinitionId) {
     );
     let artifact =
         KbcArtifact::from_verified(bytecode, Default::default(), &Default::default()).unwrap();
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     drop((artifact, baseline, analysis, sources));
 
     let mut runtime = Runtime::default();
     provider.install(&mut runtime).unwrap();
-    let adopted = KbcArtifact::from_bytes(&bytes)
-        .unwrap()
-        .import_into(runtime.definition_context(), &Default::default())
-        .unwrap();
+    let adopted = KbcArtifact::from_bytes(&bytes).unwrap();
     let verified = adopted
-        .into_records()
-        .into_verified(
-            &Default::default(),
-            runtime.definition_context(),
-            &Default::default(),
-        )
+        .into_verified(&Default::default(), &Default::default())
         .unwrap();
     let prepared = VerifiedProgram::from_bytecode(verified.into_bytecode());
-    let definitions = prepared.definitions();
+
     let script = &prepared.modules()[prepared.root().index()];
-    let root = definitions.lookup_root(&script.identity).unwrap();
-    let counter = definitions
-        .lookup_child(root, DefinitionKind::Trait, "Counter", 0)
+    let root = DefinitionId::root(script.identity.clone()).ok().unwrap();
+    let counter = root
+        .child(DefinitionKind::Trait, "Counter", 0)
+        .ok()
         .unwrap();
-    let shared = prepared
-        .modules()
-        .iter()
-        .find_map(|module| {
-            let root = definitions.lookup_root(&module.identity)?;
-            definitions.lookup_child(root, DefinitionKind::Trait, "Shared", 0)
-        })
-        .unwrap();
+    let shared = provider.trait_id("Shared").unwrap();
     reference.install(&mut runtime).unwrap();
     // The compiled owner is a requirement, never an installed native trait.
     let catalog = &runtime.native_entries.catalog;
-    assert!(catalog.traits.get_id(counter).is_none());
-    assert!(!catalog.contains_module(definitions.resolve(counter).unwrap().module()));
-    assert!(catalog.contains_module(definitions.resolve(shared).unwrap().module()));
+    assert!(catalog.traits.get(&counter).is_none());
+    assert!(!catalog.contains_module(counter.module()));
+    assert!(catalog.contains_module(shared.module()));
     // An empty native provider cannot replace the independently selected source owner.
     let identity = &script.identity;
     let name = iter::once(identity.package().as_str())
@@ -161,7 +144,7 @@ fn interface_value(
 ) -> RootedValue {
     let (owner, table) = owner.members().find_map(|owner| {
         let implementation = owner.bytecode.public_items.iter().find_map(|item| match item {
-            PublicItem::InterfaceTable(table) if matches!(&table.trait_type, Ty::Trait(ty) if ty.declaration == declaration) => Some(table.declaration),
+            PublicItem::InterfaceTable(table) if matches!(&table.trait_type, Ty::Trait(ty) if ty.declaration == declaration) => Some(table.declaration.clone()),
             _ => None,
         })?;
         let table = owner.bytecode.interface_tables.iter().position(|table| table.declaration == implementation)?;
@@ -220,9 +203,9 @@ fn script_interface_admission_is_installation_scoped_across_conversion_and_reloa
         .unwrap();
     let left = runtime.select_program(&left_program).unwrap();
     let right = runtime.select_program(&right_program).unwrap();
-    assert!(!left.is_shared_native_trait(counter));
-    assert!(!right.is_shared_native_trait(counter));
-    let ty = trait_type(counter, vec![]);
+    assert!(!left.is_shared_native_trait(&counter));
+    assert!(!right.is_shared_native_trait(&counter));
+    let ty = trait_type(counter.clone(), vec![]);
     let left_argument = runtime
         .resolve_type_arguments(&left, slice::from_ref(&ty))
         .unwrap()
@@ -294,10 +277,10 @@ fn shared_native_interfaces_keep_nested_script_trait_provenance() {
     let right_program = runtime.load_verified_program("same", prepared).unwrap();
     let left = runtime.select_program(&left_program).unwrap();
     let right = runtime.select_program(&right_program).unwrap();
-    assert!(left.is_shared_native_trait(shared));
-    assert!(right.is_shared_native_trait(shared));
+    assert!(left.is_shared_native_trait(&shared));
+    assert!(right.is_shared_native_trait(&shared));
     let scalar = Ty::Builtin(BuiltinType::I32);
-    let ty = trait_type(shared, vec![scalar.clone()]);
+    let ty = trait_type(shared.clone(), vec![scalar.clone()]);
     let left_argument = runtime
         .resolve_type_arguments(&left, slice::from_ref(&ty))
         .unwrap()
@@ -316,13 +299,13 @@ fn shared_native_interfaces_keep_nested_script_trait_provenance() {
             .compatible(right_argument.view(&right))
     );
     assert!(TypeView::new(&scalar, &left, None).compatible(TypeView::new(&scalar, &right, None)));
-    let value = interface_value(&mut runtime, &left, shared);
+    let value = interface_value(&mut runtime, &left, shared.clone());
     let handle = decode_interface(&mut runtime, &left, &left_argument, &value);
     assert!(value_check::matches_rooted(&mut runtime, &right, &right_argument, &value).unwrap());
     assert_encoded_alias(&mut runtime, &right, &right_argument, handle, &value);
 
     let script = trait_type(counter, vec![]);
-    let nested = trait_type(shared, vec![Ty::Array(Box::new(script.clone()))]);
+    let nested = trait_type(shared.clone(), vec![Ty::Array(Box::new(script.clone()))]);
     let left_nested = runtime
         .resolve_type_arguments(&left, slice::from_ref(&nested))
         .unwrap()
@@ -339,21 +322,15 @@ fn shared_native_interfaces_keep_nested_script_trait_provenance() {
     );
     assert!(left_nested.validate_for(&runtime, &right).is_err());
     let parameter = GenericParam {
-        owner: shared,
+        owner: shared.clone(),
         position: 0,
     };
     let script_argument = runtime
         .resolve_type_arguments(&left, &[script])
         .unwrap()
         .remove(0);
-    let bindings = Arc::new(
-        TypeBindings::new(
-            &runtime.definition_context().snapshot(),
-            vec![parameter.clone()],
-            vec![script_argument],
-        )
-        .unwrap(),
-    );
+    let bindings =
+        Arc::new(TypeBindings::new(&left, vec![parameter.clone()], vec![script_argument]).unwrap());
     let lexical = trait_type(shared, vec![Ty::Array(Box::new(parameter.as_type()))]);
     assert!(
         runtime

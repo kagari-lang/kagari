@@ -9,18 +9,25 @@ use crate::{
         semantic::{lower_nominal_type, lower_type},
     },
 };
-use kagari_common::identity::{DefinitionKind, table::DefinitionTable};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_types::{
     callable::{CallableImplementation, MethodPolicy},
     declaration::{AssociatedTypeDef, FnDecl, Param, TraitDef, TypeDef, TypeDefKind, VariantDef},
     ty::{GenericBound, GenericParam, NominalTy, Ty},
 };
 
+fn member_of(id: &DefinitionId, owner: &DefinitionId, kind: DefinitionKind, name: &str) -> bool {
+    id.parent() == Some(owner)
+        && id.kind() == Some(kind)
+        && id.name() == Some(name)
+        && id.occurrence() == Some(0)
+}
+
 fn parameters(inputs: &[GenericParameterType]) -> Vec<GenericParam> {
     inputs
         .iter()
         .map(|param| GenericParam {
-            owner: param.owner,
+            owner: param.owner.clone(),
             position: param.position,
         })
         .collect()
@@ -39,16 +46,15 @@ fn nominal(actual: &NominalType) -> Option<NominalTy> {
     .then(|| lower_nominal_type(actual))
 }
 
-fn method(
-    actual: &MethodSignature,
-    enclosing: &TraitSignature,
-    slot: usize,
-    table: &DefinitionTable,
-) -> Option<FnDecl> {
+fn method(actual: &MethodSignature, enclosing: &TraitSignature, slot: usize) -> Option<FnDecl> {
     if actual.owner != enclosing.id
         || actual.slot != slot
-        || table.lookup_child(enclosing.id, DefinitionKind::Method, &actual.name, 0)
-            != Some(actual.id)
+        || !member_of(
+            &actual.id,
+            &enclosing.id,
+            DefinitionKind::Method,
+            &actual.name,
+        )
     {
         return None;
     }
@@ -59,7 +65,7 @@ fn method(
         None => (CallableImplementation::Required, None),
         Some(MethodDefault::Script) => (CallableImplementation::Script, None),
         Some(MethodDefault::Native(native)) => (
-            CallableImplementation::Native(actual.id),
+            CallableImplementation::Native(actual.id.clone()),
             native.host_policy.clone(),
         ),
     };
@@ -98,7 +104,7 @@ fn method(
 /// Project roles with unconstrained trait binders and no associated constants
 /// or generic families. Method-local bounds (e.g. `Iterator::collect`) remain
 /// part of the header; never erase facts to make a declaration fit.
-pub(super) fn simple_trait(actual: &TraitSignature, table: &DefinitionTable) -> Option<TraitDef> {
+pub(super) fn simple_trait(actual: &TraitSignature) -> Option<TraitDef> {
     if !actual.associated_consts.is_empty()
         || !actual.associated_type_parameters.is_empty()
         || actual.bounds.values().any(|bounds| !bounds.is_empty())
@@ -119,9 +125,9 @@ pub(super) fn simple_trait(actual: &TraitSignature, table: &DefinitionTable) -> 
         associated_types: actual
             .associated_types
             .iter()
-            .map(|(&declaration, bounds)| {
+            .map(|(declaration, bounds)| {
                 Some(AssociatedTypeDef {
-                    declaration,
+                    declaration: declaration.clone(),
                     bounds: bounds.iter().map(nominal).collect::<Option<_>>()?,
                     generic_params: vec![],
                     parameter_bounds: vec![],
@@ -132,14 +138,14 @@ pub(super) fn simple_trait(actual: &TraitSignature, table: &DefinitionTable) -> 
             .methods
             .iter()
             .enumerate()
-            .map(|(slot, member)| method(member, actual, slot, table))
+            .map(|(slot, member)| method(member, actual, slot))
             .collect::<Option<_>>()?,
     })
 }
 
 /// Portable enum schemas identify variants by owner, kind, name and declaration
 /// order. Verify the explicit HIR coordinates before projecting away their IDs.
-pub(super) fn enumeration(actual: &EnumSignature, table: &DefinitionTable) -> Option<TypeDef> {
+pub(super) fn enumeration(actual: &EnumSignature) -> Option<TypeDef> {
     if actual.bounds.values().any(|bounds| !bounds.is_empty()) {
         return None;
     }
@@ -156,8 +162,12 @@ pub(super) fn enumeration(actual: &EnumSignature, table: &DefinitionTable) -> Op
             .map(|(slot, variant)| {
                 if variant.owner != actual.id
                     || variant.slot != slot
-                    || table.lookup_child(actual.id, DefinitionKind::Variant, &variant.name, 0)
-                        != Some(variant.id)
+                    || !member_of(
+                        &variant.id,
+                        &actual.id,
+                        DefinitionKind::Variant,
+                        &variant.name,
+                    )
                 {
                     return None;
                 }

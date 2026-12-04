@@ -35,7 +35,7 @@ use crate::tests::execution::{
 };
 
 use kagari_bytecode::{instruction::ModuleSlot, program::BytecodeProgram};
-use kagari_common::{cancellation::CancellationToken, identity::metadata::DefinitionMetadata};
+use kagari_common::cancellation::CancellationToken;
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -70,7 +70,7 @@ fn state(runtime: &mut Runtime, loaded: &ExecutableModule, name: &str) -> Static
 
 // Keep scalar cell-state fixtures independent of the standard source catalog.
 // Imported initializer dispatch also exercises the complete foundation below.
-fn compile_scalar_static_bytecode(text: &str) -> DefinitionMetadata<BytecodeProgram> {
+fn compile_scalar_static_bytecode(text: &str) -> BytecodeProgram {
     let mut sources = SourceDatabase::default();
     let root = sources
         .set("test.kgr", text.into(), SourceLayer::Base)

@@ -344,7 +344,7 @@ pub(crate) fn observe(
             };
             let recipe = cx.read(cold, |cold| cold.recipe().clone());
             match recipe.as_ref() {
-                ColdFuture::Native(native) => Ok(Observed::Native(native.origin)),
+                ColdFuture::Native(native) => Ok(Observed::Native(native.origin.clone())),
                 ColdFuture::Composition(_) => Ok(Observed::Native(None)),
                 ColdFuture::Script { .. } => {
                     let closure = ColdObject::capture(cx, cold, 0)?;

@@ -68,7 +68,7 @@ impl BodyChecker<'_> {
                         Diagnostic::error(DiagnosticKind::UnaryOperandTypeMismatch {
                             operator: "-",
                             expected: "numeric".to_owned(),
-                            found: display_type_id(self.declarations.definitions(), &inner),
+                            found: display_type_id(&inner),
                         })
                         .with_span(self.lowered.module.expr(*expr).origin.diagnostic_span()),
                     );
@@ -81,7 +81,7 @@ impl BodyChecker<'_> {
                         Diagnostic::error(DiagnosticKind::UnaryOperandTypeMismatch {
                             operator: "!",
                             expected: "bool".to_owned(),
-                            found: display_type_id(self.declarations.definitions(), &inner),
+                            found: display_type_id(&inner),
                         })
                         .with_span(self.lowered.module.expr(*expr).origin.diagnostic_span()),
                     );
@@ -137,10 +137,7 @@ impl BodyChecker<'_> {
                 let inputs: Vec<_> = self
                     .trait_bounds_for(left, env)
                     .into_iter()
-                    .filter(|bound| {
-                        Some(bound.declaration)
-                            == protocol.definition(self.declarations.definitions())
-                    })
+                    .filter(|bound| Protocol::from_definition(&bound.declaration) == Some(protocol))
                     .filter_map(|bound| bound.arguments.into_iter().next())
                     .collect();
                 if inputs.is_empty() && matches!(left, TypeId::Inference(_) | TypeId::Builtin(_)) {
@@ -206,9 +203,7 @@ impl BodyChecker<'_> {
         let context = self
             .trait_bounds_for(&receiver_ty, env)
             .into_iter()
-            .find(|t| {
-                Some(t.declaration) == Protocol::Index.definition(self.declarations.definitions())
-            })
+            .find(|t| Protocol::from_definition(&t.declaration) == Some(Protocol::Index))
             .and_then(|t| t.arguments.into_iter().next());
         let index_ty = self.infer_expr_type_expected(*index, env, context.as_ref());
         let Ok(completes) = completion::expr_can_complete(
@@ -253,15 +248,17 @@ impl<'a> BodyChecker<'a> {
                 }
                 let (mut interface, output) = self.select_operator(ty, interface, env)?;
                 interface.associated_types.insert(
-                    self.declarations.definitions().lookup_child(
-                        interface.declaration,
-                        DefinitionKind::AssociatedType,
-                        "Output",
-                        0,
-                    )?,
+                    self.declarations
+                        .member(
+                            &interface.declaration,
+                            DefinitionKind::AssociatedType,
+                            "Output",
+                            0,
+                        )
+                        .cloned()?,
                     output,
                 );
-                let signature = callable_signature(self.declarations.definitions(), &interface)?;
+                let signature = callable_signature(&interface)?;
                 Some((interface, signature))
             });
         let selected = candidates.next()?;
@@ -278,46 +275,36 @@ impl<'a> BodyChecker<'a> {
         requested: NominalType,
         env: &BodyTypeEnv,
     ) -> Option<(NominalType, TypeId)> {
-        let interface = if traits::intrinsic_applies(
-            self.declarations.definitions(),
-            &requested,
-            ty,
-            Some(self.aggregates),
-            &env.generic_bounds,
-        ) {
-            let mut interface = requested;
-            if let Some(kind) =
-                Protocol::from_definition(&interface.declaration, self.declarations.definitions())
-                && kind.iteration()
-                && let Some(outputs) = traits::iteration_outputs(
-                    self.declarations.definitions(),
-                    kind,
-                    ty,
-                    Some(self.aggregates),
-                    &env.generic_bounds,
-                )
-            {
-                interface.associated_types.extend(outputs);
-            }
-            if let Some(output) =
-                traits::intrinsic_output(self.declarations.definitions(), &interface, ty)
-            {
-                interface.associated_types.insert(
-                    self.declarations.definitions().lookup_child(
-                        interface.declaration,
-                        DefinitionKind::AssociatedType,
-                        "Output",
-                        0,
-                    )?,
-                    output,
-                );
-            }
-            interface
-        } else {
-            self.trait_bounds_for(ty, env).into_iter().find(|bound| {
-                bound.declaration == requested.declaration && bound.arguments == requested.arguments
-            })?
-        };
+        let interface =
+            if traits::intrinsic_applies(&requested, ty, self.aggregates, &env.generic_bounds) {
+                let mut interface = requested;
+                if let Some(kind) = Protocol::from_definition(&interface.declaration)
+                    && kind.iteration()
+                    && let Some(outputs) =
+                        traits::iteration_outputs(kind, ty, self.aggregates, &env.generic_bounds)
+                {
+                    interface.associated_types.extend(outputs);
+                }
+                if let Some(output) = traits::intrinsic_output(&interface, ty) {
+                    interface.associated_types.insert(
+                        self.declarations
+                            .member(
+                                &interface.declaration,
+                                DefinitionKind::AssociatedType,
+                                "Output",
+                                0,
+                            )
+                            .cloned()?,
+                        output,
+                    );
+                }
+                interface
+            } else {
+                self.trait_bounds_for(ty, env).into_iter().find(|bound| {
+                    bound.declaration == requested.declaration
+                        && bound.arguments == requested.arguments
+                })?
+            };
         let contract = self.aggregates.trait_(&interface.declaration)?;
         let method = contract.methods.first()?;
         let mut substitution: TypeSubstitution = contract
@@ -326,9 +313,8 @@ impl<'a> BodyChecker<'a> {
             .cloned()
             .zip(interface.arguments.iter().cloned())
             .collect();
-        substitution.insert_receiver(contract.id, ty.clone());
+        substitution.insert_receiver(contract.id.clone(), ty.clone());
         let result = self.aggregates.normalize_type(
-            self.declarations.definitions(),
             &method
                 .return_type
                 .with_self(&contract.id, ty)
@@ -353,7 +339,8 @@ impl<'a> BodyChecker<'a> {
             .trait_(&interface.declaration)?
             .methods
             .first()?
-            .id;
+            .id
+            .clone();
         self.type_table.insert_call(
             site,
             CallTarget::TraitMethod { method, interface },
@@ -451,7 +438,6 @@ impl<'a> BodyChecker<'a> {
                     || [&lhs_ty, &rhs_ty].into_iter().any(|ty| {
                         !matches!(ty, TypeId::Unknown | TypeId::Error)
                             && !traits::intrinsic_holds(
-                                self.declarations.definitions(),
                                 Protocol::PartialEq,
                                 ty,
                                 Some(self.aggregates),
@@ -522,8 +508,8 @@ impl<'a> BodyChecker<'a> {
             Diagnostic::error(DiagnosticKind::BinaryOperandTypeMismatch {
                 operator: self.binary_operator_name(op),
                 expected: expected.to_owned(),
-                lhs: display_type_id(self.declarations.definitions(), lhs),
-                rhs: display_type_id(self.declarations.definitions(), rhs),
+                lhs: display_type_id(lhs),
+                rhs: display_type_id(rhs),
             })
             .with_span(self.lowered.module.expr(span_expr).origin.diagnostic_span()),
         );
@@ -573,7 +559,7 @@ impl<'a> BodyChecker<'a> {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::ConditionTypeMismatch {
                     context,
-                    found: display_type_id(self.declarations.definitions(), &ty),
+                    found: display_type_id(&ty),
                 })
                 .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
             );

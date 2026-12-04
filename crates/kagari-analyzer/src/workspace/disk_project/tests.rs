@@ -329,8 +329,18 @@ fn disjoint_members_navigate_to_their_selected_rules() {
     assert_eq!(common.file, id);
     assert_eq!(common.range.start, edited.rfind("run()").unwrap());
     assert_ne!(
-        contexts[0].snapshot.file(id).unwrap().definitions().id(),
-        contexts[1].snapshot.file(id).unwrap().definitions().id()
+        contexts[0]
+            .snapshot
+            .file(id)
+            .unwrap()
+            .declarations()
+            .analysis_id(),
+        contexts[1]
+            .snapshot
+            .file(id)
+            .unwrap()
+            .declarations()
+            .analysis_id()
     );
     let definition_file = |snapshot: &AnalysisSnapshot, file, offset| {
         snapshot
@@ -533,12 +543,9 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
         .impl_identity(facts.lowered.module.impls[0].id)
         .unwrap();
     let signature = facts.aggregates.implementation_signature(impl_id).unwrap();
-    let trait_declaration = file
-        .definitions()
-        .resolve(signature.trait_type.declaration)
-        .unwrap();
+    let trait_declaration = &signature.trait_type.declaration;
     assert_eq!(trait_declaration.module(), &health);
-    assert_eq!(trait_declaration.last().unwrap().name, "Health");
+    assert_eq!(trait_declaration.name(), Some("Health"));
     assert!(matches!(signature.for_type, TypeId::Host(_)));
 
     assert_eq!(workspace.declaration_directory(), Some(directory.as_path()));

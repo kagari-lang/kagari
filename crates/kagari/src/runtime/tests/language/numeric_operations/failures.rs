@@ -7,7 +7,7 @@ use crate::{
         check_with_provider, install_provider, standard_engine,
     },
 };
-use kagari_common::identity::{ModuleIdentity, metadata::DefinitionMetadata};
+use kagari_common::identity::ModuleIdentity;
 use kagari_runtime::{
     host::HostError,
     module::entry::ProgramEntry,
@@ -63,16 +63,11 @@ fn failed_shift_keeps_target_and_completed_rhs_effects() {
     bindings
         .bind_contract(
             NativeTarget::Function { name: "memory" },
-            move |signature, _| {
-                Ok(DefinitionMetadata::checked(
-                    signature.definitions().clone(),
-                    NativeCallableContract {
-                        host_policy: Some(policy),
-                        ..Default::default()
-                    },
-                    &Default::default(),
-                )
-                .unwrap())
+            move |_, _| {
+                Ok(NativeCallableContract {
+                    host_policy: Some(policy),
+                    ..Default::default()
+                })
             },
             PendingBinding::implementation(host::callback(memory_policy, move |cx, _| {
                 let root = captured_memory

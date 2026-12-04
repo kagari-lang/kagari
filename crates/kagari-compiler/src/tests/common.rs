@@ -6,14 +6,10 @@ use crate::{
         program::{SourceProgramError, lower_program_to_mir},
     },
 };
-use kagari_bytecode::program::{BytecodeProgram, identity, updates as bytecode_updates};
+use kagari_bytecode::program::{BytecodeProgram, updates as bytecode_updates};
 use kagari_common::identity::{
     ModuleIdentity,
-    definition::{DefinitionId as DeclarationName, DefinitionSegment},
-    map::DefinitionContext,
-    metadata::DefinitionMetadata,
-    scoped::RemapDefinitions,
-    table::DefinitionId,
+    definition::{DefinitionId, DefinitionSegment},
 };
 use kagari_hir::{
     analysis::AnalysisDatabase, compile_input::program::CheckedCompilation, program::CheckedProgram,
@@ -61,15 +57,11 @@ pub fn compilation_with<'a>(
     let evidence = standard::evidence()
         .iter()
         .filter_map(|record| {
-            let owner = &record.records().identity;
+            let owner = &record.identity;
             program.dependencies(owner)?;
             Some((owner, record))
         })
-        .chain(
-            providers
-                .iter()
-                .map(|record| (&record.records().identity, record)),
-        )
+        .chain(providers.iter().map(|record| (&record.identity, record)))
         .collect::<Vec<_>>();
     CheckedCompilation::from_program_with_provider_evidence(program, &evidence, &Default::default())
         .unwrap()
@@ -110,15 +102,15 @@ fn mir_from_checked(checked: &CheckedProgram) -> VerifiedMirProgram {
         .expect("program IR lowering should succeed")
 }
 
-pub fn bytecode_ok(text: &str) -> DefinitionMetadata<BytecodeProgram> {
+pub fn bytecode_ok(text: &str) -> BytecodeProgram {
     bytecode_from_mir(&mir_ok(text))
 }
 
-pub fn bytecode_ok_with_io(text: &str) -> DefinitionMetadata<BytecodeProgram> {
+pub fn bytecode_ok_with_io(text: &str) -> BytecodeProgram {
     bytecode_from_mir(&mir_ok_with_io(text))
 }
 
-fn bytecode_from_mir(mir: &VerifiedMirProgram) -> DefinitionMetadata<BytecodeProgram> {
+fn bytecode_from_mir(mir: &VerifiedMirProgram) -> BytecodeProgram {
     lower_program_to_bytecode(mir, &Default::default())
         .map(|program| program.into_unverified())
         .expect("program bytecode lowering should succeed")
@@ -129,100 +121,52 @@ fn bytecode_from_mir(mir: &VerifiedMirProgram) -> DefinitionMetadata<BytecodePro
 pub fn bytecode_with_edited_root(
     checked: &CheckedProgram,
     edited: &VerifiedMirModule,
-) -> DefinitionMetadata<BytecodeProgram> {
+) -> BytecodeProgram {
     let original = lower_program_to_mir(&compilation(checked), &Default::default())
         .expect("program MIR lowering should succeed");
     assert_eq!(original.root(), &edited.identity);
     let root = original.root().clone();
-    let context = DefinitionContext::new().unwrap();
-    let mut members = original
-        .into_unverified()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+    let mut members = original.into_unverified();
     let slot = members
         .modules
         .iter()
         .position(|member| member.identity == root)
         .unwrap();
-    members.modules[slot] = edited
-        .clone()
-        .into_unverified()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+    members.modules[slot] = edited.clone().into_unverified();
     members.update_evidence = mir_updates::refresh(
         &members.modules,
         &members.update_evidence,
-        &context.snapshot(),
         &Default::default(),
     )
     .expect("edited executable evidence should project");
-    let verified = verify_program(members, &context, &Default::default())
-        .expect("edited program should verify");
+    let verified =
+        verify_program(members, &Default::default()).expect("edited program should verify");
     bytecode_from_mir(&verified)
-}
-
-/// Adopt editable fixture records into the context retained by the calling test.
-/// This preserves reference validation; the test still invokes the real verifier.
-pub fn adopt<T: RemapDefinitions>(
-    context: &DefinitionContext,
-    metadata: DefinitionMetadata<T>,
-) -> T {
-    metadata
-        .import_into(context, &Default::default())
-        .unwrap()
-        .into_records()
 }
 
 /// Build a deliberately altered authoring identity for verifier rejection fixtures.
 /// Only the selected reference changes; the semantic record still stores an ID.
 pub fn edit_definition(
-    context: &DefinitionContext,
     id: &mut DefinitionId,
     edit: impl FnOnce(&mut ModuleIdentity, &mut Vec<DefinitionSegment<'_>>),
 ) {
-    let table = context.snapshot();
-    let view = table.resolve(*id).unwrap();
-    let mut module = view.module().clone();
-    let mut segments = view.segments().collect();
+    let mut module = id.module().clone();
+    let mut segments = id.segments().into_vec();
     edit(&mut module, &mut segments);
-    let name = DeclarationName::from_segments(module, segments).unwrap();
-    *id = context.intern(&name).unwrap();
-}
-
-/// Register the implicit ABI names needed by source-free bytecode verification.
-pub fn adopt_bytecode(
-    context: &DefinitionContext,
-    metadata: DefinitionMetadata<BytecodeProgram>,
-) -> BytecodeProgram {
-    let program = adopt(context, metadata);
-    identity::collect(
-        &program.modules.iter().collect::<Vec<_>>(),
-        context,
-        &Default::default(),
-    )
-    .unwrap();
-    program
+    *id = DefinitionId::from_segments(module, segments).unwrap();
 }
 
 /// Project deliberate executable edits before testing an independent boundary.
-pub fn project_bytecode(context: &DefinitionContext, program: &mut BytecodeProgram) {
+pub fn project_bytecode(program: &mut BytecodeProgram) {
     program.update_evidence = bytecode_updates::project(
         &program.modules,
         &program.update_evidence,
-        &context.snapshot(),
         &Default::default(),
     )
     .expect("edited fixture evidence");
 }
 
-/// Recheck an edited MIR fixture with its retained definition scope.
-pub fn verify_edited(
-    context: &DefinitionContext,
-    module: MirModule,
-) -> Result<VerifiedMirModule, MirVerificationError> {
-    let metadata =
-        DefinitionMetadata::checked(context.snapshot(), module, &Default::default()).unwrap();
-    verify_mir(metadata, &Default::default())
+/// Recheck an edited standalone MIR fixture.
+pub fn verify_edited(module: MirModule) -> Result<VerifiedMirModule, MirVerificationError> {
+    verify_mir(module, &Default::default())
 }

@@ -22,31 +22,32 @@ use std::sync::Arc;
 /// Check both forwarders against their authored trait member and generic obligation.
 fn check_forwarding_declarations(file: &FileAnalysis) {
     let facts = file.result().facts();
-    let definitions = file.definitions();
-    let root = definitions.lookup_root(&Protocol::From.module()).unwrap();
+    let definitions = file.declarations();
+    let root = definitions.source_root(&Protocol::From.module()).unwrap();
     for (trait_name, method_name) in [("Into", "into"), ("TryInto", "try_into")] {
         let interface = definitions
-            .lookup_child(root, DefinitionKind::Trait, trait_name, 0)
-            .unwrap();
+            .member(root, DefinitionKind::Trait, trait_name, 0)
+            .unwrap()
+            .clone();
         let mut candidates = facts.aggregates.implementations().filter(|i| {
-            i.trait_type.declaration == interface
-                && definitions.resolve(i.id).unwrap().module() == &Protocol::From.module()
+            i.trait_type.declaration == interface && i.id.module() == &Protocol::From.module()
         });
         let signature = candidates.next().unwrap();
         assert!(candidates.next().is_none());
         let member = definitions
-            .lookup_child(interface, DefinitionKind::Method, method_name, 0)
-            .unwrap();
+            .member(&interface, DefinitionKind::Method, method_name, 0)
+            .unwrap()
+            .clone();
         let method = definitions
-            .lookup_child(signature.id, DefinitionKind::Method, method_name, 0)
+            .member(&signature.id, DefinitionKind::Method, method_name, 0)
             .unwrap();
-        assert_eq!(signature.methods[&member], method);
+        assert_eq!(signature.methods[&member], method.clone());
         let actual = facts
             .typed
             .signatures
             .functions()
             .iter()
-            .find(|f| facts.declarations.definition(ResolvedName::Function(f.id)) == Some(&method))
+            .find(|f| facts.declarations.definition(ResolvedName::Function(f.id)) == Some(method))
             .unwrap();
         assert_eq!(actual.bounds, signature.bounds);
         assert_eq!(actual.bounds.values().map(Vec::len).sum::<usize>(), 1);
@@ -79,15 +80,15 @@ fn authored_foundation_roles_and_forwarders_control_application_and_admission() 
     let file = snapshot.file(root).unwrap();
     {
         let result = file
-            .definitions()
-            .lookup(&binding::result_declaration())
+            .declarations()
+            .canonical_source_name(&binding::result_declaration())
             .unwrap();
         let result = file
             .result()
             .facts()
             .aggregates
             .enumerations()
-            .find(|item| item.id == result)
+            .find(|item| &item.id == result)
             .unwrap();
         assert_eq!(
             result
@@ -107,12 +108,12 @@ fn authored_foundation_roles_and_forwarders_control_application_and_admission() 
         .find_map(|(id, _)| facts.typed.type_table().iteration(id))
         .unwrap();
     assert_eq!(
-        Some(iteration.into_interface.declaration),
-        Protocol::Iterable.definition(file.definitions())
+        Some(iteration.into_interface.declaration.clone()),
+        Some(Protocol::Iterable.definition())
     );
     assert_eq!(
-        Some(iteration.next_interface.declaration),
-        Protocol::Iterator.definition(file.definitions())
+        Some(iteration.next_interface.declaration.clone()),
+        Some(Protocol::Iterator.definition())
     );
     let TypeId::Struct(iterator) = &iteration.iterator else {
         panic!(
@@ -120,13 +121,15 @@ fn authored_foundation_roles_and_forwarders_control_application_and_admission() 
             iteration.iterator
         );
     };
-    let definitions = file.definitions();
+    let definitions = file.declarations();
     let owner = definitions
-        .lookup_root(&Protocol::Iterator.module())
+        .source_root(&Protocol::Iterator.module())
         .unwrap();
     assert_eq!(
-        Some(iterator.declaration),
-        definitions.lookup_child(owner, DefinitionKind::Struct, "MapIterator", 0)
+        Some(iterator.declaration.clone()),
+        definitions
+            .member(owner, DefinitionKind::Struct, "MapIterator", 0)
+            .cloned()
     );
     let item = TypeId::Builtin(BuiltinType::I32);
     assert_eq!(iterator.arguments, [item.clone(), item.clone()]);
@@ -135,8 +138,9 @@ fn authored_foundation_roles_and_forwarders_control_application_and_admission() 
     let ops = packaged_modules()
         .iter()
         .find(|m| *m.module_identity() == Protocol::Add.module())
-        .unwrap();
-    let (altered, _) = edit_source(&sources, ops, |text| {
+        .unwrap()
+        .clone();
+    let (altered, _) = edit_source(&sources, &ops, |text| {
         let method = text.find("    fn add(self, rhs: Rhs)").unwrap();
         let result = method + text[method..].find(" -> ").unwrap();
         let end = result + text[result..].find(';').unwrap();
@@ -203,7 +207,7 @@ fn authored_foundation_roles_and_forwarders_control_application_and_admission() 
         assert!(rejected.check_program(root, &Default::default()).is_err());
     }
 
-    let (incomplete, _) = edit_source(&sources, ops, |text| {
+    let (incomplete, _) = edit_source(&sources, &ops, |text| {
         text.replace("#[lang = \"add\"]", "#[meta = \"add\"]")
     });
     let rejected = db.snapshot(incomplete, &cancel).unwrap();

@@ -5,17 +5,10 @@ use crate::{
         adapter::NativeAdapter,
         assembly::authoring::{MethodAuthoring, MethodDefinition, SealedPreparation},
         binding::NativeResult,
-        types::{AppliedTrait, MethodRef, ParameterRef, Type, same_definition},
+        types::{AppliedTrait, MethodRef, ParameterRef, Type},
     },
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{
-        map::DefinitionContext,
-        metadata::DefinitionMetadata,
-        table::{DefinitionId, DefinitionTable},
-    },
-};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::{
     callable::{CallableImplementation, MethodPolicy},
     declaration::{
@@ -27,20 +20,14 @@ use kagari_types::{
 };
 use std::collections::BTreeMap;
 
-pub(crate) fn normalize_bounds(
-    signature: &mut FnDecl,
-    definitions: &DefinitionTable,
-) -> NativeResult<()> {
-    signature.bounds = GenericBound::normalize(
-        signature.bounds.clone(),
-        definitions,
-        &CancellationToken::default(),
-    )
-    .map_err(|error| conflict(format!("native bounds: {error:?}")))?;
+pub(crate) fn normalize_bounds(signature: &mut FnDecl) -> NativeResult<()> {
+    signature.bounds =
+        GenericBound::normalize(signature.bounds.clone(), &CancellationToken::default())
+            .map_err(|error| conflict(format!("native bounds: {error:?}")))?;
     Ok(())
 }
 
-/// Input parameter handles retain their own scopes until the enclosing builder adopts them.
+/// Input parameters carry exact semantic types.
 #[derive(Debug, Clone)]
 pub struct FunctionDecl {
     pub(crate) host_policy: Option<HostCallPolicy>,
@@ -83,26 +70,20 @@ impl FunctionDecl {
         self
     }
 
-    pub(crate) fn lower(
-        self,
-        implementation: CallableImplementation,
-        context: &DefinitionContext,
-    ) -> NativeResult<FnDecl> {
+    pub(crate) fn lower(self, implementation: CallableImplementation) -> NativeResult<FnDecl> {
         Ok(FnDecl {
             host_policy: self.host_policy,
             name: self.name,
             params: self
                 .params
                 .into_iter()
-                .map(|(name, ty)| {
-                    Ok(Param {
-                        name,
-                        ty: ty.adopt(context)?,
-                        mutable: false,
-                    })
+                .map(|(name, ty)| Param {
+                    name,
+                    ty: ty.abi().clone(),
+                    mutable: false,
                 })
-                .collect::<NativeResult<_>>()?,
-            return_type: self.result.adopt(context)?,
+                .collect(),
+            return_type: self.result.abi().clone(),
             implementation,
             generic_params: vec![],
             bounds: vec![],
@@ -192,7 +173,7 @@ impl MethodDecl {
     }
 
     /// Complete this definition with a factory given its exact sealed target.
-    /// The read-only view includes the scoped native declaration and catalog;
+    /// The read-only view includes the exact native declaration and catalog;
     /// adapters still receive the authored method signature. Declaration-only
     /// projection never invokes the factory. Preparation errors install nothing.
     pub fn implementation_with<M, R, A>(
@@ -226,20 +207,14 @@ impl MethodDecl {
         MethodAuthoring::new(self).implementation_with_send(factory)
     }
 
-    pub(crate) fn lower(
-        mut self,
-        receiver: Type,
-        context: &DefinitionContext,
-    ) -> NativeResult<FnDecl> {
+    pub(crate) fn lower(mut self, receiver: Type) -> NativeResult<FnDecl> {
         if self.instance {
             self.signature.params.insert(0, ("self".into(), receiver));
         }
         if self.receiver_access.is_some() && !self.instance {
             return Err(conflict("receiver access requires an instance method"));
         }
-        let mut signature = self
-            .signature
-            .lower(CallableImplementation::Required, context)?;
+        let mut signature = self.signature.lower(CallableImplementation::Required)?;
         signature.method_policy.receiver_access = self.receiver_access;
         Ok(signature)
     }
@@ -247,27 +222,12 @@ impl MethodDecl {
 
 #[derive(Debug, Clone)]
 pub struct CallableRequirement {
-    pub(crate) requirement: DefinitionMetadata<NativeCallableRequirement>,
+    pub(crate) requirement: NativeCallableRequirement,
 }
 
 impl CallableRequirement {
     pub fn arguments(mut self, arguments: impl IntoIterator<Item = Type>) -> NativeResult<Self> {
-        let context = DefinitionContext::new().map_err(conflict)?;
-        let mut requirement = self
-            .requirement
-            .import_into(&context, &CancellationToken::default())
-            .map_err(conflict)?
-            .into_records();
-        requirement.arguments = arguments
-            .into_iter()
-            .map(|ty| ty.adopt(&context))
-            .collect::<NativeResult<_>>()?;
-        self.requirement = DefinitionMetadata::checked(
-            context.snapshot(),
-            requirement,
-            &CancellationToken::default(),
-        )
-        .map_err(conflict)?;
+        self.requirement.arguments = arguments.into_iter().map(|ty| ty.abi().clone()).collect();
         Ok(self)
     }
 
@@ -281,37 +241,16 @@ impl CallableRequirement {
         interface: AppliedTrait,
         method: MethodRef,
     ) -> NativeResult<Self> {
-        if !same_definition(
-            interface.contract.id,
-            &interface.contract.definitions,
-            method.owner.id,
-            &method.owner.definitions,
-        ) {
+        if interface.contract.id != method.owner.id {
             return Err(conflict("callable member belongs to another trait"));
         }
-        let context = DefinitionContext::new().map_err(conflict)?;
-        let receiver = receiver.adopt(&context)?;
-        let Ty::Trait(interface) = interface.ty().adopt(&context)? else {
-            unreachable!("trait input")
-        };
-        let member = context
-            .import(method.definitions(), [method.id])
-            .map_err(conflict)?
-            .map(method.id)
-            .map_err(conflict)?;
-        let requirement = NativeCallableRequirement {
-            receiver,
-            interface,
-            member,
-            arguments: vec![],
-        };
         Ok(Self {
-            requirement: DefinitionMetadata::checked(
-                context.snapshot(),
-                requirement,
-                &CancellationToken::default(),
-            )
-            .map_err(conflict)?,
+            requirement: NativeCallableRequirement {
+                receiver: receiver.abi().clone(),
+                interface: interface.ty,
+                member: method.id,
+                arguments: vec![],
+            },
         })
     }
 }
@@ -319,7 +258,7 @@ impl CallableRequirement {
 #[derive(Debug, Clone)]
 pub struct SelectedCall {
     pub(crate) declaration: DefinitionId,
-    pub(crate) definitions: DefinitionTable,
+
     pub(crate) slot: usize,
 }
 
@@ -327,11 +266,10 @@ impl SelectedCall {
     /// Recover a token from an exact scoped requirement. Invocation still checks
     /// its declaration owner and consumes the installed compiler-selected operation.
     pub fn from_declaration(
-        declaration: &DefinitionMetadata<NativeDeclaration>,
+        declaration: &NativeDeclaration,
         requirement: &NativeCallableRequirement,
     ) -> NativeResult<Self> {
         let mut matches = declaration
-            .records()
             .callable_requirements
             .iter()
             .enumerate()
@@ -346,21 +284,13 @@ impl SelectedCall {
     }
 
     /// Recover an owner-scoped token by ordered slot, including repeated requirements.
-    pub fn at_slot(
-        declaration: &DefinitionMetadata<NativeDeclaration>,
-        slot: usize,
-    ) -> NativeResult<Self> {
-        if declaration
-            .records()
-            .callable_requirements
-            .get(slot)
-            .is_none()
-        {
+    pub fn at_slot(declaration: &NativeDeclaration, slot: usize) -> NativeResult<Self> {
+        if declaration.callable_requirements.get(slot).is_none() {
             return Err(conflict("unknown native callable requirement slot"));
         }
         Ok(Self {
-            declaration: declaration.records().declaration,
-            definitions: declaration.definitions().clone(),
+            declaration: declaration.declaration.clone(),
+
             slot,
         })
     }
@@ -368,7 +298,7 @@ impl SelectedCall {
 
 pub struct FunctionBuilder<'a> {
     pub(crate) id: DefinitionId,
-    pub(crate) context: &'a DefinitionContext,
+
     pub(crate) concrete_results: &'a mut BTreeMap<DefinitionId, Ty>,
     pub(crate) signature: &'a mut FnDecl,
     pub(crate) requirements: &'a mut Vec<NativeCallableRequirement>,
@@ -382,17 +312,17 @@ impl FunctionBuilder<'_> {
             return Err(conflict("duplicate type parameter"));
         }
         let parameter = GenericParam {
-            owner: self.id,
+            owner: self.id.clone(),
             position: self.names.len(),
         };
-        let ty = Type::from_semantic(parameter.as_type(), &self.context.snapshot())?;
+        let ty = Type::from_semantic(parameter.as_type());
         self.names.push(name);
         self.signature.generic_params.push(parameter);
         Ok(ParameterRef { ty })
     }
 
     pub fn parameter(&mut self, name: impl Into<String>, ty: Type) -> NativeResult<()> {
-        let ty = ty.adopt(self.context)?;
+        let ty = ty.abi().clone();
         self.signature.params.push(Param {
             name: name.into(),
             ty,
@@ -402,20 +332,20 @@ impl FunctionBuilder<'_> {
     }
 
     pub fn returns(&mut self, ty: Type) -> NativeResult<()> {
-        self.signature.return_type = ty.adopt(self.context)?;
+        self.signature.return_type = ty.abi().clone();
         Ok(())
     }
 
     /// The exported result stays an interface; compilation verifies its construction.
     pub fn produces(&mut self, ty: Type) -> NativeResult<()> {
         self.concrete_results
-            .insert(self.id, ty.adopt(self.context)?);
+            .insert(self.id.clone(), ty.abi().clone());
         Ok(())
     }
 
     pub fn bound(&mut self, ty: Type, contract: AppliedTrait) -> NativeResult<()> {
-        let ty = ty.adopt(self.context)?;
-        let Ty::Trait(contract) = contract.ty().adopt(self.context)? else {
+        let ty = ty.abi().clone();
+        let Ty::Trait(contract) = contract.ty().abi().clone() else {
             unreachable!("trait input")
         };
         self.signature.bounds.push(GenericBound {
@@ -426,16 +356,12 @@ impl FunctionBuilder<'_> {
     }
 
     pub fn requires(&mut self, requirement: CallableRequirement) -> NativeResult<SelectedCall> {
-        let requirement = requirement
-            .requirement
-            .import_into(self.context, &CancellationToken::default())
-            .map_err(conflict)?
-            .into_records();
+        let requirement = requirement.requirement;
         let slot = self.requirements.len();
         self.requirements.push(requirement);
         Ok(SelectedCall {
-            declaration: self.id,
-            definitions: self.context.snapshot(),
+            declaration: self.id.clone(),
+
             slot,
         })
     }

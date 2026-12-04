@@ -61,6 +61,54 @@ fn actual_arithmetic_and_call_index_meaning_are_independently_checked() {
 }
 
 #[test]
+fn preserved_direct_edges_require_exact_callable_declarations_without_live_targets() {
+    let f = Fixture::new();
+    let owner = f.root.child(DefinitionKind::Impl, "", 0).unwrap();
+    let method = owner.child(DefinitionKind::Method, "read", 0).unwrap();
+    let other_owner = f.root.child(DefinitionKind::Impl, "", 1).unwrap();
+    let undeclared = other_owner
+        .child(DefinitionKind::Method, "read", 0)
+        .unwrap();
+    let constant = owner.child(DefinitionKind::Const, "read", 0).unwrap();
+    let direct_declarations = HashSet::from([method.clone()]);
+    let actual = f.body("caller", vec![]);
+    let mut preserved = actual.clone();
+    preserved.instructions[0].operands = vec![CanonicalOperand::Call(0)];
+    let direct = |declaration| {
+        CallRequirement::Direct(ConcreteFunctionIdentity {
+            declaration,
+            arguments: vec![],
+        })
+    };
+    preserved.requirement.calls.push(direct(method));
+    let mut evidence = UpdateEvidence {
+        source_manifest: None,
+        sources: vec![],
+        bodies: vec![preserved],
+        initializers: vec![],
+        targets: vec![],
+        selections: vec![],
+    };
+    let catalog = f.catalog();
+    let validate = |evidence: &UpdateEvidence, declarations: &HashSet<DefinitionId>| {
+        validate_executable_edges(&evidence.bodies[0], &actual, &mut f.budget()).unwrap();
+        validate_semantics(evidence, declarations, [], &catalog, &mut f.budget())
+    };
+    assert_eq!(validate(&evidence, &direct_declarations), Ok(()));
+    evidence.bodies[0].requirement.calls[0] = direct(undeclared);
+    assert_eq!(
+        validate(&evidence, &direct_declarations),
+        Err(UpdateError::InvalidEvidence)
+    );
+    // Identity membership is not enough for a non-callable kind.
+    evidence.bodies[0].requirement.calls[0] = direct(constant.clone());
+    assert_eq!(
+        validate(&evidence, &HashSet::from([constant])),
+        Err(UpdateError::InvalidEvidence)
+    );
+}
+
+#[test]
 fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
     let f = Fixture::new();
     let mut candidate = f.evidence();
@@ -68,10 +116,7 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
     let shared = f.identity("shared");
     let implementation = f.identity("implementation");
     let interface = NominalTy {
-        declaration: f
-            .context
-            .intern_child(f.root, DefinitionKind::Trait, "Marker", 0)
-            .unwrap(),
+        declaration: f.root.child(DefinitionKind::Trait, "Marker", 0).unwrap(),
         arguments: vec![],
         associated_types: Default::default(),
     };
@@ -148,22 +193,10 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
         Err(UpdateError::MissingTarget(function.clone()))
     );
     let imported = DeclarationCorrespondence::new()
-        .unwrap()
-        .import(&requests, [], &f.context.snapshot(), &f.cancel)
+        .import(&requests, [], &f.cancel)
         .unwrap();
-    assert_eq!(imported.records().interfaces[0].method_slot, 0);
-    assert_eq!(
-        imported
-            .definitions()
-            .resolve(imported.records().functions[0].declaration)
-            .unwrap()
-            .to_name(),
-        f.context
-            .snapshot()
-            .resolve(function.declaration)
-            .unwrap()
-            .to_name()
-    );
+    assert_eq!(imported.interfaces[0].method_slot, 0);
+    assert_eq!(imported.functions[0].declaration, function.declaration);
     // Simulate the existing planner supplying the batch; no second demand solver.
     candidate.bodies.push(f.body("requested", vec![]));
     candidate.targets.push(CurrentTarget {
@@ -182,7 +215,7 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
     });
     candidate.bodies.push(body);
     let next = publication_demands(&candidate, &mut budget).unwrap();
-    let envelope = union_demands(&envelope, &next, &f.context.snapshot(), &mut budget).unwrap();
+    let envelope = union_demands(&envelope, &next, &mut budget).unwrap();
     let methods = [ConstructionMethod {
         interface,
         receiver: ty.clone(),
@@ -256,8 +289,7 @@ fn unknown_preserves_uncalled_published_targets_without_freezing_bodies() {
         Err(UpdateError::MissingBody(added_identity)),
     );
     let published = publication_demands(&candidate, &mut f.budget()).unwrap();
-    let demands =
-        union_demands(&history, &published, &f.context.snapshot(), &mut f.budget()).unwrap();
+    let demands = union_demands(&history, &published, &mut f.budget()).unwrap();
     check_coverage(
         &demands,
         &coverage(&candidate),
@@ -274,7 +306,7 @@ fn checked_shared_native_registration_and_unknown_callbacks_are_supported() {
     let identity = f.identity("native");
     let binding = f.identity("native_binding").declaration;
     let parameter = GenericParam {
-        owner: identity.declaration,
+        owner: identity.declaration.clone(),
         position: 0,
     };
     let signature = Signature {
@@ -289,10 +321,10 @@ fn checked_shared_native_registration_and_unknown_callbacks_are_supported() {
             bounds: vec![],
         }),
         instance: ConcreteFunctionIdentity {
-            declaration: identity.declaration,
+            declaration: identity.declaration.clone(),
             arguments: vec![parameter.as_type()],
         },
-        binding,
+        binding: binding.clone(),
         signature: signature.clone(),
         requirements: vec![],
         callables: vec![],
@@ -300,12 +332,12 @@ fn checked_shared_native_registration_and_unknown_callbacks_are_supported() {
     let declaration = NativeDeclaration {
         path_operation: None,
         concrete_result: None,
-        declaration: identity.declaration,
+        declaration: identity.declaration.clone(),
         function: FnDecl {
             host_policy: None,
             method_policy: MethodPolicy::default(),
             name: "native".into(),
-            implementation: CallableImplementation::Native(binding),
+            implementation: CallableImplementation::Native(binding.clone()),
             generic_params: vec![parameter],
             bounds: vec![],
             params: vec![],
@@ -326,18 +358,36 @@ fn checked_shared_native_registration_and_unknown_callbacks_are_supported() {
             signature,
             operations: vec![],
         })));
-    let definitions = f.context.snapshot();
-    let catalog =
-        ProofCatalog::new(vec![], [], [], [&declaration], &definitions, &f.cancel).unwrap();
-    validate_semantics(&candidate, [&native], &catalog, &mut f.budget()).unwrap();
+    let catalog = ProofCatalog::new(vec![], [], [], [&declaration], &f.cancel).unwrap();
+    let direct_declarations = f.direct_declarations();
+    validate_semantics(
+        &candidate,
+        &direct_declarations,
+        [&native],
+        &catalog,
+        &mut f.budget(),
+    )
+    .unwrap();
     assert_eq!(
-        validate_semantics(&candidate, [], &catalog, &mut f.budget()),
+        validate_semantics(
+            &candidate,
+            &direct_declarations,
+            [],
+            &catalog,
+            &mut f.budget()
+        ),
         Err(UpdateError::MissingNative(native.instance.clone()))
     );
     let mut invalid = native.clone();
     invalid.binding = identity.declaration;
     assert_eq!(
-        validate_semantics(&candidate, [&native, &invalid], &catalog, &mut f.budget()),
+        validate_semantics(
+            &candidate,
+            &direct_declarations,
+            [&native, &invalid],
+            &catalog,
+            &mut f.budget()
+        ),
         Err(UpdateError::InvalidEvidence)
     );
     let envelope = publication_demands(&candidate, &mut f.budget()).unwrap();
@@ -421,14 +471,11 @@ fn symbolic_forwarding_uses_verified_binder_authority_not_an_empty_dependency_cl
     let mut candidate = f.evidence();
     let mut body = f.body("erase", vec![]);
     let parameter = GenericParam {
-        owner: body.requirement.origin.declaration,
+        owner: body.requirement.origin.declaration.clone(),
         position: 0,
     };
     let interface = NominalTy {
-        declaration: f
-            .context
-            .intern_child(f.root, DefinitionKind::Trait, "Tag", 0)
-            .unwrap(),
+        declaration: f.root.child(DefinitionKind::Trait, "Tag", 0).unwrap(),
         arguments: vec![],
         associated_types: Default::default(),
     };
@@ -462,17 +509,23 @@ fn symbolic_forwarding_uses_verified_binder_authority_not_an_empty_dependency_cl
         associated_consts: vec![],
         methods: vec![],
     };
-    let definitions = f.context.snapshot();
     let catalog = ProofCatalog::new(
         vec![],
         [],
         [(interface.declaration, &contract)],
         [],
-        &definitions,
         &f.cancel,
     )
     .unwrap();
-    validate_semantics(&candidate, [], &catalog, &mut f.budget()).unwrap();
+    let direct_declarations = f.direct_declarations();
+    validate_semantics(
+        &candidate,
+        &direct_declarations,
+        [],
+        &catalog,
+        &mut f.budget(),
+    )
+    .unwrap();
     let envelope = publication_demands(&candidate, &mut f.budget()).unwrap();
     check_coverage(&envelope, &coverage(&candidate), &catalog, &mut f.budget()).unwrap();
     candidate
@@ -486,7 +539,13 @@ fn symbolic_forwarding_uses_verified_binder_authority_not_an_empty_dependency_cl
         .bounds
         .clear();
     assert_eq!(
-        validate_semantics(&candidate, [], &catalog, &mut f.budget()),
+        validate_semantics(
+            &candidate,
+            &direct_declarations,
+            [],
+            &catalog,
+            &mut f.budget()
+        ),
         Err(UpdateError::InvalidEvidence)
     );
 }

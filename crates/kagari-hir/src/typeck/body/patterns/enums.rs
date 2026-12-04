@@ -77,7 +77,7 @@ impl BodyChecker<'_> {
                 .iter()
                 .map(|&slot| variant.payload[slot].instantiate(&substitution))
                 .collect();
-            Ok((variant.id, slots, types))
+            Ok((variant.id.clone(), slots, types))
         })();
         match checked {
             Ok((variant, slots, types)) => {
@@ -89,7 +89,7 @@ impl BodyChecker<'_> {
             }
             Err(reason) => self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
-                    expected: expected.display_name(self.declarations.definitions()),
+                    expected: expected.display_name(),
                     found: reason,
                 })
                 .with_span(
@@ -123,7 +123,7 @@ impl BodyChecker<'_> {
             .diagnostic_span();
         let mismatch = || {
             Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
-                expected: expected.display_name(self.declarations.definitions()),
+                expected: expected.display_name(),
                 found: format!("enum variant `{path}`"),
             })
             .with_span(span)

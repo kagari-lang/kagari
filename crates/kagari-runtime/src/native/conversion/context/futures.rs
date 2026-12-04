@@ -121,7 +121,7 @@ impl<'call> ConversionContext<'call> {
             .runtime
             .native_entries
             .storage
-            .get_id(nominal.declaration)
+            .get(&nominal.declaration)
             .cloned()
             .ok_or_else(|| RuntimeError::module_validation("Future storage registration"))?;
         if storage.descriptor().layout() != NativeStorageLayout::Future {

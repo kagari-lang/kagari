@@ -49,8 +49,7 @@ fn payload_errors_preserve_later_types_and_neighbor_queries() {
     );
     let snapshot = analyze(&mut db, &sources);
     let analysis = snapshot.file(file).unwrap();
-    let authoring_facts = analysis.to_unverified(&Default::default()).unwrap();
-    let facts = authoring_facts.records().facts();
+    let facts = analysis.result().facts();
     let variants = &facts.lowered.module.enums[0].variants;
     assert_eq!(
         variants.iter().map(|v| v.payload.len()).collect::<Vec<_>>(),

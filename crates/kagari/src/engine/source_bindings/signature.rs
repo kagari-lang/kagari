@@ -4,7 +4,7 @@ use super::{
     BindingError,
     target::{OwnedTarget, SelectedTarget},
 };
-use kagari_common::{cancellation::CancellationToken, identity::metadata::DefinitionMetadata};
+use kagari_common::cancellation::CancellationToken;
 use kagari_hir::{
     analysis::signatures::FileSignatures,
     compile_input::{native::checked_native_signature, program::AdmissionError},
@@ -18,7 +18,7 @@ pub(super) fn project(
     target: &OwnedTarget,
     selected: &SelectedTarget,
     cancel: &CancellationToken,
-) -> Result<DefinitionMetadata<FnDecl>, BindingError> {
+) -> Result<FnDecl, BindingError> {
     let owner = file.source().module_identity();
     let invalid = || target.invalid_signature(owner);
     let header = file
@@ -28,11 +28,11 @@ pub(super) fn project(
         .get(selected.function.index())
         .filter(|header| header.id == selected.function)
         .ok_or_else(invalid)?;
-    let id = *file
+    let id = file
         .declarations()
         .definition(ResolvedName::Function(selected.function))
         .ok_or_else(invalid)?;
-    if file.definitions().parent(id).ok().flatten() != Some(selected.parent) {
+    if id.parent() != Some(&selected.parent) {
         return Err(invalid());
     }
     if !matches!(header.implementation, FunctionImplementation::Native(_)) {

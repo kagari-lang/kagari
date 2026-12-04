@@ -19,7 +19,7 @@ use crate::{
         conversion::arguments::ArgumentValues,
         declarations::{CallableRequirement, MethodDecl, SelectedCall},
         typed::NativeContext,
-        types::{Type, same_definition},
+        types::Type,
     },
     session::ExecutionEvent,
     value::{
@@ -29,9 +29,7 @@ use crate::{
     },
 };
 use kagari_bytecode::module::CallableTarget;
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
     callable::CallableImplementation,
     declaration::{FnDecl, NativeDeclaration, requirement::NativeCallableRequirement},
@@ -52,9 +50,8 @@ enum Provenance {
     Authored,
     DeclaredAuthored,
     Sealed,
-    ImportedSealed,
     ForeignTarget,
-    ForeignScope,
+    ForeignName,
 }
 
 #[derive(Clone, Default)]
@@ -77,8 +74,8 @@ impl Counts {
 struct Adapter {
     provenance: Provenance,
     token: SelectedCall,
-    target: DefinitionMetadata<NativeDeclaration>,
-    authored_requirement: DefinitionMetadata<NativeCallableRequirement>,
+    target: NativeDeclaration,
+    authored_requirement: NativeCallableRequirement,
     counts: Counts,
 }
 
@@ -86,7 +83,7 @@ impl NativeAdapter<(), ()> for Adapter {
     fn prepare(
         self,
         authored: &FnDecl,
-        catalog: &DeclarationCatalog,
+        _catalog: &DeclarationCatalog,
     ) -> NativeResult<NativeBinding> {
         self.counts.prepares.fetch_add(1, Ordering::SeqCst);
         assert_eq!(authored.name, "answer");
@@ -96,7 +93,7 @@ impl NativeAdapter<(), ()> for Adapter {
             authored.generic_params.is_empty(),
             "adapter receives authored, not template binders"
         );
-        let authored_owner = self.token.declaration;
+        let authored_owner = self.token.declaration.clone();
         let token = self.token;
         let defaults = self.counts.defaults;
         let entry = move |cx: &mut NativeContext<'_>, (value,): (i32,)| {
@@ -107,18 +104,13 @@ impl NativeAdapter<(), ()> for Adapter {
         match self.provenance {
             Provenance::Authored => Ok(NativeBinding::contextual(1, entry)),
             Provenance::DeclaredAuthored => {
-                let declaration = DefinitionMetadata::checked(
-                    catalog.definitions(),
-                    NativeDeclaration {
-                        declaration: authored_owner,
-                        path_operation: None,
-                        function: authored.clone(),
-                        concrete_result: None,
-                        callable_requirements: vec![self.authored_requirement.records().clone()],
-                    },
-                    &Default::default(),
-                )
-                .map_err(conflict)?;
+                let declaration = NativeDeclaration {
+                    declaration: authored_owner,
+                    path_operation: None,
+                    function: authored.clone(),
+                    concrete_result: None,
+                    callable_requirements: vec![self.authored_requirement.clone()],
+                };
                 Ok(NativeBinding::declared(&declaration, entry))
             }
             _ => Ok(NativeBinding::declared(&self.target, entry)),
@@ -134,18 +126,18 @@ fn assembly(provenance: Provenance, counts: Counts) -> NativeResult<ModuleAssemb
     let mut set = ModuleSetBuilder::new(&DeclarationCatalog::default())?;
     set.add(ModuleDefinition::new(owner(), move |module| {
         let interface_id = module.definition(DefinitionKind::Trait, "Run")?;
-        let base_id = module.member(interface_id, DefinitionKind::Method, "base")?;
-        module.member(interface_id, DefinitionKind::Method, "answer")?;
-        let base = module.trait_method(interface_id, MethodDecl::instance("base").returns(Type::i32()))?;
-        let interface = module.define_trait("Run", 0, |record, _| {
+        let base_id = module.member(interface_id.clone(), DefinitionKind::Method, "base")?;
+        module.member(interface_id.clone(), DefinitionKind::Method, "answer")?;
+        let base = module.trait_method(interface_id.clone(), MethodDecl::instance("base").returns(Type::i32()))?;
+        let interface = module.define_trait("Run", 0, |record| {
             record.methods.push(base);
             Ok(())
         })?;
-        let requirement = DefinitionMetadata::checked(module.definitions(), NativeCallableRequirement {
-            receiver: Ty::SelfType(interface_id),
+        let requirement = NativeCallableRequirement {
+            receiver: Ty::SelfType(interface_id.clone()),
             interface: NominalTy { declaration: interface_id, arguments: vec![], associated_types: BTreeMap::new() },
             member: base_id, arguments: vec![],
-        }, &Default::default()).map_err(conflict)?;
+        };
         let configured_requirement = requirement.clone();
         let token = Rc::new(RefCell::new(None));
         let configured_token = token.clone();
@@ -159,33 +151,27 @@ fn assembly(provenance: Provenance, counts: Counts) -> NativeResult<ModuleAssemb
                 .implementation_with(move |preparation| {
                     factory_counts.factories.fetch_add(1, Ordering::SeqCst);
                     let sealed = preparation.declaration();
-                    let records = sealed.records();
-                    assert!(matches!(records.function.implementation, CallableImplementation::Native(id) if id == records.declaration));
+                    let records = sealed;
+                    assert!(matches!(&records.function.implementation, CallableImplementation::Native(id) if id == &records.declaration));
                     assert_eq!(records.function.generic_params.len(), 1);
                     assert_eq!(records.callable_requirements.len(), 1);
-                    assert_eq!(preparation.catalog().declarations.get_id(records.declaration), Some(records));
+                    assert_eq!(preparation.catalog().declarations.get(&records.declaration), Some(records));
                     let target = match provenance {
-                        Provenance::ImportedSealed | Provenance::ForeignScope => {
-                            let context = DefinitionContext::new().map_err(conflict)?;
-                            let imported = sealed.import_into(&context, &Default::default()).map_err(conflict)?;
-                            if matches!(provenance, Provenance::ForeignScope) {
-                                let root = context.intern_root(&ModuleIdentity::new("foreign", ["tokens"]).unwrap()).map_err(conflict)?;
-                                let foreign = context.intern_child(root, DefinitionKind::Function, "answer", 0).map_err(conflict)?;
-                                let mut records = imported.into_records();
-                                records.declaration = foreign;
-                                DefinitionMetadata::checked(context.snapshot(), records, &Default::default()).map_err(conflict)?
-                            } else { imported }
+                        Provenance::ForeignName => {
+                            let root = DefinitionId::root(ModuleIdentity::new("foreign", ["tokens"]).unwrap()).map_err(conflict)?;
+                            let mut target = sealed.clone();
+                            target.declaration = root.child(DefinitionKind::Function, "answer", 0).map_err(conflict)?;
+                            target
                         }
                         Provenance::ForeignTarget => {
-                            let other = preparation.catalog().declarations.values()
+                            preparation.catalog().declarations.values()
                                 .find(|declaration| declaration.declaration != records.declaration)
-                                .expect("a different real native target").clone();
-                            DefinitionMetadata::checked(sealed.definitions().clone(), other, &Default::default()).map_err(conflict)?
+                                .expect("a different real native target").clone()
                         }
                         _ => sealed.clone(),
                     };
                     let token = match provenance {
-                        Provenance::Sealed | Provenance::ImportedSealed => SelectedCall::from_declaration(&target, &target.records().callable_requirements[0])?,
+                        Provenance::Sealed => SelectedCall::from_declaration(&target, &target.callable_requirements[0])?,
                         _ => token.borrow().as_ref().expect("configured authored token").clone(),
                     };
                     Ok(Adapter { provenance, token, target, authored_requirement: requirement, counts: factory_counts })
@@ -293,23 +279,22 @@ fn authored_and_sealed_tokens_execute_the_actual_selected_default_call() {
         Provenance::Authored,
         Provenance::DeclaredAuthored,
         Provenance::Sealed,
-        Provenance::ImportedSealed,
     ] {
         let counts = Counts::default();
         let assembly = assembly(provenance, counts.clone()).unwrap();
         let snapshot = assembly.declarations();
         counts.assert(0, 0, 0, 0);
-        let default = &snapshot.modules()[0].records().traits[0].methods[1];
+        let default = &snapshot.modules()[0].traits[0].methods[1];
         assert_eq!(default.implementation, CallableImplementation::Script);
         let module = &snapshot.modules()[0];
-        let method = module.records().script_bodies.values().next().unwrap();
+        let method = module.script_bodies.values().next().unwrap();
         let kagari_types::declaration::script::ScriptExpr::Call { callee, .. } = method else {
             panic!("ordinary default call")
         };
-        let kagari_types::declaration::script::ScriptExpr::Definition(template) = **callee else {
+        let kagari_types::declaration::script::ScriptExpr::Definition(template) = &**callee else {
             panic!("declared helper")
         };
-        let definitions = snapshot.modules()[0].definitions();
+
         let modules = assembly.into_modules().unwrap();
         counts.assert(1, 1, 0, 0);
         let bytecode = authored::compile(
@@ -334,14 +319,7 @@ fn authored_and_sealed_tokens_execute_the_actual_selected_default_call() {
                     .bytecode
                     .native_imports
                     .iter()
-                    .position(|import| {
-                        same_definition(
-                            import.instance.declaration,
-                            owner.definitions(),
-                            template,
-                            definitions,
-                        )
-                    })
+                    .position(|import| &import.instance.declaration == template)
                     .map(|slot| (owner, slot))
             })
             .expect("compiler-selected default import");
@@ -355,7 +333,7 @@ fn authored_and_sealed_tokens_execute_the_actual_selected_default_call() {
 
 #[test]
 fn foreign_requirement_owners_are_rejected_before_default_execution() {
-    for provenance in [Provenance::ForeignTarget, Provenance::ForeignScope] {
+    for provenance in [Provenance::ForeignTarget, Provenance::ForeignName] {
         let counts = Counts::default();
         let assembly = assembly(provenance, counts.clone()).unwrap();
         let snapshot = assembly.declarations();

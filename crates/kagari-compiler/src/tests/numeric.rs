@@ -7,7 +7,7 @@ use kagari_bytecode::{
     instruction::{BinaryOp, BytecodeInstruction, CallTarget},
     program::verify_program,
 };
-use kagari_common::identity::{DefinitionKind, map::DefinitionContext};
+use kagari_common::identity::DefinitionKind;
 use kagari_contract::{
     callable::witness::OperationWitness,
     native_import::callables::NativeCallableOrigin,
@@ -80,26 +80,15 @@ fn shared_associated_output_preserves_primitive_and_distinct_custom_results() {
         let checked = common::program_ok(source);
         match lower_program_to_mir(&compilation(&checked), &Default::default()) {
             Ok(mir) => {
-                let context = DefinitionContext::new().unwrap();
-                let program = common::adopt_bytecode(
-                    &context,
-                    lower_program_to_bytecode(&mir, &Default::default())
-                        .map(|program| program.into_unverified())
-                        .unwrap(),
-                );
-                let artifact = KbcArtifact::from_program(
-                    program,
-                    Default::default(),
-                    &context,
-                    &Default::default(),
-                )
-                .unwrap();
-                let decoded =
-                    KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap())
-                        .map(|metadata| common::adopt(&context, metadata))
+                let program = lower_program_to_bytecode(&mir, &Default::default())
+                    .map(|program| program.into_unverified())
+                    .unwrap();
+                let artifact =
+                    KbcArtifact::from_program(program, Default::default(), &Default::default())
                         .unwrap();
+                let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
                 decoded
-                    .validate_for_loader(&Default::default(), &context, &Default::default())
+                    .validate_for_loader(&Default::default(), &Default::default())
                     .unwrap();
             }
             Err(error) => failures.push(format!("{name}: {error:?}")),
@@ -110,7 +99,6 @@ fn shared_associated_output_preserves_primitive_and_distinct_custom_results() {
 
 #[test]
 fn shared_arithmetic_preserves_source_width_and_checks_callable_evidence() {
-    let context = DefinitionContext::new().unwrap();
     for (protocol, operator, operation) in [
         (Protocol::Neg, "-", IntegerOp::CheckedSub),
         (Protocol::Add, "+", IntegerOp::CheckedAdd),
@@ -148,7 +136,7 @@ fn shared_arithmetic_preserves_source_width_and_checks_callable_evidence() {
              }}",
             protocol.name(),
         );
-        let program = common::adopt_bytecode(&context, common::bytecode_ok(&source));
+        let program = common::bytecode_ok(&source);
         let function = program.modules[program.root.index()]
             .functions
             .iter()
@@ -174,7 +162,6 @@ fn shared_arithmetic_preserves_source_width_and_checks_callable_evidence() {
             BytecodeInstruction::Binary { .. } | BytecodeInstruction::Unary { .. }
         )));
 
-        let definitions = context.snapshot();
         let required = function
             .metadata
             .semantic
@@ -194,13 +181,12 @@ fn shared_arithmetic_preserves_source_width_and_checks_callable_evidence() {
         let proof = ProofCatalog::new(
             vec![],
             [],
-            [(required.interface.declaration, contract)],
+            [(required.interface.declaration.clone(), contract)],
             [],
-            &definitions,
             &Default::default(),
         )
         .unwrap();
-        let expected = adapter_contract(required, &definitions).unwrap().1;
+        let expected = adapter_contract(required).unwrap().1;
         assert_eq!(
             proof
                 .implicit_callable_signature(required, &[], &Default::default())
@@ -232,7 +218,7 @@ fn shared_arithmetic_preserves_source_width_and_checks_callable_evidence() {
                     forged
                         .interface
                         .associated_types
-                        .insert(forged.member, forged.receiver.clone());
+                        .insert(forged.member.clone(), forged.receiver.clone());
                 }
                 2 => forged.interface.arguments.push(forged.receiver.clone()),
                 3 => {
@@ -243,15 +229,20 @@ fn shared_arithmetic_preserves_source_width_and_checks_callable_evidence() {
                     }
                 }
                 4 => forged.arguments.push(forged.receiver.clone()),
-                5 => forged.member = *forged.interface.associated_types.keys().next().unwrap(),
+                5 => {
+                    forged.member = forged
+                        .interface
+                        .associated_types
+                        .keys()
+                        .next()
+                        .unwrap()
+                        .clone()
+                }
                 6 => {
-                    forged.member = context
-                        .intern_child(
-                            forged.interface.declaration,
-                            DefinitionKind::Method,
-                            "forged",
-                            0,
-                        )
+                    forged.member = forged
+                        .interface
+                        .declaration
+                        .child(DefinitionKind::Method, "forged", 0)
                         .unwrap();
                 }
                 7 => {
@@ -262,7 +253,7 @@ fn shared_arithmetic_preserves_source_width_and_checks_callable_evidence() {
                     for output in forged.interface.associated_types.values_mut() {
                         *output = forged.receiver.clone();
                     }
-                    assert!(adapter_contract(&forged, &definitions).is_some());
+                    assert!(adapter_contract(&forged).is_some());
                 }
                 _ => unreachable!(),
             }
@@ -293,13 +284,12 @@ fn shared_arithmetic_preserves_source_width_and_checks_callable_evidence() {
             })
             .unwrap();
         operations.clear();
-        assert!(verify_program(&missing, &context.snapshot(), &Default::default()).is_err());
+        assert!(verify_program(&missing, &Default::default()).is_err());
     }
 }
 
 #[test]
 fn narrow_arithmetic_retains_source_width_without_assert_expansion() {
-    let context = DefinitionContext::new().unwrap();
     for (name, input) in [
         ("i8", BuiltinType::I8),
         ("i16", BuiltinType::I16),
@@ -318,7 +308,7 @@ fn narrow_arithmetic_retains_source_width_without_assert_expansion() {
                 "fn calc(a: {name}, b: {name}) -> {name} {{ a {operator} b }}
                  fn main() -> {name} {{ calc(6{name}, 3{name}) }}"
             );
-            let program = common::adopt_bytecode(&context, common::bytecode_ok(&source));
+            let program = common::bytecode_ok(&source);
             let function = program.modules[program.root.index()]
                 .functions
                 .iter()
@@ -357,7 +347,7 @@ fn narrow_arithmetic_retains_source_width_without_assert_expansion() {
                 .unwrap();
             let original = *operation;
             operation.rhs = Some(BuiltinType::F32);
-            assert!(verify_program(&malformed, &context.snapshot(), &Default::default()).is_err());
+            assert!(verify_program(&malformed, &Default::default()).is_err());
             let operation = malformed.modules[malformed.root.index()]
                 .functions
                 .iter_mut()
@@ -373,21 +363,17 @@ fn narrow_arithmetic_retains_source_width_without_assert_expansion() {
             *operation = original;
             operation.input = BuiltinType::I64;
             operation.rhs = Some(BuiltinType::I64);
-            assert!(verify_program(&malformed, &context.snapshot(), &Default::default()).is_err());
+            assert!(verify_program(&malformed, &Default::default()).is_err());
         }
     }
 }
 
 #[test]
 fn narrow_negation_uses_the_checked_source_domain() {
-    let context = DefinitionContext::new().unwrap();
     for (name, input) in [("i8", BuiltinType::I8), ("i16", BuiltinType::I16)] {
-        let program = common::adopt_bytecode(
-            &context,
-            common::bytecode_ok(&format!(
-                "fn neg(a: {name}) -> {name} {{ -a }} fn main() -> {name} {{ neg(6{name}) }}"
-            )),
-        );
+        let program = common::bytecode_ok(&format!(
+            "fn neg(a: {name}) -> {name} {{ -a }} fn main() -> {name} {{ neg(6{name}) }}"
+        ));
         let function = program.modules[program.root.index()]
             .functions
             .iter()

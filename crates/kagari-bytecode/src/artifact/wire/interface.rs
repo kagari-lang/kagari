@@ -1,4 +1,5 @@
 //! File-local interface tables, parent mappings and result adapters.
+use crate::artifact::wire::definition_error;
 use crate::module::{
     CallableTarget, InterfaceMethodSlot, InterfaceParentRecord, InterfaceResultAdapter,
     InterfaceTableRecord, InterfaceViewRecord,
@@ -6,9 +7,8 @@ use crate::module::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
-        wire::PortableDefinitionRef,
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
 use kagari_contract::types::wire::module::ConcreteFunctionIdentityRecord;
@@ -35,7 +35,7 @@ impl InterfaceTableRecordWire {
         value: &InterfaceTableRecord,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             view: value
@@ -47,10 +47,12 @@ impl InterfaceTableRecordWire {
                 .arguments
                 .iter()
                 .map(|value| {
-                    Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                    Ok::<_, DefinitionReferenceError>(WireType::encode(value, encoding, cancel)?)
                 })
                 .collect::<Result<_, _>>()?,
-            declaration: encoding.reference(value.declaration)?,
+            declaration: encoding
+                .reference(&value.declaration)
+                .map_err(definition_error)?,
             methods: value
                 .methods
                 .iter()
@@ -70,7 +72,7 @@ impl InterfaceTableRecordWire {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<InterfaceTableRecord, DefinitionMappingError> {
+    ) -> Result<InterfaceTableRecord, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(InterfaceTableRecord {
             view: self
@@ -80,9 +82,11 @@ impl InterfaceTableRecordWire {
             arguments: self
                 .arguments
                 .into_iter()
-                .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                 .collect::<Result<_, _>>()?,
-            declaration: decoding.resolve(self.declaration)?,
+            declaration: decoding
+                .resolve(self.declaration)
+                .map_err(definition_error)?,
             methods: self
                 .methods
                 .into_iter()
@@ -112,7 +116,7 @@ impl InterfaceParentRecordWire {
         value: &InterfaceParentRecord,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             interface: NominalTyRecord::encode(&value.interface, encoding, cancel)?,
@@ -131,7 +135,7 @@ impl InterfaceParentRecordWire {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<InterfaceParentRecord, DefinitionMappingError> {
+    ) -> Result<InterfaceParentRecord, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(InterfaceParentRecord {
             interface: self.interface.decode(decoding, cancel)?,
@@ -156,7 +160,7 @@ impl InterfaceViewRecordWire {
         value: &InterfaceViewRecord,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             interface: NominalTyRecord::encode(&value.interface, encoding, cancel)?,
@@ -174,7 +178,7 @@ impl InterfaceViewRecordWire {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<InterfaceViewRecord, DefinitionMappingError> {
+    ) -> Result<InterfaceViewRecord, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(InterfaceViewRecord {
             interface: self.interface.decode(decoding, cancel)?,
@@ -201,10 +205,12 @@ impl InterfaceResultAdapterRecord {
         value: &InterfaceResultAdapter,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
-            method: encoding.reference(value.method)?,
+            method: encoding
+                .reference(&value.method)
+                .map_err(definition_error)?,
             implementation: ConcreteFunctionIdentityRecord::encode(
                 &value.implementation,
                 encoding,
@@ -219,10 +225,10 @@ impl InterfaceResultAdapterRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<InterfaceResultAdapter, DefinitionMappingError> {
+    ) -> Result<InterfaceResultAdapter, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(InterfaceResultAdapter {
-            method: decoding.resolve(self.method)?,
+            method: decoding.resolve(self.method).map_err(definition_error)?,
             implementation: self.implementation.decode(decoding, cancel)?,
         })
     }
@@ -244,16 +250,18 @@ impl InterfaceMethodSlotRecord {
         value: &InterfaceMethodSlot,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
-            method: encoding.reference(value.method)?,
+            method: encoding
+                .reference(&value.method)
+                .map_err(definition_error)?,
             target: value.target,
             arguments: value
                 .arguments
                 .iter()
                 .map(|value| {
-                    Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                    Ok::<_, DefinitionReferenceError>(WireType::encode(value, encoding, cancel)?)
                 })
                 .collect::<Result<_, _>>()?,
         })
@@ -265,15 +273,15 @@ impl InterfaceMethodSlotRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<InterfaceMethodSlot, DefinitionMappingError> {
+    ) -> Result<InterfaceMethodSlot, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(InterfaceMethodSlot {
-            method: decoding.resolve(self.method)?,
+            method: decoding.resolve(self.method).map_err(definition_error)?,
             target: self.target,
             arguments: self
                 .arguments
                 .into_iter()
-                .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                 .collect::<Result<_, _>>()?,
         })
     }

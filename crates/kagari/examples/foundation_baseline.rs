@@ -1,6 +1,5 @@
 //! Reproducible foundation throughput and code-sharing baseline.
 //! Run with `cargo run --release -p kagari --example foundation_baseline --features stdlib`.
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
 use std::{hint::black_box, sync::Arc, time::Instant};
 
 use kagari::engine::{KagariEngine, source::ArtifactOptions};
@@ -65,15 +64,10 @@ fn main() {
             ArtifactOptions::default(),
         )
         .unwrap();
-    let code_image_bytes = artifact
-        .records()
-        .to_bytes(artifact.definitions())
-        .unwrap()
-        .len();
-    let definitions = DefinitionContext::new().unwrap();
-    let (table, records) = artifact.into_parts();
-    let program = DefinitionMetadata::checked(table, records.program, &Default::default()).unwrap();
-    let verified = VerifiedProgram::new(program, &definitions).unwrap();
+    let code_image_bytes = artifact.to_bytes().unwrap().len();
+    let records = artifact;
+    let program = records.program;
+    let verified = VerifiedProgram::new(program, &Default::default()).unwrap();
     let mut first_runtime = engine.native_installation().runtime(Default::default());
     let mut second_runtime = engine.native_installation().runtime(Default::default());
     let first_loaded = first_runtime

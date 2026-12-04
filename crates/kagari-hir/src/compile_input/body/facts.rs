@@ -18,7 +18,7 @@ use crate::{
     },
     types::{NominalType, TypeId},
 };
-use kagari_common::{identity::table::DefinitionId, span::Span};
+use kagari_common::{identity::definition::DefinitionId, span::Span};
 
 /// Recorded operation selections for one expression in an admitted body.
 ///
@@ -95,7 +95,7 @@ impl<'a> CheckedBodyInput<'a> {
         self.expression(id)?;
         Some(ExpressionFacts {
             ty: self.types.expr_type(id),
-            result_type: self.types.coerced_expr_type(self.definitions, id),
+            result_type: self.types.coerced_expr_type(id),
             binding: self.names.expr_resolution(id),
             call: self.types.call_resolution(id),
             scalar: self.types.scalar_value(id),

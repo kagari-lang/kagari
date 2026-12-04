@@ -9,8 +9,6 @@ use crate::{
 };
 use std::sync::Arc;
 
-mod mapping;
-
 /// Signature and body facts produced by type checking, alongside external diagnostics.
 ///
 /// Error types can remain in a recovered result; [`crate::AnalysisResult`] owns diagnostics and

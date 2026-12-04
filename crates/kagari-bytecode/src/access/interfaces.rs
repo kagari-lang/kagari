@@ -4,7 +4,6 @@ use crate::{
     module::{BytecodeFunction, BytecodeModule},
     program::ModuleRef,
 };
-use kagari_common::identity::table::DefinitionTable;
 use kagari_contract::types::PublicItem;
 use kagari_types::ty::Ty;
 
@@ -18,7 +17,6 @@ pub(super) fn construction_types<'a>(
     target: &ConstructionTarget,
     function: &BytecodeFunction,
     owner: &impl Fn(ModuleRef) -> Option<&'a BytecodeModule>,
-    definitions: &DefinitionTable,
 ) -> Option<ConstructionTypes> {
     match target {
         ConstructionTarget::Bound(required) => Some(ConstructionTypes {
@@ -44,7 +42,6 @@ pub(super) fn construction_types<'a>(
                             .generic
                             .as_ref()
                             .map_or(&[], |body| body.parameters.as_slice()),
-                        definitions,
                     )
                 }
                 _ => None,

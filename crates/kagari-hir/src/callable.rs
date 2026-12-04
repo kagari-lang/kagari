@@ -74,5 +74,3 @@ impl CallableSignature for TypedFunction {
         Some(&self.bounds)
     }
 }
-
-mod mapping;

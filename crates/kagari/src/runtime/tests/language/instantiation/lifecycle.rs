@@ -38,7 +38,7 @@ fn instance_limits_report_revision_owned_diagnostics_without_poisoning_compilati
     );
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     assert_eq!(
-        artifact.records().program.modules[artifact.records().program.root.index()]
+        artifact.program.modules[artifact.program.root.index()]
             .functions
             .len(),
         2

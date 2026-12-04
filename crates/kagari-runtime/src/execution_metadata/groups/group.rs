@@ -8,7 +8,7 @@ use crate::{
     frame::types::{bindings::AssociatedInterface, compatibility::TypeIdentity},
     resource::ResourceState,
 };
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_types::{declaration::requirement::NativeCallableRequirement, ty::NominalTy};
 use std::{collections::HashMap, sync::Arc};
 
@@ -79,7 +79,7 @@ impl OperationGroup {
             receiver_slots[slot].get_or_insert(position);
             methods
                 .members
-                .entry(operation.requirement_key.member)
+                .entry(operation.requirement_key.member.clone())
                 .or_insert(position);
         }
         Ok(Self {

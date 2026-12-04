@@ -23,7 +23,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, table::DefinitionId},
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use smallvec::SmallVec;
@@ -52,7 +52,7 @@ pub(super) fn prepare(
     for item in &lowered.module.traits {
         let mut names = HashSet::default();
         for member in &item.associated_types {
-            let DeclarationId::Definition(member_id) = declarations
+            let DeclarationId::Definition(member_id) = &declarations
                 .associated_type(member.name_ref)
                 .expect("collected associated type")
                 .id
@@ -92,7 +92,9 @@ pub(super) fn prepare(
             );
             if !member.generic_params.is_empty() {
                 let inputs = family_inputs(&lowered.module, member, declarations, table);
-                table.associated_type_parameters.insert(member_id, inputs);
+                table
+                    .associated_type_parameters
+                    .insert(member_id.clone(), inputs);
             } else if !member.parameter_bounds.is_empty() {
                 diagnostics.push(error(
                     member,
@@ -120,7 +122,7 @@ pub(super) fn prepare(
                 .iter()
                 .filter_map(|bound| table.constraint(bound.ty))
                 .collect();
-            table.associated_bounds.insert(member_id, bounds);
+            table.associated_bounds.insert(member_id.clone(), bounds);
         }
     }
     for item in &lowered.module.impls {
@@ -158,7 +160,7 @@ pub(super) fn prepare(
         let mut names = HashSet::default();
         for member in &item.associated_types {
             let is_declared = declared.contains(&member.name);
-            let DeclarationId::Definition(member_id) = declarations
+            let DeclarationId::Definition(member_id) = &declarations
                 .associated_type(member.name_ref)
                 .expect("collected associated type")
                 .id
@@ -250,19 +252,19 @@ pub(super) fn prepare(
                     );
                 }
                 if member.generic_params.is_empty() {
-                    if let Some(target) = declarations.definitions().lookup_child(
-                        interface.declaration,
+                    if let Some(target) = declarations.member(
+                        &interface.declaration,
                         DefinitionKind::AssociatedType,
                         &member.name,
                         0,
                     ) {
-                        interface.associated_types.insert(target, value);
+                        interface.associated_types.insert(target.clone(), value);
                     }
                 } else {
                     let inputs = family_inputs(&lowered.module, member, declarations, table);
                     table
                         .associated_type_families
-                        .insert(member_id, AssociatedTypeFamily { inputs, value });
+                        .insert(member_id.clone(), AssociatedTypeFamily { inputs, value });
                 }
             }
         }
@@ -423,8 +425,8 @@ pub(super) fn resolve_projection_name(
             };
         }
         let owner = owners.remove(0);
-        let Some(id) = context.declarations.definitions().lookup_child(
-            owner.declaration,
+        let Some(id) = context.declarations.member(
+            &owner.declaration,
             DefinitionKind::AssociatedType,
             member,
             0,
@@ -443,13 +445,13 @@ pub(super) fn resolve_projection_name(
             table,
             cancel,
         );
-        return projection_reference(ty, id);
+        return projection_reference(ty, id.clone());
     }
     let receiver = resolve_named_type(module, base, context).ty;
     let mut candidates = Vec::new();
     if let TypeId::SelfType(owner) = &receiver {
         candidates.push(NominalType {
-            declaration: *owner,
+            declaration: owner.clone(),
             arguments: context
                 .declarations
                 .parameters_of(owner)
@@ -520,8 +522,8 @@ pub(super) fn resolve_projection_name(
         };
     }
     let owner = candidates.remove(0);
-    let Some(id) = context.declarations.definitions().lookup_child(
-        owner.declaration,
+    let Some(id) = context.declarations.member(
+        &owner.declaration,
         DefinitionKind::AssociatedType,
         member,
         0,
@@ -540,7 +542,7 @@ pub(super) fn resolve_projection_name(
         table,
         cancel,
     );
-    projection_reference(ty, id)
+    projection_reference(ty, id.clone())
 }
 
 // Generic IDs in the parameter vectors identify the declaration owner; names
@@ -621,8 +623,8 @@ pub(super) fn qualified_projection(
     {
         return TypeId::Error;
     }
-    let Some(id) = context.declarations.definitions().lookup_child(
-        interface.declaration,
+    let Some(id) = context.declarations.member(
+        &interface.declaration,
         DefinitionKind::AssociatedType,
         member,
         0,
@@ -635,7 +637,7 @@ pub(super) fn qualified_projection(
         return TypeId::Projection {
             receiver: Box::new(receiver),
             interface: Box::new(interface),
-            member: id,
+            member: id.clone(),
             arguments,
         };
     }
@@ -689,7 +691,7 @@ pub(super) fn qualified_projection(
         interface = bound;
     }
     if matches!(receiver, TypeId::Generic(_))
-        && let Some(ty) = interface.associated_types.get(&id)
+        && let Some(ty) = interface.associated_types.get(id)
     {
         return ty.clone();
     }
@@ -697,7 +699,7 @@ pub(super) fn qualified_projection(
         return TypeId::Projection {
             receiver: Box::new(receiver),
             interface: Box::new(interface),
-            member: id,
+            member: id.clone(),
             arguments,
         };
     }
@@ -710,7 +712,7 @@ pub(super) fn qualified_projection(
             arguments,
             receiver: Box::new(receiver),
             interface: Box::new(interface),
-            member: id,
+            member: id.clone(),
         };
     }
     let mut values = Vec::new();
@@ -788,7 +790,7 @@ pub(super) fn qualified_projection(
             .instantiate(&substitution);
             if interface
                 .associated_types
-                .get(&id)
+                .get(id)
                 .is_some_and(|required| required != &value)
             {
                 return TypeId::Error;
@@ -803,7 +805,7 @@ pub(super) fn qualified_projection(
         arguments,
         receiver: Box::new(receiver),
         interface: Box::new(interface),
-        member: id,
+        member: id.clone(),
     }
 }
 
@@ -934,14 +936,13 @@ pub(crate) fn normalize(
 mod tests {
     use super::*;
     use crate::{declare_analysis, lower::lower_module};
-    use kagari_common::identity::map::DefinitionContext;
     use kagari_source::source_database::{SourceDatabase, SourceLayer};
-    use kagari_types::{language as standard_traits, language::Protocol};
+    use kagari_types::language::Protocol;
     use std::sync::Arc;
 
     #[test]
     fn trait_identity_alone_does_not_replace_source_parameter_or_member_declarations() {
-        let identity = standard_traits::identity(Protocol::Add);
+        let identity = Protocol::Add.definition();
         let mut sources = SourceDatabase::default();
         let file = sources
             .bind_module("untrusted.kgr", identity.module().clone())
@@ -959,7 +960,6 @@ mod tests {
             lowered,
             Default::default(),
             Default::default(),
-            &DefinitionContext::new().unwrap(),
             &Default::default(),
         )
         .unwrap();
@@ -969,8 +969,12 @@ mod tests {
             .definition(ResolvedName::Trait(declared.lowered.module.traits[0].id))
             .unwrap();
         assert_eq!(
-            declared.record.declarations.definitions().lookup(&identity),
-            Some(*declaration)
+            declared
+                .record
+                .declarations
+                .canonical_source_name(&identity)
+                .cloned(),
+            Some(declaration.clone())
         );
         assert_eq!(
             declared

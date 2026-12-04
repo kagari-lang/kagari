@@ -254,7 +254,6 @@ pub(crate) fn builtin_order<'gc>(
                         || !binding::matches(
                             &layout.layout().declaration,
                             &binding::ordering_declaration(),
-                            layout.module().definitions(),
                         )
                     {
                         return None;

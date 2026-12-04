@@ -1,7 +1,6 @@
 use crate::program::native::NativeCompiler;
 use crate::program::tests::source_preparation::standard_engine;
 use kagari_bytecode::artifact::{ArtifactBuildOptions, KbcArtifact};
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
 #[cfg(feature = "native")]
 use kagari_runtime::error::RuntimeErrorKind;
 use kagari_runtime::reload::ReloadValidationError;
@@ -608,23 +607,15 @@ fn mismatched_artifact_native_input_is_rejected_before_loading() {
         )
         .unwrap();
     // Construct a valid envelope with independently supplied compiler input.
-    let definitions = DefinitionContext::new().unwrap();
-    let artifact = artifact
-        .import_into(&definitions, &Default::default())
-        .unwrap()
-        .into_records();
     let artifact = KbcArtifact::from_program(
         artifact.program,
         ArtifactBuildOptions {
-            portable_mir: other.into_records().portable_mir,
+            portable_mir: other.portable_mir,
             ..Default::default()
         },
-        &definitions,
         &Default::default(),
     )
     .unwrap();
-    let artifact =
-        DefinitionMetadata::checked(definitions.snapshot(), artifact, &Default::default()).unwrap();
     assert!(matches!(
         Compilation::from_artifact(artifact, &Default::default(), &Default::default()),
         Err(CompilationPreparationError::NativeInput(_))

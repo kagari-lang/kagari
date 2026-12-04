@@ -5,10 +5,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, definition::DefinitionId as DeclarationName, scoped::DefinitionReferences,
-        table::DefinitionId,
-    },
+    identity::{DefinitionKind, definition::DefinitionId, references::DefinitionReferences},
 };
 use kagari_contract::decode_limits::MAX_NESTED_RECORDS;
 use kagari_types::{
@@ -52,7 +49,8 @@ pub(crate) struct DependencyClosure {
 
 impl References {
     fn nominal(&mut self, nominal: &NominalTy) -> Result<(), RuntimeError> {
-        self.pending.push(Reference::Trait(nominal.declaration));
+        self.pending
+            .push(Reference::Trait(nominal.declaration.clone()));
         for ty in nominal
             .arguments
             .iter()
@@ -72,19 +70,21 @@ impl References {
         let mut pending = vec![ty];
         while let Some(ty) = pending.pop() {
             match ty {
-                Ty::Host(id) => self.pending.push(Reference::External(*id)),
+                Ty::Host(id) => self.pending.push(Reference::External(id.clone())),
                 Ty::NativeObject(nominal)
                 | Ty::Trait(nominal)
                 | Ty::Struct(nominal)
                 | Ty::Enum(nominal) => {
                     if matches!(ty, Ty::NativeObject(_) | Ty::Struct(_)) {
-                        self.pending.push(Reference::Type(nominal.declaration));
+                        self.pending
+                            .push(Reference::Type(nominal.declaration.clone()));
                     }
                     if matches!(ty, Ty::Enum(_)) {
                         self.pending.push(Reference::Enum(nominal.clone()));
                     }
                     if matches!(ty, Ty::Trait(_)) {
-                        self.pending.push(Reference::Trait(nominal.declaration));
+                        self.pending
+                            .push(Reference::Trait(nominal.declaration.clone()));
                     }
                     pending.extend(&nominal.arguments);
                     pending.extend(nominal.associated_types.values());
@@ -95,7 +95,8 @@ impl References {
                     arguments,
                     ..
                 } => {
-                    self.pending.push(Reference::Trait(interface.declaration));
+                    self.pending
+                        .push(Reference::Trait(interface.declaration.clone()));
                     pending.push(receiver);
                     pending.extend(&interface.arguments);
                     pending.extend(interface.associated_types.values());
@@ -208,13 +209,13 @@ impl DeclarationCatalog {
         for declaration in declarations {
             references.declaration(declaration)?;
         }
-        let catalog = Self::in_context(self.types.context().clone());
+        let catalog = Self::default();
         for module in modules {
             references.pending.extend(
                 module
                     .paths
                     .iter()
-                    .map(|path| Reference::External(path.root)),
+                    .map(|path| Reference::External(path.root.clone())),
             );
             for ty in &module.types {
                 references.type_definition(ty)?;
@@ -253,7 +254,7 @@ impl DeclarationCatalog {
             .resolve_dependencies(
                 references,
                 DependencyClosure {
-                    catalog: Self::in_context(self.types.context().clone()),
+                    catalog: Self::default(),
                     seen: BTreeSet::new(),
                 },
             )?
@@ -266,7 +267,7 @@ impl DeclarationCatalog {
         &self,
         base: &DependencyClosure,
         module: &ModuleDecl,
-        required_traits: &mut BTreeSet<DeclarationName>,
+        required_traits: &mut BTreeSet<DefinitionId>,
         declarations: impl IntoIterator<Item = &'a NativeDeclaration>,
     ) -> Result<Self, RuntimeError> {
         if self.authored.is_empty() && required_traits.is_empty() {
@@ -278,40 +279,33 @@ impl DeclarationCatalog {
                 Arc::make_mut(&mut seed.catalog.authored).insert(owner.clone(), origin);
             }
         }
-        let definitions = self.definitions();
         let mut references = References::default();
         for path in required_traits.iter() {
-            let id = definitions
-                .lookup(path)
-                .filter(|id| self.is_source_requirement(*id, &module.identity))
-                .ok_or_else(|| {
-                    RuntimeError::metadata_conflict(
-                        "missing verified public source trait requirement",
-                    )
-                })?;
-            references.pending.push(Reference::Trait(id));
+            if !self.is_source_requirement(path, &module.identity) {
+                return Err(RuntimeError::metadata_conflict(
+                    "missing verified public source trait requirement",
+                ));
+            }
+            references.pending.push(Reference::Trait(path.clone()));
         }
         let mut used_traits = BTreeSet::new();
         module
             .visit_definition_ids(
                 &mut |id| {
-                    if self
-                        .authored
-                        .contains_key(definitions.resolve(*id)?.module())
-                    {
+                    if self.authored.contains_key(id.module()) {
                         // Members, variants and generic binders are covered by their declaring nominal.
-                        let mut current = Some(*id);
+                        let mut current = Some(id);
                         while let Some(id) = current {
-                            if self.types.get_id(id).is_some() {
-                                references.pending.push(Reference::Type(id));
+                            if self.types.contains_key(id) {
+                                references.pending.push(Reference::Type(id.clone()));
                                 break;
                             }
-                            if self.traits.get_id(id).is_some() {
-                                used_traits.insert(id);
-                                references.pending.push(Reference::Trait(id));
+                            if self.traits.contains_key(id) {
+                                used_traits.insert(id.clone());
+                                references.pending.push(Reference::Trait(id.clone()));
                                 break;
                             }
-                            current = definitions.parent(id)?;
+                            current = id.parent();
                         }
                     }
                     Ok(())
@@ -322,13 +316,8 @@ impl DeclarationCatalog {
         // Direct uses owe a portable record. The transitive proof closure and unrelated
         // siblings in the verified owner are not additional importer references.
         for id in used_traits {
-            if self.is_source_requirement(id, &module.identity) {
-                required_traits.insert(
-                    definitions
-                        .resolve(id)
-                        .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?
-                        .to_name(),
-                );
+            if self.is_source_requirement(&id, &module.identity) {
+                required_traits.insert(id);
             }
         }
         if required_traits.len() > MAX_NESTED_RECORDS {
@@ -347,11 +336,6 @@ impl DeclarationCatalog {
         base: &DependencyClosure,
         declarations: impl IntoIterator<Item = &'a NativeDeclaration>,
     ) -> Result<Self, RuntimeError> {
-        if base.catalog.definitions().id() != self.definitions().id() {
-            return Err(RuntimeError::metadata_conflict(
-                "foreign native dependency seed",
-            ));
-        }
         let mut references = References::default();
         for declaration in declarations {
             references.declaration(declaration)?;
@@ -364,7 +348,6 @@ impl DeclarationCatalog {
         mut references: References,
         mut closure: DependencyClosure,
     ) -> Result<DependencyClosure, RuntimeError> {
-        let definitions = self.definitions();
         let mut bound_applications = 0;
         while let Some(reference) = references.pending.pop() {
             if !closure.seen.insert(reference.clone()) {
@@ -374,15 +357,15 @@ impl DeclarationCatalog {
                 Reference::External(id) => {
                     if !self
                         .types
-                        .get_id(id)
+                        .get(&id)
                         .is_some_and(|declaration| matches!(declaration.kind, TypeDefKind::Host(_)))
                     {
                         return Err(RuntimeError::metadata_conflict(
                             "external type is absent from the declaration catalog",
                         ));
                     }
-                    references.pending.push(Reference::Type(id));
-                    if let Some(paths) = self.paths.get_id(id) {
+                    references.pending.push(Reference::Type(id.clone()));
+                    if let Some(paths) = self.paths.get(&id) {
                         insert_contract(
                             &mut closure.catalog.paths,
                             id,
@@ -407,7 +390,7 @@ impl DeclarationCatalog {
                     }
                 }
                 Reference::Enum(applied) => {
-                    let declaration = self.types.get_id(applied.declaration).ok_or_else(|| {
+                    let declaration = self.types.get(&applied.declaration).ok_or_else(|| {
                         RuntimeError::metadata_conflict(
                             "enum is absent from the declaration catalog",
                         )
@@ -427,19 +410,16 @@ impl DeclarationCatalog {
                 Reference::Constructor(constructor) => {
                     let path = constructor.declaration();
                     if self.authored_origin(path.module()).is_some() {
-                        let id = definitions.lookup(&path).ok_or_else(|| {
-                            RuntimeError::metadata_conflict("missing authored language constructor")
-                        })?;
-                        references.pending.push(Reference::Type(id));
+                        references.pending.push(Reference::Type(path));
                     }
                 }
                 Reference::Obligation(receiver, interface) => {
                     let cancel = CancellationToken::default();
                     let invalid =
                         |_| RuntimeError::metadata_conflict("invalid implementation dependency");
-                    let native = self.implementations.entries().filter_map(|(id, imp)| {
+                    let native = self.implementations.iter().filter_map(|(id, imp)| {
                         Some((
-                            Reference::Implementation(id),
+                            Reference::Implementation(id.clone()),
                             ImplementationPattern {
                                 parameters: &imp.generic_params,
                                 receiver: &imp.for_type,
@@ -455,7 +435,7 @@ impl DeclarationCatalog {
                             references.pending.push(reference);
                         }
                     }
-                    for (id, imp) in self.source_impls.entries() {
+                    for (id, imp) in self.source_impls.iter() {
                         let Ty::Trait(implemented) = &imp.trait_type else {
                             unreachable!("verified interface")
                         };
@@ -479,18 +459,18 @@ impl DeclarationCatalog {
                                 }
                                 references.bounds(
                                     &substitution
-                                        .apply_bounds(&imp.bounds, &definitions, &cancel)
+                                        .apply_bounds(&imp.bounds, &cancel)
                                         .map_err(invalid)?,
                                 )?;
                             }
-                            references.pending.push(Reference::SourceImpl(id));
+                            references.pending.push(Reference::SourceImpl(id.clone()));
                         }
                     }
                 }
                 Reference::SourceImpl(id) => {
                     let table = self
                         .source_impls
-                        .get_id(id)
+                        .get(&id)
                         .expect("matched authored implementation");
                     references.bounds(&table.bounds)?;
                     references.ty(&table.trait_type)?;
@@ -505,7 +485,7 @@ impl DeclarationCatalog {
                     for method in &table.methods {
                         references.function(method)?;
                     }
-                    closure.catalog.retain_authored_origin(self, id)?;
+                    closure.catalog.retain_authored_origin(self, &id);
                     insert_contract(
                         &mut closure.catalog.source_impls,
                         id,
@@ -514,7 +494,7 @@ impl DeclarationCatalog {
                     )?;
                 }
                 Reference::Implementation(id) => {
-                    let implementation = self.implementations.get_id(id).ok_or_else(|| {
+                    let implementation = self.implementations.get(&id).ok_or_else(|| {
                         RuntimeError::metadata_conflict("missing native implementation dependency")
                     })?;
                     references.bounds(&implementation.bounds)?;
@@ -528,20 +508,17 @@ impl DeclarationCatalog {
                             continue;
                         }
                         references.pending.push(Reference::Template(
-                            definitions
-                                .lookup_child(id, DefinitionKind::Method, &method.name, 0)
-                                .ok_or_else(|| {
-                                    RuntimeError::metadata_conflict(
-                                        "missing native method identity",
-                                    )
+                            id.child(DefinitionKind::Method, &method.name, 0)
+                                .map_err(|error| {
+                                    RuntimeError::metadata_conflict(error.to_string())
                                 })?,
                         ));
                     }
                     closure.catalog.insert_implementation(id, implementation)?;
                 }
                 Reference::Type(id) => {
-                    closure.catalog.retain_authored_origin(self, id)?;
-                    let declaration = self.types.get_id(id).ok_or_else(|| {
+                    closure.catalog.retain_authored_origin(self, &id);
+                    let declaration = self.types.get(&id).ok_or_else(|| {
                         RuntimeError::metadata_conflict(
                             "native storage type is absent from the declaration catalog",
                         )
@@ -555,8 +532,8 @@ impl DeclarationCatalog {
                     )?;
                 }
                 Reference::Trait(id) => {
-                    closure.catalog.retain_authored_origin(self, id)?;
-                    let contract = self.traits.get_id(id).ok_or_else(|| {
+                    closure.catalog.retain_authored_origin(self, &id);
+                    let contract = self.traits.get(&id).ok_or_else(|| {
                         RuntimeError::metadata_conflict(
                             "native trait dependency is absent from the catalog",
                         )
@@ -583,7 +560,7 @@ impl DeclarationCatalog {
                     )?;
                 }
                 Reference::Template(id) => {
-                    let declaration = self.declarations.get_id(id).ok_or_else(|| {
+                    let declaration = self.declarations.get(&id).ok_or_else(|| {
                         RuntimeError::metadata_conflict(
                             "native default template dependency is absent from the catalog",
                         )
@@ -600,9 +577,7 @@ impl DeclarationCatalog {
 #[cfg(test)]
 mod tests {
     use super::DeclarationCatalog;
-    use kagari_common::identity::{
-        DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
-    };
+    use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
     use kagari_types::{
         callable::{CallableImplementation, MethodPolicy},
         declaration::{
@@ -621,7 +596,6 @@ mod tests {
 
     #[test]
     fn external_dependencies_close_recursive_schemas_and_reject_dto_identities() {
-        let context = DefinitionContext::new().unwrap();
         let mut module = ModuleDecl::new(ModuleIdentity::new("example", ["roots"]).unwrap());
         let root_kind = TypeDefKind::Host(HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
@@ -642,20 +616,14 @@ mod tests {
                 variants: vec![],
             });
         }
-        module.collect_definitions(&context).unwrap();
-        let id = |name| {
-            module
-                .definition(DefinitionKind::HostType, name, &context.snapshot())
-                .unwrap()
-        };
+
+        let id = |name| module.definition(DefinitionKind::HostType, name).unwrap();
         let player = id("Player");
         let stats = id("Stats");
-        let root = context.snapshot().lookup_root(&module.identity).unwrap();
-        let entry = context
-            .intern_child(root, DefinitionKind::Function, "identity", 0)
-            .unwrap();
+        let root = DefinitionId::root(module.identity.clone()).unwrap();
+        let entry = root.child(DefinitionKind::Function, "identity", 0).unwrap();
         for (name, ty, visibility) in [
-            ("parent", Ty::Host(player), Visibility::Private),
+            ("parent", Ty::Host(player.clone()), Visibility::Private),
             ("stats", Ty::Host(stats), Visibility::Public),
         ] {
             module.types[0].fields.push(FieldDef {
@@ -686,20 +654,16 @@ mod tests {
             }],
             return_type: Ty::Builtin(BuiltinType::Unit),
         });
-        module.collect_definitions(&context).unwrap();
-        let metadata =
-            DefinitionMetadata::checked(context.snapshot(), module, &Default::default()).unwrap();
+
+        let metadata = module;
         let catalog = DeclarationCatalog::from_declarations([&metadata]).unwrap();
         let declaration = catalog.declarations.values().next().unwrap();
         let closure = catalog.dependency_closure([], [declaration], []).unwrap();
         for name in ["Player", "Stats"] {
-            let id = catalog
-                .named_type(&metadata.records().identity, name)
-                .unwrap()
-                .id();
-            let schema = catalog.types.get_id(id).unwrap();
-            assert_eq!(catalog.checked_export_owner(id).unwrap(), id);
-            assert_eq!(closure.catalog.types.get_id(id), Some(schema));
+            let id = catalog.named_type(&metadata.identity, name).unwrap().id();
+            let schema = catalog.types.get(&id).unwrap();
+            assert_eq!(catalog.checked_export_owner(&id).unwrap(), id);
+            assert_eq!(closure.catalog.types.get(&id), Some(schema));
         }
         assert!(
             closure
@@ -710,11 +674,11 @@ mod tests {
         );
         let (dto, _) = catalog
             .types
-            .entries()
+            .iter()
             .find(|(_, schema)| schema.name == "Dto")
             .unwrap();
         let mut forged = declaration.clone();
-        forged.function.params[0].ty = Ty::Host(dto);
+        forged.function.params[0].ty = Ty::Host(dto.clone());
         let empty = catalog.dependency_closure([], [], []).unwrap();
         assert!(
             catalog

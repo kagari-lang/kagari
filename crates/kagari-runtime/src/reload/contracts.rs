@@ -5,7 +5,7 @@ use crate::reload::{
     ReloadValidationError, contracts::projection::ModuleContracts, identity_error,
 };
 use kagari_bytecode::module::BytecodeModule;
-use kagari_common::identity::table::{DefinitionId, DefinitionTable};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_contract::types::{
     InterfaceTable, PublicItem,
     named::{
@@ -23,36 +23,30 @@ use std::collections::{HashMap, HashSet};
 pub(super) fn validate(
     previous: &[&BytecodeModule],
     candidate: &[&BytecodeModule],
-    previous_definitions: &DefinitionTable,
-    candidate_definitions: &DefinitionTable,
+    cancel: &CancellationToken,
 ) -> Result<(), ReloadValidationError> {
-    let mut correspondence = DeclarationCorrespondence::new().map_err(identity_error)?;
-    let cancel = Default::default();
+    let mut correspondence = DeclarationCorrespondence::new();
     let old_types = correspondence
         .import(
-            &nominal_declarations(previous, previous_definitions)?,
+            &nominal_declarations(previous)?,
             inventory(previous.iter().copied()),
-            previous_definitions,
-            &cancel,
+            cancel,
         )
         .map_err(identity_error)?;
     let new_types = correspondence
         .import(
-            &nominal_declarations(candidate, candidate_definitions)?,
+            &nominal_declarations(candidate)?,
             inventory(candidate.iter().copied()),
-            candidate_definitions,
-            &cancel,
+            cancel,
         )
         .map_err(identity_error)?;
     let old_types = old_types
-        .records()
         .iter()
-        .map(|record| record.declaration)
+        .map(|record| record.declaration.clone())
         .collect::<HashSet<_>>();
     let new_types = new_types
-        .records()
         .iter()
-        .map(|record| record.declaration)
+        .map(|record| record.declaration.clone())
         .collect::<HashSet<_>>();
     let old = correspondence
         .import(
@@ -61,8 +55,7 @@ pub(super) fn validate(
                 .map(|module| ModuleContracts::prepare(module))
                 .collect::<Vec<_>>(),
             inventory(previous.iter().copied()),
-            previous_definitions,
-            &cancel,
+            cancel,
         )
         .map_err(identity_error)?;
     let new = correspondence
@@ -72,32 +65,27 @@ pub(super) fn validate(
                 .map(|module| ModuleContracts::prepare(module))
                 .collect::<Vec<_>>(),
             inventory(candidate.iter().copied()),
-            candidate_definitions,
-            &cancel,
+            cancel,
         )
         .map_err(identity_error)?;
-    let definitions = new.definitions();
 
     let old_modules = old
-        .records()
         .iter()
         .map(|module| (&module.identity, module))
         .collect::<HashMap<_, _>>();
     let new_modules = new
-        .records()
         .iter()
         .map(|module| (&module.identity, module))
         .collect::<HashMap<_, _>>();
     let old_impls = old
-        .records()
         .iter()
         .flat_map(|module| &module.named_declarations)
         .filter_map(|record| {
             matches!(record.contract, NamedContract::Implementation(_))
-                .then_some(record.declaration)
+                .then_some(record.declaration.clone())
         })
         .collect::<HashSet<_>>();
-    for module in new.records() {
+    for module in &new {
         for record in &module.named_declarations {
             if let NamedContract::Implementation(header) = &record.contract
                 && header.trait_type.is_some()
@@ -105,49 +93,44 @@ pub(super) fn validate(
             {
                 let nominal = match &header.receiver {
                     Ty::Struct(nominal) | Ty::Enum(nominal) | Ty::NativeObject(nominal) => {
-                        Some(nominal.declaration)
+                        Some(nominal.declaration.clone())
                     }
-                    Ty::Host(id) => Some(*id),
+                    Ty::Host(id) => Some(id.clone()),
                     _ => None,
                 };
                 if nominal.is_none_or(|id| old_types.contains(&id) || !new_types.contains(&id)) {
-                    return Err(changed(record.declaration, definitions));
+                    return Err(changed(record.declaration.clone()));
                 }
             }
         }
     }
-    let same_module_indices = old.records().len() <= new.records().len()
+    let same_module_indices = old.len() <= new.len()
         && old
-            .records()
             .iter()
-            .zip(new.records())
+            .zip(&new)
             .all(|(left, right)| left.identity == right.identity);
     for (identity, previous) in old_modules {
         let candidate = new_modules.get(identity).ok_or_else(invalid)?;
-        preserve_ambiguous(previous, candidate, definitions, same_module_indices)?;
+        preserve_ambiguous(previous, candidate, same_module_indices)?;
         preserve(
             &previous.named_declarations,
             &candidate.named_declarations,
-            |record| record.declaration,
-            definitions,
+            |record| record.declaration.clone(),
         )?;
         preserve(
             &previous.private_types,
             &candidate.private_types,
-            |record| record.declaration,
-            definitions,
+            |record| record.declaration.clone(),
         )?;
         preserve(
             &previous.trait_contracts,
             &candidate.trait_contracts,
-            |record| record.declaration,
-            definitions,
+            |record| record.declaration.clone(),
         )?;
         preserve(
             &previous.native_declarations,
             &candidate.native_declarations,
-            |record| record.declaration,
-            definitions,
+            |record| record.declaration.clone(),
         )?;
         for slot in &previous.statics {
             let candidate = candidate
@@ -155,7 +138,7 @@ pub(super) fn validate(
                 .iter()
                 .find(|other| other.declaration == slot.declaration);
             if candidate.is_none_or(|other| *other != *slot) {
-                return Err(changed(slot.declaration, definitions));
+                return Err(changed(slot.declaration.clone()));
             }
         }
         for item in &previous.public_items {
@@ -221,20 +204,17 @@ pub(super) fn validate(
 // than trying to reconstruct it from an incomplete comparison scope.
 fn nominal_declarations(
     modules: &[&BytecodeModule],
-    definitions: &DefinitionTable,
 ) -> Result<Vec<TypeDeclaration>, ReloadValidationError> {
     let mut declarations = Vec::new();
     for module in modules {
         declarations.extend(module.private_types.iter().cloned());
         for item in &module.public_items {
             if let PublicItem::Type(ty) = item {
-                let root = definitions
-                    .lookup_root(&module.identity)
-                    .ok_or_else(invalid)?;
+                let root = DefinitionId::root(module.identity.clone()).map_err(|_| invalid())?;
                 declarations.push(TypeDeclaration {
-                    declaration: definitions
-                        .lookup_child(root, ty.kind.definition_kind(), &ty.name, 0)
-                        .ok_or_else(invalid)?,
+                    declaration: root
+                        .child(ty.kind.definition_kind(), &ty.name, 0)
+                        .map_err(|_| invalid())?,
                     definition: ty.clone(),
                 });
             }
@@ -257,7 +237,7 @@ pub(super) fn inventory<'a>(
                 };
                 table.bridge?;
                 Some(NamedDeclaration {
-                    declaration: table.declaration,
+                    declaration: table.declaration.clone(),
                     visibility: Visibility::Private,
                     ambiguous_local_body: None,
                     contract: NamedContract::Implementation(ImplementationContract {
@@ -275,72 +255,24 @@ pub(super) fn inventory<'a>(
 fn preserve_ambiguous(
     previous: &ModuleContracts,
     candidate: &ModuleContracts,
-    definitions: &DefinitionTable,
     same_module_indices: bool,
 ) -> Result<(), ReloadValidationError> {
-    let Some(previous) = previous.ambiguous.first() else {
+    let Some(previous_evidence) = previous.ambiguous.first() else {
         return Ok(());
     };
     let candidate = candidate.ambiguous.first().ok_or_else(invalid)?;
     let mut owners = HashSet::new();
     for record in &previous.named_declarations {
         if record.ambiguous_local_body.is_some() {
-            owners.insert(
-                definitions
-                    .parent(record.declaration)
-                    .map_err(|error| identity_error(error.into()))?
-                    .ok_or_else(invalid)?,
-            );
+            owners.insert(record.declaration.parent().ok_or_else(invalid)?.clone());
         }
     }
     for owner in owners {
         // Exact indexed evidence is deliberately conservative: if unrelated edits
         // renumber an operand table, unchanged text alone cannot establish which
         // same-name local an old operand denotes. Do not guess correspondence.
-        if !same_module_indices
-            || previous.constants != candidate.constants
-            || previous.function_table != candidate.function_table
-            || previous.native_imports != candidate.native_imports
-            || previous.structures != candidate.structures
-            || previous.enumerations != candidate.enumerations
-            || previous.interface_tables != candidate.interface_tables
-            || previous.module_slots != candidate.module_slots
-            || previous.paths != candidate.paths
-        {
-            return Err(changed(owner, definitions));
-        }
-        let initializer = previous
-            .module_slots
-            .iter()
-            .find(|slot| slot.contract.declaration == owner)
-            .map(|slot| slot.initializer);
-        for body in &previous.functions {
-            let Some(identity) = &body.identity else {
-                continue;
-            };
-            if definitions.contains(owner, identity.declaration) != Ok(true)
-                && initializer != Some(body.id)
-            {
-                continue;
-            }
-            let Some(current) = candidate
-                .functions
-                .iter()
-                .find(|body| body.identity.as_ref() == Some(identity))
-            else {
-                return Err(changed(owner, definitions));
-            };
-            if body.instructions != current.instructions
-                || body.metadata.semantic != current.metadata.semantic
-                || body.parameter_count != current.parameter_count
-                || body.slot_count != current.slot_count
-                || body.metadata.params != current.metadata.params
-                || body.metadata.slots != current.metadata.slots
-                || body.metadata.return_type != current.metadata.return_type
-                || body.metadata.parameter_slots != current.metadata.parameter_slots
-            {
-                return Err(changed(owner, definitions));
-            }
+        if !same_module_indices || !candidate.preserves(previous_evidence, &owner) {
+            return Err(changed(owner));
         }
     }
     Ok(())
@@ -365,40 +297,33 @@ fn preserve<T: PartialEq>(
     previous: &[T],
     candidate: &[T],
     declaration: impl Fn(&T) -> DefinitionId,
-    definitions: &DefinitionTable,
 ) -> Result<(), ReloadValidationError> {
     let mut current = HashMap::new();
     for record in candidate {
         let id = declaration(record);
-        if let Some(other) = current.insert(id, record)
+        if let Some(other) = current.insert(id.clone(), record)
             && other != record
         {
-            return Err(changed(id, definitions));
+            return Err(changed(id));
         }
     }
     for record in previous {
         let id = declaration(record);
         if current.get(&id).copied() != Some(record) {
-            return Err(changed(id, definitions));
+            return Err(changed(id));
         }
     }
     Ok(())
 }
 
-fn changed(id: DefinitionId, definitions: &DefinitionTable) -> ReloadValidationError {
-    let declaration = definitions
-        .resolve(id)
-        .map(|view| {
-            format!(
-                "{}::{}",
-                view.module(),
-                view.segments()
-                    .map(|part| part.name)
-                    .collect::<Vec<_>>()
-                    .join("::")
-            )
-        })
-        .unwrap_or_else(|_| "invalid declaration identity".into());
+fn changed(id: DefinitionId) -> ReloadValidationError {
+    let name = id
+        .segments()
+        .iter()
+        .map(|part| part.name)
+        .collect::<Vec<_>>()
+        .join("::");
+    let declaration = format!("{}::{name}", id.module());
     ReloadValidationError::DeclarationContractMismatch { declaration }
 }
 

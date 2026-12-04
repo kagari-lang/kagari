@@ -14,12 +14,12 @@ use crate::tests::execution::{
 };
 
 use kagari_bytecode::program::BytecodeProgram;
-use kagari_common::identity::{ModuleIdentity, metadata::DefinitionMetadata};
+use kagari_common::identity::ModuleIdentity;
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
-fn fixture(dependency_source: &str) -> DefinitionMetadata<BytecodeProgram> {
+fn fixture(dependency_source: &str) -> BytecodeProgram {
     let mut sources = SourceDatabase::default();
     let mut root = None;
     for (name, text) in [

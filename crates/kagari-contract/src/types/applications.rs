@@ -7,10 +7,7 @@ use crate::{
         named::{NamedContract, NamedDeclaration},
     },
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::{
     declaration::{
         FnDecl, TraitDef, TypeDeclaration, TypeDef, TypeDefKind, applications::ApplicationValidator,
@@ -27,7 +24,6 @@ pub fn validate_declarations<'declaration, F, G>(
     private_types: &[TypeDeclaration],
     named: &[NamedDeclaration],
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<(), TypeTransformError>
 where
     F: Fn(&DefinitionId) -> Option<&'declaration TraitDef>,
@@ -36,41 +32,32 @@ where
     for item in items {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
         match item {
-            PublicItem::Function(function) => {
-                validate_function(validator, function, cancel, definitions)?
-            }
-            PublicItem::Static(value) => {
-                validate_types(validator, [&value.ty], cancel, definitions)?
-            }
-            PublicItem::Const(value) => {
-                validate_types(validator, [&value.ty], cancel, definitions)?
-            }
-            PublicItem::Type(record) => {
-                validate_type_definition(validator, record, cancel, definitions)?
-            }
-            PublicItem::Trait(record) => validate_trait(validator, record, cancel, definitions)?,
+            PublicItem::Function(function) => validate_function(validator, function, cancel)?,
+            PublicItem::Static(value) => validate_types(validator, [&value.ty], cancel)?,
+            PublicItem::Const(value) => validate_types(validator, [&value.ty], cancel)?,
+            PublicItem::Type(record) => validate_type_definition(validator, record, cancel)?,
+            PublicItem::Trait(record) => validate_trait(validator, record, cancel)?,
             PublicItem::InherentTable(table) => {
-                validate_types(validator, [&table.for_type], cancel, definitions)?;
+                validate_types(validator, [&table.for_type], cancel)?;
                 validator.bounds(&table.bounds)?;
                 for method in &table.methods {
-                    validate_function(validator, method, cancel, definitions)?;
+                    validate_function(validator, method, cancel)?;
                 }
             }
             PublicItem::InterfaceTable(table) => {
-                validate_types(validator, [&table.for_type], cancel, definitions)?;
+                validate_types(validator, [&table.for_type], cancel)?;
                 validator.validate_type(&table.trait_type)?;
                 validator.bounds(&table.bounds)?;
                 for method in &table.methods {
-                    validate_function(validator, method, cancel, definitions)?;
+                    validate_function(validator, method, cancel)?;
                 }
                 validate_types(
                     validator,
                     table.associated_consts.iter().map(|member| &member.ty),
                     cancel,
-                    definitions,
                 )?;
                 for family in &table.associated_type_families {
-                    validate_types(validator, [&family.value], cancel, definitions)?;
+                    validate_types(validator, [&family.value], cancel)?;
                     validator.bounds(&family.bounds)?;
                 }
             }
@@ -79,19 +66,15 @@ where
     for record in named {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
         match &record.contract {
-            NamedContract::Function(function) => {
-                validate_function(validator, function, cancel, definitions)?
-            }
-            NamedContract::Constant(value) => {
-                validate_types(validator, [&value.ty], cancel, definitions)?
-            }
+            NamedContract::Function(function) => validate_function(validator, function, cancel)?,
+            NamedContract::Constant(value) => validate_types(validator, [&value.ty], cancel)?,
             NamedContract::Alias(value) => {
                 validator.bounds(&value.bounds)?;
-                validate_types(validator, [&value.target], cancel, definitions)?;
+                validate_types(validator, [&value.target], cancel)?;
             }
             NamedContract::Implementation(value) => {
                 validator.bounds(&value.bounds)?;
-                validate_types(validator, [&value.receiver], cancel, definitions)?;
+                validate_types(validator, [&value.receiver], cancel)?;
                 if let Some(ty) = &value.trait_type {
                     validator.validate_type(ty)?;
                 }
@@ -99,10 +82,10 @@ where
         }
     }
     for record in private_types {
-        validate_type_definition(validator, &record.definition, cancel, definitions)?;
+        validate_type_definition(validator, &record.definition, cancel)?;
     }
     for record in private {
-        validate_trait(validator, &record.abi, cancel, definitions)?;
+        validate_trait(validator, &record.abi, cancel)?;
     }
     Ok(())
 }
@@ -111,7 +94,6 @@ fn validate_type_definition<'declaration, F, G>(
     validator: &ApplicationValidator<'_, F, G>,
     record: &TypeDef,
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<(), TypeTransformError>
 where
     F: Fn(&DefinitionId) -> Option<&'declaration TraitDef>,
@@ -126,7 +108,6 @@ where
             .map(|field| &field.ty)
             .chain(record.variants.iter().flat_map(|variant| &variant.payload)),
         cancel,
-        definitions,
     )
 }
 
@@ -136,7 +117,6 @@ pub fn validate_types<'ty, 'declaration, F, G>(
     validator: &ApplicationValidator<'_, F, G>,
     types: impl IntoIterator<Item = &'ty Ty>,
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<(), TypeTransformError>
 where
     F: Fn(&DefinitionId) -> Option<&'declaration TraitDef>,
@@ -144,12 +124,7 @@ where
 {
     for ty in types {
         validator.validate_type(ty)?;
-        dynamic::validate(
-            [ty],
-            &|id| validator.trait_declaration(id),
-            definitions,
-            cancel,
-        )?;
+        dynamic::validate([ty], &|id| validator.trait_declaration(id), cancel)?;
     }
     Ok(())
 }
@@ -158,7 +133,6 @@ pub fn validate_function<'declaration, F, G>(
     validator: &ApplicationValidator<'_, F, G>,
     function: &FnDecl,
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<(), TypeTransformError>
 where
     F: Fn(&DefinitionId) -> Option<&'declaration TraitDef>,
@@ -172,7 +146,6 @@ where
             .map(|param| &param.ty)
             .chain([&function.return_type]),
         &|id| validator.trait_declaration(id),
-        definitions,
         cancel,
     )
 }
@@ -181,7 +154,6 @@ fn validate_trait<'declaration, F, G>(
     validator: &ApplicationValidator<'_, F, G>,
     record: &TraitDef,
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<(), TypeTransformError>
 where
     F: Fn(&DefinitionId) -> Option<&'declaration TraitDef>,
@@ -189,13 +161,12 @@ where
 {
     validator.trait_definition(record)?;
     for method in &record.methods {
-        validate_function(validator, method, cancel, definitions)?;
+        validate_function(validator, method, cancel)?;
     }
     validate_types(
         validator,
         record.associated_consts.iter().map(|member| &member.ty),
         cancel,
-        definitions,
     )
 }
 
@@ -204,7 +175,6 @@ pub fn validate_layouts<'declaration, F, G>(
     structures: &[StructLayout],
     enumerations: &[EnumLayout],
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<(), TypeTransformError>
 where
     F: Fn(&DefinitionId) -> Option<&'declaration TraitDef>,
@@ -220,7 +190,6 @@ where
                     .flat_map(|layout| layout.variants.iter().flat_map(|variant| &variant.payload)),
             ),
         &|id| validator.trait_declaration(id),
-        definitions,
         cancel,
     )?;
     for layout in structures {
@@ -238,7 +207,6 @@ pub fn validate_slots<'declaration, F, G>(
     validator: &ApplicationValidator<'_, F, G>,
     slots: &impl FunctionTypeFacts,
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<(), TypeTransformError>
 where
     F: Fn(&DefinitionId) -> Option<&'declaration TraitDef>,
@@ -259,7 +227,6 @@ where
             .chain(slots.result())
             .chain(slots.value_types()),
         &|id| validator.trait_declaration(id),
-        definitions,
         cancel,
     )?;
     validator.types(

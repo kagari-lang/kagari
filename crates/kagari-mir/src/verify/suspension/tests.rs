@@ -6,7 +6,7 @@ use crate::{
     verify::{Context, MirVerificationErrorKind, verify_function},
 };
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::{
     contracts::ContractError, effects::EffectSet, slots::SemanticSlots,
     types::ConcreteFunctionIdentity,
@@ -29,25 +29,14 @@ fn block(instructions: Vec<I>, terminator: Terminator) -> BasicBlock {
 
 #[test]
 fn typed_host_local_cannot_hide_path_provenance_at_retention_points() {
-    let definitions = DefinitionContext::new().unwrap();
     let identity = ModuleIdentity::single_file("retention");
-    let root = definitions.intern_root(&identity).unwrap();
-    let declaration = definitions
-        .intern_child(root, DefinitionKind::Function, "wait", 0)
-        .unwrap();
-    let host = Ty::Host(
-        definitions
-            .intern_child(root, DefinitionKind::HostType, "Player", 0)
-            .unwrap(),
-    );
-    let core = definitions
-        .intern_root(&ModuleIdentity::single_file("core"))
-        .unwrap();
+    let root = DefinitionId::root(identity.clone()).unwrap();
+    let declaration = root.child(DefinitionKind::Function, "wait", 0).unwrap();
+    let host = Ty::Host(root.child(DefinitionKind::HostType, "Player", 0).unwrap());
+    let core = DefinitionId::root(ModuleIdentity::single_file("core")).unwrap();
     let unit = Ty::Builtin(BuiltinType::Unit);
     let future = Ty::NativeObject(NominalTy {
-        declaration: definitions
-            .intern_child(core, DefinitionKind::NativeType, "Future", 0)
-            .unwrap(),
+        declaration: core.child(DefinitionKind::NativeType, "Future", 0).unwrap(),
         arguments: vec![unit.clone()],
         associated_types: Default::default(),
     });
@@ -224,7 +213,6 @@ fn typed_host_local_cannot_hide_path_provenance_at_retention_points() {
         interface_instances: vec![],
     };
     let context = Context {
-        definitions: &definitions.snapshot(),
         function: Some(id),
         block: None,
         instruction: None,

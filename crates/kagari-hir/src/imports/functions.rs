@@ -13,7 +13,7 @@ use crate::{
 use {
     kagari_common::{
         cancellation::{CancellationToken, Cancelled},
-        identity::table::DefinitionId,
+        identity::definition::DefinitionId,
     },
     kagari_source::identity::FileId,
 };
@@ -42,10 +42,10 @@ impl ImportedFunctions {
     pub(crate) fn include_inherent_methods(&mut self, aggregates: &AggregateCatalog) {
         for method in aggregates.inherent_methods() {
             self.methods.insert(
-                method.declaration,
+                method.declaration.clone(),
                 ImportedFunction {
                     id: method.id,
-                    declaration: method.declaration,
+                    declaration: method.declaration.clone(),
                     site: method.site.clone(),
                     signature: method.function.clone(),
                 },
@@ -122,7 +122,7 @@ impl<'a> FunctionCatalog<'a> {
         };
         Ok(Some(ImportedFunction {
             id: *target,
-            declaration: *declaration,
+            declaration: declaration.clone(),
             site: module
                 .record
                 .declarations
@@ -133,8 +133,6 @@ impl<'a> FunctionCatalog<'a> {
         }))
     }
 }
-
-mod mapping;
 
 impl ImportedFunctions {
     /// Finds an inherent/imported callable by semantic definition identity, or `None` if not projected.

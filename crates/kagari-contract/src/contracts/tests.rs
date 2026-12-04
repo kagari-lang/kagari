@@ -1,7 +1,8 @@
 use super::{ContractError, verify_native_call};
 use crate::{native_import::NativeImport, types::ConcreteFunctionIdentity};
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
+use kagari_common::identity::definition::DefinitionId;
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_types::{
     callable::Signature,
     reference::ReferenceAccess,
@@ -9,19 +10,15 @@ use kagari_types::{
     ty::{NominalTy, Ty},
 };
 
-fn import(context: &DefinitionContext, parameter: Ty) -> NativeImport {
-    let root = context
-        .intern_root(&ModuleIdentity::single_file("native_call.kgr"))
-        .unwrap();
-    let declaration = context
-        .intern_child(root, DefinitionKind::Function, "call", 0)
-        .unwrap();
+fn import(parameter: Ty) -> NativeImport {
+    let root = DefinitionId::root(ModuleIdentity::single_file("native_call.kgr")).unwrap();
+    let declaration = root.child(DefinitionKind::Function, "call", 0).unwrap();
     NativeImport {
         receiver_access: None,
         result_adapter: None,
         generic: None,
         instance: ConcreteFunctionIdentity {
-            declaration,
+            declaration: declaration.clone(),
             arguments: vec![],
         },
         binding: declaration,
@@ -36,27 +33,20 @@ fn import(context: &DefinitionContext, parameter: Ty) -> NativeImport {
 
 #[test]
 fn native_receiver_loan_requires_an_owned_native_operand() {
-    let context = DefinitionContext::new().unwrap();
-    let root = context
-        .intern_root(&ModuleIdentity::single_file("native_call.kgr"))
-        .unwrap();
+    let root = DefinitionId::root(ModuleIdentity::single_file("native_call.kgr")).unwrap();
     let nominal = |kind| NominalTy {
-        declaration: context.intern_child(root, kind, "Payload", 0).unwrap(),
+        declaration: root.child(kind, "Payload", 0).unwrap(),
         arguments: vec![],
         associated_types: Default::default(),
     };
-    let mut call = import(
-        &context,
-        Ty::NativeObject(nominal(DefinitionKind::NativeType)),
-    );
+    let mut call = import(Ty::NativeObject(nominal(DefinitionKind::NativeType)));
     call.receiver_access = Some(ReferenceAccess::Mutable);
-    let definitions = context.snapshot();
     assert_eq!(
-        verify_native_call(None, &call, &[ValueType::HeapObject], &definitions),
+        verify_native_call(None, &call, &[ValueType::HeapObject]),
         Ok(())
     );
     assert_eq!(
-        verify_native_call(None, &call, &[ValueType::HostHandle], &definitions),
+        verify_native_call(None, &call, &[ValueType::HostHandle]),
         Err(ContractError::TypeMismatch {
             context: "native call argument",
             expected: ValueType::HeapObject,
@@ -64,10 +54,9 @@ fn native_receiver_loan_requires_an_owned_native_operand() {
         }),
     );
     call.signature.params[0] = Ty::Struct(nominal(DefinitionKind::Struct));
-    let definitions = context.snapshot();
-    assert!(call.structurally_valid(&definitions));
+    assert!(call.structurally_valid());
     assert_eq!(
-        verify_native_call(None, &call, &[ValueType::HeapObject], &definitions),
+        verify_native_call(None, &call, &[ValueType::HeapObject]),
         Err(ContractError::InvalidOperation {
             reason: "native receiver loan requires runtime-owned native storage",
         }),
@@ -76,21 +65,15 @@ fn native_receiver_loan_requires_an_owned_native_operand() {
 
 #[test]
 fn native_manual_host_argument_uses_its_declared_representation() {
-    let context = DefinitionContext::new().unwrap();
-    let root = context
-        .intern_root(&ModuleIdentity::single_file("manual_host.kgr"))
-        .unwrap();
-    let host = context
-        .intern_child(root, DefinitionKind::HostType, "Host", 0)
-        .unwrap();
-    let call = import(&context, Ty::Host(host));
-    let definitions = context.snapshot();
+    let root = DefinitionId::root(ModuleIdentity::single_file("manual_host.kgr")).unwrap();
+    let host = root.child(DefinitionKind::HostType, "Host", 0).unwrap();
+    let call = import(Ty::Host(host));
     assert_eq!(
-        verify_native_call(None, &call, &[ValueType::HostHandle], &definitions),
+        verify_native_call(None, &call, &[ValueType::HostHandle]),
         Ok(())
     );
     assert_eq!(
-        verify_native_call(None, &call, &[ValueType::HeapObject], &definitions),
+        verify_native_call(None, &call, &[ValueType::HeapObject]),
         Err(ContractError::TypeMismatch {
             context: "native call argument",
             expected: ValueType::HostHandle,

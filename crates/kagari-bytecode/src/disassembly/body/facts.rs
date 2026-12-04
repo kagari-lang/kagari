@@ -14,7 +14,7 @@ use std::{
 
 pub(super) fn write_facts(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     function: &BytecodeFunction,
 ) -> io::Result<()> {
     let metadata = &function.metadata;
@@ -47,7 +47,7 @@ pub(super) fn write_facts(
 
 fn slots(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     prefix: &str,
     physical_types: &[ValueType],
     semantic_types: &BTreeMap<usize, Ty>,
@@ -66,7 +66,7 @@ fn slots(
 
 fn contracts(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     semantic: &BytecodeSemanticSlots,
 ) -> io::Result<()> {
     if let Some(generic) = &semantic.generic {
@@ -75,7 +75,7 @@ fn contracts(
             writeln!(
                 writer,
                 "    parameter#{index}: owner={} position={}",
-                context.definition(parameter.owner),
+                context.definition(&parameter.owner),
                 parameter.position
             )?;
         }
@@ -100,7 +100,7 @@ fn contracts(
             "  protocol_adapter: receiver={} interface={} member={} arguments=[",
             context.ty(&adapter.receiver),
             context.ty(&Ty::Trait(adapter.interface.clone())),
-            context.definition(adapter.member)
+            context.definition(&adapter.member)
         )?;
         for (index, argument) in adapter.arguments.iter().enumerate() {
             if index != 0 {

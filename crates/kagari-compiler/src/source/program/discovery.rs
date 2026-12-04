@@ -9,7 +9,7 @@ use crate::source::{
         update_requests::RequestQueue,
     },
 };
-use kagari_common::identity::{ModuleIdentity, table::DefinitionTable};
+use kagari_common::identity::ModuleIdentity;
 use kagari_contract::{
     callable::{
         construction::{ConstructionBody, closed_constructions, native_construction},
@@ -77,7 +77,6 @@ impl Discovery {
         &mut self,
         states: &[ScheduledModule<'_>],
         sources: &[CheckedModule<'_>],
-        definitions: &DefinitionTable,
         requests: &mut RequestQueue,
         root: &ModuleIdentity,
         options: &MirLoweringOptions,
@@ -108,12 +107,7 @@ impl Discovery {
                     .map_err(|_| error(MirLoweringError::Cancelled))?;
                 // A foreign import retained for a local slot does not publish that
                 // callback in its owning module.
-                if definitions
-                    .resolve(native.instance.declaration)
-                    .expect("native owner")
-                    .module()
-                    == owner
-                {
+                if native.instance.declaration.module() == owner {
                     self.materialized.insert(native.instance.clone());
                 }
             }
@@ -122,12 +116,7 @@ impl Discovery {
                     .cancel
                     .check()
                     .map_err(|_| error(MirLoweringError::Cancelled))?;
-                if definitions
-                    .resolve(instance.declaration)
-                    .expect("interface owner")
-                    .module()
-                    == owner
-                {
+                if instance.declaration.module() == owner {
                     self.interfaces.insert(instance.clone());
                 }
             }
@@ -135,7 +124,6 @@ impl Discovery {
         let foreign = ForeignInterfaces {
             modules: sources,
             root,
-            definitions,
             cancel: &options.cancel,
         };
         for (index, (retained, source)) in states.iter().zip(sources).enumerate() {
@@ -160,12 +148,12 @@ impl Discovery {
                     .map_err(|cause| error(construction_error(cause, options)))?;
                 for application in uses.shared {
                     if !self.materialized.contains(&application.body) {
-                        requests.shared(application, definitions).map_err(error)?;
+                        requests.shared(application).map_err(error)?;
                     }
                 }
                 for instance in uses.functions {
                     if !self.materialized.contains(&instance) {
-                        requests.function(instance, definitions).map_err(error)?;
+                        requests.function(instance).map_err(error)?;
                     }
                 }
                 for instance in uses.interfaces {
@@ -220,9 +208,7 @@ impl Discovery {
                     if let OperationWitness::Selected(call) = operation
                         && !self.materialized.contains(&call.instance)
                     {
-                        requests
-                            .function(call.instance.clone(), definitions)
-                            .map_err(error)?;
+                        requests.function(call.instance.clone()).map_err(error)?;
                     }
                 }
                 self.record_native(
@@ -274,7 +260,6 @@ impl Discovery {
         &self,
         states: &[ScheduledModule<'_>],
         sources: &[CheckedModule<'_>],
-        definitions: &DefinitionTable,
         requests: &mut RequestQueue,
         root: &ModuleIdentity,
         options: &MirLoweringOptions,
@@ -295,7 +280,7 @@ impl Discovery {
             })
             .collect::<Vec<_>>();
         let error = |cause| lowering_error(root, construction_error(cause, options), options);
-        let methods = construction_methods(&views, definitions, &options.cancel).map_err(error)?;
+        let methods = construction_methods(&views, &options.cancel).map_err(error)?;
         let limit = options
             .max_generic_instances
             .saturating_add(self.function_count + self.native_results);
@@ -309,7 +294,7 @@ impl Discovery {
                 .map_err(|_| error(TypeTransformError::Cancelled))?;
             if !self.interfaces.contains(&instance) {
                 let added = requests
-                    .construction(instance, definitions)
+                    .construction(instance)
                     .map_err(|cause| lowering_error(root, cause, options))?;
                 if !added {
                     return Err(lowering_error(

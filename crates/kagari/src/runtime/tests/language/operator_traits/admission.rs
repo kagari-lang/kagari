@@ -1,6 +1,5 @@
 use crate::runtime::tests::language::library_namespaces::standard_engine;
-use kagari_bytecode::program::{identity, verify_program};
-use kagari_common::identity::map::DefinitionContext;
+use kagari_bytecode::program::verify_program;
 use kagari_contract::types::PublicItem;
 use kagari_source::source::SourceFile;
 use kagari_types::{language::Protocol, ty::Ty};
@@ -21,18 +20,8 @@ fn main()->i32 {Number{value:20}+22}
             Default::default(),
         )
         .unwrap();
-    let definitions = DefinitionContext::new().unwrap();
-    let artifact = artifact
-        .import_into(&definitions, &Default::default())
-        .unwrap()
-        .into_records();
-    let identity_table = identity::collect(
-        &artifact.program.modules.iter().collect::<Vec<_>>(),
-        &definitions,
-        &Default::default(),
-    )
-    .unwrap();
-    verify_program(&artifact.program, &identity_table, &Default::default()).unwrap();
+
+    verify_program(&artifact.program, &Default::default()).unwrap();
     for corrupt_input in [false, true] {
         let mut program = artifact.program.clone();
         let module = &mut program.modules[program.root.index()];
@@ -46,9 +35,8 @@ fn main()->i32 {Number{value:20}+22}
                 let Ty::Trait(interface) = &table.trait_type else {
                     return None;
                 };
-                (Protocol::from_definition(&interface.declaration, &identity_table)
-                    == Some(Protocol::Add))
-                .then_some(table)
+                (Protocol::from_definition(&interface.declaration) == Some(Protocol::Add))
+                    .then_some(table)
             })
             .unwrap();
         let Ty::Trait(interface) = &mut table.trait_type else {
@@ -59,6 +47,6 @@ fn main()->i32 {Number{value:20}+22}
         } else {
             interface.associated_types.clear();
         }
-        assert!(verify_program(&program, &identity_table, &Default::default()).is_err());
+        assert!(verify_program(&program, &Default::default()).is_err());
     }
 }

@@ -10,7 +10,7 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_common::identity::{DefinitionKind, map::DefinitionContext};
+use kagari_common::identity::DefinitionKind;
 use kagari_types::{
     declaration::TypeDefKind,
     scalar::BuiltinType,
@@ -100,8 +100,8 @@ fn failed_enum_completion_does_not_publish_types_or_docs() {
     assert!(other.variant("Unit", []).is_err());
     other.finish().unwrap();
     let declaration = module.finish().unwrap().to_declaration();
-    assert_eq!(declaration.records().types.len(), 2);
-    assert!(declaration.records().documentation[&event.id()].contains("Carries application data"));
+    assert_eq!(declaration.types.len(), 2);
+    assert!(declaration.documentation[&event.id()].contains("Carries application data"));
 }
 
 #[test]
@@ -109,14 +109,10 @@ fn enum_payloads_reject_foreign_binders_and_undeclared_or_malformed_applications
     let mut module =
         ModuleBuilder::new("application::events", &DeclarationCatalog::default()).unwrap();
     let event = event(&mut module);
-    let foreign_parameter = Type::from_semantic(
-        Ty::Parameter {
-            owner: event.id(),
-            position: 0,
-        },
-        event.definitions(),
-    )
-    .unwrap();
+    let foreign_parameter = Type::from_semantic(Ty::Parameter {
+        owner: event.id(),
+        position: 0,
+    });
     let mut foreign = module.define_enum("Foreign").unwrap();
     foreign.variant("Data", [foreign_parameter]).unwrap();
     assert!(foreign.finish().is_err());
@@ -128,15 +124,11 @@ fn enum_payloads_reject_foreign_binders_and_undeclared_or_malformed_applications
         holder
             .variant(
                 "Data",
-                [Type::from_semantic(
-                    Ty::Enum(NominalTy {
-                        declaration: event.id(),
-                        arguments,
-                        associated_types: BTreeMap::new(),
-                    }),
-                    event.definitions(),
-                )
-                .unwrap()],
+                [Type::from_semantic(Ty::Enum(NominalTy {
+                    declaration: event.id(),
+                    arguments,
+                    associated_types: BTreeMap::new(),
+                }))],
             )
             .unwrap();
         holder.finish().unwrap();
@@ -149,15 +141,11 @@ fn enum_payloads_reject_foreign_binders_and_undeclared_or_malformed_applications
     holder
         .variant(
             "Data",
-            [Type::from_semantic(
-                Ty::Enum(NominalTy {
-                    declaration: event.id(),
-                    arguments: vec![],
-                    associated_types: BTreeMap::new(),
-                }),
-                event.definitions(),
-            )
-            .unwrap()],
+            [Type::from_semantic(Ty::Enum(NominalTy {
+                declaration: event.id(),
+                arguments: vec![],
+                associated_types: BTreeMap::new(),
+            }))],
         )
         .unwrap();
     holder.finish().unwrap();
@@ -196,23 +184,15 @@ fn declared_native_enum_signatures_reject_missing_provider_contracts() {
     let Ty::Enum(nominal) = &mut ty else {
         panic!("nominal enum");
     };
-    let context = DefinitionContext::new().unwrap();
-    let name = event
-        .definitions()
-        .resolve(nominal.declaration)
-        .unwrap()
-        .to_name();
+    let name = &nominal.declaration;
     let missing = name
         .parent()
         .unwrap()
         .child(DefinitionKind::Enum, "Missing", 0)
         .unwrap();
-    nominal.declaration = context.intern(&missing).unwrap();
+    nominal.declaration = missing;
     let function = module
-        .define_function(FunctionDecl::new("missing").parameter(
-            "value",
-            Type::from_semantic(ty, &context.snapshot()).unwrap(),
-        ))
+        .define_function(FunctionDecl::new("missing").parameter("value", Type::from_semantic(ty)))
         .unwrap();
     module
         .bind(

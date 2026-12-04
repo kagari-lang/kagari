@@ -9,7 +9,7 @@ use crate::{
     native::{
         binding::{Codec, NativeBinding},
         builder::ModuleBuilder,
-        catalog::{DeclarationCatalog, import::CatalogImports},
+        catalog::DeclarationCatalog,
         declarations::{FunctionDecl, MethodDecl},
         host,
         installation::NativeInstallation,
@@ -19,7 +19,7 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_common::identity::{DefinitionKind, metadata::DefinitionMetadata};
+use kagari_common::identity::DefinitionKind;
 use kagari_types::{
     declaration::path::{HostPathDeclaration, HostPathSegmentDeclaration},
     declaration::{
@@ -38,8 +38,6 @@ use std::slice;
 crate::native_data! { struct CatalogOnlyPayload {} }
 
 fn assert_catalog_eq(left: &DeclarationCatalog, right: &DeclarationCatalog) {
-    let mut imports = CatalogImports::new(left.types.context().clone());
-    let right = imports.import(right).unwrap();
     assert_eq!(left.types, right.types);
     assert_eq!(left.traits, right.traits);
     assert_eq!(left.declarations, right.declarations);
@@ -84,13 +82,8 @@ fn binding_specific_foreign_dependencies_do_not_leak_to_other_bindings() {
         let declarations = &registration.declarations;
         let module_declaration = module.declaration();
         let declaration = &declarations[0];
-        let definitions = registration.required_catalog.definitions();
-        let name = definitions
-            .resolve(declaration.declaration)
-            .unwrap()
-            .last()
-            .unwrap()
-            .name;
+
+        let name = declaration.declaration.name().unwrap();
         assert_eq!(
             registration.required_catalog.traits.len(),
             usize::from(name == "inspect")
@@ -98,7 +91,7 @@ fn binding_specific_foreign_dependencies_do_not_leak_to_other_bindings() {
         let fresh = module
             .catalog
             .dependency_closure(
-                module.owned.traits.ids(),
+                module.owned.traits.keys().cloned(),
                 declarations,
                 [module_declaration],
             )
@@ -156,52 +149,43 @@ fn shared_registrations_keep_installation_and_failure_state_runtime_local() {
     assert!(first.types.get(local).is_some());
     assert!(second.types.get_by_name("runtime-config").is_none());
     assert!(module.install(&mut second).is_err());
-    assert!(!second.native_entries.catalog.declarations.ids().any(|id| {
-        second
+    assert!(
+        !second
             .native_entries
             .catalog
-            .definitions()
-            .resolve(id)
-            .unwrap()
-            .last()
-            .is_some_and(|segment| segment.name == "added")
-    }));
+            .declarations
+            .keys()
+            .any(|id| id.name() == Some("added"))
+    );
     assert_eq!(first.gc_stats().root_registrations, 0);
     assert_eq!(second.gc_stats().root_registrations, 0);
 }
 
 #[test]
-fn independently_scoped_catalogs_match_complete_contracts_after_import() {
+fn independently_built_catalogs_match_complete_contracts() {
     let first = application(&["value"]);
     let second = application(&["value"]);
     let first_id = first.declaration().functions[0].implementation.clone();
     let second_id = second.declaration().functions[0].implementation.clone();
-    assert_ne!(first_id, second_id);
+    assert_eq!(first_id, second_id);
     let expected = first.to_declaration();
     let merged = DeclarationCatalog::from_modules(&[&first, &second]).unwrap();
     assert_eq!(merged.declarations.len(), 1);
     assert!(first.catalog().satisfied_by(&merged).unwrap());
     assert!(second.catalog().satisfied_by(&merged).unwrap());
     let retained = merged.declarations.values().next().unwrap().clone();
-    let expected = expected
-        .import_into(merged.types.context(), &Default::default())
-        .unwrap();
-    let expected_scoped = expected
-        .records()
-        .native_declarations(expected.definitions())
-        .unwrap()
-        .remove(0);
-    assert_eq!(retained, expected_scoped);
+
+    let expected_declaration = expected.native_declarations().unwrap().remove(0);
+    assert_eq!(retained, expected_declaration);
     drop(first);
     drop(second);
     assert_eq!(
         merged.declarations.values().next().unwrap(),
-        &expected_scoped
+        &expected_declaration
     );
-    let mut incompatible = expected.into_records();
+    let mut incompatible = expected;
     incompatible.functions[0].return_type = Type::bool().abi().clone();
-    let incompatible =
-        DeclarationCatalog::declared([&incompatible], merged.types.context()).unwrap();
+    let incompatible = DeclarationCatalog::declared([&incompatible]).unwrap();
     assert!(!incompatible.satisfied_by(&merged).unwrap());
     let mut rejected = merged.clone();
     assert!(rejected.merge(&incompatible).is_err());
@@ -209,7 +193,7 @@ fn independently_scoped_catalogs_match_complete_contracts_after_import() {
 }
 
 #[test]
-fn independently_scoped_providers_cannot_reuse_a_type_namespace_name() {
+fn independent_providers_cannot_reuse_a_type_namespace_name() {
     let providers = DeclarationCatalog::default();
     let struct_provider = || {
         let mut module = ModuleBuilder::new("test::namespace", &providers).unwrap();
@@ -249,8 +233,8 @@ fn independently_scoped_providers_cannot_reuse_a_type_namespace_name() {
         ("Handle", DefinitionKind::HostType),
     ] {
         let ty = catalog.named_type(owner, name).unwrap();
-        let definition = ty.definitions().resolve(ty.id()).unwrap();
-        assert_eq!(definition.last().unwrap().kind, kind);
+        let definition = ty.id();
+        assert_eq!(definition.kind(), Some(kind));
     }
 
     let mut trait_provider = ModuleBuilder::new("test::namespace", &providers).unwrap();
@@ -292,7 +276,7 @@ fn independently_scoped_providers_cannot_reuse_a_type_namespace_name() {
 }
 
 #[test]
-fn registration_scope_survives_catalog_growth_and_module_drop() {
+fn registration_contract_survives_catalog_growth_and_module_drop() {
     let module = application(&["value"]);
     let registration = module.bindings[0].clone();
     let expected = registration.declarations.clone();
@@ -304,34 +288,15 @@ fn registration_scope_survives_catalog_growth_and_module_drop() {
         .unwrap();
     assert_eq!(registration.declarations, expected);
     let installed = &runtime.native_entries.catalog;
-    let expected = DefinitionMetadata::checked(
-        registration.required_catalog.definitions(),
-        expected,
-        &Default::default(),
-    )
-    .unwrap()
-    .import_into(installed.types.context(), &Default::default())
-    .unwrap();
+
     assert!(
         installed
             .declarations
             .values()
-            .any(|record| record == &expected.records()[0])
+            .any(|record| record == &expected[0])
     );
-    let declarations = registration.required_catalog.definitions();
-    assert!(
-        runtime
-            .native_entries
-            .catalog
-            .definitions()
-            .resolve(registration.declarations[0].declaration)
-            .is_err()
-    );
-    assert!(
-        declarations
-            .resolve(registration.declarations[0].declaration)
-            .is_ok()
-    );
+    let id = &expected[0].declaration;
+    assert_eq!(installed.declarations.get(id), Some(&expected[0]));
 }
 
 #[test]
@@ -348,21 +313,16 @@ fn external_authoring_uses_common_type_and_member_binding_policies() {
         effects: Default::default(),
     };
     let mut module = ModuleBuilder::new("example::roots", &Default::default()).unwrap();
-    let field = DefinitionMetadata::checked(
-        module.declarations().definitions(),
-        FieldDef {
-            name: "hp".into(),
-            ty: Ty::Builtin(BuiltinType::I32),
-            visibility: Visibility::Public,
-            mutable: true,
-            host_policy: Some(HostFieldPolicy {
-                readable: true,
-                path_access: PathAccess::ReadWrite,
-            }),
-        },
-        &Default::default(),
-    )
-    .unwrap();
+    let field = FieldDef {
+        name: "hp".into(),
+        ty: Ty::Builtin(BuiltinType::I32),
+        visibility: Visibility::Public,
+        mutable: true,
+        host_policy: Some(HostFieldPolicy {
+            readable: true,
+            path_access: PathAccess::ReadWrite,
+        }),
+    };
     let mut player = module.define_type("Player").unwrap();
     player
         .external(HostTypePolicy {
@@ -427,16 +387,13 @@ fn external_authoring_uses_common_type_and_member_binding_policies() {
             })
         })
         .unwrap();
-    let definitions = module.declarations().definitions();
+
     let owners = module.providers.receiver_owners(None).unwrap();
     module
         .declaration
-        .validate(
-            &|receiver| owners.owner(receiver, &definitions),
-            &definitions,
-        )
+        .validate(&|receiver| owners.owner(receiver))
         .unwrap();
-    let catalog = DeclarationCatalog::declared([&module.declaration], module.context()).unwrap();
+    let catalog = DeclarationCatalog::declared([&module.declaration]).unwrap();
     catalog
         .check_implementations([&module.declaration])
         .unwrap();
@@ -445,23 +402,17 @@ fn external_authoring_uses_common_type_and_member_binding_policies() {
         assert_eq!(declaration.function.params[0].ty, *receiver.abi());
         assert!(declaration.function.host_policy.is_some());
     }
-    let field = definitions
-        .lookup_child(definition, DefinitionKind::Field, "hp", 0)
+    let field = definition
+        .child(DefinitionKind::Field, "hp", 0)
+        .ok()
         .unwrap();
     let path = module
-        .define_path(
-            DefinitionMetadata::checked(
-                definitions,
-                HostPathDeclaration {
-                    root: definition,
-                    segments: vec![HostPathSegmentDeclaration::Field(field)],
-                    access: PathAccess::ReadWrite,
-                    schema_epoch: 2,
-                },
-                &Default::default(),
-            )
-            .unwrap(),
-        )
+        .define_path(HostPathDeclaration {
+            root: definition,
+            segments: vec![HostPathSegmentDeclaration::Field(field)],
+            access: PathAccess::ReadWrite,
+            schema_epoch: 2,
+        })
         .unwrap();
     assert!(
         module

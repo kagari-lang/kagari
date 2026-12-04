@@ -53,7 +53,6 @@ impl<'a> BodyChecker<'a> {
                     if resolved.contains_projection() {
                         applications::validate(
                             applications::ApplicationContext {
-                                definitions: self.declarations.definitions(),
                                 catalog: self.aggregates,
                                 receiver: None,
                             },
@@ -64,9 +63,7 @@ impl<'a> BodyChecker<'a> {
                             self.cancel,
                         );
                     }
-                    let resolved = self
-                        .aggregates
-                        .normalize_type(self.declarations.definitions(), &resolved);
+                    let resolved = self.aggregates.normalize_type(&resolved);
                     if resolved.is_unresolved() {
                         self.diagnostics.push(
                             Diagnostic::error(DiagnosticKind::UnknownTypeAnnotation {
@@ -86,7 +83,6 @@ impl<'a> BodyChecker<'a> {
                     .diverging_pattern_context(*pattern, &local_ty)
                     .unwrap_or(local_ty);
                 interfaces::validate_type(
-                    self.declarations.definitions(),
                     &local_ty,
                     self.aggregates,
                     self.lowered.module.stmt(stmt_id).origin.diagnostic_span(),
@@ -95,7 +91,6 @@ impl<'a> BodyChecker<'a> {
                 );
                 applications::validate(
                     applications::ApplicationContext {
-                        definitions: self.declarations.definitions(),
                         catalog: self.aggregates,
                         receiver: None,
                     },
@@ -117,11 +112,8 @@ impl<'a> BodyChecker<'a> {
                 if completes && local_ty.conflicts_with(&initializer_ty) {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::AssignmentTypeMismatch {
-                            expected: display_type_id(self.declarations.definitions(), &local_ty),
-                            found: display_type_id(
-                                self.declarations.definitions(),
-                                &initializer_ty,
-                            ),
+                            expected: display_type_id(&local_ty),
+                            found: display_type_id(&initializer_ty),
                         })
                         .with_span(
                             self.lowered
@@ -193,11 +185,8 @@ impl<'a> BodyChecker<'a> {
                     {
                         self.diagnostics.push(
                             Diagnostic::error(DiagnosticKind::AssignmentTypeMismatch {
-                                expected: display_type_id(
-                                    self.declarations.definitions(),
-                                    &expected,
-                                ),
-                                found: display_type_id(self.declarations.definitions(), &value_ty),
+                                expected: display_type_id(&expected),
+                                found: display_type_id(&value_ty),
                             })
                             .with_span(self.lowered.module.place(*target).origin.diagnostic_span()),
                         )
@@ -240,11 +229,8 @@ impl<'a> BodyChecker<'a> {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::ReturnTypeMismatch {
                             function_name: self.function_name.to_string(),
-                            expected: display_type_id(
-                                self.declarations.definitions(),
-                                &self.expected_return,
-                            ),
-                            found: display_type_id(self.declarations.definitions(), &found),
+                            expected: display_type_id(&self.expected_return),
+                            found: display_type_id(&found),
                         })
                         .with_span(self.lowered.module.stmt(stmt_id).origin.diagnostic_span()),
                     );
@@ -289,10 +275,7 @@ impl<'a> BodyChecker<'a> {
                     if !iterable_ty.is_unresolved() {
                         self.diagnostics.push(
                             Diagnostic::error(DiagnosticKind::InvalidForIterable {
-                                type_name: display_type_id(
-                                    self.declarations.definitions(),
-                                    &iterable_ty,
-                                ),
+                                type_name: display_type_id(&iterable_ty),
                             })
                             .with_span(
                                 self.lowered.module.expr(*iterable).origin.diagnostic_span(),
@@ -412,8 +395,8 @@ impl<'a> BodyChecker<'a> {
                 {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::BreakValueTypeMismatch {
-                            expected: display_type_id(self.declarations.definitions(), expected),
-                            found: display_type_id(self.declarations.definitions(), &ty),
+                            expected: display_type_id(expected),
+                            found: display_type_id(&ty),
                         })
                         .with_span(span),
                     );

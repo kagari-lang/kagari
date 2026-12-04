@@ -16,10 +16,11 @@ use crate::{
         self as support, layouts, native::program::ProgramFixture, update_programs::load_empty,
     },
     value::{arrays::ArrayObject, carriers::RootedValue, view::ValueView},
+    value_check,
 };
 
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
-use kagari_common::identity::map::DefinitionContext;
+use kagari_common::identity::ModuleIdentity;
 use kagari_types::{
     declaration::host::{
         HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
@@ -98,7 +99,6 @@ fn same_frame_numbers_in_different_runtimes_do_not_authorize_foreign_borrows() {
 
 #[test]
 fn unwinding_host_scopes_releases_roots_borrows_and_session_retention() {
-    let context = DefinitionContext::new().unwrap();
     for with_session in [false, true] {
         let mut runtime = runtime();
         let loaded_program = load_bytecode(
@@ -109,8 +109,7 @@ fn unwinding_host_scopes_releases_roots_borrows_and_session_retention() {
                 root: ModuleRef::new(0),
                 modules: vec![BytecodeModule::default()],
             }
-            .metadata(context.snapshot(), &Default::default())
-            .unwrap(),
+            .build(),
         )
         .unwrap();
         let loaded = runtime.select_program(&loaded_program).unwrap();
@@ -221,7 +220,6 @@ fn unwinding_host_scopes_releases_roots_borrows_and_session_retention() {
 
 #[test]
 fn host_scopes_keep_root_cancellation_until_all_resources_are_released() {
-    let context = DefinitionContext::new().unwrap();
     let mut runtime = runtime();
     let loaded_program = load_bytecode(
         &mut runtime,
@@ -231,8 +229,7 @@ fn host_scopes_keep_root_cancellation_until_all_resources_are_released() {
             root: ModuleRef::new(0),
             modules: vec![BytecodeModule::default()],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .unwrap();
     let loaded = runtime.select_program(&loaded_program).unwrap();
@@ -427,8 +424,23 @@ fn declared_borrows_conflict_during_callbacks_and_release_after_failure() {
             }),
         )
         .unwrap();
+    let host_type = Ty::Host(object.id());
     let module = module.finish().unwrap();
-    let program = free_function_program(&module.to_declaration());
+    let supplier = ModuleRef::new(0);
+    let sibling = ModuleRef::new(2);
+    let mut program = ProgramFixture::from(free_function_program(module.declaration()));
+    program.root = ModuleRef::new(1);
+    program.modules.extend([
+        BytecodeModule {
+            identity: ModuleIdentity::root("borrow-caller"),
+            dependencies: vec![supplier, sibling],
+            ..Default::default()
+        },
+        BytecodeModule {
+            identity: ModuleIdentity::root("borrow-sibling"),
+            ..Default::default()
+        },
+    ]);
     let mut runtime = runtime();
     module.install(&mut runtime).unwrap();
     let ty = runtime.types().get_by_name("game::Object").unwrap().id;
@@ -436,8 +448,20 @@ fn declared_borrows_conflict_during_callbacks_and_release_after_failure() {
         .register_host_root(HostObjectId(1), ty, HostSchemaEpoch::new(0))
         .unwrap();
     let object = runtime.host_root_value(object).unwrap();
-    let loaded_program = load_bytecode(&mut runtime, "borrows", program).unwrap();
-    let loaded = runtime.select_program(&loaded_program).unwrap();
+    let loaded_program = load_bytecode(&mut runtime, "borrows", program.build()).unwrap();
+    let caller = runtime.select_program(&loaded_program).unwrap();
+    let sibling = caller.member(sibling).unwrap();
+    let loaded = caller.member(supplier).unwrap();
+    // The native entry has its own local Host dependency. A runtime-created
+    // caller type argument may also use the slot linked by its reachable provider.
+    assert!(caller.bytecode.external_types.is_empty());
+    let types = std::slice::from_ref(&host_type);
+    let expected = runtime.resolve_type_arguments(&caller, types).unwrap();
+    assert!(value_check::matches_rooted(&mut runtime, &caller, &expected[0], &object).unwrap());
+    let error = runtime.resolve_type_arguments(&sibling, types).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
+    assert!(error.to_string().contains("unadmitted type declaration"));
+
     let error = invoke(&mut runtime, &loaded, 0, std::slice::from_ref(&object)).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
     assert!(error.to_string().contains("business failure"), "{error}");
@@ -481,7 +505,6 @@ fn declared_borrows_conflict_during_callbacks_and_release_after_failure() {
 
 #[test]
 fn quarantine_does_not_block_host_scope_cleanup() {
-    let context = DefinitionContext::new().unwrap();
     let mut runtime = runtime();
     let loaded_program = load_bytecode(
         &mut runtime,
@@ -491,8 +514,7 @@ fn quarantine_does_not_block_host_scope_cleanup() {
             root: ModuleRef::new(0),
             modules: vec![BytecodeModule::default()],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .unwrap();
     let loaded = runtime.select_program(&loaded_program).unwrap();

@@ -60,18 +60,17 @@ fn host_conversions_check_bodies_and_select_the_applied_method() {
         let CallTarget::TraitMethod { method, interface } = &resolution.target else {
             panic!("{resolution:?}")
         };
-        let defs = file.definitions();
-        let owner = defs.resolve(interface.declaration).unwrap();
-        assert_eq!(owner.last().unwrap().name, contract);
+        let defs = file.declarations();
+        assert_eq!(interface.declaration.name(), Some(contract));
         assert_eq!(
-            Some(*method),
-            defs.lookup_child(interface.declaration, DefinitionKind::Method, name, 0)
+            Some(method),
+            defs.member(&interface.declaration, DefinitionKind::Method, name, 0)
         );
         if contract == "TryFrom" {
             assert!(matches!(interface.arguments.as_slice(), [TypeId::Host(_)]));
             let error = defs
-                .lookup_child(
-                    interface.declaration,
+                .member(
+                    &interface.declaration,
                     DefinitionKind::AssociatedType,
                     "Error",
                     0,
@@ -86,7 +85,7 @@ fn host_conversions_check_bodies_and_select_the_applied_method() {
                 })
                 .unwrap();
             assert_eq!(
-                implementation.trait_type.associated_types.get(&error),
+                implementation.trait_type.associated_types.get(error),
                 Some(&TypeId::Builtin(BuiltinType::Bool))
             );
             let result = types.expr_type(call).unwrap();
@@ -182,12 +181,13 @@ fn nested_host_fields_select_the_declared_members_and_enforce_visibility() {
         assert_eq!(facts.typed.valid_bodies.contains(&update.id), hp_mutable);
         let types = facts.typed.type_table();
         let nodes = &facts.lowered.module.nodes;
-        let definitions = file.definitions();
-        let module = definitions.lookup_root(&owner).unwrap();
+        let definitions = file.declarations();
+        let module = definitions.source_root(&owner).unwrap();
         let host = |name| {
             definitions
-                .lookup_child(module, DefinitionKind::HostType, name, 0)
+                .member(module, DefinitionKind::HostType, name, 0)
                 .unwrap()
+                .clone()
         };
         let player = host("Player");
         let stats = host("Stats");
@@ -197,24 +197,25 @@ fn nested_host_fields_select_the_declared_members_and_enforce_visibility() {
                 return;
             }
             let (owner, expected_type) = match name {
-                "hp" => (stats, TypeId::Builtin(BuiltinType::I32)),
-                "baseline" | "current" => (player, TypeId::Host(stats)),
+                "hp" => (&stats, TypeId::Builtin(BuiltinType::I32)),
+                "baseline" | "current" => (&player, TypeId::Host(stats.clone())),
                 _ => panic!("unexpected field {name}"),
             };
             let expected = definitions
-                .lookup_child(owner, DefinitionKind::Field, name, 0)
-                .unwrap();
+                .member(owner, DefinitionKind::Field, name, 0)
+                .unwrap()
+                .clone();
             assert_eq!(field, Some(expected));
             assert_eq!(ty, Some(expected_type));
         };
         for (id, expr) in nodes.expressions() {
             if let ExprKind::Field { name, .. } = &expr.kind {
-                selected(name, types.expr_field(id).copied(), types.expr_type(id));
+                selected(name, types.expr_field(id).cloned(), types.expr_type(id));
             }
         }
         for (id, place) in nodes.places() {
             if let PlaceKind::Field { name, .. } = &place.kind {
-                selected(name, types.place_field(id).copied(), types.place_type(id));
+                selected(name, types.place_field(id).cloned(), types.place_type(id));
             }
         }
     }

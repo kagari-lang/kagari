@@ -29,16 +29,10 @@ pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
             raw(2, arrays::equal),
         )
         .with_requirements(|signature, catalog| {
-            let Some(Ty::Array(element)) =
-                signature.records().params.first().map(|param| &param.ty)
-            else {
+            let Some(Ty::Array(element)) = signature.params.first().map(|param| &param.ty) else {
                 return Err(RuntimeError::metadata_conflict("array equality receiver"));
             };
-            partial_eq_requirements(
-                signature.definitions(),
-                catalog,
-                vec![element.as_ref().clone()],
-            )
+            partial_eq_requirements(catalog, vec![element.as_ref().clone()])
         }),
     );
 }

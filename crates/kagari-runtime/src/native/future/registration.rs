@@ -20,7 +20,7 @@ impl DeclarationCatalog {
     pub fn future_type(&self) -> NativeResult<TypeRef> {
         let mut candidates = self
             .types
-            .entries()
+            .iter()
             .filter(|(_, ty)| ty.kind == TypeDefKind::NativeStorage(NativeStorageLayout::Future));
         let (id, declaration) = candidates
             .next()
@@ -30,14 +30,7 @@ impl DeclarationCatalog {
                 "ambiguous Future storage declarations",
             ));
         }
-        Ok(TypeRef {
-            id,
-            definitions: self.definitions(),
-            declaration: Arc::new(declaration.clone()),
-            parameter_names: (0..declaration.generic_params.len())
-                .map(|index| format!("T{index}"))
-                .collect(),
-        })
+        Ok(TypeRef::from_record(id.clone(), declaration))
     }
 }
 
@@ -79,7 +72,9 @@ where
                     origin: Some(CallableObservation {
                         publication: call.owner.publication_token(),
                         module: call.owner.slot(),
-                        target: ObservedCallableTarget::NativeBinding(call.function.declaration),
+                        target: ObservedCallableTarget::NativeBinding(
+                            call.function.declaration.clone(),
+                        ),
                     }),
                     owner: call.owner.clone(),
                     parameters: signature.params.clone(),

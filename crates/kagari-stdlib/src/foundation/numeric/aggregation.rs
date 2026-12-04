@@ -4,22 +4,19 @@ use crate::{
     identity,
 };
 use kagari_bytecode::instruction::BinaryOp;
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, metadata::DefinitionMetadata, table::DefinitionId},
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_contract::numeric::NumericOperation;
 use kagari_runtime::{
     error::RuntimeError,
     native::{
         assembly::authoring::PendingBinding, binding::NativeResult, catalog::DeclarationCatalog,
-        context::NativeCall, types::TraitRef,
+        context::NativeCall,
     },
     numeric,
     value::view::ValueView,
 };
 use kagari_types::{
-    declaration::{FnDecl, requirement::NativeCallableRequirement},
+    declaration::{FnDecl, TraitDef, requirement::NativeCallableRequirement},
     integer::IntegerOp,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
@@ -34,29 +31,26 @@ pub(super) fn pending(callback: Entry) -> PendingBinding {
 }
 
 pub(super) fn requirements(
-    signature: &DefinitionMetadata<FnDecl>,
+    function: &FnDecl,
     catalog: &DeclarationCatalog,
-) -> NativeResult<DefinitionMetadata<Vec<NativeCallableRequirement>>> {
-    let cancel = CancellationToken::default();
-    let context = catalog.definition_context();
-    let signature = signature
-        .import_into(context, &cancel)
-        .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
-    let function = signature.records();
+) -> NativeResult<Vec<NativeCallableRequirement>> {
     let [source] = function.params.as_slice() else {
         return Err(invalid());
     };
     let item = &function.return_type;
     let iterable = catalog.trait_reference(&identity::trait_id("Iterable"))?;
     let iterator = catalog.trait_reference(&identity::trait_id("Iterator"))?;
-    let iterable_item = associated_type(&iterable, "Item")?;
+    let iterable_id = iterable.id();
+    let iterator_id = iterator.id();
+    let types = catalog.module_types(iterable_id.module())?;
+    let iterable_item = associated_type(types.traits(), &iterable_id, "Item")?;
     let iterable_bound = function
         .bounds
         .iter()
         .filter(|bound| bound.ty == source.ty)
         .flat_map(|bound| &bound.constraints)
         .find(|bound| {
-            bound.declaration == iterable.id()
+            bound.declaration == iterable_id
                 && bound.associated_types.get(&iterable_item) == Some(item)
         })
         .ok_or_else(|| {
@@ -65,46 +59,53 @@ pub(super) fn requirements(
     let cursor = Ty::Projection {
         receiver: Box::new(source.ty.clone()),
         interface: Box::new(iterable_bound.clone()),
-        member: associated_type(&iterable, "Iter")?,
+        member: associated_type(types.traits(), &iterable_id, "Iter")?,
         arguments: vec![],
     };
+    let iterator_item = associated_type(types.traits(), &iterator_id, "Item")?;
     let iterator_bound = NominalTy {
-        declaration: iterator.id(),
+        declaration: iterator_id,
         arguments: vec![],
-        associated_types: BTreeMap::from([(associated_type(&iterator, "Item")?, item.clone())]),
+        associated_types: BTreeMap::from([(iterator_item, item.clone())]),
     };
 
     // The callback selects iter at slot 0 and next at slot 1.
-    DefinitionMetadata::checked(
-        context.snapshot(),
-        vec![
-            NativeCallableRequirement {
-                receiver: source.ty.clone(),
-                interface: iterable_bound.clone(),
-                member: iterable.method("iter")?.id(),
-                arguments: vec![],
-            },
-            NativeCallableRequirement {
-                receiver: cursor,
-                interface: iterator_bound,
-                member: iterator.method("next")?.id(),
-                arguments: vec![],
-            },
-        ],
-        &cancel,
-    )
-    .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))
+    Ok(vec![
+        NativeCallableRequirement {
+            receiver: source.ty.clone(),
+            interface: iterable_bound.clone(),
+            member: iterable.method("iter")?.id(),
+            arguments: vec![],
+        },
+        NativeCallableRequirement {
+            receiver: cursor,
+            interface: iterator_bound,
+            member: iterator.method("next")?.id(),
+            arguments: vec![],
+        },
+    ])
 }
 
-fn associated_type(contract: &TraitRef, name: &str) -> NativeResult<DefinitionId> {
-    contract
-        .definitions()
-        .lookup_child(contract.id(), DefinitionKind::AssociatedType, name, 0)
-        .ok_or_else(|| {
-            RuntimeError::metadata_conflict(format!(
-                "numeric reduction missing associated type {name}"
-            ))
-        })
+fn associated_type(
+    traits: &[TraitDef],
+    owner: &DefinitionId,
+    name: &str,
+) -> NativeResult<DefinitionId> {
+    let member = owner
+        .child(DefinitionKind::AssociatedType, name, 0)
+        .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
+    if !traits.iter().any(|contract| {
+        Some(contract.name.as_str()) == owner.name()
+            && contract
+                .associated_types
+                .iter()
+                .any(|item| item.declaration == member)
+    }) {
+        return Err(RuntimeError::metadata_conflict(format!(
+            "numeric reduction missing associated type {name}"
+        )));
+    }
+    Ok(member)
 }
 
 fn invalid() -> RuntimeError {

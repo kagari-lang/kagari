@@ -14,8 +14,8 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         ModuleIdentity,
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding},
     },
     span::Span,
 };
@@ -57,12 +57,12 @@ pub(crate) struct MirModuleRecord {
 
 impl MirModuleRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub(crate) fn encode(
         value: &MirModule,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             native_targets: value
@@ -108,12 +108,12 @@ impl MirModuleRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub(crate) fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<MirModule, DefinitionMappingError> {
+    ) -> Result<MirModule, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(MirModule {
             native_targets: self
@@ -182,12 +182,12 @@ struct MirFunctionRecord {
 
 impl MirFunctionRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     fn encode(
         value: &MirFunction,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             semantic: SemanticSlotsRecord::encode(&value.semantic, encoding, cancel)?,
@@ -210,12 +210,12 @@ impl MirFunctionRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<MirFunction, DefinitionMappingError> {
+    ) -> Result<MirFunction, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(MirFunction {
             semantic: self.semantic.decode(decoding, cancel)?,
@@ -254,12 +254,12 @@ struct BasicBlockRecord {
 
 impl BasicBlockRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     fn encode(
         value: &BasicBlock,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             instructions: value
@@ -276,12 +276,12 @@ impl BasicBlockRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<BasicBlock, DefinitionMappingError> {
+    ) -> Result<BasicBlock, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(BasicBlock {
             instructions: self

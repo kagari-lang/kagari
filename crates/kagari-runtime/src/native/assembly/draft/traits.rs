@@ -17,9 +17,7 @@ use crate::native::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, map::DefinitionContext, metadata::DefinitionMetadata, table::DefinitionId,
-    },
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_types::{
     callable::CallableImplementation,
@@ -64,18 +62,12 @@ impl ModuleDraft<'_> {
         name: &str,
         arity: usize,
     ) -> NativeResult<DraftMember> {
-        if owner.definitions.id() != self.definitions().id() {
-            return Err(conflict("foreign assembly trait reference"));
-        }
         if owner.kind != ReferenceKind::Trait {
             return Err(conflict("forward member requires a trait owner"));
         }
-        let id = self
-            .context
-            .intern_child(owner.id, kind, name, 0)
-            .map_err(conflict)?;
-        let mut owner = owner.clone();
-        owner.definitions = self.definitions();
+        let id = owner.id.child(kind, name, 0).map_err(conflict)?;
+        self.state.references.push(owner.clone());
+        let owner = owner.clone();
         let member = DraftMember {
             owner,
             id,
@@ -89,28 +81,21 @@ impl ModuleDraft<'_> {
 }
 
 impl FunctionBuilder<'_> {
-    /// Add a forward same-assembly requirement through the ordinary selected-call
-    /// slot allocator. Foreign draft handles reject rather than being imported.
+    /// Add a forward requirement through the ordinary selected-call slot allocator.
+    /// Sealing checks the bound member against its declared trait contract.
     pub fn requires_draft(
         &mut self,
         requirement: DraftCallableRequirement,
     ) -> NativeResult<SelectedCall> {
-        let requirement = requirement.lower(self.context)?;
-        self.requires(CallableRequirement {
-            requirement: DefinitionMetadata::checked(
-                self.context.snapshot(),
-                requirement,
-                &CancellationToken::default(),
-            )
-            .map_err(conflict)?,
-        })
+        let requirement = requirement.lower()?;
+        self.requires(CallableRequirement { requirement })
     }
 
     /// Add a method-local bound using an applied forward trait type. Existence,
     /// binder scope and applicability are checked by the ordinary sealing proofs.
     pub fn bound_draft(&mut self, ty: Type, interface: Type) -> NativeResult<()> {
-        let ty = ty.adopt(self.context)?;
-        let Ty::Trait(interface) = interface.adopt(self.context)? else {
+        let ty = ty.abi().clone();
+        let Ty::Trait(interface) = interface.abi().clone() else {
             return Err(conflict("method bound requires a trait application"));
         };
         self.signature.bounds.push(GenericBound {
@@ -161,19 +146,13 @@ impl TraitOverride {
         self
     }
 
-    pub(crate) fn lower(
-        self,
-        context: &DefinitionContext,
-    ) -> NativeResult<(OverrideFacts, PendingBinding)> {
+    pub(crate) fn lower(self) -> NativeResult<(OverrideFacts, PendingBinding)> {
         let requirements = self
             .requirements
             .iter()
-            .map(|requirement| requirement.lower(context))
+            .map(|requirement| requirement.lower())
             .collect::<NativeResult<_>>()?;
-        let concrete_result = self
-            .concrete_result
-            .map(|ty| ty.adopt(context))
-            .transpose()?;
+        let concrete_result = self.concrete_result.map(|ty| ty.abi().clone());
         Ok((
             OverrideFacts {
                 member: self.member,
@@ -272,7 +251,6 @@ pub(crate) struct OverrideFacts {
 /// and before building the final catalog. Submit Script expressions in that
 /// scope; substitute native facts without changing either method's signature.
 pub(crate) fn lower_overrides(
-    context: &DefinitionContext,
     contracts: &DeclarationCatalog,
     module: &mut ModuleDecl,
     contract: &TraitDef,
@@ -294,11 +272,10 @@ pub(crate) fn lower_overrides(
             OverrideBody::Script(build) => {
                 target.implementation = CallableImplementation::Script;
                 let body = build(&ScriptMethodScope {
-                    context,
                     signature: target,
                     impl_arity: implementation.generic_params.len(),
                 })?;
-                module.script_bodies.insert(intent.id, body);
+                module.script_bodies.insert(intent.id.clone(), body);
                 continue;
             }
         };
@@ -350,13 +327,19 @@ pub(crate) fn lower_overrides(
             })
             .collect::<NativeResult<Vec<_>>>()?;
         if !requirements.is_empty() {
-            module.callable_requirements.insert(intent.id, requirements);
+            module
+                .callable_requirements
+                .insert(intent.id.clone(), requirements);
         }
         if let Some(result) = facts.concrete_result {
-            module.concrete_results.insert(intent.id, resolve(&result)?);
+            module
+                .concrete_results
+                .insert(intent.id.clone(), resolve(&result)?);
         }
         if let Some(documentation) = facts.documentation {
-            module.documentation.insert(intent.id, documentation);
+            module
+                .documentation
+                .insert(intent.id.clone(), documentation);
         }
     }
     Ok(())

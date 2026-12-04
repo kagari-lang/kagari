@@ -105,7 +105,7 @@ fn payload_with_selections(
     let storage = runtime
         .native_entries
         .storage
-        .get_id(nominal.declaration)
+        .get(&nominal.declaration)
         .unwrap()
         .clone();
     let mut conversion = ConversionContext::new(runtime, owner).unwrap();

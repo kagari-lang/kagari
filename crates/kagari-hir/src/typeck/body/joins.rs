@@ -94,11 +94,8 @@ impl BodyChecker<'_> {
                     } else if else_completes && then_ty.conflicts_with(&else_ty) {
                         self.diagnostics.push(
                             Diagnostic::error(DiagnosticKind::IfBranchTypeMismatch {
-                                expected: display_type_id(
-                                    self.declarations.definitions(),
-                                    &then_ty,
-                                ),
-                                found: display_type_id(self.declarations.definitions(), &else_ty),
+                                expected: display_type_id(&then_ty),
+                                found: display_type_id(&else_ty),
                             })
                             .with_span(
                                 self.lowered.module.expr(else_expr).origin.diagnostic_span(),
@@ -201,8 +198,8 @@ impl BodyChecker<'_> {
             if found.conflicts_with(&result) {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::MatchArmTypeMismatch {
-                        expected: display_type_id(self.declarations.definitions(), &result),
-                        found: display_type_id(self.declarations.definitions(), &found),
+                        expected: display_type_id(&result),
+                        found: display_type_id(&found),
                     })
                     .with_span(self.lowered.module.expr(expr).origin.diagnostic_span()),
                 );

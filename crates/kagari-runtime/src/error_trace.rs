@@ -146,9 +146,7 @@ impl ErrorTrace {
                     unreachable!("native frame target");
                 };
                 let contract = &loaded.bytecode.native_imports[import.index()];
-                let name = loaded
-                    .definition_name(contract.instance.declaration)
-                    .unwrap_or("<native>");
+                let name = contract.instance.declaration.name().unwrap_or("<native>");
                 let Some(function_name) = label(name, &mut trace.incomplete) else {
                     break;
                 };

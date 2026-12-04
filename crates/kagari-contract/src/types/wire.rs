@@ -1,4 +1,5 @@
 //! Public ABI file records shared by artifact codecs and ABI fingerprints.
+use crate::types::identity::wire_error;
 use crate::{
     decode_limits,
     statics::wire::StaticContractRecord,
@@ -10,9 +11,8 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
-        wire::PortableDefinitionRef,
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
 use kagari_types::{
@@ -25,7 +25,7 @@ use kagari_types::{
 use serde::{Deserialize, Serialize};
 
 /// Opaque serialized ABI facts. File references never enter the semantic model.
-/// Decode resolves the supplied table's scope, without validating declaration ABI
+/// Decode resolves file references to exact declaration IDs, without validating declaration ABI
 /// or granting executable evidence. The artifact owner retains and verifies both.
 #[derive(Serialize, Deserialize)]
 #[serde(transparent)]
@@ -45,13 +45,13 @@ enum Record {
 }
 
 impl PublicItemRecord {
-    /// Encode scoped ABI facts using the canonical table prepared by the owner.
+    /// Encode ABI facts using the canonical table prepared by the owner.
     /// Returns invalid-reference, bounded type-shape and cancellation errors.
     pub fn encode(
         value: &PublicItem,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         let record = match value {
             PublicItem::Function(value) => {
@@ -85,7 +85,7 @@ impl PublicItemRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<PublicItem, DefinitionMappingError> {
+    ) -> Result<PublicItem, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match self.record {
             Record::Function(value) => PublicItem::Function(value.decode(decoding, cancel)?),
@@ -103,7 +103,7 @@ impl PublicItemRecord {
     }
 }
 
-/// Codec record for the scoped InterfaceTable declaration; fields contain only file references.
+/// Codec record for the InterfaceTable declaration; fields contain only file references.
 #[derive(Serialize, Deserialize)]
 struct InterfaceTableRecord {
     #[serde(deserialize_with = "decode_limits::nested")]
@@ -132,7 +132,7 @@ impl InterfaceTableRecord {
         value: &InterfaceTable,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             method_origins: value
@@ -151,7 +151,7 @@ impl InterfaceTableRecord {
                 .map(|value| ConstDefRecord::encode(value, encoding, cancel))
                 .collect::<Result<_, _>>()?,
             bridge: value.bridge,
-            declaration: encoding.reference(value.declaration)?,
+            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             name: value.name.clone(),
             generic_params: value
                 .generic_params
@@ -173,13 +173,13 @@ impl InterfaceTableRecord {
         })
     }
 
-    /// Resolve into the matching table's scope, without semantic verification evidence.
+    /// Resolve file references to exact declaration IDs, without semantic verification evidence.
     /// Returns reference, cancellation or bounded type-shape errors.
     pub fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<InterfaceTable, DefinitionMappingError> {
+    ) -> Result<InterfaceTable, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(InterfaceTable {
             method_origins: self
@@ -198,7 +198,7 @@ impl InterfaceTableRecord {
                 .map(|value| value.decode(decoding, cancel))
                 .collect::<Result<_, _>>()?,
             bridge: self.bridge,
-            declaration: decoding.resolve(self.declaration)?,
+            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             name: self.name,
             generic_params: self
                 .generic_params
@@ -221,7 +221,7 @@ impl InterfaceTableRecord {
     }
 }
 
-/// Codec record for the scoped InherentTable declaration; fields contain only file references.
+/// Codec record for the InherentTable declaration; fields contain only file references.
 #[derive(Serialize, Deserialize)]
 struct InherentTableRecord {
     declaration: PortableDefinitionRef,
@@ -242,10 +242,10 @@ impl InherentTableRecord {
         value: &InherentTable,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
-            declaration: encoding.reference(value.declaration)?,
+            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             name: value.name.clone(),
             generic_params: value
                 .generic_params
@@ -266,16 +266,16 @@ impl InherentTableRecord {
         })
     }
 
-    /// Resolve into the matching table's scope, without semantic verification evidence.
+    /// Resolve file references to exact declaration IDs, without semantic verification evidence.
     /// Returns reference, cancellation or bounded type-shape errors.
     pub fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<InherentTable, DefinitionMappingError> {
+    ) -> Result<InherentTable, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(InherentTable {
-            declaration: decoding.resolve(self.declaration)?,
+            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             name: self.name,
             generic_params: self
                 .generic_params

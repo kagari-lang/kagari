@@ -4,10 +4,7 @@ use crate::source::lower::{
     abi::checked_bounds,
     instances::{Instance, InstancePlanner, constructions::BoundEvidence},
 };
-use kagari_common::{
-    identity::table::{DefinitionId, DefinitionTable},
-    span::Span,
-};
+use kagari_common::{identity::definition::DefinitionId, span::Span};
 use kagari_contract::callable::{generic::GenericBody, interface::TypeNormalization};
 use kagari_hir::{
     aggregates::AggregateCatalog,
@@ -41,7 +38,7 @@ impl InstancePlanner<'_> {
             .cloned()
             .zip(interface.arguments.iter().chain(arguments).cloned())
             .collect();
-        substitution.insert_receiver(interface.declaration, receiver.clone());
+        substitution.insert_receiver(interface.declaration.clone(), receiver.clone());
         let mut facts = Vec::new();
         for ty in signature
             .params
@@ -53,8 +50,7 @@ impl InstancePlanner<'_> {
             let source = ty
                 .instantiate(&substitution)
                 .with_associated_types(interface, receiver);
-            let result =
-                self.encode_type(&self.catalog.normalize_type(&self.definitions(), &source));
+            let result = self.encode_type(&self.catalog.normalize_type(&source));
             let source = self.encode_type(&source);
             if source != result
                 && !facts
@@ -90,7 +86,7 @@ impl InstancePlanner<'_> {
             .cloned()
             .zip(interface.arguments.iter().chain(arguments).cloned())
             .collect();
-        substitution.insert_receiver(trait_.id, receiver.clone());
+        substitution.insert_receiver(trait_.id.clone(), receiver.clone());
         let mut bounds = trait_.bounds.clone();
         for (ty, constraints) in &signature.bounds {
             bounds
@@ -99,7 +95,7 @@ impl InstancePlanner<'_> {
                 .extend(constraints.iter().cloned());
         }
         if matches!(receiver, TypeId::Trait(_))
-            && let Some(targets) = bounds.get_mut(&TypeId::SelfType(interface.declaration))
+            && let Some(targets) = bounds.get_mut(&TypeId::SelfType(interface.declaration.clone()))
         {
             targets.retain(|required| {
                 let TypeId::Trait(required) = TypeId::Trait(required.clone())
@@ -115,14 +111,17 @@ impl InstancePlanner<'_> {
             .into_iter()
             .map(|(ty, targets)| {
                 (
-                    ty.with_associated_types(interface, &TypeId::SelfType(interface.declaration)),
+                    ty.with_associated_types(
+                        interface,
+                        &TypeId::SelfType(interface.declaration.clone()),
+                    ),
                     targets
                         .into_iter()
                         .map(|required| {
                             let TypeId::Trait(required) = TypeId::Trait(required)
                                 .with_associated_types(
                                     interface,
-                                    &TypeId::SelfType(interface.declaration),
+                                    &TypeId::SelfType(interface.declaration.clone()),
                                 )
                             else {
                                 unreachable!()
@@ -160,7 +159,7 @@ impl InstancePlanner<'_> {
                         .ok_or_else(invalid)?;
                     let mut sources = vec![(receiver.clone(), interface.clone())];
                     let mut applied = TypeSubstitution::default();
-                    applied.insert_receiver(interface.declaration, receiver.clone());
+                    applied.insert_receiver(interface.declaration.clone(), receiver.clone());
                     for (parameter, argument) in
                         contract.generic_params.iter().zip(&interface.arguments)
                     {
@@ -177,7 +176,7 @@ impl InstancePlanner<'_> {
                         let projected = TypeId::Projection {
                             receiver: Box::new(receiver.clone()),
                             interface: Box::new(interface.clone()),
-                            member: *member,
+                            member: member.clone(),
                             arguments: vec![],
                         }
                         .with_associated_types(&interface, &receiver);
@@ -213,7 +212,7 @@ impl InstancePlanner<'_> {
                             let required = NativeCallableRequirement {
                                 receiver: self.encode_type(&receiver),
                                 interface: self.encode_nominal(&interface),
-                                member: operation.id,
+                                member: operation.id.clone(),
                                 arguments: vec![],
                             };
                             let required = self.normalize_callable_requirement(required)?;
@@ -225,11 +224,10 @@ impl InstancePlanner<'_> {
                 }
             }
         }
-        // HIR bounds are a hash map and their IDs are context-local. Order
+        // HIR bounds are a hash map. Order
         // selected entries by exact semantic content, not either storage order.
-        let definitions = self.definitions();
         let type_order = |left: &Ty, right: &Ty| {
-            left.canonical_cmp(right, &definitions, &Default::default())
+            left.canonical_cmp(right, &Default::default())
                 .expect("checked callable requirement types")
         };
         requirements.sort_by(|left, right| {
@@ -240,11 +238,7 @@ impl InstancePlanner<'_> {
                         &Ty::Trait(right.interface.clone()),
                     )
                 })
-                .then_with(|| {
-                    definitions
-                        .compare(left.member, right.member)
-                        .expect("checked callable member identities")
-                })
+                .then_with(|| left.member.cmp(&right.member))
                 .then_with(|| {
                     left.arguments
                         .iter()
@@ -269,18 +263,14 @@ impl InstancePlanner<'_> {
         arguments: &[TypeId],
         span: Span,
     ) -> Result<(), MirLoweringError> {
-        let owner = self
-            .definitions()
-            .parent(*declaration)
-            .ok()
-            .flatten()
+        let owner = declaration
+            .parent()
             .ok_or(MirLoweringError::MissingBinding("shared method owner"))?;
         let conditional = self
             .native_declaration(declaration)
-            .zip(self.catalog.implementation_signature(&owner))
+            .zip(self.catalog.implementation_signature(owner))
             .is_some_and(|(native, implementation)| {
-                let outer =
-                    checked_bounds(self.catalog, &self.definitions(), &implementation.bounds);
+                let outer = checked_bounds(self.catalog, &implementation.bounds);
                 native.function.bounds.iter().any(|bound| {
                     bound.constraints.iter().any(|constraint| {
                         !outer.iter().any(|assumed| {
@@ -297,7 +287,7 @@ impl InstancePlanner<'_> {
             .map(|(position, argument)| {
                 if shared_receiver {
                     TypeId::Generic(GenericParameterType {
-                        owner: *declaration,
+                        owner: declaration.clone(),
                         position,
                         name: format!("T{position}"),
                     })
@@ -323,79 +313,77 @@ impl InstancePlanner<'_> {
         if self.prepare_native_target(declaration, arguments, span)? {
             return Ok(());
         }
-        let parameters = if let Some((implementation, method)) = self
-            .catalog
-            .default_method(&self.definitions(), declaration)
-        {
-            let contract = self
-                .catalog
-                .trait_(&method.owner)
-                .ok_or(MirLoweringError::MissingBinding("shared default trait"))?;
-            if method
-                .params
-                .first()
-                .is_none_or(|parameter| parameter.name != "self")
-                && arguments.len()
-                    < implementation.generic_params.len() + method.generic_params.len()
-                        - contract.generic_params.len()
-            {
-                return Ok(());
-            }
-            let supplied = arguments
-                .len()
-                .checked_sub(implementation.generic_params.len())
-                .ok_or(MirLoweringError::MissingBinding(
-                    "shared default receiver arguments",
-                ))?;
-            method
-                .generic_params
-                .get(contract.generic_params.len() + supplied..)
-                .ok_or(MirLoweringError::MissingBinding(
-                    "shared default method arguments",
-                ))?
-                .to_vec()
-        } else if let Some(function) = self.native_function(declaration) {
-            function.generic_params[arguments.len()..].to_vec()
-        } else {
-            let Some(ResolvedName::Function(function)) = self
-                .module
-                .environment()
-                .declarations()
-                .definition_target(declaration)
-            else {
-                return Err(MirLoweringError::MissingBinding(
-                    "shared method declaration",
-                ));
-            };
-            let typed = self
-                .module
-                .environment()
-                .signatures()
-                .functions()
-                .iter()
-                .find(|typed| typed.id == function)
-                .ok_or(MirLoweringError::MissingTypedFunction(function))?;
-            if typed.generic_params.len() > arguments.len()
-                && typed
+        let parameters =
+            if let Some((implementation, method)) = self.catalog.default_method(declaration) {
+                let contract = self
+                    .catalog
+                    .trait_(&method.owner)
+                    .ok_or(MirLoweringError::MissingBinding("shared default trait"))?;
+                if method
                     .params
                     .first()
                     .is_none_or(|parameter| parameter.name != "self")
-            {
-                return Ok(());
-            }
-            typed
-                .generic_params
-                .get(arguments.len()..)
-                .ok_or(MirLoweringError::MissingBinding(
-                    "shared receiver arguments",
-                ))?
-                .to_vec()
-        };
+                    && arguments.len()
+                        < implementation.generic_params.len() + method.generic_params.len()
+                            - contract.generic_params.len()
+                {
+                    return Ok(());
+                }
+                let supplied = arguments
+                    .len()
+                    .checked_sub(implementation.generic_params.len())
+                    .ok_or(MirLoweringError::MissingBinding(
+                        "shared default receiver arguments",
+                    ))?;
+                method
+                    .generic_params
+                    .get(contract.generic_params.len() + supplied..)
+                    .ok_or(MirLoweringError::MissingBinding(
+                        "shared default method arguments",
+                    ))?
+                    .to_vec()
+            } else if let Some(function) = self.native_function(declaration) {
+                function.generic_params[arguments.len()..].to_vec()
+            } else {
+                let Some(ResolvedName::Function(function)) = self
+                    .module
+                    .environment()
+                    .declarations()
+                    .definition_target(declaration)
+                else {
+                    return Err(MirLoweringError::MissingBinding(
+                        "shared method declaration",
+                    ));
+                };
+                let typed = self
+                    .module
+                    .environment()
+                    .signatures()
+                    .functions()
+                    .iter()
+                    .find(|typed| typed.id == function)
+                    .ok_or(MirLoweringError::MissingTypedFunction(function))?;
+                if typed.generic_params.len() > arguments.len()
+                    && typed
+                        .params
+                        .first()
+                        .is_none_or(|parameter| parameter.name != "self")
+                {
+                    return Ok(());
+                }
+                typed
+                    .generic_params
+                    .get(arguments.len()..)
+                    .ok_or(MirLoweringError::MissingBinding(
+                        "shared receiver arguments",
+                    ))?
+                    .to_vec()
+            };
         let mut applied = arguments.to_vec();
         let offset = if shared_receiver { arguments.len() } else { 0 };
         applied.extend(parameters.iter().enumerate().map(|(position, parameter)| {
             TypeId::Generic(GenericParameterType {
-                owner: *declaration,
+                owner: declaration.clone(),
                 position: position + offset,
                 name: parameter.name.clone(),
             })
@@ -412,7 +400,6 @@ impl Instance {
         &self,
         source_bounds: &GenericBounds,
         catalog: &AggregateCatalog,
-        definitions: &DefinitionTable,
     ) -> Option<GenericBody> {
         let parameters: Vec<_> = self
             .key
@@ -423,7 +410,7 @@ impl Instance {
                     return None;
                 };
                 Some(GenericParam {
-                    owner: parameter.owner,
+                    owner: parameter.owner.clone(),
                     position: parameter.position,
                 })
             })
@@ -435,14 +422,13 @@ impl Instance {
             .iter()
             .map(|(ty, targets)| {
                 (
-                    catalog.normalize_type(definitions, &ty.instantiate(&self.substitution)),
+                    catalog.normalize_type(&ty.instantiate(&self.substitution)),
                     targets
                         .iter()
                         .map(|interface| {
-                            let TypeId::Trait(interface) = catalog.normalize_type(
-                                definitions,
-                                &TypeId::Trait(interface.instantiate(&self.substitution)),
-                            ) else {
+                            let TypeId::Trait(interface) = catalog.normalize_type(&TypeId::Trait(
+                                interface.instantiate(&self.substitution),
+                            )) else {
                                 unreachable!("checked trait bound")
                             };
                             interface
@@ -453,7 +439,7 @@ impl Instance {
             .collect();
         Some(GenericBody {
             parameters,
-            bounds: checked_bounds(catalog, definitions, &bounds),
+            bounds: checked_bounds(catalog, &bounds),
         })
     }
 }

@@ -249,9 +249,7 @@ fn compile(case: &Case<'_>, publication: bool) -> Option<RoutePrograms> {
         )
         .unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-    let encoded =
-        KbcArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
+    let encoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     let encoded = Compilation::from_artifact(
         encoded,
         &ArtifactCompatibility::default(),

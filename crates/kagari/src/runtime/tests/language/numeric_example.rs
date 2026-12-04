@@ -57,7 +57,7 @@ fn numeric_example_source_and_encoded_are_deterministic_and_release_roots() {
         let artifact = compiler
             .emit_artifact(&checked, Default::default())
             .unwrap();
-        let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+        let bytes = artifact.to_bytes().unwrap();
         let decoded = BytecodeArtifact::from_bytes(&bytes).unwrap();
         let encoded =
             Compilation::from_artifact(decoded, &Default::default(), &Default::default()).unwrap();

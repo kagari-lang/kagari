@@ -38,7 +38,7 @@ stateful cleanup scenarios.
 | Pure algorithms and numeric boundaries | Rust tables or narrowly parameterized cases | Independent reference values, bit patterns, allowed sets and traps |
 | Lowering, IR, bytecode and artifact admission | Constructed inputs and focused Rust assertions | Typed operands, effects, forged-input rejection and source-free validation |
 | Multimodule and package acquisition | Fixture trees plus Rust graph/filesystem scenarios | Locks, fingerprints, namespaces and retained snapshots |
-| Analysis across input changes and scoped identity | Explicit Rust scenarios | Current-input facts, owner identity and old-snapshot isolation |
+| Analysis across input changes and declaration membership | Explicit Rust scenarios | Current-input facts, owner identity and old-snapshot isolation |
 | GC, roots, handles and resources | Explicit Rust scenarios; external source where useful | Foreign/stale rejection, accounting and release order |
 | Host borrowing, conversion and reentry | Explicit Rust and compile-fail scenarios | Scoped access, alias rules, unwinding and synchronous reentry |
 | Async, cancellation, statics and reload | Explicit Rust scenarios; external source where useful | Poll/drop/wake order, publication, version choice and cleanup |
@@ -231,7 +231,7 @@ Use the existing owners as templates, not a new universal runner:
   test support rather than a second identity-collection implementation.
 - Bytecode disassembly goldens under `kagari-bytecode/tests/fixtures/disassembly`
   contain stable body/descriptor fragments only. Dynamic header/fingerprint facts,
-  scoped identity, independent decoding and writer-error behavior stay explicit.
+  declaration membership, independent decoding and writer-error behavior stay explicit.
 - [Numeric predicate programs](../crates/kagari/src/runtime/tests/language/numeric_checks.rs)
   share bounded source generation and retain the expression for each failure
   marker. Integer/float owners retain their own compilation, routes, result/root,
@@ -559,12 +559,10 @@ own source snapshot. It retains documentation coverage, deduplication and comple
 diagnostic reporting without converting checked facts back to an unused portable
 representation. Runtime routes are not needed for this analysis-only contract.
 
-Analysis forks retain an append-only identity context. Dropping a session releases
-its query state, but its new interned identities can remain until the last owner
-of that context is dropped. Test baselines are bounded by their executable's case
-set; do not extend this pattern into an unbounded process-wide source service.
-Such a service needs an explicit baseline lifetime or a separately designed
-identity isolation boundary, preserving the validity of existing scoped IDs.
+Analysis forks reuse settings, not a shared identity writer or prior query facts.
+Keep old snapshots only when the scenario needs to assert their exact source and
+facts. Compare declaration names across requests where appropriate, but test local
+node/binding ownership against the matching lowering and analysis.
 
 ## Measure the actual bottleneck
 

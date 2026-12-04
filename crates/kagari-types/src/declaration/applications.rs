@@ -9,24 +9,26 @@ use crate::{
         substitution::{MAX_TYPE_NODES, TypeTransformError},
     },
 };
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionId};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 
 /// Representation required by a structured signature before lowering to a source type reference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SourceTypeKind {
+pub enum SourceTypeKind<'a> {
     Struct,
     Enum,
     Host,
     NativeStorage,
     Trait,
-    AssociatedType(DefinitionId),
+    AssociatedType(&'a DefinitionId),
 }
+
+type SourceTypeLookup<'a> = dyn Fn(&DefinitionId, SourceTypeKind<'_>, usize) -> bool + 'a;
 
 pub struct ApplicationValidator<'a, F, G> {
     lookup: F,
     nominal: G,
     cancel: &'a CancellationToken,
-    source_type: Option<&'a dyn Fn(DefinitionId, SourceTypeKind, usize) -> bool>,
+    source_type: Option<&'a SourceTypeLookup<'a>>,
 }
 
 impl<'a, 'declaration, F, G> ApplicationValidator<'a, F, G>
@@ -46,21 +48,21 @@ where
     /// Validate Host types and admit external applications only against selected source headers.
     pub fn for_registration(
         mut self,
-        source_type: &'a dyn Fn(DefinitionId, SourceTypeKind, usize) -> bool,
+        source_type: &'a dyn Fn(&DefinitionId, SourceTypeKind<'_>, usize) -> bool,
     ) -> Self {
         self.source_type = Some(source_type);
         self
     }
 
-    fn matches_source(&self, id: DefinitionId, kind: SourceTypeKind, arity: usize) -> bool {
+    fn matches_source(&self, id: &DefinitionId, kind: SourceTypeKind<'_>, arity: usize) -> bool {
         self.source_type
             .is_some_and(|source| source(id, kind, arity))
     }
 
     fn source_trait(&self, ty: &NominalTy) -> bool {
-        self.matches_source(ty.declaration, SourceTypeKind::Trait, ty.arguments.len())
+        self.matches_source(&ty.declaration, SourceTypeKind::Trait, ty.arguments.len())
             && ty.associated_types.keys().all(|member| {
-                self.matches_source(*member, SourceTypeKind::AssociatedType(ty.declaration), 0)
+                self.matches_source(member, SourceTypeKind::AssociatedType(&ty.declaration), 0)
             })
     }
 
@@ -111,8 +113,8 @@ where
                 } => {
                     let valid = if self.source_trait(interface) {
                         self.matches_source(
-                            *member,
-                            SourceTypeKind::AssociatedType(interface.declaration),
+                            member,
+                            SourceTypeKind::AssociatedType(&interface.declaration),
                             arguments.len(),
                         )
                     } else {
@@ -142,7 +144,7 @@ where
                 Ty::NativeObject(applied) | Ty::Struct(applied) | Ty::Enum(applied)
                     if applied.associated_types.is_empty()
                         && self.matches_source(
-                            applied.declaration,
+                            &applied.declaration,
                             match ty {
                                 Ty::Struct(_) => SourceTypeKind::Struct,
                                 Ty::Enum(_) => SourceTypeKind::Enum,
@@ -194,7 +196,7 @@ where
 
                 Ty::Host(id)
                     if self.source_type.is_some()
-                        && !self.matches_source(*id, SourceTypeKind::Host, 0) =>
+                        && !self.matches_source(id, SourceTypeKind::Host, 0) =>
                 {
                     if !matches!((self.nominal)(id), Some((TypeDefKind::Host(_), 0))) {
                         return Err(TypeTransformError::InvalidContract);

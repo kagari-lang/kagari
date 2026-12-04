@@ -10,9 +10,7 @@ use crate::{
 };
 use kagari_abi::representation::ValueType;
 use kagari_bytecode::{instruction::StructId, program::ModuleRef};
-use kagari_common::identity::{
-    ModuleIdentity, definition::DefinitionId as DeclarationName, map::DefinitionContext,
-};
+use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
@@ -77,26 +75,16 @@ fn slot_access_checks_nominal_owner_schema_permission_and_representation() {
             &[RootedValue::from(1i32), RootedValue::from(true)],
         )
         .unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let mut foreign = layout
-        .module()
-        .to_unverified(&Default::default())
-        .unwrap()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
-    let relocate = |id| {
-        let definitions = context.snapshot();
-        let declaration = definitions.resolve(id).unwrap();
-        let owner =
-            ModuleIdentity::new(declaration.module().package().clone(), ["other.kgr"]).unwrap();
-        let relocated = DeclarationName::from_segments(owner, declaration.segments()).unwrap();
-        context.intern(&relocated).unwrap()
-    };
-    foreign.structures[0].declaration = relocate(foreign.structures[0].declaration);
+    let mut foreign = layout.module().to_unverified();
+    let identity = ModuleIdentity::new(foreign.identity.package().clone(), ["other.kgr"]).unwrap();
+    let relocate =
+        |id: &DefinitionId| DefinitionId::from_segments(identity.clone(), id.segments()).unwrap();
+    foreign.structures[0].declaration = relocate(&foreign.structures[0].declaration);
     for field in &mut foreign.structures[0].fields {
-        field.declaration = relocate(field.declaration);
+        field.declaration = relocate(&field.declaration);
     }
+    foreign.private_types[0].declaration = relocate(&foreign.private_types[0].declaration);
+    foreign.identity = identity;
     let foreign_program = load_bytecode(
         &mut runtime,
         "other",
@@ -105,8 +93,7 @@ fn slot_access_checks_nominal_owner_schema_permission_and_representation() {
             root: ModuleRef::new(0),
             modules: vec![foreign],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .unwrap();
     let foreign = runtime
@@ -246,11 +233,7 @@ fn objects_retain_old_layouts_and_require_equal_schemas_across_generations() {
     let object = runtime
         .alloc_struct(original.clone(), &[RootedValue::from(1)])
         .unwrap();
-    let (definitions, bytecode) = original
-        .module()
-        .to_unverified(&Default::default())
-        .unwrap()
-        .into_parts();
+    let bytecode = original.module().to_unverified();
     let next = runtime
         .stage_reload_program(
             &program,
@@ -260,8 +243,7 @@ fn objects_retain_old_layouts_and_require_equal_schemas_across_generations() {
                 root: ModuleRef::new(0),
                 modules: vec![bytecode],
             }
-            .metadata(definitions, &Default::default())
-            .unwrap(),
+            .build(),
         )
         .unwrap();
     runtime.publish_staged_reload(next).unwrap();
@@ -364,33 +346,20 @@ fn nested_field_types_reject_wrong_nominals_before_allocation_or_commit() {
     );
     let wrong_owner = wrong.module().clone();
     let wrong_type = Ty::Struct(NominalTy {
-        declaration: wrong.layout().declaration,
+        declaration: wrong.layout().declaration.clone(),
         arguments: vec![],
         associated_types: Default::default(),
     });
     let wrong_value = runtime
         .alloc_struct(wrong, &[RootedValue::from(9i32)])
         .unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let mut bytecode = wrapper
-        .module()
-        .to_unverified(&Default::default())
-        .unwrap()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
-    let leaf = leaf
-        .module()
-        .to_unverified(&Default::default())
-        .unwrap()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+    let mut bytecode = wrapper.module().to_unverified();
+    let leaf = leaf.module().to_unverified();
     bytecode.structures.push(leaf.structures[0].clone());
     bytecode.structures[0].fields[0].ty = Ty::Array(Box::new(Ty::Tuple(vec![
         Ty::Struct(NominalTy {
             associated_types: Default::default(),
-            declaration: bytecode.structures[1].declaration,
+            declaration: bytecode.structures[1].declaration.clone(),
             arguments: vec![],
         }),
         Ty::Builtin(BuiltinType::Bool),
@@ -403,8 +372,7 @@ fn nested_field_types_reject_wrong_nominals_before_allocation_or_commit() {
             root: ModuleRef::new(0),
             modules: vec![bytecode],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .unwrap();
     let module = runtime.select_program(&module_program).unwrap();

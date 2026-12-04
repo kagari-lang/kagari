@@ -3,8 +3,8 @@ use crate::module::BytecodeSemanticSlots;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
 use kagari_contract::callable::wire::GenericBodyRecord;
@@ -34,7 +34,7 @@ impl BytecodeSemanticSlotsRecord {
         value: &BytecodeSemanticSlots,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             generic: value
@@ -52,7 +52,7 @@ impl BytecodeSemanticSlotsRecord {
                 .result
                 .as_ref()
                 .map(|value| {
-                    Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                    Ok::<_, DefinitionReferenceError>(WireType::encode(value, encoding, cancel)?)
                 })
                 .transpose()?,
             slots: encode_slots(&value.slots, encoding, cancel)?,
@@ -65,7 +65,7 @@ impl BytecodeSemanticSlotsRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<BytecodeSemanticSlots, DefinitionMappingError> {
+    ) -> Result<BytecodeSemanticSlots, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(BytecodeSemanticSlots {
             generic: self
@@ -79,7 +79,7 @@ impl BytecodeSemanticSlotsRecord {
             params: decode_slots(self.params, decoding, cancel)?,
             result: self
                 .result
-                .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                 .transpose()?,
             slots: decode_slots(self.slots, decoding, cancel)?,
         })
@@ -91,7 +91,7 @@ fn encode_slots(
     values: &BTreeMap<usize, Ty>,
     encoding: &DefinitionEncoding,
     cancel: &CancellationToken,
-) -> Result<BTreeMap<usize, WireType>, DefinitionMappingError> {
+) -> Result<BTreeMap<usize, WireType>, DefinitionReferenceError> {
     values
         .iter()
         .map(|(&key, value)| Ok((key, WireType::encode(value, encoding, cancel)?)))
@@ -102,7 +102,7 @@ fn decode_slots(
     values: BTreeMap<usize, WireType>,
     decoding: &DefinitionDecoding,
     cancel: &CancellationToken,
-) -> Result<BTreeMap<usize, Ty>, DefinitionMappingError> {
+) -> Result<BTreeMap<usize, Ty>, DefinitionReferenceError> {
     values
         .into_iter()
         .map(|(key, value)| Ok((key, value.decode(decoding, cancel)?)))

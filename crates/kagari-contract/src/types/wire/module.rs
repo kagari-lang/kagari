@@ -1,4 +1,5 @@
 //! File-local module ABI facts and concrete function identities.
+use crate::types::identity::wire_error;
 use crate::types::{
     ConcreteFunctionIdentity, ModuleContract, TraitContract,
     named::wire::{FunctionOriginRecord, NamedDeclarationRecord},
@@ -7,9 +8,8 @@ use crate::types::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
-        wire::PortableDefinitionRef,
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
 use kagari_types::{
@@ -42,12 +42,12 @@ pub struct ModuleContractRecord {
 
 impl ModuleContractRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn encode(
         value: &ModuleContract,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             native_declarations: value
@@ -89,12 +89,12 @@ impl ModuleContractRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<ModuleContract, DefinitionMappingError> {
+    ) -> Result<ModuleContract, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(ModuleContract {
             native_declarations: self
@@ -145,29 +145,29 @@ pub struct TraitContractRecord {
 
 impl TraitContractRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn encode(
         value: &TraitContract,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
-            declaration: encoding.reference(value.declaration)?,
+            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             abi: TraitDefRecord::encode(&value.abi, encoding, cancel)?,
         })
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<TraitContract, DefinitionMappingError> {
+    ) -> Result<TraitContract, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(TraitContract {
-            declaration: decoding.resolve(self.declaration)?,
+            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             abi: self.abi.decode(decoding, cancel)?,
         })
     }
@@ -183,39 +183,39 @@ pub struct ConcreteFunctionIdentityRecord {
 
 impl ConcreteFunctionIdentityRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn encode(
         value: &ConcreteFunctionIdentity,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
-            declaration: encoding.reference(value.declaration)?,
+            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             arguments: value
                 .arguments
                 .iter()
                 .map(|value| {
-                    Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                    Ok::<_, DefinitionReferenceError>(WireType::encode(value, encoding, cancel)?)
                 })
                 .collect::<Result<_, _>>()?,
         })
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<ConcreteFunctionIdentity, DefinitionMappingError> {
+    ) -> Result<ConcreteFunctionIdentity, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(ConcreteFunctionIdentity {
-            declaration: decoding.resolve(self.declaration)?,
+            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             arguments: self
                 .arguments
                 .into_iter()
-                .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                 .collect::<Result<_, _>>()?,
         })
     }

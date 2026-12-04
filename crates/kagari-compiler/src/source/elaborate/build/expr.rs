@@ -45,7 +45,7 @@ impl Builder<'_, '_> {
         if self.completes(id)? {
             if let Some((receiver, interface)) = facts.callable_conversion {
                 let result = self.require(
-                    callable_signature(self.environment.definitions(), interface),
+                    callable_signature(interface),
                     Some(span),
                     "missing callable conversion signature",
                 )?;
@@ -115,7 +115,7 @@ impl Builder<'_, '_> {
                 "missing local function declaration",
             )?;
             return Ok(CheckedExprKind::FunctionValue {
-                declaration,
+                declaration: declaration.clone(),
                 arguments: call.type_arguments.clone(),
             });
         }
@@ -123,11 +123,13 @@ impl Builder<'_, '_> {
             return Ok(CheckedExprKind::AssociatedConstant(constant.clone()));
         }
         if let Some(enumeration) = facts.enumeration {
-            let variant = *self.require(
-                enumeration.variant.as_ref(),
-                Some(span),
-                "missing enum variant",
-            )?;
+            let variant = self
+                .require(
+                    enumeration.variant.as_ref(),
+                    Some(span),
+                    "missing enum variant",
+                )?
+                .clone();
             let contract = self.require(
                 self.environment.aggregates().variant(&variant),
                 Some(span),
@@ -158,7 +160,7 @@ impl Builder<'_, '_> {
             self.expressions(&fields)?;
             return Ok(CheckedExprKind::Enum {
                 field_slots: enumeration.field_slots.clone(),
-                declaration: enumeration.enumeration,
+                declaration: enumeration.enumeration.clone(),
                 variant,
                 fields,
             });
@@ -246,7 +248,9 @@ impl Builder<'_, '_> {
                 self.expression(receiver)?;
                 CheckedExprKind::Field {
                     receiver,
-                    field: *self.require(facts.field, Some(span), "missing selected field")?,
+                    field: self
+                        .require(facts.field, Some(span), "missing selected field")?
+                        .clone(),
                 }
             }
             ExprKind::Index { receiver, index } => {
@@ -278,7 +282,7 @@ impl Builder<'_, '_> {
                 let mut selected = Vec::with_capacity(fields.len());
                 for (field, declaration) in fields.into_iter().zip(&selection.fields) {
                     let declaration =
-                        self.require(*declaration, Some(span), "missing initializer field")?;
+                        self.require(declaration.clone(), Some(span), "missing initializer field")?;
                     self.expression(field.value)?;
                     selected.push((declaration, field.value));
                 }
@@ -286,7 +290,7 @@ impl Builder<'_, '_> {
                     self.expression(base)?;
                 }
                 CheckedExprKind::Struct {
-                    declaration: selection.structure,
+                    declaration: selection.structure.clone(),
                     fields: selected,
                     base,
                     base_fields: selection.base_fields.clone(),
@@ -468,12 +472,14 @@ impl Builder<'_, '_> {
                 arguments: call.type_arguments,
             },
             CallTarget::Function(function) => CheckedCallTarget::Direct {
-                declaration: self.require(
-                    self.environment
-                        .definition(ResolvedName::Function(function)),
-                    span,
-                    "missing local callable declaration",
-                )?,
+                declaration: self
+                    .require(
+                        self.environment
+                            .definition(ResolvedName::Function(function)),
+                        span,
+                        "missing local callable declaration",
+                    )?
+                    .clone(),
                 arguments: call.type_arguments,
             },
             CallTarget::TraitMethod { method, interface } => {
@@ -487,10 +493,8 @@ impl Builder<'_, '_> {
                         "missing method receiver",
                     )?)?
                 };
-                let operands = if Protocol::from_definition(
-                    &interface.declaration,
-                    self.environment.definitions(),
-                ) == Some(Protocol::Fn)
+                let operands = if Protocol::from_definition(&interface.declaration)
+                    == Some(Protocol::Fn)
                     && matches!(self.input.expression(id).map(|expr| &expr.kind), Some(ExprKind::Call { callee, .. }) if Some(*callee) == call.receiver)
                 {
                     MethodOperands::Callable
@@ -526,9 +530,7 @@ impl Builder<'_, '_> {
             ..
         } = &target
         {
-            let Some(TypeId::Function { params, .. }) =
-                callable_signature(self.environment.definitions(), interface)
-            else {
+            let Some(TypeId::Function { params, .. }) = callable_signature(interface) else {
                 return Err(self.error(span, "missing callable operand signature"));
             };
             // Authored f(a, b) retains flat operands; the selected Fn method takes

@@ -1,4 +1,5 @@
 //! File-local Native imports, selected callables and result adapters.
+use crate::types::identity::wire_error;
 use crate::{
     callable::wire::{GenericBodyRecord, evidence::EvidenceRecord},
     effects::EffectSet,
@@ -12,9 +13,8 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
-        wire::PortableDefinitionRef,
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
 use kagari_types::{
@@ -45,12 +45,12 @@ pub struct NativeImportRecord {
 
 impl NativeImportRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn encode(
         value: &NativeImport,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             receiver_access: value.receiver_access,
@@ -65,7 +65,7 @@ impl NativeImportRecord {
                 .map(|value| GenericBodyRecord::encode(value, encoding, cancel))
                 .transpose()?,
             instance: ConcreteFunctionIdentityRecord::encode(&value.instance, encoding, cancel)?,
-            binding: encoding.reference(value.binding)?,
+            binding: encoding.reference(&value.binding).map_err(wire_error)?,
             signature: SignatureRecord::encode(&value.signature, encoding, cancel)?,
             requirements: value
                 .requirements
@@ -81,12 +81,12 @@ impl NativeImportRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<NativeImport, DefinitionMappingError> {
+    ) -> Result<NativeImport, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(NativeImport {
             receiver_access: self.receiver_access,
@@ -99,7 +99,7 @@ impl NativeImportRecord {
                 .map(|value| value.decode(decoding, cancel))
                 .transpose()?,
             instance: self.instance.decode(decoding, cancel)?,
-            binding: decoding.resolve(self.binding)?,
+            binding: decoding.resolve(self.binding).map_err(wire_error)?,
             signature: self.signature.decode(decoding, cancel)?,
             requirements: self
                 .requirements
@@ -128,12 +128,12 @@ pub struct NativeCallableApplicationRecord {
 
 impl NativeCallableApplicationRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn encode(
         value: &NativeCallableApplication,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             origin: value.origin.clone(),
@@ -154,12 +154,12 @@ impl NativeCallableApplicationRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<NativeCallableApplication, DefinitionMappingError> {
+    ) -> Result<NativeCallableApplication, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(NativeCallableApplication {
             origin: self.origin,
@@ -181,12 +181,12 @@ pub struct NativeResultAdapterRecord {
 
 impl NativeResultAdapterRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn encode(
         value: &NativeResultAdapter,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             receiver: WireType::encode(&value.receiver, encoding, cancel)?,
@@ -199,12 +199,12 @@ impl NativeResultAdapterRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<NativeResultAdapter, DefinitionMappingError> {
+    ) -> Result<NativeResultAdapter, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(NativeResultAdapter {
             receiver: self.receiver.decode(decoding, cancel)?,

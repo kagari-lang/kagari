@@ -3,11 +3,7 @@ use crate::authored_standard;
 use kagari_bytecode::program::BytecodeProgram;
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity,
-        metadata::DefinitionMetadata,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_compiler::source::core_library;
 use kagari_core_source::{include_foundation, packaged_modules};
@@ -36,7 +32,7 @@ pub(crate) struct Provider<'a> {
 }
 
 impl Provider<'_> {
-    pub(crate) fn compile(&self, text: &str) -> DefinitionMetadata<BytecodeProgram> {
+    pub(crate) fn compile(&self, text: &str) -> BytecodeProgram {
         let cancel = CancellationToken::default();
         let (input, root) = capture(&self.identity, self.text, text, &cancel);
         authored_standard::compile_capture(
@@ -56,12 +52,8 @@ pub(crate) fn compile(
     provider: ModuleIdentity,
     provider_text: &str,
     text: &str,
-    binding: impl FnMut(
-        &DefinitionTable,
-        DefinitionId,
-        &FnDecl,
-    ) -> (Vec<NativeCallableRequirement>, PendingBinding),
-) -> (NativeInstallation, DefinitionMetadata<BytecodeProgram>) {
+    binding: impl FnMut(&DefinitionId, &FnDecl) -> (Vec<NativeCallableRequirement>, PendingBinding),
+) -> (NativeInstallation, BytecodeProgram) {
     let fixture = prepare(provider, provider_text, binding);
     let program = fixture.compile(text);
     (fixture.installation, program)
@@ -70,11 +62,7 @@ pub(crate) fn compile(
 pub(crate) fn prepare(
     provider: ModuleIdentity,
     provider_text: &str,
-    mut binding: impl FnMut(
-        &DefinitionTable,
-        DefinitionId,
-        &FnDecl,
-    ) -> (Vec<NativeCallableRequirement>, PendingBinding),
+    mut binding: impl FnMut(&DefinitionId, &FnDecl) -> (Vec<NativeCallableRequirement>, PendingBinding),
 ) -> Provider<'_> {
     let cancel = CancellationToken::default();
     let (input, _) = capture(&provider, provider_text, "", &cancel);
@@ -86,35 +74,28 @@ pub(crate) fn prepare(
         .unwrap()
         .try_into()
         .expect("one checked provider");
-    let definitions = projection.definitions;
     let bindings: Vec<_> = projection
         .native_signatures
         .iter()
         .cloned()
         .map(|function| {
-            let CallableImplementation::Native(declaration) = function.implementation else {
+            let CallableImplementation::Native(declaration) = &function.implementation else {
                 panic!("checked Native declaration");
             };
-            let (callable_requirements, callback) = binding(definitions, declaration, &function);
-            let declaration = DefinitionMetadata::checked(
-                definitions.clone(),
-                NativeDeclaration {
-                    declaration,
-                    function,
-                    callable_requirements,
-                    concrete_result: None,
-                    path_operation: None,
-                },
-                &cancel,
-            )
-            .unwrap();
+            let (callable_requirements, callback) = binding(declaration, &function);
+            let declaration = NativeDeclaration {
+                declaration: declaration.clone(),
+                function,
+                callable_requirements,
+                concrete_result: None,
+                path_operation: None,
+            };
             (declaration, callback)
         })
         .collect();
     let catalog = DeclarationCatalog::from_checked_source(
         [CheckedSourceModule {
             identity: provider.clone(),
-            definitions,
             types: projection.types,
             traits: projection.traits,
             implementations: projection.implementations,
@@ -191,33 +172,26 @@ fn capture(
 }
 
 pub(crate) fn requirement(
-    definitions: &DefinitionTable,
     receiver: Ty,
-    interface: DefinitionId,
+    interface: &DefinitionId,
     method: &str,
 ) -> NativeCallableRequirement {
     NativeCallableRequirement {
         receiver,
         interface: NominalTy {
-            declaration: interface,
+            declaration: interface.clone(),
             arguments: vec![],
             associated_types: Default::default(),
         },
-        member: definitions
-            .lookup_child(interface, DefinitionKind::Method, method, 0)
-            .unwrap(),
+        member: interface.child(DefinitionKind::Method, method, 0).unwrap(),
         arguments: vec![],
     }
 }
 
-pub(crate) fn receiver_requirement(
-    definitions: &DefinitionTable,
-    signature: &FnDecl,
-    method: &str,
-) -> NativeCallableRequirement {
+pub(crate) fn receiver_requirement(signature: &FnDecl, method: &str) -> NativeCallableRequirement {
     let receiver = signature.params[0].ty.clone();
-    let Ty::SelfType(interface) = receiver else {
+    let Ty::SelfType(interface) = &receiver else {
         panic!("checked default receiver")
     };
-    requirement(definitions, receiver, interface, method)
+    requirement(receiver.clone(), interface, method)
 }

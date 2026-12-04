@@ -3,7 +3,7 @@ use crate::{
     module::BytecodeModule,
     trait_bounds::contract,
 };
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionTable};
+use kagari_common::cancellation::CancellationToken;
 use kagari_contract::{
     callable::witness::OperationWitness,
     types::{
@@ -18,8 +18,7 @@ use kagari_contract::{
     },
 };
 use kagari_types::{
-    declaration::{TypeDefKind, applications::ApplicationValidator},
-    ty::substitution::TypeTransformError,
+    declaration::applications::ApplicationValidator, ty::substitution::TypeTransformError,
 };
 
 pub(super) fn validate(
@@ -27,13 +26,11 @@ pub(super) fn validate(
     module: &BytecodeModule,
     closure: &[&BytecodeModule],
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<(), TypeTransformError> {
     origins::validate(
         catalog,
         &module.function_origins,
         &module.identity,
-        definitions,
         cancel,
         module.functions.iter().filter_map(|function| {
             Some((function.identity.as_ref()?, &function.metadata.semantic))
@@ -70,10 +67,10 @@ pub(super) fn validate(
     }
     let validator = ApplicationValidator::new(
         cancel,
-        |id| contract(id, closure, definitions),
+        |id| contract(id, closure),
         |id| {
             closure.iter().find_map(|owner| {
-                type_contract(&owner.identity, &owner.public_items, id, definitions)
+                type_contract(&owner.identity, &owner.public_items, id)
                     .or_else(|| {
                         owner
                             .private_types
@@ -82,20 +79,6 @@ pub(super) fn validate(
                             .map(|record| &record.definition)
                     })
                     .map(|record| (record.kind, record.generic_params.len()))
-                    .or_else(|| {
-                        owner
-                            .enumerations
-                            .iter()
-                            .find(|layout| &layout.declaration == id)
-                            .map(|layout| (TypeDefKind::Enum, layout.arguments.len()))
-                    })
-                    .or_else(|| {
-                        owner
-                            .structures
-                            .iter()
-                            .find(|layout| &layout.declaration == id)
-                            .map(|layout| (TypeDefKind::Struct, layout.arguments.len()))
-                    })
             })
         },
     );
@@ -106,10 +89,9 @@ pub(super) fn validate(
         &module.private_types,
         &module.named_declarations,
         cancel,
-        definitions,
     )?;
     for declaration in &module.native_declarations {
-        validate_function(&validator, &declaration.function, cancel, definitions)?;
+        validate_function(&validator, &declaration.function, cancel)?;
         for required in &declaration.callable_requirements {
             validator.validate_type(&required.receiver)?;
             validator.trait_application(&required.interface)?;
@@ -118,8 +100,8 @@ pub(super) fn validate(
     }
     for import in &module.native_imports {
         validator.types(&import.instance.arguments)?;
-        validate_types(&validator, &import.signature.params, cancel, definitions)?;
-        validate_types(&validator, [&import.signature.result], cancel, definitions)?;
+        validate_types(&validator, &import.signature.params, cancel)?;
+        validate_types(&validator, [&import.signature.result], cancel)?;
         validator.bounds(&import.requirements)?;
         for operation in import.callables.iter().flat_map(OperationWitness::walk) {
             let required = operation.requirement();
@@ -133,17 +115,11 @@ pub(super) fn validate(
             validator.validate_type(&call.requirement.receiver)?;
             validator.trait_application(&call.requirement.interface)?;
             validator.types(&call.requirement.arguments)?;
-            validate_types(&validator, &call.signature.params, cancel, definitions)?;
-            validate_types(&validator, [&call.signature.result], cancel, definitions)?;
+            validate_types(&validator, &call.signature.params, cancel)?;
+            validate_types(&validator, [&call.signature.result], cancel)?;
         }
     }
-    validate_layouts(
-        &validator,
-        &module.structures,
-        &module.enumerations,
-        cancel,
-        definitions,
-    )?;
+    validate_layouts(&validator, &module.structures, &module.enumerations, cancel)?;
     for table in &module.interface_tables {
         validator.types(&table.arguments)?;
         for slot in &table.methods {
@@ -163,7 +139,7 @@ pub(super) fn validate(
         if let Some(identity) = &function.identity {
             validator.types(&identity.arguments)?;
         }
-        validate_slots(&validator, &function.metadata.semantic, cancel, definitions)?;
+        validate_slots(&validator, &function.metadata.semantic, cancel)?;
         for instruction in &function.instructions {
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
             if let Some(arguments) = instruction.layout_arguments() {
@@ -176,13 +152,8 @@ pub(super) fn validate(
                 } => {
                     validator.types(&contract.instance.arguments)?;
                     validator.types(&contract.arguments)?;
-                    validate_types(&validator, &contract.signature.params, cancel, definitions)?;
-                    validate_types(
-                        &validator,
-                        [&contract.signature.result],
-                        cancel,
-                        definitions,
-                    )?;
+                    validate_types(&validator, &contract.signature.params, cancel)?;
+                    validate_types(&validator, [&contract.signature.result], cancel)?;
                     for operation in contract.operations.iter().flat_map(OperationWitness::walk) {
                         let required = operation.requirement();
                         validator.validate_type(&required.receiver)?;

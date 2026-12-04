@@ -22,19 +22,14 @@ use kagari_bytecode::{
     instruction::{EnumId, StructId},
     program::BytecodeProgram,
 };
-use kagari_common::identity::metadata::DefinitionMetadata;
+
 use kagari_types::{
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
 };
 use std::{slice, thread};
 
-fn fixture() -> (
-    Runtime,
-    InstalledProgram,
-    ExecutableModule,
-    DefinitionMetadata<BytecodeProgram>,
-) {
+fn fixture() -> (Runtime, InstalledProgram, ExecutableModule, BytecodeProgram) {
     let mut builder = ModuleBuilder::new("test::probe", &DeclarationCatalog::default()).unwrap();
     let function = builder
         .define_function(FunctionDecl::new("read").returns(Type::i32()))
@@ -98,7 +93,6 @@ fn detached_copy(loaded: &ExecutableModule) -> ExecutableModule {
         slot: loaded.slot,
         program: Arc::new(ProgramDescriptor {
             conversion_catalog: loaded.program.conversion_catalog.clone(),
-            definitions: loaded.program.definitions.clone(),
             source: loaded.program.source.clone(),
             installation: loaded.program.installation,
             dispatch: loaded.program.dispatch.clone(),
@@ -172,14 +166,7 @@ fn immutable_descriptors_can_cross_threads_without_retaining_native_links_or_cac
     assert!(entry_probe.upgrade().is_none());
     assert!(cache_probe.upgrade().is_none());
     thread::spawn(move || {
-        assert!(
-            !loaded
-                .to_unverified(&Default::default())
-                .unwrap()
-                .records()
-                .functions
-                .is_empty()
-        );
+        assert!(!loaded.to_unverified().functions.is_empty());
         let layout = loaded.applied_struct_layout(id, &args).unwrap();
         assert_eq!(layout.layout().fields[0].ty, args[0]);
     })
@@ -273,13 +260,13 @@ fn installed_layout_applications_reuse_caches_but_old_type_facts_survive_collect
 fn layout_scopes_preserve_provenance_across_bounded_retention_and_retirement() {
     let (mut runtime, loaded_program, loaded, code) = fixture();
     let id = generic_structure(&loaded);
-    let declaration = loaded.bytecode.structures[id.index()].declaration;
+    let declaration = loaded.bytecode.structures[id.index()].declaration.clone();
     let parameter = GenericParam {
-        owner: declaration,
+        owner: declaration.clone(),
         position: 0,
     };
     let ty = Ty::Struct(NominalTy {
-        declaration,
+        declaration: declaration.clone(),
         arguments: vec![Ty::Builtin(BuiltinType::I32)],
         associated_types: Default::default(),
     });
@@ -287,7 +274,7 @@ fn layout_scopes_preserve_provenance_across_bounded_retention_and_retirement() {
         .resolve_type_arguments(&loaded, slice::from_ref(&ty))
         .unwrap();
     let scope = runtime
-        .prepare_layout_scope(&loaded, declaration, &arguments)
+        .prepare_layout_scope(&loaded, declaration.clone(), &arguments)
         .unwrap()
         .unwrap();
     // Independently supplied facts and different members reuse the same program scope.
@@ -295,7 +282,7 @@ fn layout_scopes_preserve_provenance_across_bounded_retention_and_retirement() {
         .resolve_type_arguments(&loaded, slice::from_ref(&ty))
         .unwrap();
     let other = runtime
-        .prepare_layout_scope(&native_owner(&loaded), declaration, &supplied)
+        .prepare_layout_scope(&native_owner(&loaded), declaration.clone(), &supplied)
         .unwrap()
         .unwrap();
     assert!(Arc::ptr_eq(&scope, &other));
@@ -331,7 +318,7 @@ fn layout_scopes_preserve_provenance_across_bounded_retention_and_retirement() {
             .resolve_type_arguments(&loaded, slice::from_ref(&ty))
             .unwrap();
         runtime
-            .prepare_layout_scope(&loaded, declaration, &arguments)
+            .prepare_layout_scope(&loaded, declaration.clone(), &arguments)
             .unwrap();
         runtime
             .modules
@@ -347,7 +334,7 @@ fn layout_scopes_preserve_provenance_across_bounded_retention_and_retirement() {
     assert!(enum_probe.upgrade().is_none());
     // An independent owner keeps evicted facts readable, without an executable lease.
     let retained = runtime
-        .prepare_layout_scope(&loaded, declaration, &arguments)
+        .prepare_layout_scope(&loaded, declaration.clone(), &arguments)
         .unwrap()
         .unwrap();
     let rebuilt = runtime
@@ -366,11 +353,11 @@ fn layout_scopes_preserve_provenance_across_bounded_retention_and_retirement() {
         .resolve_type_arguments(&latest, slice::from_ref(&ty))
         .unwrap();
     let old_scope = runtime
-        .prepare_layout_scope(&latest, declaration, &arguments)
+        .prepare_layout_scope(&latest, declaration.clone(), &arguments)
         .unwrap()
         .unwrap();
     let new_scope = runtime
-        .prepare_layout_scope(&latest, declaration, &fresh)
+        .prepare_layout_scope(&latest, declaration.clone(), &fresh)
         .unwrap()
         .unwrap();
     assert!(!Arc::ptr_eq(&old_scope, &new_scope));
@@ -395,7 +382,7 @@ fn layout_scopes_preserve_provenance_across_bounded_retention_and_retirement() {
         arguments[0].identity(&latest)
     );
     let detached = runtime
-        .prepare_layout_scope(&loaded, declaration, &arguments)
+        .prepare_layout_scope(&loaded, declaration.clone(), &arguments)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -405,7 +392,8 @@ fn layout_scopes_preserve_provenance_across_bounded_retention_and_retirement() {
     let (foreign_runtime, _foreign_owner_program, foreign_owner, _) = fixture();
     let foreign_ty = Ty::Struct(NominalTy {
         declaration: foreign_owner.bytecode.structures[generic_structure(&foreign_owner).index()]
-            .declaration,
+            .declaration
+            .clone(),
         arguments: vec![Ty::Builtin(BuiltinType::I32)],
         associated_types: Default::default(),
     });
@@ -414,7 +402,7 @@ fn layout_scopes_preserve_provenance_across_bounded_retention_and_retirement() {
         .unwrap();
     assert!(
         runtime
-            .prepare_layout_scope(&loaded, declaration, &foreign)
+            .prepare_layout_scope(&loaded, declaration.clone(), &foreign)
             .is_err()
     );
     assert!(
@@ -427,7 +415,7 @@ fn layout_scopes_preserve_provenance_across_bounded_retention_and_retirement() {
 #[test]
 fn equivalent_member_layouts_share_prepared_identity_without_aliasing_versions() {
     let (mut runtime, previous_program, _previous, code) = fixture();
-    let (definitions, mut code) = code.into_parts();
+    let mut code = code;
     let args = [Ty::Builtin(BuiltinType::I32)];
     let source = code.root.index();
     let target = (0..code.modules.len())
@@ -485,11 +473,7 @@ fn equivalent_member_layouts_share_prepared_identity_without_aliasing_versions()
     code.modules[target].structures.push(struct_template);
     code.modules[target].enumerations.push(enum_template);
     let candidate = runtime
-        .stage_reload_program(
-            &previous_program,
-            None,
-            DefinitionMetadata::checked(definitions, code, &Default::default()).unwrap(),
-        )
+        .stage_reload_program(&previous_program, None, code)
         .unwrap();
     runtime.publish_staged_reload(candidate).unwrap();
 
@@ -529,7 +513,7 @@ fn equivalent_member_layouts_share_prepared_identity_without_aliasing_versions()
     assert!(enumeration.matches_layout(&enum_alias));
     assert!(!enumeration.matches_layout(&enum_alias.with_variant(1).unwrap()));
     let linked_argument = Ty::Struct(NominalTy {
-        declaration: structure.layout().declaration,
+        declaration: structure.layout().declaration.clone(),
         arguments: args.to_vec(),
         associated_types: Default::default(),
     });
@@ -537,7 +521,11 @@ fn equivalent_member_layouts_share_prepared_identity_without_aliasing_versions()
         .resolve_type_arguments(&loaded, slice::from_ref(&linked_argument))
         .unwrap();
     let linked_scope = runtime
-        .prepare_layout_scope(&loaded, structure.layout().declaration, &linked_args)
+        .prepare_layout_scope(
+            &loaded,
+            structure.layout().declaration.clone(),
+            &linked_args,
+        )
         .unwrap();
     let scoped_linked = runtime
         .modules
@@ -558,7 +546,7 @@ fn equivalent_member_layouts_share_prepared_identity_without_aliasing_versions()
     assert!(scoped_linked.same_instance(&linked_consumer));
     // This nested application is absent from the linked concrete layout tables.
     let nominal = Ty::Struct(NominalTy {
-        declaration: structure.layout().declaration,
+        declaration: structure.layout().declaration.clone(),
         arguments: vec![Ty::Builtin(BuiltinType::I64)],
         associated_types: Default::default(),
     });
@@ -566,7 +554,11 @@ fn equivalent_member_layouts_share_prepared_identity_without_aliasing_versions()
         .resolve_type_arguments(&loaded, slice::from_ref(&nominal))
         .unwrap();
     let scope = runtime
-        .prepare_layout_scope(&loaded, structure.layout().declaration, &scoped_args)
+        .prepare_layout_scope(
+            &loaded,
+            structure.layout().declaration.clone(),
+            &scoped_args,
+        )
         .unwrap();
     let dynamic = runtime
         .modules
@@ -594,7 +586,11 @@ fn equivalent_member_layouts_share_prepared_identity_without_aliasing_versions()
         .unwrap();
     assert!(dynamic.same_instance(&unscoped));
     let enum_scope = runtime
-        .prepare_layout_scope(&loaded, enumeration.layout().declaration, &scoped_args)
+        .prepare_layout_scope(
+            &loaded,
+            enumeration.layout().declaration.clone(),
+            &scoped_args,
+        )
         .unwrap();
     let dynamic_enum = runtime
         .modules
@@ -651,7 +647,11 @@ fn equivalent_member_layouts_share_prepared_identity_without_aliasing_versions()
         .resolve_type_arguments(&latest, slice::from_ref(&nominal))
         .unwrap();
     let changed_scope = runtime
-        .prepare_layout_scope(&loaded, structure.layout().declaration, &latest_args)
+        .prepare_layout_scope(
+            &loaded,
+            structure.layout().declaration.clone(),
+            &latest_args,
+        )
         .unwrap();
     let changed = runtime
         .modules
@@ -661,7 +661,11 @@ fn equivalent_member_layouts_share_prepared_identity_without_aliasing_versions()
     assert!(dynamic.matches(&changed));
     // A scope prepared for another binder must be rejected before publication.
     let wrong_scope = runtime
-        .prepare_layout_scope(&loaded, enumeration.layout().declaration, &scoped_args)
+        .prepare_layout_scope(
+            &loaded,
+            enumeration.layout().declaration.clone(),
+            &scoped_args,
+        )
         .unwrap();
     assert!(
         runtime

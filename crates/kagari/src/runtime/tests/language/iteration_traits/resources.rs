@@ -22,7 +22,7 @@ pub fn exhaust()->i32{val a=Vec::from([20]);for x in a {while true {}}0}
         )
         .unwrap();
     let artifact =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
+        BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap())
             .unwrap();
     let context = ExecutionContext::default();
     let mut runtime = engine.runtime(context.clone());

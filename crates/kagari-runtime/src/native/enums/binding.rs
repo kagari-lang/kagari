@@ -9,7 +9,7 @@ use crate::{
         enums::{EnumMember, EnumType, EnumVariant, TypeRecord, VariantRecord},
     },
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId as DeclarationName};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_contract::types::PublicItem;
 use kagari_types::{
     declaration::TypeDefKind,
@@ -24,7 +24,7 @@ impl Runtime {
         name: &str,
         arguments: &[TypeArgument],
     ) -> NativeResult<EnumType> {
-        let declaration = DeclarationName::root(owner.namespace.clone())
+        let declaration = DefinitionId::root(owner.namespace.clone())
             .and_then(|root| root.child(DefinitionKind::Enum, name, 0))
             .map_err(|_| invalid())?;
         self.bind_enum_type_declaration(owner, &declaration, arguments)
@@ -33,7 +33,7 @@ impl Runtime {
     pub fn bind_enum_type_declaration(
         &mut self,
         owner: &Module,
-        declaration: &DeclarationName,
+        declaration: &DefinitionId,
         arguments: &[TypeArgument],
     ) -> NativeResult<EnumType> {
         let snapshot = self.capture_module(owner)?;
@@ -65,10 +65,7 @@ impl Runtime {
         if declared.generic_params.len() != arguments.len() {
             return Err(invalid());
         }
-        let id = member
-            .definitions()
-            .lookup(declaration)
-            .ok_or_else(invalid)?;
+        let id = declaration.clone();
         let types: Vec<_> = arguments
             .iter()
             .map(|argument| argument.ty().clone())
@@ -100,7 +97,7 @@ impl Runtime {
             return Err(invalid());
         }
         let environment = Arc::new(TypeBindings::new(
-            member.definitions(),
+            &member,
             declared.generic_params.clone(),
             arguments.to_vec(),
         )?);

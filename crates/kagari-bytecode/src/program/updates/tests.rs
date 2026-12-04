@@ -8,32 +8,37 @@ use crate::{
     },
     program::{BytecodeProgram, ModuleRef, verified::VerifiedBytecodeProgram, verify_program},
     trait_bounds::preparation::VerificationResources,
+    verifier::BytecodeVerificationError,
 };
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
+use kagari_common::identity::definition::DefinitionId;
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_contract::{
     ids::FunctionRef,
     statics::{StaticContract, StaticDescriptor},
-    types::named::{NamedContract, NamedDeclaration},
+    types::{
+        PublicItem,
+        named::{NamedContract, NamedDeclaration},
+    },
     updates::{
         demands::{Coverage, check_coverage, publication_demands},
         initializers::compare_initializers,
     },
 };
 use kagari_types::{
-    callable::CallableImplementation, declaration::FnDecl, scalar::BuiltinType, ty::Ty,
+    callable::CallableImplementation,
+    declaration::{ConstDef, FnDecl},
+    scalar::BuiltinType,
+    ty::Ty,
     visibility::Visibility,
 };
 
-fn fixture() -> (DefinitionContext, BytecodeProgram) {
-    let context = DefinitionContext::new().unwrap();
+fn fixture() -> BytecodeProgram {
     let identity = ModuleIdentity::single_file("evidence");
-    let root = context.intern_root(&identity).unwrap();
-    let declaration = context
-        .intern_child(root, DefinitionKind::Function, "answer", 0)
-        .unwrap();
+    let root = DefinitionId::root(identity.clone()).unwrap();
+    let declaration = root.child(DefinitionKind::Function, "answer", 0).unwrap();
     let instance = ConcreteFunctionIdentity {
-        declaration,
+        declaration: declaration.clone(),
         arguments: vec![],
     };
     let result = Ty::Builtin(BuiltinType::I32);
@@ -84,7 +89,7 @@ fn fixture() -> (DefinitionContext, BytecodeProgram) {
         functions: vec![function],
         function_table: vec![record],
         named_declarations: vec![NamedDeclaration {
-            declaration,
+            declaration: declaration.clone(),
             visibility: Visibility::Private,
             ambiguous_local_body: None,
             contract: NamedContract::Function(FnDecl {
@@ -105,7 +110,7 @@ fn fixture() -> (DefinitionContext, BytecodeProgram) {
         &modules,
         EvidenceInputs {
             sources: vec![SourceRecord {
-                declaration,
+                declaration: declaration.clone(),
                 generic: None,
                 tokens: vec![],
                 inputs: vec![],
@@ -116,68 +121,54 @@ fn fixture() -> (DefinitionContext, BytecodeProgram) {
             selections: vec![],
             classifications: [(instance, BodyClassification::Named(declaration))].into(),
         },
-        &context.snapshot(),
         &Default::default(),
     )
     .unwrap();
-    (
-        context,
-        BytecodeProgram {
-            root: ModuleRef::new(0),
-            modules,
-            exports: Default::default(),
-            update_evidence,
-        },
-    )
+    BytecodeProgram {
+        root: ModuleRef::new(0),
+        modules,
+        exports: Default::default(),
+        update_evidence,
+    }
 }
 
 #[test]
 fn update_evidence_bytecode_requires_complete_actual_body_and_portable_certificate() {
-    let (context, program) = fixture();
-    let verified =
-        VerifiedBytecodeProgram::new(program.clone(), &context, &Default::default()).unwrap();
+    let program = fixture();
+    let verified = VerifiedBytecodeProgram::new(program.clone(), &Default::default()).unwrap();
     assert_eq!(verified.update_coverage().evidence.bodies.len(), 1);
-    let artifact = KbcArtifact::from_program(
-        program.clone(),
-        Default::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
-    let imported = DefinitionContext::new().unwrap();
-    let decoded = KbcArtifact::from_bytes(&bytes)
-        .unwrap()
-        .import_into(&imported, &Default::default())
-        .unwrap()
-        .into_records();
+    let artifact =
+        KbcArtifact::from_program(program.clone(), Default::default(), &Default::default())
+            .unwrap();
+    let bytes = artifact.to_bytes().unwrap();
+
+    let decoded = KbcArtifact::from_bytes(&bytes).unwrap();
     decoded
-        .validate_for_loader(&Default::default(), &imported, &Default::default())
+        .validate_for_loader(&Default::default(), &Default::default())
         .unwrap();
-    assert_eq!(decoded.to_bytes(&imported.snapshot()).unwrap(), bytes);
+    assert_eq!(decoded.to_bytes().unwrap(), bytes);
     let mut missing = program.clone();
     missing.update_evidence = empty();
-    assert!(verify_program(&missing, &context.snapshot(), &Default::default()).is_err());
+    assert!(verify_program(&missing, &Default::default()).is_err());
     let mut detached = program.clone();
     detached.update_evidence.sources[0].bodies.clear();
-    assert!(verify_program(&detached, &context.snapshot(), &Default::default()).is_err());
+    assert!(verify_program(&detached, &Default::default()).is_err());
     let mut missing_source = program.clone();
     missing_source.update_evidence.sources.clear();
-    assert!(verify_program(&missing_source, &context.snapshot(), &Default::default()).is_err());
+    assert!(verify_program(&missing_source, &Default::default()).is_err());
     let mut wrong_target = program.clone();
     wrong_target.update_evidence.targets[0].function = FunctionRef::new(1);
-    assert!(verify_program(&wrong_target, &context.snapshot(), &Default::default()).is_err());
+    assert!(verify_program(&wrong_target, &Default::default()).is_err());
     let mut changed = program.clone();
     changed.modules[0].constants[0] = ConstantOperand::I32(43);
-    assert!(verify_program(&changed, &context.snapshot(), &Default::default()).is_err());
+    assert!(verify_program(&changed, &Default::default()).is_err());
     changed.update_evidence = project(
         &changed.modules,
         &program.update_evidence,
-        &context.snapshot(),
         &Default::default(),
     )
     .unwrap();
-    verify_program(&changed, &context.snapshot(), &Default::default()).unwrap();
+    verify_program(&changed, &Default::default()).unwrap();
     assert_eq!(
         changed.update_evidence.bodies[0].instructions,
         program.update_evidence.bodies[0].instructions
@@ -193,7 +184,7 @@ fn update_evidence_bytecode_requires_complete_actual_body_and_portable_certifica
             .origin
             .clone(),
     );
-    assert!(verify_program(&classified, &context.snapshot(), &Default::default()).is_err());
+    assert!(verify_program(&classified, &Default::default()).is_err());
     let mut moved = program;
     moved.modules[0]
         .constants
@@ -204,22 +195,20 @@ fn update_evidence_bytecode_requires_complete_actual_body_and_portable_certifica
         unreachable!()
     };
     *constant = ConstantId::new(1);
-    verify_program(&moved, &context.snapshot(), &Default::default()).unwrap();
+    verify_program(&moved, &Default::default()).unwrap();
 }
 
-fn static_fixture() -> (DefinitionContext, BytecodeProgram) {
-    let (context, mut program) = fixture();
+fn static_fixture() -> BytecodeProgram {
+    let mut program = fixture();
     let module = &mut program.modules[0];
-    let root = context.intern_root(&module.identity).unwrap();
-    let declaration = context
-        .intern_child(root, DefinitionKind::Static, "STATE", 0)
-        .unwrap();
+    let root = DefinitionId::root(module.identity.clone()).unwrap();
+    let declaration = root.child(DefinitionKind::Static, "STATE", 0).unwrap();
     let mut initializer = module.functions[0].clone();
     initializer.id = FunctionRef::new(1);
     initializer.name = "initialize_state".into();
     initializer.identity = Some(ConcreteFunctionIdentity {
-        declaration: context
-            .intern_child(root, DefinitionKind::Function, "initialize_state", 0)
+        declaration: root
+            .child(DefinitionKind::Function, "initialize_state", 0)
             .unwrap(),
         arguments: vec![],
     });
@@ -245,18 +234,22 @@ fn static_fixture() -> (DefinitionContext, BytecodeProgram) {
         initializer: initializer.id,
     });
     module.functions.push(initializer);
-    let program = fixtures::certify(program, &context);
-    (context, program)
+    fixtures::certify(program)
 }
 
 #[test]
 fn static_inventory_and_local_recipe_survive_source_free_admission() {
-    let (context, program) = static_fixture();
-    let declaration = program.modules[0].module_slots[0].contract.declaration;
-    verify_program(&program, &context.snapshot(), &Default::default()).unwrap();
+    let program = static_fixture();
+    let declaration = program.modules[0].module_slots[0]
+        .contract
+        .declaration
+        .clone();
+    verify_program(&program, &Default::default()).unwrap();
     assert_eq!(
         program.update_evidence.initializers,
-        vec![StaticInitializer { declaration }]
+        vec![StaticInitializer {
+            declaration: declaration.clone()
+        }]
     );
     assert!(matches!(
         program.update_evidence.bodies[1]
@@ -267,13 +260,15 @@ fn static_inventory_and_local_recipe_survive_source_free_admission() {
     ));
     let mut missing = program.clone();
     missing.update_evidence.initializers.clear();
-    assert!(verify_program(&missing, &context.snapshot(), &Default::default()).is_err());
+    assert!(verify_program(&missing, &Default::default()).is_err());
     let mut duplicate = program.clone();
     duplicate
         .update_evidence
         .initializers
-        .push(StaticInitializer { declaration });
-    assert!(verify_program(&duplicate, &context.snapshot(), &Default::default()).is_err());
+        .push(StaticInitializer {
+            declaration: declaration.clone(),
+        });
+    assert!(verify_program(&duplicate, &Default::default()).is_err());
     let mut detached = program.clone();
     detached
         .update_evidence
@@ -283,12 +278,12 @@ fn static_inventory_and_local_recipe_survive_source_free_admission() {
         .unwrap()
         .bodies
         .clear();
-    assert!(verify_program(&detached, &context.snapshot(), &Default::default()).is_err());
+    assert!(verify_program(&detached, &Default::default()).is_err());
 
     let mut candidate = program.clone();
     candidate.modules[0].constants[0] = ConstantOperand::I32(43);
-    let candidate = fixtures::certify(candidate, &context);
-    verify_program(&candidate, &context.snapshot(), &Default::default()).unwrap();
+    let candidate = fixtures::certify(candidate);
+    verify_program(&candidate, &Default::default()).unwrap();
     let cancel = CancellationToken::default();
     let mut budget = Budget::new(Limits::default(), &cancel).unwrap();
     compare_initializers(
@@ -303,8 +298,8 @@ fn static_inventory_and_local_recipe_survive_source_free_admission() {
         dst: Slot::new(0),
         constant: ConstantId::new(0),
     };
-    let changed = fixtures::certify(changed, &context);
-    verify_program(&changed, &context.snapshot(), &Default::default()).unwrap();
+    let changed = fixtures::certify(changed);
+    verify_program(&changed, &Default::default()).unwrap();
     assert_eq!(
         compare_initializers(
             &program.update_evidence,
@@ -315,13 +310,84 @@ fn static_inventory_and_local_recipe_survive_source_free_admission() {
     );
 }
 
-fn static_child_without_creation() -> (DefinitionContext, BytecodeProgram) {
-    let (context, mut program) = static_fixture();
+#[test]
+fn preserved_body_and_static_recipe_references_need_the_consumer_closure() {
+    let cancel = CancellationToken::default();
+    let mut program = static_fixture();
+    let supplier = ModuleIdentity::single_file("supplier");
+    let declaration = DefinitionId::root(supplier.clone())
+        .unwrap()
+        .child(DefinitionKind::Const, "VALUE", 0)
+        .unwrap();
+    let consumer = ModuleRef::new(0);
+    let root = ModuleRef::new(1);
+    let facade = ModuleRef::new(2);
+    let provider = ModuleRef::new(3);
+    program.root = root;
+    program.modules[consumer.index()].dependencies = vec![facade];
+    let constant = ConstDef {
+        name: "VALUE".into(),
+        ty: Ty::Builtin(BuiltinType::I32),
+        value: "const-v1:i32:7".into(),
+    };
+    program.modules.extend([
+        BytecodeModule {
+            identity: ModuleIdentity::single_file("root"),
+            dependencies: vec![consumer, provider],
+            ..Default::default()
+        },
+        BytecodeModule {
+            identity: ModuleIdentity::single_file("facade"),
+            dependencies: vec![provider],
+            ..Default::default()
+        },
+        BytecodeModule {
+            identity: supplier,
+            public_items: vec![PublicItem::Const(constant.clone())],
+            named_declarations: vec![NamedDeclaration {
+                declaration: declaration.clone(),
+                visibility: Visibility::Public,
+                ambiguous_local_body: None,
+                contract: NamedContract::Constant(constant),
+            }],
+            ..Default::default()
+        },
+    ]);
+    let mut program = fixtures::certify(program);
+
+    let rejected = BytecodeVerificationError::UpdateEvidence(UpdateError::InvalidEvidence);
+    let mut body = program.clone();
+    body.update_evidence.bodies[0].instructions[0]
+        .operands
+        .push(CanonicalOperand::Declaration(declaration.clone()));
+    verify_program(&body, &cancel).unwrap();
+    body.modules[facade.index()].dependencies.clear();
+    assert_eq!(verify_program(&body, &cancel), Err(rejected.clone()));
+
+    let static_name = &program.modules[consumer.index()].module_slots[0]
+        .contract
+        .declaration;
+    program
+        .update_evidence
+        .sources
+        .iter_mut()
+        .find(|source| &source.declaration == static_name)
+        .unwrap()
+        .inputs
+        .push(CanonicalOperand::Declaration(declaration));
+    verify_program(&program, &cancel).unwrap();
+    program.modules[facade.index()].dependencies.clear();
+    assert_eq!(verify_program(&program, &cancel), Err(rejected));
+}
+
+fn static_child_without_creation() -> BytecodeProgram {
+    let mut program = static_fixture();
     let module = &mut program.modules[0];
     let parent = module.functions[1].identity.clone().unwrap();
     let child = ConcreteFunctionIdentity {
-        declaration: context
-            .intern_child(parent.declaration, DefinitionKind::Function, "closure_0", 0)
+        declaration: parent
+            .declaration
+            .child(DefinitionKind::Function, "closure_0", 0)
             .unwrap(),
         arguments: parent.arguments.clone(),
     };
@@ -362,17 +428,16 @@ fn static_child_without_creation() -> (DefinitionContext, BytecodeProgram) {
             selections: vec![],
             classifications,
         },
-        &context.snapshot(),
         &Default::default(),
     )
     .unwrap();
-    (context, program)
+    program
 }
 
 #[test]
 fn static_child_cannot_forge_lexical_owner_without_a_creation_instruction() {
-    let (context, program) = static_child_without_creation();
-    verify_program(&program, &context.snapshot(), &Default::default()).unwrap();
+    let program = static_child_without_creation();
+    verify_program(&program, &Default::default()).unwrap();
     let child = program.modules[0].functions[2].identity.clone().unwrap();
     assert!(matches!(
         program.update_evidence.bodies[1].requirement.calls.as_slice(),
@@ -393,12 +458,11 @@ fn static_child_cannot_forge_lexical_owner_without_a_creation_instruction() {
                 source.bodies.push(child.clone());
             }
         }
-        assert!(verify_program(&forged, &context.snapshot(), &Default::default()).is_err());
+        assert!(verify_program(&forged, &Default::default()).is_err());
         assert_eq!(
             project(
                 &forged.modules,
                 &forged.update_evidence,
-                &context.snapshot(),
                 &Default::default()
             ),
             Err(UpdateError::InvalidEvidence)
@@ -413,11 +477,10 @@ fn static_child_cannot_forge_lexical_owner_without_a_creation_instruction() {
     changed.update_evidence = project(
         &changed.modules,
         &program.update_evidence,
-        &context.snapshot(),
         &Default::default(),
     )
     .unwrap();
-    verify_program(&changed, &context.snapshot(), &Default::default()).unwrap();
+    verify_program(&changed, &Default::default()).unwrap();
     let cancel = CancellationToken::default();
     let mut budget = Budget::new(Limits::default(), &cancel).unwrap();
     assert_eq!(
@@ -427,14 +490,17 @@ fn static_child_cannot_forge_lexical_owner_without_a_creation_instruction() {
             &mut budget
         ),
         Err(UpdateError::InitializerChange {
-            declaration: program.modules[0].module_slots[0].contract.declaration,
+            declaration: program.modules[0].module_slots[0]
+                .contract
+                .declaration
+                .clone(),
         })
     );
 }
 
 #[test]
 fn update_evidence_retained_edge_needs_a_current_target_not_an_old_body() {
-    let (context, mut program) = fixture();
+    let mut program = fixture();
     let target = program.update_evidence.targets[0].application.clone();
     let mut historical = program.update_evidence.clone();
     historical.bodies[0]
@@ -447,10 +513,9 @@ fn update_evidence_retained_edge_needs_a_current_target_not_an_old_body() {
     // Retained historical bodies do not provide an ordinary current-call route.
     program.update_evidence = historical;
     program.update_evidence.targets.clear();
-    let definitions = context.snapshot();
+
     let mut resources =
-        VerificationResources::new(program.modules.iter().collect(), &definitions, &cancel)
-            .unwrap();
+        VerificationResources::new(program.modules.iter().collect(), &cancel).unwrap();
     let scope = resources
         .scope(&(0..program.modules.len()).collect::<Vec<_>>(), &cancel)
         .unwrap();
@@ -469,11 +534,12 @@ fn update_evidence_retained_edge_needs_a_current_target_not_an_old_body() {
 
 #[test]
 fn update_evidence_capture_free_closure_remains_body_owned_and_cannot_drop_its_edge() {
-    let (context, mut program) = fixture();
+    let mut program = fixture();
     let parent = program.modules[0].functions[0].identity.clone().unwrap();
     let child = ConcreteFunctionIdentity {
-        declaration: context
-            .intern_child(parent.declaration, DefinitionKind::Function, "closure", 0)
+        declaration: parent
+            .declaration
+            .child(DefinitionKind::Function, "closure", 0)
             .unwrap(),
         arguments: vec![],
     };
@@ -522,41 +588,35 @@ fn update_evidence_capture_free_closure_remains_body_owned_and_cannot_drop_its_e
             classifications: [
                 (
                     parent.clone(),
-                    BodyClassification::Named(parent.declaration),
+                    BodyClassification::Named(parent.declaration.clone()),
                 ),
                 (child.clone(), BodyClassification::Closure(parent)),
             ]
             .into(),
         },
-        &context.snapshot(),
         &Default::default(),
     )
     .unwrap();
-    verify_program(&program, &context.snapshot(), &Default::default()).unwrap();
+    verify_program(&program, &Default::default()).unwrap();
     assert!(
         matches!(&program.update_evidence.bodies[0].requirement.calls[0], CallRequirement::RetainedBody(application) if application.body == child)
     );
     assert_eq!(program.update_evidence.targets.len(), 1);
     let mut omitted = program.clone();
     omitted.update_evidence.bodies[0].requirement.calls.clear();
-    assert!(verify_program(&omitted, &context.snapshot(), &Default::default()).is_err());
+    assert!(verify_program(&omitted, &Default::default()).is_err());
     let mut live = program;
     live.update_evidence.bodies[1].classification = BodyClassification::Named(child.declaration);
-    assert!(verify_program(&live, &context.snapshot(), &Default::default()).is_err());
+    assert!(verify_program(&live, &Default::default()).is_err());
 }
 
 #[test]
 fn update_evidence_bytecode_cancellation_retains_its_error_kind() {
-    let (context, program) = fixture();
+    let program = fixture();
     let cancel = CancellationToken::default();
     cancel.cancel();
     assert_eq!(
-        project(
-            &program.modules,
-            &program.update_evidence,
-            &context.snapshot(),
-            &cancel
-        ),
+        project(&program.modules, &program.update_evidence, &cancel),
         Err(UpdateError::Cancelled)
     );
 }

@@ -2,7 +2,7 @@
 use crate::types::{InterfaceTable, PublicItem, proofs::ProofCatalog, verify};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext, table::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::{
     callable::{CallableImplementation, MethodPolicy},
@@ -18,9 +18,9 @@ fn module() -> ModuleIdentity {
     ModuleIdentity::new("game", ["defaults"]).unwrap()
 }
 
-fn identity(context: &DefinitionContext, kind: DefinitionKind, name: &str) -> DefinitionId {
-    let root = context.intern_root(&module()).unwrap();
-    context.intern_child(root, kind, name, 0).unwrap()
+fn identity(kind: DefinitionKind, name: &str) -> DefinitionId {
+    let root = DefinitionId::root(module()).unwrap();
+    root.child(kind, name, 0).unwrap()
 }
 
 fn scalar() -> Ty {
@@ -29,7 +29,7 @@ fn scalar() -> Ty {
 
 fn interface(owner: &DefinitionId, arguments: Vec<Ty>) -> NominalTy {
     NominalTy {
-        declaration: *owner,
+        declaration: owner.clone(),
         arguments,
         associated_types: BTreeMap::new(),
     }
@@ -53,7 +53,6 @@ fn function(name: &str, implementation: CallableImplementation, parameter: Ty) -
 }
 
 struct Fixture {
-    context: DefinitionContext,
     owner: DefinitionId,
     contract: TraitDef,
     template: NativeDeclaration,
@@ -62,16 +61,15 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let context = DefinitionContext::new().unwrap();
-        let owner = identity(&context, DefinitionKind::Trait, "Echo");
-        let declaration = identity(&context, DefinitionKind::Function, "default_echo");
+        let owner = identity(DefinitionKind::Trait, "Echo");
+        let declaration = identity(DefinitionKind::Function, "default_echo");
         let parameter = GenericParam {
-            owner: declaration,
+            owner: declaration.clone(),
             position: 0,
         };
         let mut body = function(
             "default_echo",
-            CallableImplementation::Native(identity(&context, DefinitionKind::Function, "handler")),
+            CallableImplementation::Native(identity(DefinitionKind::Function, "handler")),
             parameter.as_type(),
         );
         body.generic_params.push(parameter.clone());
@@ -79,24 +77,21 @@ impl Fixture {
             ty: parameter.as_type(),
             constraints: vec![interface(&owner, vec![])],
         });
-        let binding = identity(&context, DefinitionKind::Function, "handler");
+        let binding = identity(DefinitionKind::Function, "handler");
         let method = function(
             "echo",
             CallableImplementation::Native(binding),
-            Ty::SelfType(owner),
+            Ty::SelfType(owner.clone()),
         );
         let mut derived = method.clone();
         derived.params[0].ty = scalar();
-        let implementation = identity(&context, DefinitionKind::Impl, "");
-        context
-            .intern_child(owner, DefinitionKind::Method, "echo", 0)
-            .unwrap();
-        context
-            .intern_child(implementation, DefinitionKind::Method, "echo", 0)
+        let implementation = identity(DefinitionKind::Impl, "");
+        owner.child(DefinitionKind::Method, "echo", 0).unwrap();
+        implementation
+            .child(DefinitionKind::Method, "echo", 0)
             .unwrap();
         Self {
-            context: context.clone(),
-            owner,
+            owner: owner.clone(),
             contract: TraitDef {
                 conversion_adapter: None,
                 name: "Echo".into(),
@@ -116,14 +111,11 @@ impl Fixture {
             },
             table: InterfaceTable {
                 method_origins: vec![crate::types::named::FunctionOrigin {
-                    placement: context
-                        .snapshot()
-                        .lookup_child(implementation, DefinitionKind::Method, "echo", 0)
+                    placement: implementation
+                        .child(DefinitionKind::Method, "echo", 0)
+                        .ok()
                         .unwrap(),
-                    authored: context
-                        .snapshot()
-                        .lookup_child(owner, DefinitionKind::Method, "echo", 0)
-                        .unwrap(),
+                    authored: owner.child(DefinitionKind::Method, "echo", 0).ok().unwrap(),
                 }],
                 declaration: implementation,
                 name: "script_default".into(),
@@ -143,18 +135,14 @@ impl Fixture {
         ProofCatalog::new(
             vec![(&self.table).into()],
             [],
-            [(self.owner, &self.contract)],
+            [(self.owner.clone(), &self.contract)],
             [&self.template],
-            &self.context.snapshot(),
             &CancellationToken::default(),
         )
     }
 
     fn requirement(&self) -> NativeCallableRequirement {
-        let member = self
-            .context
-            .intern_child(self.owner, DefinitionKind::Method, "echo", 0)
-            .unwrap();
+        let member = self.owner.child(DefinitionKind::Method, "echo", 0).unwrap();
         NativeCallableRequirement {
             receiver: self.table.for_type.clone(),
             interface: match &self.table.trait_type {
@@ -178,7 +166,6 @@ fn native_defaults_preserve_inherited_binding_and_signature() {
         ],
         &module(),
         &cancel,
-        &fixture.context.snapshot(),
     )
     .unwrap();
     let catalog = fixture.catalog().unwrap();
@@ -186,17 +173,17 @@ fn native_defaults_preserve_inherited_binding_and_signature() {
         &fixture.table,
         &fixture.contract,
         &|ty| catalog.normalize(ty, &cancel),
-        &cancel,
-        &fixture.context.snapshot()
+        &cancel
     ));
     let selected = catalog
         .select_callable(&fixture.requirement(), &cancel)
         .unwrap()
         .unwrap();
     let method = fixture
-        .context
-        .snapshot()
-        .lookup_child(fixture.table.declaration, DefinitionKind::Method, "echo", 0)
+        .table
+        .declaration
+        .child(DefinitionKind::Method, "echo", 0)
+        .ok()
         .unwrap();
     assert_eq!(selected.instance.declaration, method);
     assert!(selected.instance.arguments.is_empty());
@@ -211,7 +198,7 @@ fn native_defaults_preserve_inherited_binding_and_signature() {
         match mutation {
             0 => {
                 table.methods[0].implementation =
-                    CallableImplementation::Native(fixture.template.declaration);
+                    CallableImplementation::Native(fixture.template.declaration.clone());
             }
             1 => table.methods[0].params[0].ty = Ty::Builtin(BuiltinType::Bool),
             _ => table.methods[0].return_type = Ty::Builtin(BuiltinType::Bool),
@@ -220,8 +207,7 @@ fn native_defaults_preserve_inherited_binding_and_signature() {
             &table,
             &fixture.contract,
             &|ty| catalog.normalize(ty, &cancel),
-            &cancel,
-            &fixture.context.snapshot()
+            &cancel
         ));
     }
     let cancelled = CancellationToken::default();
@@ -241,8 +227,7 @@ fn required_methods_do_not_become_native_defaults() {
         &fixture.table,
         &fixture.contract,
         &|ty| Ok(ty.clone()),
-        &Default::default(),
-        &fixture.context.snapshot()
+        &Default::default()
     ));
 }
 
@@ -257,16 +242,15 @@ fn inherited_script_defaults_require_the_canonical_ordinary_materialization() {
             &fixture.contract,
             &|ty| Ok(ty.clone()),
             &Default::default(),
-            &fixture.context.snapshot(),
         )
     };
     assert!(valid(&fixture.table));
     let identity = crate::types::ConcreteFunctionIdentity {
-        declaration: fixture.table.method_origins[0].placement,
+        declaration: fixture.table.method_origins[0].placement.clone(),
         arguments: vec![],
     };
     let mut source = crate::updates::SourceRecord {
-        declaration: fixture.table.method_origins[0].authored,
+        declaration: fixture.table.method_origins[0].authored.clone(),
         generic: None,
         tokens: vec![],
         inputs: vec![],
@@ -282,7 +266,7 @@ fn inherited_script_defaults_require_the_canonical_ordinary_materialization() {
         ),
         Ok(())
     );
-    source.declaration = identity.declaration;
+    source.declaration = identity.declaration.clone();
     assert_eq!(
         crate::types::materialization::script_bodies(
             [&fixture.table],
@@ -298,8 +282,8 @@ fn inherited_script_defaults_require_the_canonical_ordinary_materialization() {
     assert!(valid(&forged));
     forged.method_origins = fixture.table.method_origins.clone();
     forged.method_origins[0].authored = fixture
-        .context
-        .intern_child(fixture.owner, DefinitionKind::Method, "replacement", 0)
+        .owner
+        .child(DefinitionKind::Method, "replacement", 0)
         .unwrap();
     assert!(!valid(&forged));
 }

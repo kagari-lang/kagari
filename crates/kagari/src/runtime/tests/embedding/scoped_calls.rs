@@ -9,17 +9,18 @@ use crate::{
     program::Program,
     runtime::Runtime,
 };
-use kagari_common::identity::{DefinitionKind, metadata::DefinitionMetadata};
 use kagari_runtime::{
     error::{RuntimeError, RuntimeErrorKind},
     frame::ExecutionFrame,
     host::{HostObjectId, HostSchemaEpoch},
     native::{
         assembly::authoring::PendingBinding,
+        catalog::DeclarationCatalog,
         host,
         installation::source::HostRegistrations,
         storage::NativeStorage,
         typed::{NativeContext, loans::LoanContext},
+        types::TypeRef,
     },
     reload::ReloadValidationError,
     session::{ExecutionEvent, ExecutionObserver},
@@ -30,6 +31,7 @@ use kagari_types::{
         HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
         HostTypeOwnership, HostTypePolicy, PathAccess,
     },
+    declaration::{FnDecl, module::ModuleDecl as NativeModuleDecl},
     reference::ReferenceAccess,
 };
 use std::sync::{
@@ -40,7 +42,7 @@ use std::sync::{
 fn decoded_program(engine: &KagariEngine, filename: &str, source: &str) -> Program {
     let checked = check(engine, "game", filename, source).unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     Program::from_artifact(
         BytecodeArtifact::from_bytes(&bytes).unwrap(),
         &Default::default(),
@@ -63,16 +65,11 @@ fn opaque_loans_accept_compatible_reloaded_descriptors() {
         .bind_storage("Stats", NativeStorage::data::<Stats>())
         .unwrap();
     let receiver = |access| {
-        move |function: &DefinitionMetadata<_>, _: &_| {
-            Ok(DefinitionMetadata::checked(
-                function.definitions().clone(),
-                NativeCallableContract {
-                    receiver_access: Some(access),
-                    ..Default::default()
-                },
-                &Default::default(),
-            )
-            .unwrap())
+        move |_: &FnDecl, _: &DeclarationCatalog| {
+            Ok(NativeCallableContract {
+                receiver_access: Some(access),
+                ..Default::default()
+            })
         }
     };
     bindings
@@ -121,13 +118,22 @@ fn opaque_loans_accept_compatible_reloaded_descriptors() {
     let loaded = runtime.load_program(&initial, Default::default()).unwrap();
     let current = loaded.clone();
     let before = runtime.select_program(&loaded).unwrap();
-    let definitions = before.definitions();
-    let owner = definitions.lookup_root(decl.identity()).unwrap();
-    let stats = definitions
-        .lookup_child(owner, DefinitionKind::NativeType, "Stats", 0)
+    let provider = engine
+        .native_installation()
+        .executable_modules()
+        .iter()
+        .find(|module| &module.identity == decl.identity())
         .unwrap();
+    let stats = provider
+        .native_storage
+        .iter()
+        .find(|entry| entry.definition.name == "Stats")
+        .unwrap();
+    let mut stats_owner = NativeModuleDecl::new(provider.identity.clone());
+    stats_owner.types.push(stats.definition.clone());
+    let stats = TypeRef::from_module(&stats_owner, "Stats").unwrap();
     let descriptor = runtime
-        .bind_native_type_declaration::<Stats>(&loaded.root(), stats, definitions, &[])
+        .bind_native_type::<Stats>(&loaded.root(), &stats, &[])
         .unwrap();
     let value = descriptor
         .create(

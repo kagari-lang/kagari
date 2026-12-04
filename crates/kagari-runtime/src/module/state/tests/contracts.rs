@@ -1,4 +1,5 @@
 use super::*;
+use crate::reload::ReloadValidationError;
 #[cfg(test)]
 use crate::test_support::bytecode::load_bytecode;
 use crate::test_support::native::program::{ProgramFixture, certify};
@@ -10,23 +11,20 @@ use kagari_bytecode::{
     program::verified::VerifiedBytecodeProgram,
 };
 use kagari_common::identity::ModuleIdentity;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::{
     effects::EffectSet,
     layout::{EnumLayout, EnumVariantLayout},
 };
-use kagari_types::ty::NominalTy;
+use kagari_types::{
+    declaration::{TypeDeclaration, TypeDef, TypeDefKind, VariantDef},
+    ty::NominalTy,
+};
 
-fn imported_program(context: &DefinitionContext) -> BytecodeProgram {
+fn imported_program() -> BytecodeProgram {
     let mut supplier = BytecodeModule::default();
     supplier.identity = supplier.identity.child("supplier").unwrap();
-    add_static(
-        context,
-        &mut supplier,
-        "shared",
-        scalar(),
-        true,
-        Visibility::Public,
-    );
+    add_static(&mut supplier, "shared", scalar(), true, Visibility::Public);
     let mut reader = supplier.functions[0].clone();
     reader.name = "read".into();
     reader.slot_count = 1;
@@ -72,23 +70,20 @@ fn imported_program(context: &DefinitionContext) -> BytecodeProgram {
         root: ModuleRef::new(1),
         modules: vec![supplier, consumer, alias],
     }
-    .build(context)
+    .build()
 }
 
 #[test]
 fn source_free_imports_round_trip_and_bind_to_one_cell_without_initializing() {
-    let context = DefinitionContext::new().unwrap();
-    let code = imported_program(&context);
-    let verified = VerifiedBytecodeProgram::new(code, &context, &Default::default()).unwrap();
+    let code = imported_program();
+    let verified = VerifiedBytecodeProgram::new(code, &Default::default()).unwrap();
     let artifact =
         KbcArtifact::from_verified(verified, Default::default(), &Default::default()).unwrap();
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let decoded = KbcArtifact::from_bytes(&bytes).unwrap();
-    let other = DefinitionContext::new().unwrap();
-    let adopted = decoded.import_into(&other, &Default::default()).unwrap();
+    let adopted = decoded;
     let verified = adopted
-        .into_records()
-        .into_verified(&Default::default(), &other, &Default::default())
+        .into_verified(&Default::default(), &Default::default())
         .unwrap();
     let mut runtime = Runtime::default();
     let loaded_program = runtime
@@ -139,9 +134,8 @@ fn source_free_imports_round_trip_and_bind_to_one_cell_without_initializing() {
 #[test]
 fn source_free_verification_rejects_forged_static_contracts_and_initializer_authority() {
     for mutation in 0..9 {
-        let context = DefinitionContext::new().unwrap();
-        let mut code = imported_program(&context);
-        VerifiedBytecodeProgram::new(code.clone(), &context, &Default::default()).unwrap();
+        let mut code = imported_program();
+        VerifiedBytecodeProgram::new(code.clone(), &Default::default()).unwrap();
         match mutation {
             0 => code.modules[1].dependencies.clear(),
             1 => code.modules[1].module_slots[0].contract.ty = Ty::Builtin(BuiltinType::I8),
@@ -183,9 +177,9 @@ fn source_free_verification_rejects_forged_static_contracts_and_initializer_auth
                 writable.modules[0].public_items = vec![PublicItem::Static(
                     writable.modules[0].module_slots[0].contract.clone(),
                 )];
-                let writable = certify(writable, &context);
-                VerifiedBytecodeProgram::new(writable, &context, &Default::default()).unwrap();
-                code = certify(code, &context);
+                let writable = certify(writable);
+                VerifiedBytecodeProgram::new(writable, &Default::default()).unwrap();
+                code = certify(code);
             }
             6 => {
                 code.modules[1].functions[0].instructions[0] = BytecodeInstruction::Call {
@@ -201,7 +195,7 @@ fn source_free_verification_rejects_forged_static_contracts_and_initializer_auth
             _ => code.modules[0].module_slots[0].contract.visibility = Visibility::Private,
         }
         assert!(
-            VerifiedBytecodeProgram::new(code, &context, &Default::default()).is_err(),
+            VerifiedBytecodeProgram::new(code, &Default::default()).is_err(),
             "mutation {mutation}"
         );
     }
@@ -256,20 +250,17 @@ fn persistent_cell_callback_cycles_follow_joint_graph_edges_and_retirement() {
 #[test]
 fn empty_variant_does_not_hide_changed_private_payload_schema() {
     let mut runtime = Runtime::default();
-    let context = DefinitionContext::new().unwrap();
     let mut module = BytecodeModule::default();
-    let root = context.intern_root(&module.identity).unwrap();
-    let declaration = context
-        .intern_child(root, DefinitionKind::Enum, "Choice", 0)
+    let root = DefinitionId::root((module.identity).clone()).unwrap();
+    let declaration = (root).child(DefinitionKind::Enum, "Choice", 0).unwrap();
+    let empty = (declaration)
+        .child(DefinitionKind::Variant, "Empty", 0)
         .unwrap();
-    let empty = context
-        .intern_child(declaration, DefinitionKind::Variant, "Empty", 0)
-        .unwrap();
-    let data = context
-        .intern_child(declaration, DefinitionKind::Variant, "Data", 0)
+    let data = (declaration)
+        .child(DefinitionKind::Variant, "Data", 0)
         .unwrap();
     module.enumerations.push(EnumLayout {
-        declaration,
+        declaration: declaration.clone(),
         arguments: vec![],
         variants: vec![
             EnumVariantLayout {
@@ -286,8 +277,27 @@ fn empty_variant_does_not_hide_changed_private_payload_schema() {
             },
         ],
     });
+    module.private_types.push(TypeDeclaration {
+        declaration: declaration.clone(),
+        definition: TypeDef {
+            name: "Choice".into(),
+            kind: TypeDefKind::Enum,
+            generic_params: vec![],
+            bounds: vec![],
+            fields: vec![],
+            variants: module.enumerations[0]
+                .variants
+                .iter()
+                .map(|variant| VariantDef {
+                    name: variant.declaration.name().unwrap().into(),
+                    payload: variant.payload.clone(),
+                    reports_failure: variant.reports_failure,
+                    shape: variant.shape.clone(),
+                })
+                .collect(),
+        },
+    });
     add_static(
-        &context,
         &mut module,
         "choice",
         Ty::Enum(NominalTy {
@@ -303,13 +313,8 @@ fn empty_variant_does_not_hide_changed_private_payload_schema() {
         modules: vec![module],
         exports: Default::default(),
     }
-    .build(&context);
-    let old_program = load_bytecode(
-        &mut runtime,
-        "choice",
-        DefinitionMetadata::checked(context.snapshot(), code.clone(), &Default::default()).unwrap(),
-    )
-    .unwrap();
+    .build();
+    let old_program = load_bytecode(&mut runtime, "choice", code.clone()).unwrap();
     let old = runtime.select_program(&old_program).unwrap();
     let empty_value = runtime
         .alloc_enum(
@@ -319,31 +324,19 @@ fn empty_variant_does_not_hide_changed_private_payload_schema() {
         .unwrap();
     ready(&mut runtime, &old, 0, &empty_value);
     let compatible = runtime
-        .stage_reload_program(
-            &old_program,
-            None,
-            DefinitionMetadata::checked(context.snapshot(), code.clone(), &Default::default())
-                .unwrap(),
-        )
+        .stage_reload_program(&old_program, None, code.clone())
         .unwrap();
     let current = compatible.module().clone();
     runtime.publish_staged_reload(compatible).unwrap();
-    code.modules[0].enumerations[0].variants[1].payload =
-        vec![Ty::Array(Box::new(Ty::Builtin(BuiltinType::Bool)))];
-    VerifiedProgram::new(
-        DefinitionMetadata::checked(context.snapshot(), code.clone(), &Default::default()).unwrap(),
-        &context,
-    )
-    .unwrap();
-    assert!(
-        runtime
-            .stage_reload_program(
-                &old_program,
-                None,
-                DefinitionMetadata::checked(context.snapshot(), code, &Default::default()).unwrap()
-            )
-            .is_err()
-    );
+    let payload = vec![Ty::Array(Box::new(Ty::Builtin(BuiltinType::Bool)))];
+    code.modules[0].enumerations[0].variants[1].payload = payload.clone();
+    code.modules[0].private_types[0].definition.variants[1].payload = payload;
+    let verified = VerifiedProgram::new(code, &Default::default()).unwrap();
+    assert!(matches!(
+        runtime.stage_reload_verified_program(&old_program, None, verified),
+        Err(ReloadValidationError::DeclarationContractMismatch { .. })
+    ));
+
     let read = runtime
         .read_module_slot(&current, ModuleSlot::new(0))
         .unwrap();
@@ -414,7 +407,7 @@ fn cycles_between_retired_installation_cells_are_collectible_together() {
     assert!(runtime.modules.inner.borrow().cells.is_empty());
 }
 
-fn callback_program() -> DefinitionMetadata<BytecodeProgram> {
+fn callback_program() -> BytecodeProgram {
     update_programs::bytecode(
         include_str!("../../../../tests/fixtures/execution/static-callback-cycle.kgr"),
         None,

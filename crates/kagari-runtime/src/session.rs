@@ -512,7 +512,6 @@ mod tests {
         aggregates::tuples::TupleObject, carriers::ScopedValue, strings::StringObject,
     };
     use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
-    use kagari_common::identity::map::DefinitionContext;
 
     #[test]
     fn trace_values_report_truncation_and_stop_at_a_shared_budget() {
@@ -555,7 +554,6 @@ mod tests {
 
     #[test]
     fn trace_call_limit_reports_omitted_invocations() {
-        let context = DefinitionContext::new().unwrap();
         let mut runtime = crate::Runtime::default();
         let program = load_bytecode(
             &mut runtime,
@@ -565,8 +563,7 @@ mod tests {
                 root: ModuleRef::new(0),
                 modules: vec![BytecodeModule::default()],
             }
-            .metadata(context.snapshot(), &Default::default())
-            .unwrap(),
+            .build(),
         )
         .unwrap();
         let module = runtime.select_program(&program).unwrap();

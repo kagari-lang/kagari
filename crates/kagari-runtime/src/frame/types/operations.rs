@@ -81,7 +81,7 @@ impl OperationBindings {
             if operation.owner.installation_id() != selected.owner().installation_id() {
                 if !operation
                     .owner
-                    .is_shared_native_trait(operation.requirement.interface.declaration)
+                    .is_shared_native_trait(&operation.requirement.interface.declaration)
                 {
                     return Err(RuntimeError::module_validation(
                         "script trait witness belongs to another installation",
@@ -103,12 +103,12 @@ impl OperationBindings {
                 id,
                 receiver: Arc::new(operation.receiver_identity.transported(&mapping)?),
                 requirement: mapping
-                    .remap_closed(&operation.requirement_key, &Default::default())?,
-                interface: mapping.remap_closed(&operation.interface_key, &Default::default())?,
+                    .remap_applied(&operation.requirement_key, &Default::default())?,
+                interface: mapping.remap_applied(&operation.interface_key, &Default::default())?,
                 slot: operation.slot,
                 generic: operation.generic.is_some(),
                 interface_key: mapping
-                    .remap_closed(&operation.interface_key, &Default::default())?,
+                    .remap_applied(&operation.interface_key, &Default::default())?,
             };
             Arc::make_mut(result.segments.get_or_insert_default())
                 .push(OperationSegment::Transported(Arc::new(key)));

@@ -7,7 +7,7 @@ use std::iter;
 
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::mapping::{DefinitionMappingError, check_cancel},
+    identity::references::{DefinitionReferenceError, check_cancel},
 };
 
 /// Borrow one node in the shared operation/construction proof tree.
@@ -59,18 +59,18 @@ impl<'a> EvidenceRef<'a> {
     pub(crate) fn check_shape(
         self,
         cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         let mut pending = vec![(self, 0)];
         let mut count = 0;
         while let Some((node, depth)) = pending.pop() {
             check_cancel(cancel)?;
             count += 1;
             if count > 4096 || depth > 64 {
-                return Err(DefinitionMappingError::LimitExceeded);
+                return Err(DefinitionReferenceError::LimitExceeded);
             }
             let (operations, constructions) = node.children();
             if operations.len() > 4096 || constructions.len() > 4096 {
-                return Err(DefinitionMappingError::LimitExceeded);
+                return Err(DefinitionReferenceError::LimitExceeded);
             }
             pending.extend(
                 constructions

@@ -1,6 +1,6 @@
 //! Instantiate assumptions and select implementations within the compilation budget.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_hir::{
     aggregates::implementations::{ImplementationSearchContext, ImplementationSearchLimits},
     language::semantics::ProtocolSemantics,
@@ -36,7 +36,6 @@ impl InstancePlanner<'_> {
                 "iteration adapter contract",
             ))?;
         Ok(self.catalog.normalize_type(
-            &self.definitions(),
             &method
                 .return_type
                 .with_self(&method.owner, receiver)
@@ -52,13 +51,7 @@ impl InstancePlanner<'_> {
     ) -> Result<bool, MirLoweringError> {
         Ok(self
             .catalog
-            .implicit_protocol_application(
-                &self.definitions(),
-                required,
-                receiver,
-                interface,
-                &self.options.cancel,
-            )
+            .implicit_protocol_application(required, receiver, interface, &self.options.cancel)
             .map_err(|_| MirLoweringError::MissingBinding("checked protocol adapter"))?
             .is_some())
     }
@@ -71,29 +64,25 @@ impl InstancePlanner<'_> {
     ) -> Result<ProtocolPlan, MirLoweringError> {
         let dynamic = if let TypeId::Trait(child) = ty {
             self.catalog
-                .interface_closure(&self.definitions(), child, ty, &self.options.cancel)?
+                .interface_closure(child, ty, &self.options.cancel)?
                 .iter()
-                .any(|parent| {
-                    Protocol::from_definition(&parent.declaration, &self.definitions())
-                        == Some(protocol)
-                })
+                .any(|parent| Protocol::from_definition(&parent.declaration) == Some(protocol))
         } else {
             false
         };
         if !matches!(ty, TypeId::Generic(_)) && !dynamic && !self.has_custom_protocol(ty, bounds)? {
             return Ok(ProtocolPlan::Primitive);
         }
-        let interface =
-            protocol
-                .nominal(&self.definitions())
-                .ok_or(MirLoweringError::MissingBinding(
-                    "generic equality protocol",
-                ))?;
+        let interface = protocol
+            .nominal(self.catalog)
+            .ok_or(MirLoweringError::MissingBinding(
+                "generic equality protocol",
+            ))?;
         let method = self
             .catalog
             .trait_(&interface.declaration)
             .and_then(|contract| contract.methods.first())
-            .map(|method| method.id)
+            .map(|method| method.id.clone())
             .ok_or(MirLoweringError::MissingBinding("checked protocol method"))?;
         if matches!(ty, TypeId::Generic(_))
             || dynamic
@@ -144,9 +133,7 @@ impl InstancePlanner<'_> {
     ) -> Result<GenericBounds, MirLoweringError> {
         let mut bounds = GenericBounds::default();
         for (ty, constraints) in scope {
-            let actual = self
-                .catalog
-                .normalize_type(&self.definitions(), &ty.instantiate(substitution));
+            let actual = self.catalog.normalize_type(&ty.instantiate(substitution));
             bounds.entry(actual).or_default().extend(
                 constraints
                     .iter()
@@ -166,7 +153,6 @@ impl InstancePlanner<'_> {
         bounds: &GenericBounds,
     ) -> Result<Option<(DefinitionId, Vec<TypeId>)>, MirLoweringError> {
         Ok(self.catalog.implementation_method(
-            &self.definitions(),
             method,
             interface,
             ty,
@@ -209,9 +195,8 @@ impl InstancePlanner<'_> {
                     if self
                         .catalog
                         .concrete_interface_implementation(
-                            &self.definitions(),
                             &Protocol::PartialEq
-                                .nominal(&self.definitions())
+                                .nominal(self.catalog)
                                 .expect("registered protocol identity"),
                             &ty,
                             bounds,

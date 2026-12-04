@@ -36,12 +36,11 @@ fn implicit_and_explicit_empty_roots_preserve_the_same_query_start(#[case] rever
         (&implicit, &explicit)
     };
     let mut comparison = Comparison::new().unwrap();
-    let definitions = comparison.context.snapshot();
     let left = comparison
-        .capture(&root, previous, &definitions, [].iter(), |_| None)
+        .capture(&root, previous, [].iter(), |_| None)
         .unwrap();
     let right = comparison
-        .capture(&root, candidate, &definitions, [].iter(), |_| None)
+        .capture(&root, candidate, [].iter(), |_| None)
         .unwrap();
     comparison.compare(left, right).unwrap();
 }

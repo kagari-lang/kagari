@@ -142,7 +142,7 @@ fn main() -> kagari::CompileResult<()> {
             .definition_at(good_name)
             .expect("declaration site")
             .id,
-        kagari_hir::declarations::DeclarationId::Definition(*good)
+        kagari_hir::declarations::DeclarationId::Definition(good.clone())
     );
     assert!(
         analysis
@@ -330,7 +330,7 @@ fn main() -> kagari::CompileResult<()> {
     };
     assert_eq!(
         point_type.id,
-        DeclarationId::Definition(definition.declaration)
+        DeclarationId::Definition(definition.declaration.clone())
     );
     assert!(definition.arguments.is_empty());
     println!("nominal type -> {nominal:?}");

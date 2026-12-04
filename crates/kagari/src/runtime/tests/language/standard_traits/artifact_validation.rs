@@ -1,32 +1,20 @@
 //! Source-free admission of standard implementation records and their prerequisites.
 use crate::BytecodeArtifact;
 use crate::runtime::tests::language::library_namespaces::standard_engine;
-use kagari_bytecode::program::{identity, verify_program};
-use kagari_common::identity::{ModuleIdentity, map::DefinitionContext};
+use kagari_bytecode::program::verify_program;
+use kagari_common::identity::ModuleIdentity;
 use kagari_contract::types::PublicItem;
 use kagari_source::source::SourceFile;
-use kagari_types::{language as standard_traits, language::Protocol, scalar::BuiltinType, ty::Ty};
+use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
 
 #[test]
 fn malformed_standard_implementations_and_reserved_modules_are_rejected() {
     let engine = standard_engine(Default::default());
     let artifact = engine.compile_to_artifact(SourceFile::new("format-wire.kgr", "use std::fmt::{Debug};\nstruct Item {} impl Debug for Item { fn debug(self)->String { \"ok\" } } fn main()->i32 { val item=Item {}; item.debug(); 42 }"),Default::default()).unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let artifact = artifact.import_into(&context, &Default::default()).unwrap();
-    let table = identity::collect(
-        &artifact
-            .records()
-            .program
-            .modules
-            .iter()
-            .collect::<Vec<_>>(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    verify_program(&artifact.records().program, &table, &Default::default()).unwrap();
+
+    verify_program(&artifact.program, &Default::default()).unwrap();
     for mutation in 0..5 {
-        let mut program = artifact.records().program.clone();
+        let mut program = artifact.program.clone();
         let module = &mut program.modules[program.root.index()];
         if mutation == 0 {
             module.identity =
@@ -49,9 +37,7 @@ fn malformed_standard_implementations_and_reserved_modules_are_rejected() {
                     let Ty::Trait(trait_type) = &mut table.trait_type else {
                         panic!("trait");
                     };
-                    trait_type.declaration = context
-                        .intern(&standard_traits::identity(Protocol::Hash))
-                        .unwrap();
+                    trait_type.declaration = Protocol::Hash.definition();
                 }
                 3 => table.methods.clear(),
                 _ => {
@@ -63,17 +49,12 @@ fn malformed_standard_implementations_and_reserved_modules_are_rejected() {
             }
         }
         assert!(
-            verify_program(&program, &context.snapshot(), &Default::default()).is_err(),
+            verify_program(&program, &Default::default()).is_err(),
             "mutation {mutation}"
         );
         assert!(
-            BytecodeArtifact::from_program(
-                program,
-                Default::default(),
-                &context,
-                &Default::default()
-            )
-            .is_err()
+            BytecodeArtifact::from_program(program, Default::default(), &Default::default())
+                .is_err()
         );
     }
 }
@@ -97,11 +78,11 @@ fn main()->i64 {Key{id:1}.hash()}
         )
         .unwrap();
     for missing in [Protocol::Eq, Protocol::PartialEq] {
-        let mut program = artifact.records().program.clone();
+        let mut program = artifact.program.clone();
         let module = &mut program.modules[program.root.index()];
-        module.public_items.retain(|item| !matches!(item,PublicItem::InterfaceTable(table) if matches!(&table.trait_type, Ty::Trait(t) if Some(t.declaration)==missing.definition(artifact.definitions()))));
+        module.public_items.retain(|item| !matches!(item,PublicItem::InterfaceTable(table) if matches!(&table.trait_type, Ty::Trait(t) if t.declaration == missing.definition())));
         assert!(
-            verify_program(&program, artifact.definitions(), &Default::default()).is_err(),
+            verify_program(&program, &Default::default()).is_err(),
             "missing {missing:?}"
         );
     }

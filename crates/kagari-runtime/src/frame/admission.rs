@@ -132,9 +132,10 @@ impl FrameStack {
             };
             if callee.generic
                 && generic.is_some_and(|body| {
-                    environment
-                        .as_ref()
-                        .is_none_or(|environment| !environment.facts.types.matches(body))
+                    environment.as_ref().is_none_or(|environment| {
+                        !environment.facts.types.belongs_to(&loaded)
+                            || !environment.facts.types.matches(body)
+                    })
                 })
             {
                 return Err(RuntimeError::module_validation(

@@ -201,7 +201,7 @@ pub(in crate::runtime::tests::embedding::async_execution) fn decode(
 ) -> Compilation {
     let checked = check(engine, "async-script.kgr", text, packages);
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let artifact = BytecodeArtifact::from_bytes(&bytes).unwrap();
     let program =
         Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();

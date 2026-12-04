@@ -11,9 +11,8 @@ use kagari_bytecode::artifact::ArtifactFingerprint;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind,
-        scoped::DefinitionReferences,
-        table::{DefinitionId, DefinitionTable},
+        DefinitionKind, definition::DefinitionId, references::DefinitionReferences,
+        wire::PortableDefinitionTable,
     },
 };
 use kagari_types::{
@@ -26,18 +25,17 @@ use kagari_types::{
 use std::collections::BTreeSet;
 
 impl Builder<'_> {
-    pub(super) fn members(&mut self, owner: DefinitionId, row: TypeId) -> Result<(), RuntimeError> {
-        let mut implementations = self
+    pub(super) fn members(
+        &mut self,
+        owner: &DefinitionId,
+        row: TypeId,
+    ) -> Result<(), RuntimeError> {
+        let implementations = self
             .catalog
             .implementations
-            .entries()
-            .filter(|(_, implementation)| implementation.for_type == Ty::Host(owner))
+            .iter()
+            .filter(|(_, implementation)| implementation.for_type == Ty::Host(owner.clone()))
             .collect::<Vec<_>>();
-        implementations.sort_by(|(a, _), (b, _)| {
-            self.definitions
-                .compare(*a, *b)
-                .expect("checked implementation identities")
-        });
         let mut methods = Vec::new();
         let mut traits = Vec::new();
         let mut next_slot = self.inner.by_id[row.index()].methods.len();
@@ -51,27 +49,26 @@ impl Builder<'_> {
                 let contract = self
                     .catalog
                     .traits
-                    .get_id(interface.declaration)
+                    .get(&interface.declaration)
                     .ok_or_else(|| conflict("external implementation trait is absent"))?;
                 let trait_type = self.intern(&Ty::Trait(interface.clone()), 0)?;
                 traits.push(TraitInfo {
                     trait_type,
                     name: contract.name.clone(),
-                    abi_fingerprint: interface_fingerprint(interface, contract, &self.definitions)?,
+                    abi_fingerprint: interface_fingerprint(interface, contract)?,
                 });
                 MethodOrigin::Trait(trait_type)
             } else {
                 MethodOrigin::Inherent
             };
             for method in &implementation.methods {
-                let id = self
-                    .definitions
-                    .lookup_child(implementation_id, DefinitionKind::Method, &method.name, 0)
-                    .ok_or_else(|| conflict("external method identity is absent"))?;
+                let id = implementation_id
+                    .child(DefinitionKind::Method, &method.name, 0)
+                    .map_err(conflict)?;
                 let declaration = self
                     .catalog
                     .declarations
-                    .get_id(id)
+                    .get(&id)
                     .ok_or_else(|| conflict("external method declaration is absent"))?;
                 let function = &declaration.function;
                 if function.host_policy.is_none() || !function.generic_params.is_empty() {
@@ -88,7 +85,7 @@ impl Builder<'_> {
                 }
                 let return_type = self.intern(&function.return_type, 0)?;
                 // Physical reflection slots remain stable when another explicit
-                // impl is installed later in this runtime's definition context.
+                // impl is installed later in this runtime.
                 let metadata_id =
                     *self
                         .inner
@@ -105,7 +102,7 @@ impl Builder<'_> {
                     params,
                     return_type,
                     origin,
-                    abi_fingerprint: method_fingerprint(declaration, &self.definitions)?,
+                    abi_fingerprint: method_fingerprint(declaration)?,
                 });
             }
         }
@@ -117,22 +114,19 @@ impl Builder<'_> {
     }
 }
 
-fn method_fingerprint(
-    declaration: &NativeDeclaration,
-    definitions: &DefinitionTable,
-) -> Result<AbiFingerprint, RuntimeError> {
+fn method_fingerprint(declaration: &NativeDeclaration) -> Result<AbiFingerprint, RuntimeError> {
     let cancel = CancellationToken::default();
     let mut references = BTreeSet::new();
     declaration
         .visit_definition_ids(
             &mut |id| {
-                references.insert(*id);
+                references.insert(id.clone());
                 Ok(())
             },
             &cancel,
         )
         .map_err(conflict)?;
-    let encoding = definitions.encode(references).map_err(conflict)?;
+    let encoding = PortableDefinitionTable::encode(&references).map_err(conflict)?;
     let record =
         NativeDeclarationRecord::encode(declaration, &encoding, &cancel).map_err(conflict)?;
     Ok(AbiFingerprint(
@@ -143,12 +137,11 @@ fn method_fingerprint(
 fn interface_fingerprint(
     interface: &NominalTy,
     contract: &TraitDef,
-    definitions: &DefinitionTable,
 ) -> Result<AbiFingerprint, RuntimeError> {
     let cancel = CancellationToken::default();
     let mut references = BTreeSet::new();
     let mut visit = |id: &DefinitionId| {
-        references.insert(*id);
+        references.insert(id.clone());
         Ok(())
     };
     let ty = Ty::Trait(interface.clone());
@@ -157,7 +150,7 @@ fn interface_fingerprint(
     contract
         .visit_definition_ids(&mut visit, &cancel)
         .map_err(conflict)?;
-    let encoding = definitions.encode(references).map_err(conflict)?;
+    let encoding = PortableDefinitionTable::encode(&references).map_err(conflict)?;
     let contract = TraitDefRecord::encode(contract, &encoding, &cancel).map_err(conflict)?;
     let ty = WireType::encode(&ty, &encoding, &cancel).map_err(conflict)?;
     Ok(AbiFingerprint(

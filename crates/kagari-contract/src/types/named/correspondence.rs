@@ -1,11 +1,15 @@
-//! Checked-header correspondence across independent definition scopes.
+//! Semantic correspondence of authored declaration headers across publications.
+pub mod normalization;
 
 use crate::{
     decode_limits::MAX_TABLE_RECORDS,
     layout::LayoutValidationError,
-    types::named::{
-        NamedContract, NamedDeclaration, verify::validate_impl_coherence,
-        wire::NamedDeclarationRecord,
+    types::{
+        identity::{identity_error, wire_error},
+        named::{
+            NamedContract, NamedDeclaration, verify::validate_impl_coherence,
+            wire::NamedDeclarationRecord,
+        },
     },
 };
 use bincode::{DefaultOptions, Options};
@@ -13,13 +17,12 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity,
-        map::DefinitionContext,
-        mapping::{DefinitionMapper, DefinitionMappingError, check_cancel},
-        metadata::DefinitionMetadata,
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::{DefinitionId, DefinitionTable},
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
+        wire::PortableDefinitionTable,
     },
 };
+use normalization::{DefinitionNormalization, NormalizeDefinitions};
 use std::collections::HashMap;
 
 /// Reject overlapping trait impls across the linked inventory, including unused
@@ -28,42 +31,37 @@ use std::collections::HashMap;
 /// relationships may not be duplicated even when their headers are byte-identical.
 pub fn validate_inventory<'a>(
     records: impl IntoIterator<Item = &'a NamedDeclaration>,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
-) -> Result<(), DefinitionMappingError> {
+) -> Result<(), DefinitionReferenceError> {
     let mut inventory = Vec::new();
     let mut text_bytes = 0usize;
     for record in records {
         check_cancel(cancel)?;
         if inventory.len() >= MAX_TABLE_RECORDS {
-            return Err(DefinitionMappingError::LimitExceeded);
+            return Err(DefinitionReferenceError::LimitExceeded);
         }
         text_bytes = text_bytes
             .checked_add(record.ambiguous_local_body.as_ref().map_or(0, String::len))
-            .ok_or(DefinitionMappingError::LimitExceeded)?;
+            .ok_or(DefinitionReferenceError::LimitExceeded)?;
         if text_bytes > 64 * 1024 * 1024 {
-            return Err(DefinitionMappingError::LimitExceeded);
+            return Err(DefinitionReferenceError::LimitExceeded);
         }
         inventory.push(record.clone());
     }
     validate_impl_coherence(&inventory, cancel).map_err(|error| match error {
-        LayoutValidationError::Cancelled => DefinitionMappingError::Cancelled,
-        LayoutValidationError::Limit { .. } => DefinitionMappingError::LimitExceeded,
-        LayoutValidationError::Invalid => DefinitionMappingError::InvalidContract,
+        LayoutValidationError::Cancelled => DefinitionReferenceError::Cancelled,
+        LayoutValidationError::Limit { .. } => DefinitionReferenceError::LimitExceeded,
+        LayoutValidationError::Invalid => DefinitionReferenceError::InvalidContract,
     })?;
-    let mapped = DeclarationCorrespondence::new()?.import(
-        &inventory,
-        inventory.iter().cloned(),
-        definitions,
-        cancel,
-    )?;
+    let mapped =
+        DeclarationCorrespondence::new().import(&inventory, inventory.iter().cloned(), cancel)?;
     let mut seen = HashMap::new();
-    for record in mapped.records() {
+    for record in &mapped {
         check_cancel(cancel)?;
-        if let Some(previous) = seen.insert(record.declaration, record) {
+        if let Some(previous) = seen.insert(&record.declaration, record) {
             let equivalent_inherent = matches!((&previous.contract, &record.contract), (NamedContract::Implementation(a), NamedContract::Implementation(b)) if a.trait_type.is_none() && b.trait_type.is_none() && a == b);
             if !equivalent_inherent {
-                return Err(DefinitionMappingError::InvalidContract);
+                return Err(DefinitionReferenceError::InvalidContract);
             }
         }
     }
@@ -76,7 +74,6 @@ pub fn validate_inventory<'a>(
 /// correspondence. Ordinary declarations retain their authored parent/name paths.
 #[derive(Debug)]
 pub struct DeclarationCorrespondence {
-    context: DefinitionContext,
     headers: HashMap<(ModuleIdentity, Vec<u8>), DefinitionId>,
     next_impl: HashMap<ModuleIdentity, u32>,
     remaining: usize,
@@ -84,27 +81,24 @@ pub struct DeclarationCorrespondence {
 }
 
 impl DeclarationCorrespondence {
-    pub fn new() -> Result<Self, DefinitionMappingError> {
-        Ok(Self {
-            context: DefinitionContext::new()?,
+    pub fn new() -> Self {
+        Self {
             headers: HashMap::new(),
             next_impl: HashMap::new(),
             remaining: MAX_TABLE_RECORDS,
             remaining_bytes: 64 * 1024 * 1024,
-        })
+        }
     }
 
-    /// Import records using the complete installation's verified impl inventory.
-    /// The returned scope is comparison metadata, not an executable publication.
-    /// Missing impl correspondence, exhausted work, cancellation or malformed IDs
-    /// fail; unrecognized impl occurrences are never paired as a fallback.
-    pub fn import<T: RemapDefinitions>(
+    /// Normalize implementation-owned names using the complete verified inventory.
+    /// Ordinary names keep their exact identity. Missing impl correspondence is
+    /// an error, not a fallback to raw occurrences. The result is comparison data.
+    pub fn import<T: DefinitionReferences + NormalizeDefinitions>(
         &mut self,
         records: &T,
         inventory: impl IntoIterator<Item = NamedDeclaration>,
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
-    ) -> Result<DefinitionMetadata<T>, DefinitionMappingError> {
+    ) -> Result<T, DefinitionReferenceError> {
         let mut implementations = HashMap::new();
         for record in inventory {
             check_cancel(cancel)?;
@@ -112,146 +106,140 @@ impl DeclarationCorrespondence {
                 continue;
             }
             self.charge()?;
-            let view = definitions.resolve(record.declaration)?;
-            let module = view.module().clone();
-            // A neutral owner is local to header comparison. Binder positions
-            // and the checked Ty algebra remain unchanged under this remapping.
-            let neutral = DefinitionContext::new()?;
-            let root = neutral.intern_root(&module)?;
-            let owner = neutral.intern_child(root, DefinitionKind::Impl, "", 0)?;
-            let mut convert = |id: &DefinitionId| {
-                self.charge()?;
-                let view = definitions.resolve(*id)?;
-                if definitions.contains(record.declaration, *id)? {
-                    let mut parent = owner;
-                    for segment in view.segments().skip(1) {
-                        parent = neutral.intern_child(
-                            parent,
-                            segment.kind,
-                            segment.name,
-                            segment.occurrence,
-                        )?;
-                    }
-                    Ok(parent)
-                } else if view
-                    .segments()
-                    .any(|segment| segment.kind == DefinitionKind::Impl)
-                {
-                    Err(DefinitionMappingError::InvalidContract)
-                } else {
-                    Ok(neutral.intern(&view.to_name())?)
-                }
-            };
-            // Register references before creating the immutable target prefix.
-            record.visit_definition_ids(&mut |id| convert(id).map(|_| ()), cancel)?;
-            let normalized = record.remap_definitions(&mut DefinitionMapper::new(
-                &mut convert,
-                &neutral.snapshot(),
-                cancel,
-            ))?;
-            let table = neutral.snapshot();
-            let mut references = Vec::new();
-            normalized.visit_definition_ids(
+            let source = &record.declaration;
+            if source.depth() != 1 || source.kind() != Some(DefinitionKind::Impl) {
+                return Err(DefinitionReferenceError::InvalidContract);
+            }
+            let module = source.module().clone();
+            let root = source.parent().expect("checked top-level implementation");
+            let neutral = root
+                .child(DefinitionKind::Impl, "", 0)
+                .map_err(identity_error)?;
+            let normalized = record.normalize_definitions(&mut DefinitionNormalization::new(
                 &mut |id| {
-                    references.push(*id);
-                    Ok(())
+                    self.charge()?;
+                    if source.contains(id) {
+                        replace_owner(id, &neutral)
+                    } else if id
+                        .segments()
+                        .iter()
+                        .any(|segment| segment.kind == DefinitionKind::Impl)
+                    {
+                        Err(DefinitionReferenceError::InvalidContract)
+                    } else {
+                        Ok(id.clone())
+                    }
                 },
                 cancel,
-            )?;
-            let encoding = table.encode(references)?;
-            let wire = NamedDeclarationRecord::encode(&normalized, &encoding, cancel)?;
-            let encoded = (encoding.table, wire);
-            let codec = DefaultOptions::new()
-                .with_fixint_encoding()
-                .with_little_endian();
-            let size = codec
-                .serialized_size(&encoded)
-                .map_err(|_| DefinitionMappingError::InvalidContract)?;
-            self.remaining_bytes = self
-                .remaining_bytes
-                .checked_sub(size)
-                .ok_or(DefinitionMappingError::LimitExceeded)?;
-            let bytes = codec
-                .serialize(&encoded)
-                .map_err(|_| DefinitionMappingError::InvalidContract)?;
-            let key = (module.clone(), bytes);
+            ))?;
+            let key = (module.clone(), self.header_key(&normalized, cancel)?);
             let target = if let Some(target) = self.headers.get(&key) {
-                *target
+                target.clone()
             } else {
-                let next = self.next_impl.entry(module.clone()).or_default();
-                let root = self.context.intern_root(&module)?;
-                let target = self
-                    .context
-                    .intern_child(root, DefinitionKind::Impl, "", *next)?;
+                let next = self.next_impl.entry(module).or_default();
+                let target = root
+                    .child(DefinitionKind::Impl, "", *next)
+                    .map_err(identity_error)?;
                 *next = next
                     .checked_add(1)
-                    .ok_or(DefinitionMappingError::LimitExceeded)?;
-                self.headers.insert(key, target);
+                    .ok_or(DefinitionReferenceError::LimitExceeded)?;
+                self.headers.insert(key, target.clone());
                 target
             };
             if implementations.insert(record.declaration, target).is_some() {
-                return Err(DefinitionMappingError::InvalidContract);
+                return Err(DefinitionReferenceError::InvalidContract);
             }
         }
-        let mut mapped = HashMap::new();
+        let mut names = HashMap::new();
         records.visit_definition_ids(
             &mut |id| {
                 check_cancel(cancel)?;
                 self.charge()?;
-                if mapped.contains_key(id) {
-                    return Ok(());
-                }
-                let view = definitions.resolve(*id)?;
-                let mut segments = view.segments();
-                let target = if let Some(first) = segments
-                    .next()
-                    .filter(|segment| segment.kind == DefinitionKind::Impl)
-                {
-                    let owner = definitions
-                        .lookup_root(view.module())
-                        .and_then(|root| {
-                            definitions.lookup_child(root, first.kind, first.name, first.occurrence)
-                        })
-                        .ok_or(DefinitionMappingError::InvalidContract)?;
-                    let mut parent = *implementations
-                        .get(&owner)
-                        .ok_or(DefinitionMappingError::InvalidContract)?;
-                    for segment in segments {
-                        parent = self.context.intern_child(
-                            parent,
-                            segment.kind,
-                            segment.name,
-                            segment.occurrence,
-                        )?;
+                if !names.contains_key(id) {
+                    let mut owner = id;
+                    while owner.depth() > 1 {
+                        owner = owner.parent().expect("non-root definition");
                     }
-                    parent
-                } else {
-                    self.context.intern(&view.to_name())?
-                };
-                mapped.insert(*id, target);
+                    let target = if owner.kind() == Some(DefinitionKind::Impl) {
+                        let target = implementations
+                            .get(owner)
+                            .ok_or(DefinitionReferenceError::InvalidContract)?;
+                        replace_owner(id, target)?
+                    } else {
+                        id.clone()
+                    };
+                    names.insert(id.clone(), target);
+                }
                 Ok(())
             },
             cancel,
         )?;
-        let table = self.context.snapshot();
-        let records = records.remap_definitions(&mut DefinitionMapper::new(
+        records.normalize_definitions(&mut DefinitionNormalization::new(
             &mut |id| {
-                mapped
+                names
                     .get(id)
-                    .copied()
-                    .ok_or(DefinitionMappingError::InvalidContract)
+                    .cloned()
+                    .ok_or(DefinitionReferenceError::InvalidContract)
             },
-            &table,
             cancel,
-        ))?;
-        DefinitionMetadata::checked(table, records, cancel)
+        ))
     }
 
-    fn charge(&mut self) -> Result<(), DefinitionMappingError> {
+    fn header_key(
+        &mut self,
+        record: &NamedDeclaration,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>, DefinitionReferenceError> {
+        let mut references = Vec::new();
+        record.visit_definition_ids(
+            &mut |id| {
+                references.push(id.clone());
+                Ok(())
+            },
+            cancel,
+        )?;
+        let encoding = PortableDefinitionTable::encode(&references).map_err(wire_error)?;
+        let wire = NamedDeclarationRecord::encode(record, &encoding, cancel)?;
+        let encoded = (encoding.table, wire);
+        let codec = DefaultOptions::new()
+            .with_fixint_encoding()
+            .with_little_endian();
+        let size = codec
+            .serialized_size(&encoded)
+            .map_err(|_| DefinitionReferenceError::InvalidContract)?;
+        self.remaining_bytes = self
+            .remaining_bytes
+            .checked_sub(size)
+            .ok_or(DefinitionReferenceError::LimitExceeded)?;
+        codec
+            .serialize(&encoded)
+            .map_err(|_| DefinitionReferenceError::InvalidContract)
+    }
+
+    fn charge(&mut self) -> Result<(), DefinitionReferenceError> {
         self.remaining = self
             .remaining
             .checked_sub(1)
-            .ok_or(DefinitionMappingError::LimitExceeded)?;
+            .ok_or(DefinitionReferenceError::LimitExceeded)?;
         Ok(())
     }
+}
+
+impl Default for DeclarationCorrespondence {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn replace_owner(
+    id: &DefinitionId,
+    new_owner: &DefinitionId,
+) -> Result<DefinitionId, DefinitionReferenceError> {
+    let mut projected = new_owner.clone();
+    for segment in id.segments().into_iter().skip(1) {
+        projected = projected
+            .child(segment.kind, segment.name, segment.occurrence)
+            .map_err(identity_error)?;
+    }
+    Ok(projected)
 }

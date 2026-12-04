@@ -7,16 +7,12 @@ use crate::{
     typeck::{GenericBounds, members},
     types::{GenericParameterType, NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::{
-    cancellation::{CancellationToken, Cancelled},
-    identity::table::DefinitionTable,
-};
+use kagari_common::cancellation::{CancellationToken, Cancelled};
 
 /// Available implementation evidence at the inference site. Header matching
 /// passes None: finding a substitution does not authorize receiver conversion.
 #[derive(Clone, Copy)]
 pub(crate) struct Context<'a> {
-    pub definitions: &'a DefinitionTable,
     pub aggregates: &'a AggregateCatalog,
     pub assumptions: &'a GenericBounds,
 }
@@ -117,13 +113,7 @@ impl Context<'_> {
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         let mut selected = None;
-        for available in members::interfaces(
-            self.definitions,
-            self.aggregates,
-            actual,
-            self.assumptions,
-            cancel,
-        ) {
+        for available in members::interfaces(self.aggregates, actual, self.assumptions, cancel) {
             cancel.check()?;
             if available.declaration != expected_interface.declaration {
                 continue;
@@ -200,7 +190,6 @@ impl Context<'_> {
             let receiver = expected.instantiate(&candidate);
             if !matches!(
                 self.aggregates.concrete_interface_implementation(
-                    self.definitions,
                     target,
                     &receiver,
                     self.assumptions,
@@ -238,33 +227,26 @@ mod tests {
         tests::{analyze_with_standard, with_standard_sources},
         types::NominalType,
     };
-    use kagari_common::identity::{
-        DefinitionKind, ModuleIdentity,
-        map::DefinitionContext,
-        table::{DefinitionId, DefinitionTable},
-    };
+    use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
     use kagari_source::{
         diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceSnapshot,
     };
-    use kagari_stdlib::identity as library;
     use kagari_types::scalar::BuiltinType;
     use std::sync::Arc;
 
-    fn definition(
-        context: &DefinitionContext,
-        module: &str,
-        kind: DefinitionKind,
-        name: &str,
-    ) -> DefinitionId {
-        let root = context
-            .intern_root(&ModuleIdentity::single_file(module))
-            .unwrap();
-        context.intern_child(root, kind, name, 0).unwrap()
+    fn definition(module: &str, kind: DefinitionKind, name: &str) -> DefinitionId {
+        let root = DefinitionId::root(ModuleIdentity::single_file(module)).unwrap();
+        root.child(kind, name, 0).unwrap()
     }
 
-    fn foundation_interface(definitions: &DefinitionTable, name: &str) -> NominalType {
+    fn foundation_interface(catalog: &AggregateCatalog, name: &str) -> NominalType {
         NominalType {
-            declaration: definitions.lookup(&library::trait_id(name)).unwrap(),
+            declaration: catalog
+                .traits()
+                .find(|item| item.id.name() == Some(name))
+                .unwrap()
+                .id
+                .clone(),
             arguments: vec![],
             associated_types: Default::default(),
         }
@@ -280,30 +262,27 @@ mod tests {
                 &Default::default(),
             )
             .unwrap();
-        let facts = snapshot
-            .file(id)
-            .unwrap()
-            .to_unverified(&Default::default())
-            .unwrap();
-        let definitions = facts.definitions();
+        let facts = snapshot.file(id).unwrap().to_unverified();
+        let definitions = &facts.facts().declarations;
         let parameter = GenericParameterType {
             owner: definitions
-                .lookup_child(
+                .member(
                     definitions
-                        .lookup_root(facts.records().facts().lowered.source.module_identity())
+                        .source_root(facts.facts().lowered.source.module_identity())
                         .unwrap(),
                     DefinitionKind::Function,
                     "consume",
                     0,
                 )
-                .unwrap(),
+                .unwrap()
+                .clone(),
             position: 0,
             name: "T".into(),
         };
-        let mut expected = foundation_interface(definitions, "Set");
+        let mut expected = foundation_interface(&facts.facts().aggregates, "Set");
         expected.arguments = vec![TypeId::Generic(parameter.clone())];
         let integer = TypeId::Builtin(BuiltinType::I32);
-        let mut writable = foundation_interface(definitions, "MutableSet");
+        let mut writable = foundation_interface(&facts.facts().aggregates, "MutableSet");
         writable.arguments = vec![integer.clone()];
         {
             let actual = TypeId::Trait(writable);
@@ -316,8 +295,7 @@ mod tests {
                 &mut substitution,
                 &Default::default(),
                 Some(Context {
-                    definitions,
-                    aggregates: &facts.records().facts().aggregates,
+                    aggregates: &facts.facts().aggregates,
                     assumptions: &Default::default(),
                 }),
             )
@@ -388,9 +366,8 @@ fn make<T: Eq>() -> Cell<T> { loop {} }
 
     #[test]
     fn deep_inference_is_iterative_cancellable_and_preserves_member_order() {
-        let context = DefinitionContext::new().unwrap();
         let parameter = GenericParameterType {
-            owner: definition(&context, "deep.kgr", DefinitionKind::Function, "infer"),
+            owner: definition("deep.kgr", DefinitionKind::Function, "infer"),
             position: 0,
             name: "T".into(),
         };
@@ -496,11 +473,11 @@ fn make<T: Eq>() -> Cell<T> { loop {} }
         let mut different_arity: TypeId = TypeId::Tuple(vec![TypeId::Error]);
         different_arity.recover_from(&TypeId::Tuple(vec![TypeId::Builtin(BuiltinType::I32); 2]));
         assert_eq!(different_arity, TypeId::Tuple(vec![TypeId::Error]));
-        let context = DefinitionContext::new().unwrap();
-        let declaration = definition(&context, "a.kgr", DefinitionKind::Struct, "Box");
+
+        let declaration = definition("a.kgr", DefinitionKind::Struct, "Box");
         let mut nominal = TypeId::Struct(NominalType {
             associated_types: Default::default(),
-            declaration,
+            declaration: declaration.clone(),
             arguments: vec![TypeId::Error],
         });
         let before = nominal.clone();
@@ -510,7 +487,7 @@ fn make<T: Eq>() -> Cell<T> { loop {} }
             arguments: vec![TypeId::Builtin(BuiltinType::I32)],
         }));
         assert_eq!(nominal, before);
-        let foreign = definition(&context, "b.kgr", DefinitionKind::Struct, "Box");
+        let foreign = definition("b.kgr", DefinitionKind::Struct, "Box");
         nominal.recover_from(&TypeId::Struct(NominalType {
             associated_types: Default::default(),
             declaration: foreign,
@@ -521,10 +498,9 @@ fn make<T: Eq>() -> Cell<T> { loop {} }
 
     #[test]
     fn nominal_inference_requires_matching_declaration_kind_and_arity() {
-        let context = DefinitionContext::new().unwrap();
-        let declaration = definition(&context, "generic.kgr", DefinitionKind::Struct, "Box");
+        let declaration = definition("generic.kgr", DefinitionKind::Struct, "Box");
         let parameter = GenericParameterType {
-            owner: declaration,
+            owner: declaration.clone(),
             position: 0,
             name: "T".into(),
         };
@@ -536,12 +512,12 @@ fn make<T: Eq>() -> Cell<T> { loop {} }
         ] {
             let template = make(NominalType {
                 associated_types: Default::default(),
-                declaration,
+                declaration: declaration.clone(),
                 arguments: vec![TypeId::Array(Box::new(TypeId::Generic(parameter.clone())))],
             });
             let actual = make(NominalType {
                 associated_types: Default::default(),
-                declaration,
+                declaration: declaration.clone(),
                 arguments: vec![TypeId::Array(Box::new(TypeId::Builtin(BuiltinType::I32)))],
             });
             let mut substitution = TypeSubstitution::default();
@@ -556,7 +532,7 @@ fn make<T: Eq>() -> Cell<T> { loop {} }
             .unwrap();
             assert_eq!(template.instantiate(&substitution), actual);
             assert_eq!(substitution.len(), 1);
-            let foreign = definition(&context, "other.kgr", DefinitionKind::Struct, "Box");
+            let foreign = definition("other.kgr", DefinitionKind::Struct, "Box");
             let wrong_kind = match &actual {
                 TypeId::Struct(ty) => TypeId::Enum(ty.clone()),
                 TypeId::NativeObject(ty) | TypeId::Enum(ty) | TypeId::Trait(ty) => {
@@ -572,7 +548,7 @@ fn make<T: Eq>() -> Cell<T> { loop {} }
                 }),
                 make(NominalType {
                     associated_types: Default::default(),
-                    declaration,
+                    declaration: declaration.clone(),
                     arguments: Vec::new(),
                 }),
                 wrong_kind,

@@ -54,16 +54,7 @@ fn generic<T: Read>(value: T) { value. }
         let DeclarationId::Definition(identity) = &candidate.declaration else {
             panic!("source identity")
         };
-        assert_eq!(
-            file.definitions()
-                .resolve(*identity)
-                .unwrap()
-                .segments()
-                .next()
-                .unwrap()
-                .kind,
-            owner
-        );
+        assert_eq!(identity.segments().first().unwrap().kind, owner);
         let declaration = snapshot.declaration(&candidate.declaration).unwrap();
         assert_eq!(declaration.source_location().unwrap().file, id);
         assert_eq!(
@@ -93,13 +84,7 @@ fn generic<T: Read>(value: T) { value. }
             panic!("trait identity")
         };
         assert_eq!(
-            file.definitions()
-                .resolve(*identity)
-                .unwrap()
-                .segments()
-                .next()
-                .unwrap()
-                .kind,
+            identity.segments().first().unwrap().kind,
             DefinitionKind::Trait
         );
     }

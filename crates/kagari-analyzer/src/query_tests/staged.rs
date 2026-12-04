@@ -1,5 +1,5 @@
 use crate::AnalyzerQueries;
-use kagari_common::identity::definition::DefinitionId as DeclarationName;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_hir::analysis::{AnalysisDatabase, body::FunctionAnalysis};
 use kagari_hir::{declarations::DeclarationId, types::TypeId};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -108,13 +108,13 @@ fn selected_queries_route_only_their_body_and_keep_incomplete_receivers() {
     );
     let owner = |name: &str| {
         let declaration = file.declarations().iter().find(|d| d.name == name).unwrap();
-        let DeclarationId::Definition(id) = declaration.id else {
+        let DeclarationId::Definition(id) = &declaration.id else {
             panic!("function identity")
         };
         id
     };
     let good = database
-        .body(sources.snapshot(), &owner("good"), &Default::default())
+        .body(sources.snapshot(), owner("good"), &Default::default())
         .unwrap()
         .unwrap();
     let queries = good.queries();
@@ -125,11 +125,7 @@ fn selected_queries_route_only_their_body_and_keep_incomplete_receivers() {
     assert!(queries.type_at(text.find("missing").unwrap()).is_none());
     assert!(queries.type_at(text.find("41").unwrap()).is_none());
     let incomplete = database
-        .body(
-            sources.snapshot(),
-            &owner("incomplete"),
-            &Default::default(),
-        )
+        .body(sources.snapshot(), owner("incomplete"), &Default::default())
         .unwrap()
         .unwrap();
     let receiver = incomplete
@@ -163,9 +159,7 @@ fn assignment_member_receivers_survive_errors_and_snapshot_revisions() {
             .queries()
             .member_receiver_type(offset)
             .expect("assignment receiver");
-        assert!(
-            matches!(&receiver, TypeId::Struct(ty) if original.definitions().resolve(ty.declaration).unwrap().last().unwrap().name == "Inner")
-        );
+        assert!(matches!(&receiver, TypeId::Struct(ty) if ty.declaration.name() == Some("Inner")));
         let valid = target == "p.inner.value";
         assert_eq!(original.diagnostics().is_empty(), valid);
         sources
@@ -291,36 +285,25 @@ fn owner(
     sources: &SourceDatabase,
     file: FileId,
     name: &str,
-) -> DeclarationName {
+) -> DefinitionId {
     let declarations = database
         .declarations(sources.snapshot(), &Default::default())
         .unwrap();
     let file = declarations.file(file).unwrap();
     let declaration = file.declarations().iter().find(|d| d.name == name).unwrap();
-    let DeclarationId::Definition(id) = declaration.id else {
+    let DeclarationId::Definition(id) = &declaration.id else {
         panic!("function identity")
     };
-    file.declarations()
-        .definitions()
-        .resolve(id)
-        .unwrap()
-        .to_name()
+    id.clone()
 }
 
 fn query(
     database: &mut AnalysisDatabase,
     sources: &SourceDatabase,
-    owner: &DeclarationName,
+    owner: &DefinitionId,
 ) -> Arc<FunctionAnalysis> {
-    let declarations = database
-        .declarations(sources.snapshot(), &Default::default())
-        .unwrap();
-    let id = declarations
-        .files()
-        .find_map(|file| file.declarations().definitions().lookup(owner))
-        .unwrap();
     database
-        .body(sources.snapshot(), &id, &Default::default())
+        .body(sources.snapshot(), owner, &Default::default())
         .unwrap()
         .unwrap()
 }

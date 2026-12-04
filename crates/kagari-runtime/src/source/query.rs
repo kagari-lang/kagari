@@ -189,7 +189,7 @@ impl ProgramSourceSnapshot {
         owner: &ExecutableModule,
         observation: CallableObservation,
     ) -> SourceQuery {
-        let (application, native_binding) = match observation.target {
+        let (application, native_binding) = match &observation.target {
             ObservedCallableTarget::Entry(CallableTarget::Script(id)) => (
                 owner
                     .bytecode
@@ -202,7 +202,7 @@ impl ProgramSourceSnapshot {
                 let import = owner.bytecode.native_imports.get(id.index());
                 (
                     import.map(|import| &import.instance),
-                    import.map(|import| import.binding),
+                    import.map(|import| &import.binding),
                 )
             }
             ObservedCallableTarget::NativeBinding(id) => (None, Some(id)),
@@ -223,7 +223,7 @@ impl ProgramSourceSnapshot {
             self.unavailable(SourceUnavailableReason::MissingPackage)
         } else if let Some(authored) = association
             .as_ref()
-            .and_then(|association| association.authored)
+            .and_then(|association| association.authored.as_ref())
         {
             match self
                 .data
@@ -246,7 +246,7 @@ impl ProgramSourceSnapshot {
                 .map(|target| ExecutableSource {
                     target: target.clone(),
                     authored: None,
-                    native_binding,
+                    native_binding: native_binding.cloned(),
                     origin: ExecutableOrigin::Native,
                 })
         });
@@ -256,13 +256,13 @@ impl ProgramSourceSnapshot {
                 source.executable = association;
             }
             SourceQuery::Unavailable(unavailable) => {
-                unavailable.target = Some(observation);
                 unavailable.application = application.cloned();
-                unavailable.native_binding = native_binding.or_else(|| {
+                unavailable.native_binding = native_binding.cloned().or_else(|| {
                     association
                         .as_ref()
-                        .and_then(|association| association.native_binding)
+                        .and_then(|association| association.native_binding.clone())
                 });
+                unavailable.target = Some(observation);
                 unavailable.executable = association;
             }
         }

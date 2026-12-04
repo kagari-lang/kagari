@@ -14,7 +14,7 @@ use crate::{
     typeck::{body::BodyChecker, completion, scalar::ScalarValue},
     types::{GenericParameterType, NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::scalar::BuiltinType;
 
@@ -44,7 +44,7 @@ struct Matrix {
     deferred: usize,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Constructor {
     Variant(DefinitionId),
     Product,
@@ -75,7 +75,7 @@ impl BodyChecker<'_> {
         let kind = match coverage.uncovered(owner, signature, arms) {
             Ok(missing) if missing.is_empty() => return,
             Ok(uncovered_variants) => DiagnosticKind::NonExhaustiveEnumMatch {
-                enum_name: ty.display_name(self.declarations.definitions()),
+                enum_name: ty.display_name(),
                 uncovered_variants,
             },
             Err(Stop::Cancelled) => {
@@ -150,11 +150,11 @@ impl Coverage<'_, '_> {
                 {
                     let (slot, ctor, arity) = (
                         variant.slot,
-                        Constructor::Variant(variant.id),
+                        Constructor::Variant(variant.id.clone()),
                         variant.payload.len(),
                     );
                     self.spend(1 + arity)?;
-                    if let Some(row) = self.specialize(Some(id), ctor, arity) {
+                    if let Some(row) = self.specialize(Some(id), &ctor, arity) {
                         variants[slot].push(ArmRow { action, cells: row });
                     }
                 }
@@ -318,7 +318,7 @@ impl Coverage<'_, '_> {
                     {
                         Some(vec![])
                     } else {
-                        self.specialize(*head, ctor, fields.len())
+                        self.specialize(*head, &ctor, fields.len())
                     };
                     if let Some(children) = children {
                         self.spend(1 + tail.cells.len() + children.len())?;
@@ -370,7 +370,7 @@ impl Coverage<'_, '_> {
                         .iter()
                         .map(|v| {
                             (
-                                Constructor::Variant(v.id),
+                                Constructor::Variant(v.id.clone()),
                                 v.payload.iter().map(|ty| ty.instantiate(&subst)).collect(),
                             )
                         })
@@ -385,10 +385,9 @@ impl Coverage<'_, '_> {
                         sig.fields
                             .iter()
                             .map(|f| {
-                                self.checker.aggregates.normalize_type(
-                                    self.checker.declarations.definitions(),
-                                    &f.ty.instantiate(&subst),
-                                )
+                                self.checker
+                                    .aggregates
+                                    .normalize_type(&f.ty.instantiate(&subst))
                             })
                             .collect(),
                     )];
@@ -429,13 +428,13 @@ impl Coverage<'_, '_> {
         vec![(Constructor::Other, vec![])]
     }
 
-    fn specialize(&self, cell: Cell, ctor: Constructor, arity: usize) -> Option<Row> {
+    fn specialize(&self, cell: Cell, ctor: &Constructor, arity: usize) -> Option<Row> {
         let Some(id) = cell else {
             return Some(vec![None; arity]);
         };
         match (ctor, self.kind(id)) {
             (Constructor::Variant(v), kind)
-                if self.checker.type_table.pattern_variant(id) == Some(&v) =>
+                if self.checker.type_table.pattern_variant(id) == Some(v) =>
             {
                 let fields = match kind {
                     PatternKind::EnumVariant { fields, .. } => fields.elements.as_slice(),
@@ -468,7 +467,9 @@ impl Coverage<'_, '_> {
                 Some(row)
             }
             (Constructor::Point(p), _)
-                if self.interval(id).is_some_and(|(lo, hi)| lo <= p && p <= hi) =>
+                if self
+                    .interval(id)
+                    .is_some_and(|(lo, hi)| lo <= *p && *p <= hi) =>
             {
                 Some(vec![])
             }
@@ -542,7 +543,7 @@ impl Coverage<'_, '_> {
                         nested.insert(param.clone());
                     }
                 }
-                visiting.push(owner.declaration);
+                visiting.push(owner.declaration.clone());
                 let empty = if let Some(sig) = enumeration {
                     let mut empty = true;
                     for v in &sig.variants {

@@ -13,10 +13,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext,
-        metadata::DefinitionMetadata, scoped::DefinitionReferences, table::DefinitionTable,
-    },
+    identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId},
 };
 use kagari_package::{
     filesystem::FilesystemSources,
@@ -173,7 +170,7 @@ fn source_free_program(
             },
         )
         .expect("emit authored Native imports");
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let program = Program::from_artifact(
         BytecodeArtifact::from_bytes(&bytes).unwrap(),
         &Default::default(),
@@ -280,14 +277,7 @@ fn sessions_share_native_preparation_but_select_default_override_and_inherent_bo
                 trait_name: "Read",
                 method: "read",
             },
-            |signature, _| {
-                Ok(DefinitionMetadata::checked(
-                    signature.definitions().clone(),
-                    Default::default(),
-                    &CancellationToken::default(),
-                )
-                .unwrap())
-            },
+            |_, _| Ok(Default::default()),
             PendingBinding::implementation_with(move |_| {
                 prepared.set(prepared.get() + 1);
                 Ok(|_: &mut NativeCall<'_>, _: ValueHandle<'_>| -> NativeResult<i32> { Ok(1) })
@@ -329,54 +319,36 @@ fn sessions_share_native_preparation_but_select_default_override_and_inherent_bo
     }
 }
 
-fn scoped<T: DefinitionReferences>(
-    definitions: DefinitionTable,
-    value: T,
-) -> DefinitionMetadata<T> {
-    DefinitionMetadata::checked(definitions, value, &CancellationToken::default()).unwrap()
-}
-
-fn player_registrations(
-    context: &DefinitionContext,
-    owner: &ModuleIdentity,
-    hp: Arc<AtomicI32>,
-) -> HostRegistrations {
-    // Rust declares storage policy in its own scope, before the SDK checks the provider source.
-    let root = context.intern_root(owner).unwrap();
+fn player_registrations(owner: &ModuleIdentity, hp: Arc<AtomicI32>) -> HostRegistrations {
+    // Rust supplies storage policy before the SDK checks the provider source.
+    let root = DefinitionId::root(owner.clone()).unwrap();
     let schema = |name: &str, field: &str, ownership, path_access| {
-        let declaration = context
-            .intern_child(root, DefinitionKind::HostType, name, 0)
-            .unwrap();
-        let field_id = context
-            .intern_child(declaration, DefinitionKind::Field, field, 0)
-            .unwrap();
-        let schema = scoped(
-            context.snapshot(),
-            TypeDeclaration {
-                declaration,
-                definition: TypeDef {
-                    name: name.into(),
-                    kind: TypeDefKind::Host(HostTypePolicy {
-                        ownership,
-                        reflection: HostReflectionPolicy::Hidden,
-                        path_access,
+        let declaration = root.child(DefinitionKind::HostType, name, 0).unwrap();
+        let field_id = declaration.child(DefinitionKind::Field, field, 0).unwrap();
+        let schema = TypeDeclaration {
+            declaration,
+            definition: TypeDef {
+                name: name.into(),
+                kind: TypeDefKind::Host(HostTypePolicy {
+                    ownership,
+                    reflection: HostReflectionPolicy::Hidden,
+                    path_access,
+                }),
+                generic_params: vec![],
+                bounds: vec![],
+                fields: vec![FieldDef {
+                    name: field.into(),
+                    ty: Ty::Builtin(BuiltinType::I32),
+                    visibility: Visibility::Public,
+                    mutable: false,
+                    host_policy: Some(HostFieldPolicy {
+                        readable: true,
+                        path_access: PathAccess::ReadOnly,
                     }),
-                    generic_params: vec![],
-                    bounds: vec![],
-                    fields: vec![FieldDef {
-                        name: field.into(),
-                        ty: Ty::Builtin(BuiltinType::I32),
-                        visibility: Visibility::Public,
-                        mutable: false,
-                        host_policy: Some(HostFieldPolicy {
-                            readable: true,
-                            path_access: PathAccess::ReadOnly,
-                        }),
-                    }],
-                    variants: vec![],
-                },
+                }],
+                variants: vec![],
             },
-        );
+        };
         (schema, field_id)
     };
     let (player, field) = schema(
@@ -391,19 +363,14 @@ fn player_registrations(
         HostTypeOwnership::Opaque,
         PathAccess::None,
     );
-    let path = |segments| {
-        scoped(
-            context.snapshot(),
-            HostPathDeclaration {
-                root: player.records().declaration,
-                segments,
-                access: PathAccess::ReadOnly,
-                schema_epoch: u64::from(PLAYER_SCHEMA_EPOCH),
-            },
-        )
+    let path = |segments| HostPathDeclaration {
+        root: player.declaration.clone(),
+        segments,
+        access: PathAccess::ReadOnly,
+        schema_epoch: u64::from(PLAYER_SCHEMA_EPOCH),
     };
     let field_path = path(vec![HostPathSegmentDeclaration::Field(field)]);
-    let child_type = Ty::Host(child.records().declaration);
+    let child_type = Ty::Host(child.declaration.clone());
     let index = |slot, collection| {
         HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
             slot,
@@ -414,7 +381,7 @@ fn player_registrations(
         })
     };
     let nested_path = path(vec![
-        index(0, Ty::Host(player.records().declaration)),
+        index(0, Ty::Host(player.declaration.clone())),
         index(1, child_type.clone()),
         HostPathSegmentDeclaration::Virtual(HostVirtualSegmentDeclaration {
             name: "selected".into(),
@@ -444,10 +411,7 @@ fn player_registrations(
     }
 }
 
-fn bind_player_operations(
-    bindings: &mut NativeBindings<'_>,
-    path: DefinitionMetadata<HostPathDeclaration>,
-) {
+fn bind_player_operations(bindings: &mut NativeBindings<'_>, path: HostPathDeclaration) {
     let policy = HostCallPolicy {
         passing: vec![],
         effects: HostFunctionEffects {
@@ -459,14 +423,11 @@ fn bind_player_operations(
     bindings
         .bind_contract(
             NativeTarget::Function { name: "player" },
-            move |signature, _| {
-                Ok(scoped(
-                    signature.definitions().clone(),
-                    NativeCallableContract {
-                        host_policy: Some(configured),
-                        ..Default::default()
-                    },
-                ))
+            move |_, _| {
+                Ok(NativeCallableContract {
+                    host_policy: Some(configured),
+                    ..Default::default()
+                })
             },
             PendingBinding::implementation(host::callback(policy, |cx, _| {
                 let root = cx
@@ -490,20 +451,17 @@ fn bind_player_operations(
                 method: "read_nested_score",
             },
             move |_, _| {
-                Ok(scoped(
-                    path.definitions().clone(),
-                    NativeCallableContract {
-                        host_policy: Some(HostCallPolicy {
-                            passing: vec![HostPassingStyle::Owned; 3],
-                            effects: Default::default(),
-                        }),
-                        path_operation: Some(NativePathOperation {
-                            path: path.into_records(),
-                            kind: NativePathOperationKind::Read,
-                        }),
-                        ..Default::default()
-                    },
-                ))
+                Ok(NativeCallableContract {
+                    host_policy: Some(HostCallPolicy {
+                        passing: vec![HostPassingStyle::Owned; 3],
+                        effects: Default::default(),
+                    }),
+                    path_operation: Some(NativePathOperation {
+                        path,
+                        kind: NativePathOperationKind::Read,
+                    }),
+                    ..Default::default()
+                })
             },
             PendingBinding::path_operation(),
         )
@@ -514,30 +472,27 @@ fn bind_produce(bindings: &mut NativeBindings<'_>) {
     bindings
         .bind_contract(
             NativeTarget::Function { name: "produce" },
-            |signature, catalog| {
-                let signature = signature.records();
+            |signature, _| {
                 let receiver = signature.generic_params[0].as_type();
                 let Ty::Trait(interface) = &signature.return_type else {
                     panic!("produce returns an interface")
                 };
-                let definitions = catalog.definition_context().snapshot();
+
                 let callable_requirements =
                     ["baseline", "bonus"].map(|name| NativeCallableRequirement {
                         receiver: receiver.clone(),
                         interface: interface.clone(),
-                        member: definitions
-                            .lookup_child(interface.declaration, DefinitionKind::Method, name, 0)
+                        member: interface
+                            .declaration
+                            .child(DefinitionKind::Method, name, 0)
                             .unwrap(),
                         arguments: vec![],
                     });
-                Ok(scoped(
-                    definitions,
-                    NativeCallableContract {
-                        callable_requirements: callable_requirements.into(),
-                        concrete_result: Some(receiver),
-                        ..Default::default()
-                    },
-                ))
+                Ok(NativeCallableContract {
+                    callable_requirements: callable_requirements.into(),
+                    concrete_result: Some(receiver),
+                    ..Default::default()
+                })
             },
             PendingBinding::implementation_with(|preparation| {
                 let declaration = preparation.declaration();
@@ -566,8 +521,7 @@ fn host_path_and_generic_callable_contracts_execute_from_source_free_artifact() 
     let owner = ModuleIdentity::root("sdk-advanced");
     let declaration = ModuleDecl::from_source(owner.clone(), ADVANCED).unwrap();
     let hp = Arc::new(AtomicI32::new(17));
-    let definitions = DefinitionContext::new().unwrap();
-    let host = player_registrations(&definitions, &owner, hp.clone());
+    let host = player_registrations(&owner, hp.clone());
     let schemas = host.types.clone();
     let [(field_path, _), (nested_path, _)] = host.paths.as_slice() else {
         panic!("expected a direct field path and a mixed path");
@@ -591,36 +545,15 @@ fn host_path_and_generic_callable_contracts_execute_from_source_free_artifact() 
 
     let bytecode = program.bytecode();
     let caller = &bytecode.modules()[bytecode.root().index()];
-    let decoded_paths: Vec<_> = caller
-        .path_declarations
-        .iter()
-        .map(|path| {
-            scoped(bytecode.definitions().clone(), path.clone())
-                .import_into(&definitions, &cancel)
-                .unwrap()
-                .into_records()
-        })
-        .collect();
+    let decoded_paths = &caller.path_declarations;
     assert_eq!(decoded_paths.len(), 2);
     for path in [&field_path, &nested_path] {
-        assert!(decoded_paths.contains(path.records()), "missing {path:?}");
+        assert!(decoded_paths.contains(path), "missing {path:?}");
     }
-    let decoded_schemas: Vec<_> = caller
-        .external_types
-        .iter()
-        .map(|schema| {
-            scoped(bytecode.definitions().clone(), schema.clone())
-                .import_into(&definitions, &cancel)
-                .unwrap()
-                .into_records()
-        })
-        .collect();
+    let decoded_schemas = &caller.external_types;
     assert_eq!(decoded_schemas.len(), schemas.len());
     for schema in &schemas {
-        assert!(
-            decoded_schemas.contains(schema.records()),
-            "missing {schema:?}"
-        );
+        assert!(decoded_schemas.contains(schema), "missing {schema:?}");
     }
 
     let mut runtime = installation.runtime(Default::default());

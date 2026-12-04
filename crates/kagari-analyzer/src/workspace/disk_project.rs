@@ -39,8 +39,8 @@ pub(super) struct DiskProject {
     required: bool,
     graph: LocalGraph,
 
-    // Definition tables and inline IDs are scoped to the importing selection;
-    // edits and export rescans retain them, a new disk graph starts fresh.
+    // Inline file IDs are scoped to the importing selection. Edits and export
+    // rescans retain them; a new disk graph starts fresh.
     contexts: BTreeMap<Option<PackageSelection>, AnalysisDatabase>,
     declaration_imports: BTreeMap<PackageId, BTreeMap<String, PackageId>>,
 }

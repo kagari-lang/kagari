@@ -3,14 +3,13 @@ use crate::{
     callable::CallableImplementation,
     declaration::conversion::ConversionAdapter,
     decode_limits,
-    ty::{NominalTy, wire::WireType},
+    ty::{NominalTy, identity::wire_error, wire::WireType},
 };
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
-        wire::PortableDefinitionRef,
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -30,18 +29,18 @@ impl NominalTyRecord {
         value: &NominalTy,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         let mut associated_types = BTreeMap::new();
         for (member, ty) in &value.associated_types {
-            let member = encoding.reference(*member)?;
+            let member = encoding.reference(member).map_err(wire_error)?;
             let ty = WireType::encode(ty, encoding, cancel)?;
             if associated_types.insert(member, ty).is_some() {
-                return Err(DefinitionMappingError::InvalidContract);
+                return Err(DefinitionReferenceError::InvalidContract);
             }
         }
         Ok(Self {
-            declaration: encoding.reference(value.declaration)?,
+            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             arguments: value
                 .arguments
                 .iter()
@@ -55,18 +54,18 @@ impl NominalTyRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<NominalTy, DefinitionMappingError> {
+    ) -> Result<NominalTy, DefinitionReferenceError> {
         check_cancel(cancel)?;
         let mut associated_types = BTreeMap::new();
         for (member, ty) in self.associated_types {
-            let member = decoding.resolve(member)?;
+            let member = decoding.resolve(member).map_err(wire_error)?;
             let ty = ty.decode(decoding, cancel)?;
             if associated_types.insert(member, ty).is_some() {
-                return Err(DefinitionMappingError::InvalidContract);
+                return Err(DefinitionReferenceError::InvalidContract);
             }
         }
         Ok(NominalTy {
-            declaration: decoding.resolve(self.declaration)?,
+            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             arguments: self
                 .arguments
                 .into_iter()
@@ -92,13 +91,13 @@ impl CallableImplementationRecord {
         value: &CallableImplementation,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self(match value {
             CallableImplementation::Required => CallableImplementationKind::Required,
             CallableImplementation::Script => CallableImplementationKind::Script,
             CallableImplementation::Native(id) => {
-                CallableImplementationKind::Native(encoding.reference(*id)?)
+                CallableImplementationKind::Native(encoding.reference(id).map_err(wire_error)?)
             }
         }))
     }
@@ -107,13 +106,13 @@ impl CallableImplementationRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<CallableImplementation, DefinitionMappingError> {
+    ) -> Result<CallableImplementation, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match self.0 {
             CallableImplementationKind::Required => CallableImplementation::Required,
             CallableImplementationKind::Script => CallableImplementation::Script,
             CallableImplementationKind::Native(id) => {
-                CallableImplementation::Native(decoding.resolve(id)?)
+                CallableImplementation::Native(decoding.resolve(id).map_err(wire_error)?)
             }
         })
     }
@@ -131,12 +130,12 @@ impl ConversionAdapterRecord {
         value: &ConversionAdapter,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
-            method: encoding.reference(value.method)?,
-            error: encoding.reference(value.error)?,
-            result: encoding.reference(value.result)?,
+            method: encoding.reference(&value.method).map_err(wire_error)?,
+            error: encoding.reference(&value.error).map_err(wire_error)?,
+            result: encoding.reference(&value.result).map_err(wire_error)?,
         })
     }
 
@@ -144,12 +143,12 @@ impl ConversionAdapterRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<ConversionAdapter, DefinitionMappingError> {
+    ) -> Result<ConversionAdapter, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(ConversionAdapter {
-            method: decoding.resolve(self.method)?,
-            error: decoding.resolve(self.error)?,
-            result: decoding.resolve(self.result)?,
+            method: decoding.resolve(self.method).map_err(wire_error)?,
+            error: decoding.resolve(self.error).map_err(wire_error)?,
+            result: decoding.resolve(self.result).map_err(wire_error)?,
         })
     }
 }

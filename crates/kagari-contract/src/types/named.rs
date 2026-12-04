@@ -1,14 +1,14 @@
 //! Authored named contracts retained independently of executable reachability.
 
 pub mod correspondence;
-mod mapping;
 pub mod origins;
+mod references;
 pub mod verify;
 #[doc(hidden)]
 pub mod wire;
 
 use crate::types::InterfaceBridge;
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_types::{
     declaration::{ConstDef, FnDecl},
     ty::{GenericBound, GenericParam, Ty},

@@ -5,7 +5,8 @@ use kagari_bytecode::{
     program::{ModuleRef, verify_program},
     verifier::BytecodeVerificationError,
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
+use kagari_common::identity::definition::DefinitionId;
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_contract::types::PublicItem;
 use kagari_source::source_database::SourceDatabase;
 
@@ -25,7 +26,7 @@ fn linked_proofs_use_each_modules_dependency_visibility() {
     insert(
         &mut sources,
         "consumer",
-        "use pkg::types::{Tag, Token}; use pkg::provider; pub trait Read { type Item: Tag; } pub struct Reader {} impl Read for Reader { type Item = Token; } pub fn answer() -> i32 { 42 }",
+        "use pkg::types::{Tag, Token}; use pkg::provider; pub trait Read { type Item: Tag; } impl Read for i32 { type Item = Token; } pub fn answer() -> i32 { 42 }",
     );
     let root = insert(
         &mut sources,
@@ -34,8 +35,7 @@ fn linked_proofs_use_each_modules_dependency_visibility() {
     );
     let mir =
         lower_program_to_mir(&compilation(&checked(&sources, root)), &Default::default()).unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let mut program = bytecode(&context, &mir);
+    let mut program = bytecode(&mir);
     let consumer = program
         .modules
         .iter()
@@ -48,6 +48,7 @@ fn linked_proofs_use_each_modules_dependency_visibility() {
         .unwrap();
     // Source lowering carries a package-wide lookup closure. This executable
     // graph fixture narrows it to the explicit dependency edges under test.
+    // A scalar receiver avoids seeding an unrelated consumer layout in suppliers.
     let identities = program
         .modules
         .iter()
@@ -70,7 +71,7 @@ fn linked_proofs_use_each_modules_dependency_visibility() {
                 }
         });
     }
-    verify_program(&program, &context.snapshot(), &Default::default()).unwrap();
+    verify_program(&program, &Default::default()).unwrap();
 
     // The root can still see the provider, but that must not satisfy the
     // consumer's associated-output bound after its own dependency is removed.
@@ -78,7 +79,7 @@ fn linked_proofs_use_each_modules_dependency_visibility() {
     hidden.modules[consumer]
         .dependencies
         .retain(|module| module.index() != provider);
-    let result = verify_program(&hidden, &context.snapshot(), &Default::default());
+    let result = verify_program(&hidden, &Default::default());
     assert!(
         matches!(
             result,
@@ -92,19 +93,17 @@ fn linked_proofs_use_each_modules_dependency_visibility() {
     // competing authored headers even before any method requires their proof.
     let mut competing = program.modules[provider].clone();
     competing.identity = ModuleIdentity::new("pkg", ["competing"]).unwrap();
-    let owner = context.intern_root(&competing.identity).unwrap();
+    let owner = DefinitionId::root(competing.identity.clone()).unwrap();
     for item in &mut competing.public_items {
         let PublicItem::InterfaceTable(table) = item else {
             continue;
         };
-        let original = table.declaration;
-        let declaration = context
-            .intern_child(owner, DefinitionKind::Impl, "", 0)
-            .unwrap();
-        table.declaration = declaration;
+        let original = table.declaration.clone();
+        let declaration = owner.child(DefinitionKind::Impl, "", 0).unwrap();
+        table.declaration = declaration.clone();
         for record in &mut competing.named_declarations {
             if record.declaration == original {
-                record.declaration = declaration;
+                record.declaration = declaration.clone();
             }
         }
         let mut source = program
@@ -114,12 +113,12 @@ fn linked_proofs_use_each_modules_dependency_visibility() {
             .find(|source| source.declaration == original)
             .unwrap()
             .clone();
-        source.declaration = declaration;
+        source.declaration = declaration.clone();
         program.update_evidence.sources.push(source);
 
         for linked in &mut competing.interface_tables {
             if linked.declaration == original {
-                linked.declaration = declaration;
+                linked.declaration = declaration.clone();
             }
         }
     }
@@ -130,9 +129,9 @@ fn linked_proofs_use_each_modules_dependency_visibility() {
     program.modules.push(competing);
     // This source-free sibling has no authored document anchor.
     program.update_evidence.source_manifest = None;
-    crate::tests::common::project_bytecode(&context, &mut program);
+    crate::tests::common::project_bytecode(&mut program);
     assert!(matches!(
-        verify_program(&program, &context.snapshot(), &Default::default()),
+        verify_program(&program, &Default::default()),
         Err(BytecodeVerificationError::InvalidPublicAbi)
     ));
 }

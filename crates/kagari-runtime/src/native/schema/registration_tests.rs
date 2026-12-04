@@ -10,7 +10,7 @@ use crate::{
         types::Type,
     },
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::ty::{NominalTy, Ty};
 
 #[path = "../../../tests/support/schema_leaf.rs"]
@@ -25,21 +25,13 @@ impl KagariType for Missing {
     }
 
     fn register_type(cx: &mut TypeRegistration<'_>) -> NativeResult<Type> {
-        let definitions = DefinitionContext::new().unwrap();
-        let root = definitions
-            .intern_root(&ModuleIdentity::single_file("absent"))
-            .unwrap();
-        let id = definitions
-            .intern_child(root, DefinitionKind::Struct, "Unknown", 0)
-            .unwrap();
-        let ty = Type::from_semantic(
-            Ty::Struct(NominalTy {
-                declaration: id,
-                arguments: vec![],
-                associated_types: Default::default(),
-            }),
-            &definitions.snapshot(),
-        )?;
+        let root = DefinitionId::root(ModuleIdentity::single_file("absent").clone()).unwrap();
+        let id = root.child(DefinitionKind::Struct, "Unknown", 0).unwrap();
+        let ty = Type::from_semantic(Ty::Struct(NominalTy {
+            declaration: id,
+            arguments: vec![],
+            associated_types: Default::default(),
+        }));
         cx.structure::<Self>("Missing", |_| Ok(vec![ValueField::new("bad", ty)]))
     }
 }

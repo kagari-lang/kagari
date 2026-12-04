@@ -1,8 +1,8 @@
 use crate::{
     language::primitive as intrinsic,
-    types::proofs::{Budget, ProofCatalog, satisfies, search::Search, validate_references},
+    types::proofs::{Budget, ProofCatalog, satisfies, search::Search, validate_reference_shape},
 };
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionId};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::{
     language::Protocol,
     ty::{
@@ -15,7 +15,7 @@ use std::cell::RefCell;
 
 impl ProofCatalog<'_> {
     pub fn normalize(&self, ty: &Ty, cancel: &CancellationToken) -> Result<Ty, TypeTransformError> {
-        validate_references(ty, &self.definitions, cancel)?;
+        validate_reference_shape(ty, cancel)?;
         self.normalize_with(ty, &[], &mut Search::default(), &Budget::new(cancel), 0)
     }
 
@@ -36,19 +36,13 @@ impl ProofCatalog<'_> {
             &|interface, receiver, member, arguments| {
                 budget.step(depth)?;
                 if arguments.is_empty() {
-                    if let Some(output) = intrinsic::associated_output(
-                        interface,
-                        receiver,
-                        member,
-                        budget.cancel,
-                        &self.definitions,
-                    )? {
+                    if let Some(output) =
+                        intrinsic::associated_output(interface, receiver, member, budget.cancel)?
+                    {
                         return Ok(Some(output));
                     }
-                    if Protocol::from_definition(&interface.declaration, &self.definitions)
-                        == Some(Protocol::Iterable)
-                        && let Some(required) =
-                            intrinsic::identity_iterator(interface, receiver, &self.definitions)
+                    if Protocol::from_definition(&interface.declaration) == Some(Protocol::Iterable)
+                        && let Some(required) = intrinsic::identity_iterator(interface, receiver)
                         && self.prove(
                             &required,
                             receiver,
@@ -58,13 +52,13 @@ impl ProofCatalog<'_> {
                             depth + 1,
                         )?
                     {
-                        if *member == self.associated(interface.declaration, "Iter")? {
+                        if *member == self.associated(interface.declaration.clone(), "Iter")? {
                             return Ok(Some(receiver.clone()));
                         }
-                        if *member == self.associated(interface.declaration, "Item")? {
+                        if *member == self.associated(interface.declaration.clone(), "Item")? {
                             return Ok(Some(Ty::Projection {
                                 receiver: Box::new(receiver.clone()),
-                                member: self.associated(required.declaration, "Item")?,
+                                member: self.associated(required.declaration.clone(), "Item")?,
                                 interface: Box::new(required),
                                 arguments: vec![],
                             }));
@@ -85,7 +79,6 @@ impl ProofCatalog<'_> {
                             view,
                             receiver,
                             budget.cancel,
-                            &self.definitions,
                             &|id| self.contracts.get(id).copied(),
                         )?
                         .into_iter()

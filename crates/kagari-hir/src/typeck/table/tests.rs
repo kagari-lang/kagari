@@ -2,25 +2,18 @@
 
 use crate::{
     hir::ids::{ExprId, FieldId, LoweringId},
-    tests::common::import_facts,
     typeck::table::TypeTable,
 };
-use kagari_common::identity::{map::DefinitionContext, table::DefinitionTable};
 
 impl TypeTable {
     pub(crate) fn assert_same_source_facts(
         &self,
-        definitions: &DefinitionTable,
         other: &Self,
-        other_definitions: &DefinitionTable,
+
         arena: LoweringId,
         other_arena: LoweringId,
     ) {
-        let context = DefinitionContext::new().unwrap();
-        let left = import_facts(self, definitions, &context);
-        let right = import_facts(other, other_definitions, &context);
-        let this = left.records();
-        let other = right.records();
+        let this = self;
         // Fresh analysis must have different local identities. Compare slot facts
         // only after checking every key/receiver belongs to its actual lowering.
         fn normalized(table: &TypeTable, from: LoweringId, to: LoweringId) -> TypeTable {

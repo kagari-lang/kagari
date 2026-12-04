@@ -52,9 +52,7 @@ fn execute(source: &str) {
             Default::default(),
         )
         .unwrap();
-    let decoded =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
+    let decoded = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     let direct =
         Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
     let decoded =

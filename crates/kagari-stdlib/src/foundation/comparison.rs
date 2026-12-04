@@ -5,10 +5,6 @@ use crate::{
     identity,
     source::Binding,
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{metadata::DefinitionMetadata, table::DefinitionTable},
-};
 use kagari_runtime::{
     error::RuntimeError,
     native::{
@@ -48,7 +44,7 @@ pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
                 }),
             )
             .with_requirements(move |signature, catalog| {
-                let parameters = &signature.records().generic_params;
+                let parameters = &signature.generic_params;
                 if parameters.len() != arity {
                     return Err(RuntimeError::metadata_conflict(
                         "collection comparison parameters",
@@ -59,7 +55,7 @@ pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
                     .iter()
                     .map(|parameter| parameter.as_type())
                     .collect();
-                partial_eq_requirements(signature.definitions(), catalog, receivers)
+                partial_eq_requirements(catalog, receivers)
             }),
         );
     }
@@ -73,17 +69,11 @@ pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
     }
 }
 
-/// Describe ordered calls to the core PartialEq member in the catalog's scope.
+/// Describe ordered calls to the core PartialEq member selected by the catalog.
 pub(super) fn partial_eq_requirements(
-    definitions: &DefinitionTable,
     catalog: &DeclarationCatalog,
     receivers: Vec<Ty>,
-) -> NativeResult<DefinitionMetadata<Vec<NativeCallableRequirement>>> {
-    let cancel = CancellationToken::default();
-    let context = catalog.definition_context();
-    let receivers = DefinitionMetadata::checked(definitions.clone(), receivers, &cancel)
-        .and_then(|receivers| receivers.import_into(context, &cancel))
-        .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
+) -> NativeResult<Vec<NativeCallableRequirement>> {
     let equal = catalog.trait_reference(&identity::trait_id("PartialEq"))?;
     let member = equal.method("eq")?.id();
     let interface = NominalTy {
@@ -91,18 +81,15 @@ pub(super) fn partial_eq_requirements(
         arguments: vec![],
         associated_types: Default::default(),
     };
-    let requirements = receivers
-        .into_records()
+    Ok(receivers
         .into_iter()
         .map(|receiver| NativeCallableRequirement {
             receiver,
             interface: interface.clone(),
-            member,
+            member: member.clone(),
             arguments: vec![],
         })
-        .collect();
-    DefinitionMetadata::checked(context.snapshot(), requirements, &cancel)
-        .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))
+        .collect())
 }
 
 fn debug_binding(view: &SealedPreparation<'_>) -> NativeResult<NativeBinding> {

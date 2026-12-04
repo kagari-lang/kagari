@@ -106,7 +106,7 @@ pub(crate) fn future_output(
         || owner
             .conversion_catalog()
             .types
-            .get_id(nominal.declaration)
+            .get(&nominal.declaration)
             .is_none_or(|record| {
                 record.kind != TypeDefKind::NativeStorage(NativeStorageLayout::Future)
             })

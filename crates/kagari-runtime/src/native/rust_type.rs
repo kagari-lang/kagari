@@ -71,7 +71,7 @@ pub(crate) fn mapped_storage<'a, T: Send + 'static>(
     runtime
         .native_entries
         .storage
-        .get_id(nominal.declaration)
+        .get(&nominal.declaration)
         .filter(|storage| {
             storage.layout() == NativeStorageLayout::Opaque && storage.accepts_payload::<T>()
         })

@@ -1,10 +1,11 @@
+use kagari_common::identity::wire::PortableDefinitionTable;
+
 use super::*;
 use crate::callable::construction::evidence::ConstructionRequirement;
 use crate::types::ConcreteFunctionIdentity;
 use bincode::{DefaultOptions, Options};
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, scoped::DefinitionReferences,
-};
+use kagari_common::identity::definition::DefinitionId;
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, references::DefinitionReferences};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
@@ -12,20 +13,11 @@ use kagari_types::{
 
 #[test]
 fn construction_records_reject_forged_shapes_and_bound_depth() {
-    let context = DefinitionContext::new().unwrap();
-    let root = context
-        .intern_root(&ModuleIdentity::single_file("construction-wire.kgr"))
-        .unwrap();
-    let declaration = context
-        .intern_child(root, DefinitionKind::Trait, "Marker", 0)
-        .unwrap();
-    let implementation = context
-        .intern_child(root, DefinitionKind::Impl, "MarkerForI32", 0)
-        .unwrap();
-    let encoding = context
-        .snapshot()
-        .encode([declaration, implementation])
-        .unwrap();
+    let root = DefinitionId::root(ModuleIdentity::single_file("construction-wire.kgr")).unwrap();
+    let declaration = root.child(DefinitionKind::Trait, "Marker", 0).unwrap();
+    let implementation = root.child(DefinitionKind::Impl, "MarkerForI32", 0).unwrap();
+    let encoding =
+        PortableDefinitionTable::encode(&[declaration.clone(), implementation.clone()]).unwrap();
     let decoding = encoding.table.decode().unwrap();
     let requirement = ConstructionRequirement {
         receiver: Ty::Builtin(BuiltinType::I32),
@@ -45,7 +37,7 @@ fn construction_records_reject_forged_shapes_and_bound_depth() {
         selection: Selection::Declared {
             implementation: ConcreteFunctionIdentityRecord::encode(
                 &ConcreteFunctionIdentity {
-                    declaration: implementation,
+                    declaration: implementation.clone(),
                     arguments: vec![],
                 },
                 &encoding,
@@ -59,7 +51,7 @@ fn construction_records_reject_forged_shapes_and_bound_depth() {
     for nodes in [vec![], vec![node(0), node(0)], vec![node(2), node(0)]] {
         assert!(matches!(
             EvidenceRecord { nodes }.decode_construction(&decoding, &Default::default()),
-            Err(DefinitionMappingError::InvalidContract)
+            Err(DefinitionReferenceError::InvalidContract)
         ));
     }
     for depth in [64, 65] {
@@ -79,13 +71,13 @@ fn construction_records_reject_forged_shapes_and_bound_depth() {
             decoded
                 .visit_definition_ids(
                     &mut |id| {
-                        ids.push(*id);
+                        ids.push(id.clone());
                         Ok(())
                     },
                     &Default::default(),
                 )
                 .unwrap();
-            let reencoding = decoding.table.encode(ids).unwrap();
+            let reencoding = PortableDefinitionTable::encode(&ids).unwrap();
             let record =
                 EvidenceRecord::encode_construction(&decoded, &reencoding, &Default::default())
                     .unwrap();
@@ -99,7 +91,7 @@ fn construction_records_reject_forged_shapes_and_bound_depth() {
         } else {
             assert!(matches!(
                 decoded,
-                Err(DefinitionMappingError::LimitExceeded)
+                Err(DefinitionReferenceError::LimitExceeded)
             ));
         }
     }

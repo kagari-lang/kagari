@@ -126,10 +126,7 @@ fn registered_native_entries_box_round_trip_and_run_inside_script_closures() {
     // Native completion can park before returning to its script caller. Its
     // frame must retain the result without repeating the callback on resume.
     let callback = vm
-        .bind_function_declaration::<(), String>(
-            &_old_program.root(),
-            &text.definitions().resolve(text.id()).unwrap().to_name(),
-        )
+        .bind_function_declaration::<(), String>(&_old_program.root(), &text.id())
         .unwrap();
     let callback = ConversionContext::new(&mut vm, &old)
         .unwrap()
@@ -172,10 +169,7 @@ fn registered_native_entries_box_round_trip_and_run_inside_script_closures() {
     assert_eq!(text_calls.load(Ordering::Relaxed), 1);
     drop(owner);
     let function = vm
-        .bind_function_declaration::<(i32, i32), i32>(
-            &_old_program.root(),
-            &add.definitions().resolve(add.id()).unwrap().to_name(),
-        )
+        .bind_function_declaration::<(i32, i32), i32>(&_old_program.root(), &add.id())
         .unwrap();
     assert_eq!(
         vm.execute_typed::<_, i32>(
@@ -454,10 +448,7 @@ fn a_boxed_named_native_entry_does_not_retain_its_obsolete_program() {
     vm.collect_garbage().unwrap();
     let baseline = vm.gc_stats();
     let native = vm
-        .bind_function_declaration::<(i32, i32), i32>(
-            &_old_program.root(),
-            &add.definitions().resolve(add.id()).unwrap().to_name(),
-        )
+        .bind_function_declaration::<(i32, i32), i32>(&_old_program.root(), &add.id())
         .unwrap();
     let root = ConversionContext::new(&mut vm, &old)
         .unwrap()

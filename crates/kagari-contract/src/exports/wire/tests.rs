@@ -1,11 +1,8 @@
 use super::*;
 use bincode::Options;
+use kagari_common::identity::wire::PortableDefinitionTable;
 use kagari_common::identity::{
-    DefinitionKind,
-    map::DefinitionContext,
-    mapping::DefinitionMapper,
-    scoped::{DefinitionReferences, RemapDefinitions},
-    table::{DefinitionId, DefinitionTable, DefinitionTableError},
+    DefinitionKind, definition::DefinitionId, references::DefinitionReferences,
 };
 use kagari_types::{
     decode_limits::MAX_NESTED_RECORDS,
@@ -19,19 +16,14 @@ use std::collections::{BTreeMap, HashSet};
 
 #[test]
 fn wire_rejects_duplicate_export_records_and_foreign_references() {
-    let context = DefinitionContext::new().unwrap();
     let root = ModuleIdentity::single_file("exports");
-    let declaration = context
-        .intern_child(
-            context.intern_root(&root).unwrap(),
-            DefinitionKind::Function,
-            "f",
-            0,
-        )
+    let declaration = DefinitionId::root(root.clone())
+        .unwrap()
+        .child(DefinitionKind::Function, "f", 0)
         .unwrap();
-    let encoding = context.snapshot().encode([declaration]).unwrap();
+    let encoding = PortableDefinitionTable::encode([&declaration]).unwrap();
     let decoding = encoding.table.clone().decode().unwrap();
-    let reference = encoding.reference(declaration).unwrap();
+    let reference = encoding.reference(&declaration).unwrap();
     for corruption in 0..8 {
         let namespace = || NamespaceRecord {
             identity: root.clone(),
@@ -106,7 +98,7 @@ fn references(exports: &ProgramExports) -> HashSet<DefinitionId> {
     exports
         .visit_definition_ids(
             &mut |id| {
-                ids.insert(*id);
+                ids.insert(id.clone());
                 Ok(())
             },
             &Default::default(),
@@ -115,61 +107,52 @@ fn references(exports: &ProgramExports) -> HashSet<DefinitionId> {
     ids
 }
 
-fn encoded(exports: &ProgramExports, table: &DefinitionTable) -> (DefinitionEncoding, Vec<u8>) {
-    let encoding = table.encode(references(exports)).unwrap();
+fn encoded(exports: &ProgramExports) -> (DefinitionEncoding, Vec<u8>) {
+    let encoding = PortableDefinitionTable::encode(&references(exports)).unwrap();
     let record = ProgramExportsRecord::encode(exports, &encoding, &Default::default()).unwrap();
     (encoding, bincode::serialize(&record).unwrap())
 }
 
 #[test]
-fn type_exports_round_trip_remap_and_encode_canonically() {
+fn type_exports_round_trip_and_encode_canonically() {
     let root = ModuleIdentity::single_file("exports");
-    let context = DefinitionContext::new().unwrap();
-    let module = context.intern_root(&root).unwrap();
-    let cell = context
-        .intern_child(module, DefinitionKind::Struct, "Cell", 0)
+    let module = DefinitionId::root(root.clone()).unwrap();
+    let cell = module.child(DefinitionKind::Struct, "Cell", 0).unwrap();
+    let interface = module.child(DefinitionKind::Trait, "View", 0).unwrap();
+    let first = interface
+        .child(DefinitionKind::AssociatedType, "A", 0)
         .unwrap();
-    let interface = context
-        .intern_child(module, DefinitionKind::Trait, "View", 0)
+    let second = interface
+        .child(DefinitionKind::AssociatedType, "Z", 0)
         .unwrap();
-    let first = context
-        .intern_child(interface, DefinitionKind::AssociatedType, "A", 0)
+    let native = module
+        .child(DefinitionKind::NativeType, "Native", 0)
         .unwrap();
-    let second = context
-        .intern_child(interface, DefinitionKind::AssociatedType, "Z", 0)
-        .unwrap();
-    let native = context
-        .intern_child(module, DefinitionKind::NativeType, "Native", 0)
-        .unwrap();
-    let host = context
-        .intern_child(module, DefinitionKind::HostType, "Handle", 0)
-        .unwrap();
-    let function = context
-        .intern_child(module, DefinitionKind::Function, "f", 0)
-        .unwrap();
+    let host = module.child(DefinitionKind::HostType, "Handle", 0).unwrap();
+    let function = module.child(DefinitionKind::Function, "f", 0).unwrap();
     let int = Ty::Builtin(BuiltinType::I32);
     let mut exports = graph(
         &root,
         TypeExport::Closed(Ty::Trait(NominalTy {
-            declaration: interface,
+            declaration: interface.clone(),
             arguments: vec![Ty::Struct(NominalTy {
-                declaration: cell,
+                declaration: cell.clone(),
                 arguments: vec![int.clone()],
                 associated_types: BTreeMap::new(),
             })],
             associated_types: BTreeMap::from([
-                (first, int),
-                (second, Ty::NativeObject(nominal(native))),
+                (first.clone(), int),
+                (second.clone(), Ty::NativeObject(nominal(native.clone()))),
             ]),
         })),
     );
     let namespace = exports.namespaces.get_mut(&root).unwrap();
     namespace
         .types
-        .insert("Cell".into(), TypeExport::Declaration(cell));
+        .insert("Cell".into(), TypeExport::Declaration(cell.clone()));
     namespace
         .types
-        .insert("Handle".into(), TypeExport::Closed(Ty::Host(host)));
+        .insert("Handle".into(), TypeExport::Closed(Ty::Host(host.clone())));
     namespace.types.insert(
         "Open".into(),
         TypeExport::OpenAlias {
@@ -177,51 +160,41 @@ fn type_exports_round_trip_remap_and_encode_canonically() {
         },
     );
     // Function names are independent of type/module names, including cyclic aliases.
-    namespace.functions.insert("T".into(), function);
-    namespace.functions.insert("again".into(), function);
+    namespace.functions.insert("T".into(), function.clone());
+    namespace.functions.insert("again".into(), function.clone());
     namespace.modules.insert("again".into(), root.clone());
-    let source = context.snapshot();
     assert_eq!(
         references(&exports),
-        HashSet::from([cell, interface, first, second, native, host, function])
+        HashSet::from([
+            cell,
+            interface,
+            first,
+            second,
+            native,
+            host,
+            function.clone()
+        ])
     );
     assert_eq!(exports.function(&root, "again::T"), Some(function));
     exports
-        .validate(&root, &source, &Default::default(), |_, _| true, |_| true)
+        .validate(&root, &Default::default(), |_, _| true, |_| true)
         .unwrap();
-    let (encoding, bytes) = encoded(&exports, &source);
+    let (encoding, bytes) = encoded(&exports);
     let decoding = encoding.table.clone().decode().unwrap();
     let decoded = bincode::deserialize::<ProgramExportsRecord>(&bytes)
         .unwrap()
         .decode(&decoding, &Default::default())
         .unwrap();
-    let (decoded_encoding, decoded_bytes) = encoded(&decoded, &decoding.table);
+    let (decoded_encoding, decoded_bytes) = encoded(&decoded);
     assert_eq!(encoding.table, decoded_encoding.table);
     assert_eq!(bytes, decoded_bytes);
 
-    let destination = DefinitionContext::new().unwrap();
-    // Reverse allocation, including associated binding keys, must not affect bytes.
-    for id in [function, host, native, second, first, cell, interface] {
-        destination
-            .intern(&source.resolve(id).unwrap().to_name())
-            .unwrap();
-    }
-    let target = destination.snapshot();
-    let mut convert = |id: &DefinitionId| Ok(destination.intern(&source.resolve(*id)?.to_name())?);
     let cancel = CancellationToken::default();
-    let remapped = exports
-        .remap_definitions(&mut DefinitionMapper::new(&mut convert, &target, &cancel))
+    let empty_decoding = PortableDefinitionTable::encode([])
+        .unwrap()
+        .table
+        .decode()
         .unwrap();
-    assert!(
-        references(&remapped)
-            .iter()
-            .all(|id| target.resolve(*id).is_ok() && source.resolve(*id).is_err())
-    );
-    let (remapped_encoding, remapped_bytes) = encoded(&remapped, &target);
-    assert_eq!(encoding.table, remapped_encoding.table);
-    assert_eq!(bytes, remapped_bytes);
-    assert!(ProgramExportsRecord::encode(&exports, &remapped_encoding, &cancel).is_err());
-    let empty_decoding = source.encode([]).unwrap().table.decode().unwrap();
     let nested_reference = TypeExportRecord::encode(
         exports.namespaces[&root].types.get("T").unwrap(),
         &encoding,
@@ -230,101 +203,56 @@ fn type_exports_round_trip_remap_and_encode_canonically() {
     .unwrap();
     assert!(matches!(
         nested_reference.decode(&empty_decoding, &cancel),
-        Err(DefinitionMappingError::Identity(_))
+        Err(DefinitionReferenceError::InvalidContract)
     ));
-    // The converter owns scope validation; an unchecked identity closure would
-    // bypass that contract rather than exercise rejection of a foreign target.
-    for rejected in [cell, interface, first, second, native, host, function] {
-        assert_eq!(
-            target.resolve(rejected).err(),
-            Some(DefinitionTableError::ForeignTable)
-        );
-        let mut reached = false;
-        let mut foreign = |id: &DefinitionId| {
-            let path = source.resolve(*id)?.to_name();
-            let mapped = if *id == rejected {
-                reached = true;
-                *id
-            } else {
-                destination.intern(&path)?
-            };
-            target.resolve(mapped)?;
-            Ok(mapped)
-        };
-        assert_eq!(
-            exports.remap_definitions(&mut DefinitionMapper::new(&mut foreign, &target, &cancel)),
-            Err(DefinitionMappingError::Identity(
-                DefinitionTableError::ForeignTable
-            ))
-        );
-        assert!(reached);
-    }
 }
 
 #[test]
 fn type_leaf_validation_precedes_backend_authority() {
     let root = ModuleIdentity::single_file("exports");
-    let context = DefinitionContext::new().unwrap();
-    let module = context.intern_root(&root).unwrap();
-    let cell = context
-        .intern_child(module, DefinitionKind::Struct, "Cell", 0)
+    let module = DefinitionId::root(root.clone()).unwrap();
+    let cell = module.child(DefinitionKind::Struct, "Cell", 0).unwrap();
+    let interface = module.child(DefinitionKind::Trait, "View", 0).unwrap();
+    let member = interface
+        .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
-    let interface = context
-        .intern_child(module, DefinitionKind::Trait, "View", 0)
+    let ownerless_member = module
+        .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
-    let member = context
-        .intern_child(interface, DefinitionKind::AssociatedType, "Item", 0)
-        .unwrap();
-    let ownerless_member = context
-        .intern_child(module, DefinitionKind::AssociatedType, "Item", 0)
-        .unwrap();
-    let function = context
-        .intern_child(module, DefinitionKind::Function, "f", 0)
-        .unwrap();
-    let duplicate = context
-        .intern_child(module, DefinitionKind::Struct, "Cell", 1)
-        .unwrap();
-    let nested = context
-        .intern_child(cell, DefinitionKind::Struct, "Nested", 0)
-        .unwrap();
-    let table = context.snapshot();
-    let foreign = DefinitionContext::new()
-        .unwrap()
-        .intern(&table.resolve(cell).unwrap().to_name())
-        .unwrap();
+    let function = module.child(DefinitionKind::Function, "f", 0).unwrap();
+    let duplicate = module.child(DefinitionKind::Struct, "Cell", 1).unwrap();
+    let nested = cell.child(DefinitionKind::Struct, "Nested", 0).unwrap();
     let invalid = [
         TypeExport::Declaration(function),
-        TypeExport::Declaration(module),
+        TypeExport::Declaration(module.clone()),
         TypeExport::Declaration(duplicate),
         TypeExport::Declaration(nested),
-        TypeExport::Declaration(member),
+        TypeExport::Declaration(member.clone()),
         TypeExport::Declaration(ownerless_member),
-        TypeExport::Declaration(foreign),
         TypeExport::OpenAlias { arity: 0 },
         TypeExport::OpenAlias {
             arity: MAX_NESTED_RECORDS as u32 + 1,
         },
         TypeExport::Closed(Ty::Tuple(vec![Ty::Parameter {
-            owner: cell,
+            owner: cell.clone(),
             position: 0,
         }])),
-        TypeExport::Closed(Ty::SelfType(interface)),
+        TypeExport::Closed(Ty::SelfType(interface.clone())),
         TypeExport::Closed(Ty::Projection {
-            receiver: Box::new(Ty::Struct(nominal(cell))),
-            interface: Box::new(nominal(interface)),
-            member,
+            receiver: Box::new(Ty::Struct(nominal(cell.clone()))),
+            interface: Box::new(nominal(interface.clone())),
+            member: member.clone(),
             arguments: vec![],
         }),
-        TypeExport::Closed(Ty::Enum(nominal(cell))),
-        TypeExport::Closed(Ty::Host(cell)),
-        TypeExport::Closed(Ty::Struct(nominal(foreign))),
+        TypeExport::Closed(Ty::Enum(nominal(cell.clone()))),
+        TypeExport::Closed(Ty::Host(cell.clone())),
         TypeExport::Closed(Ty::Trait(NominalTy {
             declaration: interface,
             arguments: vec![],
-            associated_types: BTreeMap::from([(cell, Ty::Builtin(BuiltinType::I32))]),
+            associated_types: BTreeMap::from([(cell.clone(), Ty::Builtin(BuiltinType::I32))]),
         })),
         TypeExport::Closed(Ty::Struct(NominalTy {
-            declaration: cell,
+            declaration: cell.clone(),
             arguments: vec![],
             associated_types: BTreeMap::from([(member, Ty::Builtin(BuiltinType::I32))]),
         })),
@@ -335,7 +263,6 @@ fn type_leaf_validation_precedes_backend_authority() {
             exports
                 .validate(
                     &root,
-                    &table,
                     &Default::default(),
                     |_, _| panic!("no functions"),
                     |_| panic!("invalid leaf reached authority callback")
@@ -351,15 +278,13 @@ fn type_leaf_validation_precedes_backend_authority() {
         DefinitionKind::NativeType,
         DefinitionKind::HostType,
     ] {
-        let id = context.intern_child(module, kind, "Public", 0).unwrap();
-        let table = context.snapshot();
+        let id = module.child(kind, "Public", 0).unwrap();
         let export = TypeExport::Declaration(id);
         let exports = graph(&root, export.clone());
         let mut seen = vec![];
         exports
             .validate(
                 &root,
-                &table,
                 &Default::default(),
                 |_, _| false,
                 |leaf| {
@@ -370,8 +295,8 @@ fn type_leaf_validation_precedes_backend_authority() {
             .unwrap();
         assert_eq!(seen, vec![export]);
         assert_eq!(
-            exports.validate(&root, &table, &Default::default(), |_, _| true, |_| false),
-            Err(DefinitionMappingError::InvalidContract)
+            exports.validate(&root, &Default::default(), |_, _| true, |_| false),
+            Err(DefinitionReferenceError::InvalidContract)
         );
     }
     for export in [
@@ -383,15 +308,14 @@ fn type_leaf_validation_precedes_backend_authority() {
         exports
             .validate(
                 &root,
-                &table,
                 &Default::default(),
                 |_, _| false,
                 |leaf| leaf == &export,
             )
             .unwrap();
         assert_eq!(
-            exports.validate(&root, &table, &Default::default(), |_, _| true, |_| false),
-            Err(DefinitionMappingError::InvalidContract)
+            exports.validate(&root, &Default::default(), |_, _| true, |_| false),
+            Err(DefinitionReferenceError::InvalidContract)
         );
     }
 }
@@ -399,8 +323,7 @@ fn type_leaf_validation_precedes_backend_authority() {
 #[test]
 fn type_export_wire_bounds_and_cancellation() {
     let root = ModuleIdentity::single_file("exports");
-    let table = DefinitionContext::new().unwrap().snapshot();
-    let encoding = table.encode([]).unwrap();
+    let encoding = PortableDefinitionTable::encode([]).unwrap();
     let decoding = encoding.table.clone().decode().unwrap();
     for arity in [0, MAX_NESTED_RECORDS as u32 + 1, u32::MAX] {
         let record = ProgramExportsRecord {
@@ -414,7 +337,7 @@ fn type_export_wire_bounds_and_cancellation() {
         };
         assert_eq!(
             record.decode(&decoding, &Default::default()),
-            Err(DefinitionMappingError::InvalidContract)
+            Err(DefinitionReferenceError::InvalidContract)
         );
     }
     assert!(bincode::deserialize::<TypeExportRecord>(&3u32.to_le_bytes()).is_err());
@@ -436,11 +359,11 @@ fn type_export_wire_bounds_and_cancellation() {
         let exports = graph(&root, TypeExport::Closed(ty));
         assert!(matches!(
             ProgramExportsRecord::encode(&exports, &encoding, &Default::default()),
-            Err(DefinitionMappingError::LimitExceeded)
+            Err(DefinitionReferenceError::LimitExceeded)
         ));
         assert_eq!(
             exports.visit_definition_ids(&mut |_| Ok(()), &Default::default()),
-            Err(DefinitionMappingError::LimitExceeded)
+            Err(DefinitionReferenceError::LimitExceeded)
         );
     }
 
@@ -450,7 +373,7 @@ fn type_export_wire_bounds_and_cancellation() {
         .collect();
     assert!(matches!(
         ProgramExportsRecord::encode(&exports, &encoding, &Default::default()),
-        Err(DefinitionMappingError::LimitExceeded)
+        Err(DefinitionReferenceError::LimitExceeded)
     ));
     let record = ProgramExportsRecord {
         namespaces: vec![NamespaceRecord {
@@ -470,7 +393,7 @@ fn type_export_wire_bounds_and_cancellation() {
     };
     assert_eq!(
         record.decode(&decoding, &Default::default()),
-        Err(DefinitionMappingError::LimitExceeded)
+        Err(DefinitionReferenceError::LimitExceeded)
     );
 
     let exports = graph(&root, TypeExport::Closed(Ty::Builtin(BuiltinType::I32)));
@@ -478,19 +401,19 @@ fn type_export_wire_bounds_and_cancellation() {
     let cancel = CancellationToken::default();
     cancel.cancel();
     assert_eq!(
-        exports.validate(&root, &table, &cancel, |_, _| true, |_| true),
-        Err(DefinitionMappingError::Cancelled)
+        exports.validate(&root, &cancel, |_, _| true, |_| true),
+        Err(DefinitionReferenceError::Cancelled)
     );
     assert_eq!(
         exports.visit_definition_ids(&mut |_| Ok(()), &cancel),
-        Err(DefinitionMappingError::Cancelled)
+        Err(DefinitionReferenceError::Cancelled)
     );
     assert!(matches!(
         ProgramExportsRecord::encode(&exports, &encoding, &cancel),
-        Err(DefinitionMappingError::Cancelled)
+        Err(DefinitionReferenceError::Cancelled)
     ));
     assert_eq!(
         record.decode(&decoding, &cancel),
-        Err(DefinitionMappingError::Cancelled)
+        Err(DefinitionReferenceError::Cancelled)
     );
 }

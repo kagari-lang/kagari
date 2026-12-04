@@ -3,7 +3,6 @@ use crate::{
     error::RuntimeError,
     module::{
         ModuleStore, VerifiedProgram,
-        admission::DefinitionAdmission,
         dispatch::{
             PublicationDispatch, PublicationToken,
             facts::{DispatchFacts, Placement, RouteSelection, TargetRecord},
@@ -37,15 +36,9 @@ impl PublicationDispatch {
         token: PublicationToken,
         previous: Option<&Self>,
         program: &VerifiedProgram,
-        admission: Arc<DefinitionAdmission>,
     ) -> Result<Self, RuntimeError> {
-        let (index, scope) = DeclarationIndex::prepare(
-            store,
-            token,
-            previous.map(|old| &old.index),
-            program,
-            admission,
-        )?;
+        let (index, scope) =
+            DeclarationIndex::prepare(store, token, previous.map(|old| &old.index), program)?;
         let tables = DispatchTables::prepare(program, &scope)?;
         Ok(Self {
             index,

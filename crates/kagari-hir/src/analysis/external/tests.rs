@@ -7,6 +7,7 @@ use crate::{
     types::TypeId,
 };
 use kagari_common::identity::DefinitionKind;
+use kagari_common::identity::ModuleIdentity;
 use kagari_core_source::packaged_modules;
 use kagari_source::{
     diagnostic::{DiagnosticKind, Severity},
@@ -274,13 +275,15 @@ fn authored_signatures_recognize_reserved_constructors_by_owner() {
     let TypeId::NativeObject(returned) = &text.return_type else {
         panic!("name alone must not create builtin identity");
     };
-    let definitions = nominal.definitions();
+    let definitions = nominal.declarations();
     let root = definitions
-        .lookup_root(nominal.source().module_identity())
+        .source_root(nominal.source().module_identity())
         .unwrap();
     assert_eq!(
-        Some(returned.declaration),
-        definitions.lookup_child(root, DefinitionKind::NativeType, "String", 0)
+        Some(returned.declaration.clone()),
+        definitions
+            .member(root, DefinitionKind::NativeType, "String", 0)
+            .cloned()
     );
 }
 
@@ -318,8 +321,10 @@ fn reserved_constructors_require_the_declared_shape() {
             ][..],
         ),
     ] {
-        let mut shapes = AnalysisDatabase::new("/constructor-shapes").unwrap();
-        let owner = kagari_stdlib::namespaces::module(package, module).unwrap();
+        let mut shapes = AnalysisDatabase::new("/constructor-shapes")
+            .unwrap()
+            .clone();
+        let owner = ModuleIdentity::new(format!("kagari-{package}"), [module]).unwrap();
         let bundled = packaged_modules()
             .iter()
             .find(|input| input.module_identity() == &owner)

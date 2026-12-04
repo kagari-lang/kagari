@@ -2,7 +2,7 @@
 
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_hir::{hir::ids::ExprId, types::TypeId};
 use kagari_mir::instruction::{Instruction, MirValue, ValueBuffer};
 

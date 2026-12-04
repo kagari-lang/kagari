@@ -4,7 +4,7 @@ use crate::{
     instruction::{CallTarget, ConstructionTarget as MirConstruction, Instruction},
     program::construction::methods::{ConstructionModule, construction_methods},
 };
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionTable};
+use kagari_common::cancellation::CancellationToken;
 use kagari_contract::{
     callable::construction::{
         ConstructionBody, ConstructionMethod, ConstructionStep, closed_constructions,
@@ -63,7 +63,7 @@ pub fn function_construction(
                     constructions: constructions.clone(),
                 });
                 steps.push(ConstructionStep::Interface(ConcreteFunctionIdentity {
-                    declaration: *implementation,
+                    declaration: implementation.clone(),
                     arguments: arguments.clone(),
                 }));
             }
@@ -126,7 +126,6 @@ pub fn function_construction(
 
 fn collect(
     modules: &[&MirModule],
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<(Vec<ConstructionBody>, Vec<ConstructionMethod>), TypeTransformError> {
     let mut bodies = Vec::new();
@@ -150,21 +149,20 @@ fn collect(
         .iter()
         .map(|module| ConstructionModule::from(*module))
         .collect::<Vec<_>>();
-    Ok((bodies, construction_methods(&views, definitions, cancel)?))
+    Ok((bodies, construction_methods(&views, cancel)?))
 }
 
 pub(super) fn verify_closed_interfaces(
     modules: &[&MirModule],
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<UpdateCoverage, TypeTransformError> {
-    let (bodies, methods) = collect(modules, definitions, cancel)?;
+    let (bodies, methods) = collect(modules, cancel)?;
     for demand in closed_constructions(&bodies, &methods, MAX_TABLE_RECORDS, cancel)? {
         let Some((owner, _)) = modules.iter().find_map(|module| {
             module.abi.public_items.iter().find_map(|item| match item {
                 PublicItem::InterfaceTable(table) if table.declaration == demand.declaration => {
                     table
-                        .instantiate(&demand.arguments, &[], definitions)
+                        .instantiate(&demand.arguments, &[])
                         .map(|table| (module, table))
                 }
                 _ => None,
@@ -191,7 +189,7 @@ pub(super) fn verify_closed_interfaces(
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
             if layout.arguments.iter().all(Ty::is_concrete) {
                 layouts.push(Ty::Struct(NominalTy {
-                    declaration: layout.declaration,
+                    declaration: layout.declaration.clone(),
                     arguments: layout.arguments.clone(),
                     associated_types: Default::default(),
                 }));
@@ -201,7 +199,7 @@ pub(super) fn verify_closed_interfaces(
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
             if layout.arguments.iter().all(Ty::is_concrete) {
                 layouts.push(Ty::Enum(NominalTy {
-                    declaration: layout.declaration,
+                    declaration: layout.declaration.clone(),
                     arguments: layout.arguments.clone(),
                     associated_types: Default::default(),
                 }));

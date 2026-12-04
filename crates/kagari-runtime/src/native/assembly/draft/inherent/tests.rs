@@ -77,7 +77,7 @@ fn assembly(
             "Vector",
             TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
             1,
-            |_, _| Ok(()),
+            |_| Ok(()),
         )?;
         module.bind_storage(&vector, NativeStorage::payload::<()>())?;
         if proofs.concrete_impl {
@@ -147,7 +147,7 @@ fn generic_receiver_bounds_selected_calls_and_concrete_results_seal_without_prep
     assert_eq!(recipes.get(), 1, "a non-Send recipe runs once");
     assert_eq!(prepares.get(), 0);
     let metadata = &snapshot.modules()[0];
-    let module = metadata.records();
+    let module = metadata;
     let groups = module
         .implementations
         .iter()
@@ -156,15 +156,10 @@ fn generic_receiver_bounds_selected_calls_and_concrete_results_seal_without_prep
         .collect::<Vec<_>>();
     let (project_index, project_group) = groups[0];
     let (index_index, index_group) = groups[1];
-    let project_owner = module
-        .implementation_id(project_index, metadata.definitions())
-        .unwrap();
-    let index_owner = module
-        .implementation_id(index_index, metadata.definitions())
-        .unwrap();
-    let method_id = metadata
-        .definitions()
-        .lookup_child(project_owner, DefinitionKind::Method, "project", 0)
+    let project_owner = module.implementation_id(project_index).unwrap();
+    let index_owner = module.implementation_id(index_index).unwrap();
+    let method_id = project_owner
+        .child(DefinitionKind::Method, "project", 0)
         .unwrap();
     assert_ne!(project_owner, index_owner);
     let project = &project_group.methods[0];
@@ -192,7 +187,7 @@ fn generic_receiver_bounds_selected_calls_and_concrete_results_seal_without_prep
         index_group.generic_params[0].as_type()
     );
     let before = module
-        .compiler_input_bytes(metadata.definitions(), &CancellationToken::default())
+        .compiler_input_bytes(&CancellationToken::default())
         .unwrap();
     let prepared = assembly.into_modules().unwrap();
     assert_eq!(recipes.get(), 1);
@@ -201,7 +196,7 @@ fn generic_receiver_bounds_selected_calls_and_concrete_results_seal_without_prep
         before,
         prepared[0]
             .declaration()
-            .compiler_input_bytes(prepared[0].definitions(), &CancellationToken::default())
+            .compiler_input_bytes(&CancellationToken::default())
             .unwrap()
     );
 }
@@ -278,14 +273,8 @@ fn ordinary_builder_rebinds_reused_receiver_parameters_through_the_same_lowerer(
     };
     assert_eq!(receiver.arguments, [group.generic_params[0].as_type()]);
     assert_eq!(project.params[1].ty, group.generic_params[0].as_type());
-    let id = module
-        .declaration()
-        .implementation_id(1, module.definitions())
-        .unwrap();
-    let method = module
-        .definitions()
-        .lookup_child(id, DefinitionKind::Method, "project", 0)
-        .unwrap();
+    let id = module.declaration().implementation_id(1).unwrap();
+    let method = id.child(DefinitionKind::Method, "project", 0).unwrap();
     assert_eq!(
         module.declaration().callable_requirements[&method][0].receiver,
         group.generic_params[0].as_type()
@@ -312,7 +301,7 @@ fn failed_groups_are_atomic_and_parameters_cannot_escape_to_another_group() {
                 "Vector",
                 TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
                 1,
-                |_, _| Ok(()),
+                |_| Ok(()),
             )?;
             module.bind_storage(&vector, NativeStorage::payload::<()>())?;
             assert!(
@@ -371,7 +360,6 @@ fn failed_groups_are_atomic_and_parameters_cannot_escape_to_another_group() {
             let assembly = result.unwrap();
             assert!(
                 assembly.declarations().modules()[0]
-                    .records()
                     .implementations
                     .iter()
                     .flat_map(|group| &group.methods)
@@ -391,10 +379,9 @@ fn structural_receiver_keeps_generic_binder_through_seal_and_preparation() {
             module.inherent_with(
                 1,
                 |arguments| {
-                    Type::from_semantic(
-                        Ty::Array(Box::new(arguments[0].abi().clone())),
-                        arguments[0].definitions().unwrap(),
-                    )
+                    Ok(Type::from_semantic(Ty::Array(Box::new(
+                        arguments[0].abi().clone(),
+                    ))))
                 },
                 |arguments, methods| {
                     methods.define(
@@ -415,7 +402,7 @@ fn structural_receiver_keeps_generic_binder_through_seal_and_preparation() {
     let assembly = set.finish().unwrap().try_into_send().unwrap();
     let snapshot = assembly.declarations();
     let declaration = &snapshot.modules()[0];
-    let implementation = &declaration.records().implementations[0];
+    let implementation = &declaration.implementations[0];
     let parameter = implementation.generic_params[0].as_type();
     assert_eq!(
         implementation.for_type,
@@ -423,15 +410,14 @@ fn structural_receiver_keeps_generic_binder_through_seal_and_preparation() {
     );
     assert_eq!(implementation.methods[0].return_type, parameter);
     let before = declaration
-        .records()
-        .compiler_input_bytes(declaration.definitions(), &Default::default())
+        .compiler_input_bytes(&Default::default())
         .unwrap();
     let modules = assembly.into_modules().unwrap();
     assert_eq!(
         before,
         modules[0]
             .declaration()
-            .compiler_input_bytes(modules[0].definitions(), &Default::default())
+            .compiler_input_bytes(&Default::default())
             .unwrap()
     );
 }

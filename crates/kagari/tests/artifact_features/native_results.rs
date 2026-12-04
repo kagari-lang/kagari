@@ -8,9 +8,7 @@ use kagari::{
     program::Program,
 };
 use kagari_bytecode::artifact::KbcArtifact;
-use kagari_common::identity::{
-    ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_runtime::{
     error::RuntimeErrorKind,
     module::entry::ProgramEntry,
@@ -68,7 +66,7 @@ fn bind_result(
         .bind_contract(
             target,
             move |signature, catalog| {
-                let Ty::Trait(interface) = &signature.records().return_type else {
+                let Ty::Trait(interface) = &signature.return_type else {
                     panic!("Native test target must return Item<T>");
                 };
                 let boxed = catalog.named_type(&owner, "Box")?;
@@ -77,15 +75,10 @@ fn bind_result(
                     arguments: interface.arguments.clone(),
                     associated_types: Default::default(),
                 });
-                Ok(DefinitionMetadata::checked(
-                    catalog.definition_context().snapshot(),
-                    NativeCallableContract {
-                        concrete_result: Some(result),
-                        ..Default::default()
-                    },
-                    &Default::default(),
-                )
-                .unwrap())
+                Ok(NativeCallableContract {
+                    concrete_result: Some(result),
+                    ..Default::default()
+                })
             },
             implementation,
         )
@@ -166,7 +159,7 @@ fn engine() -> KagariEngine {
     builder.build().unwrap()
 }
 
-fn artifact(engine: &KagariEngine, source: &str) -> DefinitionMetadata<KbcArtifact> {
+fn artifact(engine: &KagariEngine, source: &str) -> KbcArtifact {
     let file = engine
         .set_source(
             "memory://native-result.kgr",
@@ -220,16 +213,13 @@ fn concrete_native_results_construct_declared_interfaces_in_generic_calls(#[case
     let original = artifact(&engine, source);
     assert!(
         original
-            .records()
             .program
             .modules
             .iter()
             .flat_map(|m| &m.native_imports)
             .any(|import| import.result_adapter.is_some())
     );
-    let decoded =
-        KbcArtifact::from_bytes(&original.records().to_bytes(original.definitions()).unwrap())
-            .unwrap();
+    let decoded = KbcArtifact::from_bytes(&original.to_bytes().unwrap()).unwrap();
     let program =
         Program::from_artifact(decoded, &Default::default(), &Default::default()).unwrap();
     let context = ExecutionContext::default();
@@ -270,12 +260,6 @@ fn forged_native_result_conversions_are_rejected() {
         &engine,
         include_str!("../fixtures/embedding/native-results/singleton-scalar.kgr"),
     );
-    let context = DefinitionContext::new().unwrap();
-    let original = original
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
-    let definitions = context.snapshot();
     for corruption in 0..5 {
         let mut program = original.program.clone();
         let import = program
@@ -284,11 +268,7 @@ fn forged_native_result_conversions_are_rejected() {
             .flat_map(|module| &mut module.native_imports)
             .find(|import| {
                 import.result_adapter.is_some()
-                    && definitions
-                        .resolve(import.instance.declaration)
-                        .unwrap()
-                        .last()
-                        .is_some_and(|part| part.name == "singleton")
+                    && import.instance.declaration.name() == Some("singleton")
             })
             .unwrap();
         match corruption {
@@ -308,11 +288,10 @@ fn forged_native_result_conversions_are_rejected() {
                     .unwrap()
                     .implementation
                     .declaration;
-                let parent = definitions.parent(*id).unwrap().unwrap();
-                let segment = definitions.resolve(*id).unwrap().last().unwrap();
-                *id = context
-                    .intern_child(
-                        parent,
+                let parent = id.parent().unwrap();
+                let segment = id.segments().pop().unwrap();
+                *id = parent
+                    .child(
                         segment.kind,
                         &format!("{}_missing", segment.name),
                         segment.occurrence,
@@ -335,8 +314,7 @@ fn forged_native_result_conversions_are_rejected() {
             }
         }
         assert!(
-            KbcArtifact::from_program(program, Default::default(), &context, &Default::default())
-                .is_err(),
+            KbcArtifact::from_program(program, Default::default(), &Default::default()).is_err(),
             "corruption {corruption}"
         );
     }

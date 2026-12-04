@@ -1,4 +1,5 @@
 //! Checked operations supplied by a generic caller, independent of native binding.
+use crate::types::identity::last_segment;
 use {
     crate::{
         callable::{
@@ -22,10 +23,7 @@ use {
 
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 
 /// A concrete selection is checked against the supplying program. Forwarding
@@ -74,33 +72,27 @@ impl OperationWitness {
             .is_ok()
     }
 
-    pub fn structurally_valid(
-        &self,
-        parameters: &[GenericParam],
-        definitions: &DefinitionTable,
-    ) -> bool {
+    pub fn structurally_valid(&self, parameters: &[GenericParam]) -> bool {
         if !self.within_limits() {
             return false;
         }
         match self {
             Self::SharedAdapter(adapter) => {
-                adapter.template(definitions).is_some()
+                adapter.template().is_some()
                     && adapter
                         .call
-                        .structurally_valid(parameters, &Default::default(), definitions)
+                        .structurally_valid(parameters, &Default::default())
             }
             Self::SharedMethod(selected) => {
                 selected.constructions.iter().all(|construction| {
-                    construction.structurally_valid(parameters, definitions, &Default::default())
+                    construction.structurally_valid(parameters, &Default::default())
                 }) && selected
                     .operations
                     .iter()
-                    .all(|operation| operation.structurally_valid(parameters, definitions))
-                    && definitions
-                        .resolve(selected.implementation.declaration)
-                        .is_ok()
+                    .all(|operation| operation.structurally_valid(parameters))
+                    && !(selected.implementation.declaration).is_root()
                     && selected.implementation.arguments.len() <= 4096
-                    && definitions.resolve(selected.requirement.member).is_ok()
+                    && !(selected.requirement.member).is_root()
                     && selected.requirement.arguments.is_empty()
                     && types_in_scope(
                         selected.implementation.arguments.iter().chain([
@@ -109,12 +101,11 @@ impl OperationWitness {
                         ]),
                         parameters,
                         &Default::default(),
-                        definitions,
                     )
             }
             Self::Forward(required) => {
                 !parameters.is_empty()
-                    && definitions.resolve(required.member).is_ok()
+                    && !(required.member).is_root()
                     && required.arguments.len() <= 4096
                     && types_in_scope(
                         required
@@ -123,21 +114,20 @@ impl OperationWitness {
                             .chain([&required.receiver, &Ty::Trait(required.interface.clone())]),
                         parameters,
                         &Default::default(),
-                        definitions,
                     )
             }
             Self::Selected(call) => {
                 let valid = |ty: &Ty| {
                     ty.within_wire_limits()
-                        && types_in_scope([ty], &[], &CancellationToken::default(), definitions)
+                        && types_in_scope([ty], &[], &CancellationToken::default())
                 };
                 call.effects == EffectSet::native_call()
                     && (call.origin != NativeCallableOrigin::ProtocolAdapter
                         || call.implementation == CallableImplementation::Script)
-                    && definitions.resolve(call.instance.declaration).is_ok()
+                    && !(call.instance.declaration).is_root()
                     && call.instance.arguments.len() <= 4096
                     && call.instance.arguments.iter().all(valid)
-                    && definitions.resolve(call.requirement.member).is_ok()
+                    && !(call.requirement.member).is_root()
                     && call.requirement.arguments.len() <= 4096
                     && call.requirement.arguments.iter().all(valid)
                     && valid(&call.requirement.receiver)
@@ -147,9 +137,7 @@ impl OperationWitness {
                     && valid(&call.signature.result)
                     && match &call.implementation {
                         CallableImplementation::Script => true,
-                        CallableImplementation::Native(binding) => {
-                            definitions.resolve(*binding).is_ok()
-                        }
+                        CallableImplementation::Native(binding) => !(binding).is_root(),
                         CallableImplementation::Required => false,
                     }
             }
@@ -163,8 +151,7 @@ impl OperationWitness {
         assumptions: &[GenericBound],
         cancel: &CancellationToken,
     ) -> Result<bool, TypeTransformError> {
-        let definitions = catalog.definitions();
-        if !self.structurally_valid(parameters, definitions) {
+        if !self.structurally_valid(parameters) {
             return Ok(false);
         }
         match self {
@@ -179,7 +166,6 @@ impl OperationWitness {
                 assumptions,
                 &|id| catalog.trait_contract(id),
                 cancel,
-                definitions,
             )?
             .iter()
             .any(|available| {
@@ -216,7 +202,6 @@ pub fn required_operations<'a>(
     bounds: &[GenericBound],
     lookup: &impl Fn(&DefinitionId) -> Option<&'a TraitDef>,
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<Vec<NativeCallableRequirement>, TypeTransformError> {
     let expanded = expanded_bounds(bounds, lookup, cancel)?;
     let mut operations = vec![];
@@ -232,13 +217,9 @@ pub fn required_operations<'a>(
                     let operation = NativeCallableRequirement {
                         receiver: bound.ty.clone(),
                         interface: interface.clone(),
-                        member: definitions
-                            .lookup_child(
-                                interface.declaration,
-                                DefinitionKind::Method,
-                                &method.name,
-                                0,
-                            )
+                        member: (interface.declaration)
+                            .child(DefinitionKind::Method, &method.name, 0)
+                            .ok()
                             .ok_or(TypeTransformError::InvalidContract)?,
                         arguments: vec![],
                     };
@@ -265,13 +246,10 @@ pub fn is_generic_member(
             .is_some_and(|contract| {
                 contract.methods.iter().any(|method| {
                     !method.generic_params.is_empty()
-                        && Some(requirement.member)
-                            == catalog.definitions().lookup_child(
-                                requirement.interface.declaration,
-                                DefinitionKind::Method,
-                                &method.name,
-                                0,
-                            )
+                        && Some(requirement.member.clone())
+                            == (requirement.interface.declaration)
+                                .child(DefinitionKind::Method, &method.name, 0)
+                                .ok()
                 })
             })
 }
@@ -282,22 +260,17 @@ pub fn requirement_signature(
     requirement: &NativeCallableRequirement,
     contract: &TraitDef,
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
 ) -> Result<Signature, TypeTransformError> {
     let slot = contract
         .methods
         .iter()
         .position(|method| {
-            definitions.parent(requirement.member) == Ok(Some(requirement.interface.declaration))
-                && definitions
-                    .resolve(requirement.member)
-                    .ok()
-                    .and_then(|view| view.last())
-                    .is_some_and(|segment| {
-                        segment.name == method.name
-                            && segment.kind == DefinitionKind::Method
-                            && segment.occurrence == 0
-                    })
+            (requirement.member).parent() == Some(&requirement.interface.declaration)
+                && last_segment(&requirement.member).is_some_and(|segment| {
+                    segment.name == method.name
+                        && segment.kind == DefinitionKind::Method
+                        && segment.occurrence == 0
+                })
         })
         .ok_or(TypeTransformError::InvalidContract)?;
     let call = InterfaceCallContract {
@@ -309,7 +282,7 @@ pub fn requirement_signature(
         method_slot: slot as u32,
         arguments: requirement.arguments.clone(),
     };
-    let signature = call.signature(contract, cancel, definitions)?;
+    let signature = call.signature(contract, cancel)?;
     Ok(Signature {
         params: signature.params,
         result: signature.result,
@@ -323,11 +296,10 @@ pub fn requirement_signature_in_scope(
     assumptions: &[GenericBound],
     cancel: &CancellationToken,
 ) -> Result<Option<Signature>, TypeTransformError> {
-    let definitions = catalog.definitions();
     let Some(contract) = catalog.trait_contract(&requirement.interface.declaration) else {
         return Ok(None);
     };
-    let signature = requirement_signature(requirement, contract, cancel, definitions)?;
+    let signature = requirement_signature(requirement, contract, cancel)?;
     if !types_in_scope(
         signature
             .params
@@ -336,7 +308,6 @@ pub fn requirement_signature_in_scope(
             .chain(&requirement.arguments),
         parameters,
         cancel,
-        definitions,
     ) || !catalog.holds(
         &requirement.interface,
         &requirement.receiver,
@@ -349,11 +320,7 @@ pub fn requirement_signature_in_scope(
         .methods
         .iter()
         .find(|method| {
-            definitions
-                .resolve(requirement.member)
-                .ok()
-                .and_then(|view| view.last())
-                .is_some_and(|member| member.name == method.name)
+            last_segment(&requirement.member).is_some_and(|member| member.name == method.name)
         })
         .ok_or(TypeTransformError::InvalidContract)?;
     let mut substitution = TypeSubstitution::default();
@@ -366,7 +333,7 @@ pub fn requirement_signature_in_scope(
     {
         substitution.bind(&parameter.owner, parameter.position, argument);
     }
-    for bound in substitution.apply_bounds(&method.bounds, definitions, cancel)? {
+    for bound in substitution.apply_bounds(&method.bounds, cancel)? {
         if !catalog.constraints_hold(&bound.ty, &bound.constraints, assumptions, cancel)? {
             return Ok(None);
         }
@@ -374,4 +341,4 @@ pub fn requirement_signature_in_scope(
     Ok(Some(signature))
 }
 
-mod mapping;
+mod references;

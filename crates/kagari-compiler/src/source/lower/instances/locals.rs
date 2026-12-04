@@ -5,7 +5,7 @@ use crate::source::lower::{
     instances::{Instance, InstancePlanner},
 };
 use kagari_common::{
-    identity::{DefinitionKind, mapping::DefinitionMappingError, table::DefinitionId},
+    identity::{DefinitionKind, definition::DefinitionId},
     span::Span,
 };
 use kagari_contract::types::named::FunctionOrigin;
@@ -18,16 +18,11 @@ impl<'a> InstancePlanner<'a> {
             .local_function_placements
             .iter()
             .map(|(authored, placement)| FunctionOrigin {
-                placement: *placement,
-                authored: *authored,
+                placement: placement.clone(),
+                authored: authored.clone(),
             })
             .collect::<Vec<_>>();
-        let definitions = self.definitions();
-        origins.sort_by(|left, right| {
-            definitions
-                .compare(left.placement, right.placement)
-                .expect("checked local placement identities")
-        });
+        origins.sort_by(|left, right| left.placement.cmp(&right.placement));
         origins
     }
 
@@ -40,7 +35,7 @@ impl<'a> InstancePlanner<'a> {
         span: Span,
     ) -> Result<InstanceId, MirLoweringError> {
         let source =
-            self.declaration_module(declaration)
+            self.declaration_module(&declaration)
                 .ok_or(MirLoweringError::MissingBinding(
                     "local function source module",
                 ))?;
@@ -51,27 +46,23 @@ impl<'a> InstancePlanner<'a> {
         else {
             return Err(MirLoweringError::MissingBinding("local callable identity"));
         };
-        let placement = if self.owns(declaration) {
+        let placement = if self.owns(&declaration) {
             None
         } else if let Some(placement) = self.local_function_placements.get(&declaration) {
-            Some(*placement)
+            Some(placement.clone())
         } else {
             // Imported default bodies execute under the implementation identity.
             // The explicit origin record prevents this receiving slot from being
             // mistaken for a new authored named declaration.
-            let placement = self
-                .context
-                .intern_child(
-                    parent.key.declaration,
-                    DefinitionKind::Function,
-                    &format!("$local_{}", function.index()),
-                    0,
-                )
-                .map_err(DefinitionMappingError::from)?;
+            let placement = parent.key.declaration.child(
+                DefinitionKind::Function,
+                &format!("$local_{}", function.index()),
+                0,
+            )?;
             // Recursive references reuse placement. Locals inherit no caller
             // substitution, including when their default body was imported.
             self.local_function_placements
-                .insert(declaration, placement);
+                .insert(declaration, placement.clone());
             Some(placement)
         };
         self.enqueue_script(source, function, arguments, placement, span)

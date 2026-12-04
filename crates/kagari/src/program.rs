@@ -20,12 +20,7 @@ use crate::{
     error::CompilationPhase,
 };
 use kagari_bytecode::artifact::{ArtifactCompatibility, ArtifactValidationError, KbcArtifact};
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{
-        map::DefinitionContext, mapping::DefinitionMappingError, metadata::DefinitionMetadata,
-    },
-};
+use kagari_common::cancellation::CancellationToken;
 #[cfg(feature = "native")]
 use kagari_compiler::native_input::{NativeInputError, verify_native_input};
 #[cfg(feature = "native")]
@@ -59,12 +54,6 @@ pub enum CompilationPreparationError {
 
 impl From<ArtifactValidationError> for CompilationPreparationError {
     fn from(error: ArtifactValidationError) -> Self {
-        Self::Program(error.into())
-    }
-}
-
-impl From<DefinitionMappingError> for CompilationPreparationError {
-    fn from(error: DefinitionMappingError) -> Self {
         Self::Program(error.into())
     }
 }
@@ -137,19 +126,14 @@ impl Compilation {
     /// Validate an artifact and its supplied backend input without source analysis.
     /// Missing source inputs do not gain update authority from diagnostic attachments.
     pub fn from_artifact(
-        artifact: DefinitionMetadata<KbcArtifact>,
+        artifact: KbcArtifact,
         compatibility: &ArtifactCompatibility,
         cancel: &CancellationToken,
     ) -> Result<Self, CompilationPreparationError> {
         cancel.check().map_err(|_| {
             CompilationPreparationError::Program(ProgramPreparationError::Cancelled)
         })?;
-        artifact
-            .records()
-            .validate_resource_limits(artifact.definitions(), cancel)?;
-        let context = DefinitionContext::new().map_err(DefinitionMappingError::from)?;
-        let artifact = artifact.import_into(&context, cancel)?.into_records();
-        let artifact = artifact.into_verified(compatibility, &context, cancel)?;
+        let artifact = artifact.into_verified(compatibility, cancel)?;
         #[cfg(feature = "native")]
         let mir = artifact
             .portable_mir()

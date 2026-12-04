@@ -18,7 +18,7 @@ pub(super) fn attach(
     {
         cancel.check().map_err(cancelled)?;
         if let Some(operation) = &declaration.path_operation {
-            paths.insert(declaration.declaration, &operation.path);
+            paths.insert(declaration.declaration.clone(), &operation.path);
         }
     }
     if paths.is_empty() {

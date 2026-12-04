@@ -1,19 +1,14 @@
-//! Public-path evidence survives source-free MIR/KBC decoding and identity adoption.
+//! Public-path evidence survives source-free MIR/KBC decoding.
 
 use crate::tests::{common::compilation_with, provider};
 use crate::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_bytecode::{
-    artifact::KbcArtifact,
-    program::{identity, verify_program as verify_bytecode},
+    artifact::KbcArtifact, program::verify_program as verify_bytecode,
     verifier::BytecodeVerificationError,
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, ModuleIdentity,
-        map::DefinitionContext,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_contract::{
     exports::{ExportNamespace, TypeExport},
@@ -63,33 +58,25 @@ fn compiled() -> VerifiedMirProgram {
     let mut analysis = AnalysisDatabase::default();
     let signatures = analysis.signatures(source.clone(), &cancel).unwrap();
     let catalog = provider::catalog(&signatures, [api]);
-    let definitions = signatures.file(api).unwrap().definitions();
-    let token = definitions
-        .lookup_child(
-            definitions.lookup_root(&owner).unwrap(),
-            DefinitionKind::HostType,
-            "Token",
-            0,
-        )
+    let token = DefinitionId::root(owner.clone())
+        .unwrap()
+        .child(DefinitionKind::HostType, "Token", 0)
         .unwrap();
-    let schema = provider::scoped(
-        definitions,
-        TypeDeclaration {
-            declaration: token,
-            definition: TypeDef {
-                name: "Token".into(),
-                kind: TypeDefKind::Host(HostTypePolicy {
-                    ownership: HostTypeOwnership::Opaque,
-                    reflection: HostReflectionPolicy::Hidden,
-                    path_access: PathAccess::None,
-                }),
-                generic_params: vec![],
-                bounds: vec![],
-                fields: vec![],
-                variants: vec![],
-            },
+    let schema = TypeDeclaration {
+        declaration: token,
+        definition: TypeDef {
+            name: "Token".into(),
+            kind: TypeDefKind::Host(HostTypePolicy {
+                ownership: HostTypeOwnership::Opaque,
+                reflection: HostReflectionPolicy::Hidden,
+                path_access: PathAccess::None,
+            }),
+            generic_params: vec![],
+            bounds: vec![],
+            fields: vec![],
+            variants: vec![],
         },
-    );
+    };
     let payload = catalog.named_type(&owner, "Payload").unwrap();
     let installation = NativeInstallation::prepare_checked_source(
         &[],
@@ -130,9 +117,10 @@ fn function(program: &MirProgram, module: &[&str], name: &str) -> DefinitionId {
         .unwrap()
         .instance
         .declaration
+        .clone()
 }
 
-fn assert_type_exports(namespace: &ExportNamespace, definitions: &DefinitionTable) {
+fn assert_type_exports(namespace: &ExportNamespace) {
     let TypeExport::Declaration(model) = &namespace.types["Model"] else {
         panic!("public struct declaration")
     };
@@ -141,16 +129,16 @@ fn assert_type_exports(namespace: &ExportNamespace, definitions: &DefinitionTabl
     };
     assert_eq!(*model, alias.declaration);
     assert!(alias.arguments.is_empty());
-    let model = definitions.resolve(*model).unwrap();
+
     assert!(model.module().path_eq(&["hidden"]));
-    assert_eq!(model.last().unwrap().name, "User");
+    assert_eq!(model.name().unwrap(), "User");
     let TypeExport::Closed(Ty::Struct(cell)) = &namespace.types["IntCell"] else {
         panic!("unused closed generic struct alias")
     };
     assert_eq!(cell.arguments, [Ty::Builtin(BuiltinType::I32)]);
-    let declaration = definitions.resolve(cell.declaration).unwrap();
+    let declaration = &cell.declaration;
     assert!(declaration.module().path_eq(&["hidden"]));
-    assert_eq!(declaration.last().unwrap().name, "Cell");
+    assert_eq!(declaration.name().unwrap(), "Cell");
     let TypeExport::Declaration(packet) = &namespace.types["Packet"] else {
         panic!("unused public enum")
     };
@@ -171,7 +159,7 @@ fn assert_type_exports(namespace: &ExportNamespace, definitions: &DefinitionTabl
     };
     assert_eq!(
         namespace.types["Handle"],
-        TypeExport::Closed(Ty::Host(*token))
+        TypeExport::Closed(Ty::Host(token.clone()))
     );
     let TypeExport::Declaration(payload) = &namespace.types["Payload"] else {
         panic!("unused Native declaration")
@@ -182,14 +170,14 @@ fn assert_type_exports(namespace: &ExportNamespace, definitions: &DefinitionTabl
     assert_eq!(*payload, value.declaration);
     assert!(value.arguments.is_empty());
     for (id, name, kind) in [
-        (*token, "Token", DefinitionKind::HostType),
-        (*payload, "Payload", DefinitionKind::NativeType),
+        (token, "Token", DefinitionKind::HostType),
+        (payload, "Payload", DefinitionKind::NativeType),
     ] {
-        let view = definitions.resolve(id).unwrap();
+        let view = id;
         assert_eq!(view.module().package().as_str(), "host");
         assert!(view.module().path_eq(&["api"]));
-        assert_eq!(view.segments().count(), 1);
-        let part = view.last().unwrap();
+        assert_eq!(view.depth(), 1);
+        let part = view.segments().last().copied().unwrap();
         assert_eq!((part.kind, part.name, part.occurrence), (kind, name, 0));
     }
     assert_eq!(
@@ -219,14 +207,9 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
         bytes,
         encode_program(&decoded, &Default::default()).unwrap()
     );
-    let context = DefinitionContext::new().unwrap();
-    let editable = decoded
-        .into_unverified()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+    let editable = decoded.into_unverified();
     let root = &editable.root;
-    assert_type_exports(&editable.exports.namespaces[root], &context.snapshot());
+    assert_type_exports(&editable.exports.namespaces[root]);
     let hidden = editable
         .modules
         .iter()
@@ -243,7 +226,10 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
     }
     assert!(!editable.exports.namespaces.contains_key(&hidden.identity));
     let damage = function(&editable, &["hidden"], "calculate");
-    assert_eq!(editable.exports.function(root, "damage"), Some(damage));
+    assert_eq!(
+        editable.exports.function(root, "damage"),
+        Some(damage.clone())
+    );
     assert_eq!(
         editable.exports.function(root, "again::again::damage"),
         Some(damage)
@@ -280,29 +266,22 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
             .function(root, &format!("{}damage", "again::".repeat(64))),
         None
     );
-    let mir = verify_program(editable, &context, &Default::default()).unwrap();
+    let mir = verify_program(editable, &Default::default()).unwrap();
     let bytecode = lower_program_to_bytecode(&mir, &Default::default())
         .map(|program| program.into_unverified())
-        .unwrap()
-        .into_records();
+        .unwrap();
     let artifact =
-        KbcArtifact::from_program(bytecode, Default::default(), &context, &Default::default())
-            .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
-    let fresh = DefinitionContext::new().unwrap();
-    let artifact = KbcArtifact::from_bytes(&bytes)
-        .unwrap()
-        .import_into(&fresh, &Default::default())
-        .unwrap()
-        .into_records();
-    assert_eq!(bytes, artifact.to_bytes(&fresh.snapshot()).unwrap());
+        KbcArtifact::from_program(bytecode, Default::default(), &Default::default()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
+    let artifact = KbcArtifact::from_bytes(&bytes).unwrap();
+    assert_eq!(bytes, artifact.to_bytes().unwrap());
     let verified = artifact
-        .into_verified(&Default::default(), &fresh, &Default::default())
+        .into_verified(&Default::default(), &Default::default())
         .unwrap()
         .into_bytecode();
     let program = verified.program();
     let root = &program.modules[program.root.index()].identity;
-    assert_type_exports(&program.exports.namespaces[root], &fresh.snapshot());
+    assert_type_exports(&program.exports.namespaces[root]);
     let hidden = program
         .modules
         .iter()
@@ -334,16 +313,7 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
     }
     for name in ["generic", "unused"] {
         let declaration = program.exports.function(root, name).unwrap();
-        assert_eq!(
-            fresh
-                .snapshot()
-                .resolve(declaration)
-                .unwrap()
-                .last()
-                .unwrap()
-                .name,
-            name
-        );
+        assert_eq!(declaration.name().unwrap(), name);
         assert!(
             !verified.export_targets().contains_key(&declaration),
             "a declaration export must not fabricate a concrete callable slot"
@@ -355,7 +325,7 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
     );
     assert!(program.exports.function(root, "private_generic").is_none());
     assert!(program.exports.function(root, "main").is_none());
-    let entry = verified.export_targets()[&program.exports.entry.unwrap()];
+    let entry = verified.export_targets()[program.exports.entry.as_ref().unwrap()];
     assert_eq!(entry.module, program.root);
     assert_eq!(
         program.modules[entry.module.index()].functions[entry.function.index()].name,
@@ -367,26 +337,13 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
 fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
     let program = compiled();
     let bytes = encode_program(&program, &Default::default()).unwrap();
-    let context = DefinitionContext::new().unwrap();
     let bytecode = lower_program_to_bytecode(&program, &Default::default())
         .map(|program| program.into_unverified())
-        .unwrap()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
-    identity::collect(
-        &bytecode.modules.iter().collect::<Vec<_>>(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    verify_bytecode(&bytecode, &context.snapshot(), &Default::default()).unwrap();
+        .unwrap();
+    verify_bytecode(&bytecode, &Default::default()).unwrap();
     let raw = decode_program(&bytes, &Default::default())
         .unwrap()
-        .into_unverified()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+        .into_unverified();
     for corruption in 0..10 {
         let mut forged = raw.clone();
         let hidden = function(&forged, &["hidden"], "secret");
@@ -424,13 +381,9 @@ fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
                 );
             }
             5 => {
-                let absent = context
-                    .intern_child(
-                        context.intern_root(&forged.root).unwrap(),
-                        DefinitionKind::Function,
-                        "absent",
-                        0,
-                    )
+                let absent = DefinitionId::root(forged.root.clone())
+                    .unwrap()
+                    .child(DefinitionKind::Function, "absent", 0)
                     .unwrap();
                 forged
                     .exports
@@ -473,14 +426,9 @@ fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
                     .result = None;
             }
             8 => {
-                let definitions = context.snapshot();
-                let private = definitions
-                    .lookup_child(
-                        definitions.lookup_root(&forged.root).unwrap(),
-                        DefinitionKind::Function,
-                        "private_generic",
-                        0,
-                    )
+                let private = DefinitionId::root(forged.root.clone())
+                    .unwrap()
+                    .child(DefinitionKind::Function, "private_generic", 0)
                     .unwrap();
                 forged
                     .exports
@@ -525,8 +473,7 @@ fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
                 .semantic
                 .result = None;
         }
-        let error = verify_bytecode(&forged_bytecode, &context.snapshot(), &Default::default())
-            .unwrap_err();
+        let error = verify_bytecode(&forged_bytecode, &Default::default()).unwrap_err();
         if corruption == 6 {
             // The named inventory now rejects disagreement with public ABI before
             // executable flow or export binding can confer callable authority.
@@ -550,7 +497,7 @@ fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
                 "bytecode corruption {corruption}"
             );
         }
-        let error = verify_program(forged, &context, &Default::default()).unwrap_err();
+        let error = verify_program(forged, &Default::default()).unwrap_err();
         let expected = match corruption {
             6 => matches!(
                 error.kind,
@@ -573,7 +520,7 @@ fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
     let cancel = CancellationToken::default();
     cancel.cancel();
     assert!(matches!(
-        verify_program(raw, &context, &cancel).unwrap_err().kind,
+        verify_program(raw, &cancel).unwrap_err().kind,
         ProgramErrorKind::Cancelled
     ));
 }

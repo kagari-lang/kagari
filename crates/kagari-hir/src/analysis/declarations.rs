@@ -4,7 +4,6 @@ use crate::{
     analysis::{
         AnalysisDatabase,
         error::AnalysisError,
-        ownership,
         source_preparation::{self, ParsedModule, PreparedSource, SourcePreparer},
     },
     declarations::{Declaration, DeclarationId, Declarations},
@@ -14,7 +13,7 @@ use crate::{
     resolver::resolved::DeclarationNames,
 };
 
-use kagari_common::{cancellation::CancellationToken, identity::metadata::DefinitionMetadata};
+use kagari_common::cancellation::CancellationToken;
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
     identity::{FileId, Revision},
@@ -142,12 +141,11 @@ impl DeclarationSnapshot {
         &self.graph
     }
 
-    /// Finds a scoped identity in this retained declaration snapshot.
+    /// Finds a declaration in this retained declaration snapshot.
     pub fn declaration(&self, id: &DeclarationId) -> Option<&Declaration> {
-        self.files.values().find_map(|file| {
-            let id = ownership::locate(id, file.declarations().definitions())?;
-            file.declarations().get(&id)
-        })
+        self.files
+            .values()
+            .find_map(|file| file.declarations().get(id))
     }
 }
 
@@ -193,13 +191,7 @@ impl AnalysisDatabase {
         #[cfg(not(test))]
         let limits = None;
         let modules = lowered_files.values().map(|file| file.lowered.as_ref());
-        let graph = ModuleGraph::build_with_limits(
-            modules,
-            &self.definitions,
-            source.packages(),
-            cancel,
-            limits,
-        )?;
+        let graph = ModuleGraph::build_with_limits(modules, source.packages(), cancel, limits)?;
         self.finish_declarations(source.revision(), lowered_files, Arc::new(graph), cancel)
     }
 
@@ -221,22 +213,9 @@ impl AnalysisDatabase {
                 .imports_for(&unit)
                 .expect("declared module is in graph")
                 .clone();
-            let declared = declare_analysis(
-                lowered,
-                imports,
-                graph.catalog.clone(),
-                &self.definitions,
-                cancel,
-            )?;
+            let declared = declare_analysis(lowered, imports, graph.catalog.clone(), cancel)?;
             let mut diagnostics = declared.record.names.diagnostics.clone();
             diagnostics.extend(parsed.diagnostics().cloned());
-            let metadata =
-                DefinitionMetadata::checked(self.definitions.snapshot(), declared, cancel)?;
-            let definitions = metadata.definitions().clone();
-            let mut declared = metadata.into_records();
-            Arc::make_mut(&mut declared.record)
-                .declarations
-                .publish_definitions(definitions);
             let file = Arc::new(FileDeclarations {
                 parsed,
                 declared,

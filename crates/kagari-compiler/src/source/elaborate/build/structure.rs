@@ -209,7 +209,7 @@ impl Builder<'_, '_> {
                 _ => return Err(self.error(Some(span), "variant on non-constructor pattern")),
             };
             CheckedPatternKind::Variant {
-                declaration: *variant,
+                declaration: variant.clone(),
                 fields: self.positional_patterns(fields, facts.slots, span)?,
             }
         } else {
@@ -245,7 +245,7 @@ impl Builder<'_, '_> {
                     let mut checked = Vec::with_capacity(fields.len());
                     for (field, selected) in fields.into_iter().zip(selected) {
                         self.pattern(field.pattern)?;
-                        checked.push((*selected, field.pattern));
+                        checked.push((selected.clone(), field.pattern));
                     }
                     CheckedPatternKind::Struct(checked)
                 }
@@ -367,7 +367,9 @@ impl Builder<'_, '_> {
                     self.place(base)?;
                     CheckedPlaceKind::Field {
                         base,
-                        field: *self.require(facts.field, Some(span), "missing mutation field")?,
+                        field: self
+                            .require(facts.field, Some(span), "missing mutation field")?
+                            .clone(),
                     }
                 }
                 PlaceKind::Index { base, index } => {
@@ -383,7 +385,7 @@ impl Builder<'_, '_> {
                                 )?
                                 .clone(),
                             write: write.clone(),
-                            setter: *setter,
+                            setter: setter.clone(),
                         }
                     } else if let Some(read) = facts.index_read {
                         IndexWrite::ReadMethod(read.clone())

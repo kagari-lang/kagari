@@ -2,12 +2,10 @@ use super::{Probe, program, run};
 use super::{after_failure_source, array_i32, inspect_retained};
 use crate::authored_standard;
 use kagari_analyzer::AnalyzerQueries;
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::{
-    RuntimeConfig,
-    module::{ExecutableModule, entry::ProgramEntry},
-    native::conversion::context::ConversionContext,
+    RuntimeConfig, module::entry::ProgramEntry, native::conversion::context::ConversionContext,
 };
 
 #[cfg(test)]
@@ -17,14 +15,8 @@ use crate::tests::support::bytecode::reload_bytecode;
 use kagari_types::{declaration::module::ModuleDecl, language::Protocol};
 use std::sync::atomic::Ordering;
 
-fn next_method(owner: &ExecutableModule) -> DefinitionId {
-    let definitions = owner.definitions();
-    ModuleDecl::method_id(
-        Protocol::Iterator.definition(definitions).unwrap(),
-        "next",
-        definitions,
-    )
-    .unwrap()
+fn next_method() -> DefinitionId {
+    ModuleDecl::method_id(&Protocol::Iterator.definition(), "next").unwrap()
 }
 
 #[test]
@@ -96,7 +88,7 @@ fn callback_failure_consumes_once_and_releases_callback_and_iteration_scopes() {
         .execute_module(&loaded, "make", vm.execution_options())
         .unwrap()
         .return_value;
-    let next = next_method(&loaded);
+    let next = next_method();
     let error = vm
         .invoke_interface_method(&iterator, &next, &[])
         .unwrap_err();
@@ -143,7 +135,7 @@ fn map_invokes_the_selected_custom_source_and_releases_its_roots() {
         .execute_module(&loaded, "make", vm.execution_options())
         .unwrap()
         .return_value;
-    let next = next_method(&loaded);
+    let next = next_method();
     let observed = {
         let result = vm.invoke_interface_method(&iterator, &next, &[]).unwrap();
         ConversionContext::new(&mut vm, &loaded)
@@ -214,7 +206,7 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
     )
     .unwrap();
     let replacement = vm.select_program(&_old_program).unwrap();
-    let next = next_method(&old);
+    let next = next_method();
     drop(old);
     vm.collect_garbage().unwrap();
     assert!(vm.modules().loaded(old_key).is_some());
@@ -233,7 +225,7 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
         .return_value;
     let observed = {
         let result = vm
-            .invoke_interface_method(&fresh, &next_method(&replacement), &[])
+            .invoke_interface_method(&fresh, &next_method(), &[])
             .unwrap();
         ConversionContext::new(&mut vm, &replacement)
             .unwrap()

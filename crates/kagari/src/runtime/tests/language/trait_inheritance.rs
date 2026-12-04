@@ -9,7 +9,6 @@ use crate::{
     program::Compilation,
 };
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_source::source::SourceFile;
 use rstest::rstest;
@@ -20,20 +19,17 @@ mod diagnostics;
 mod lifecycle;
 mod linking;
 
-fn compile(source: &str) -> Result<DefinitionMetadata<BytecodeArtifact>, EmbeddingError> {
+fn compile(source: &str) -> Result<BytecodeArtifact, EmbeddingError> {
     standard_engine(Default::default()).compile_to_artifact(
         SourceFile::new("inheritance.kgr", source),
         ArtifactOptions::default(),
     )
 }
 
-fn execute(artifact: DefinitionMetadata<BytecodeArtifact>) {
+fn execute(artifact: BytecodeArtifact) {
     for (encoded, jit) in [(false, false), (true, false), (true, true)] {
         let artifact = if encoded {
-            BytecodeArtifact::from_bytes(
-                &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-            )
-            .unwrap()
+            BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
             artifact.clone()
         };
@@ -102,10 +98,7 @@ fn interpreter_execution(
     let context = ExecutionContext::default();
     for encoded in [false, true] {
         let artifact = if encoded {
-            BytecodeArtifact::from_bytes(
-                &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-            )
-            .unwrap()
+            BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
             artifact.clone()
         };
@@ -140,9 +133,7 @@ fn encoded_execution(
         )
     });
     let artifact = compile(&source).unwrap();
-    let artifact =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
+    let artifact = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     let context = ExecutionContext::default();
     let mut runtime = standard_engine(Default::default()).runtime(context.clone());
     let program_program =

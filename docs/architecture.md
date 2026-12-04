@@ -114,10 +114,9 @@ presentation, reference resolution and instruction rendering; CLI owns file IO,
 arguments, buffering, final flush and diagnostics.
 
 `kagari_bytecode::disassembly::PreparedDisassembly::from_bytes` reuses bounded KBC
-decoding, scope-preserving identity import and complete envelope/bytecode verification
-under current compatibility defaults. It owns an immutable `VerifiedBytecodeProgram`
-with its retained definition scope, a small header summary and a MIR-presence flag.
-Decoded envelopes, temporary import contexts and optional opaque MIR buffers are
+decoding and complete envelope/bytecode verification under current compatibility
+defaults. It owns an immutable `VerifiedBytecodeProgram`, a small header summary
+and a MIR-presence flag. The decoded envelope and optional opaque MIR buffer are
 released before preparation returns. It does not clone the whole verified program
 just to preserve the header, construct a runtime, install providers or depend on
 source analysis, compiler lowering, MIR interpretation or code generation. The CLI
@@ -244,16 +243,16 @@ their contracts, available executable applications, and the separate zero-argume
 root entry. Declaration discovery is not evidence that an application can execute.
 Bytecode carries the same graph through canonical encoding and identity traversal.
 Its verifier binds retained declarations to exact module/function slots and keeps
-those bindings with suspension evidence. Runtime import remaps graph and binding IDs
-together without rescanning names, preserving the supplying Program version.
+those bindings with suspension evidence. Runtime linking uses the retained graph
+and bindings without renaming declarations or changing the supplying Program version.
 `ExecutableModule::exported_function` resolves executable Program-root public paths
 even on a child executable handle; `exported_function_declaration` also resolves
 unspecialized declarations. `entry_function` separately retains the root entry.
 Reload retains existing module ABI/path checks and additionally compares public
 namespace/function paths and the separate entry signature. Function targets can
 change when the public paths and semantic parameter/result types remain compatible.
-Signatures enter one temporary identity context before comparison; nominal types
-are never compared by unrelated scoped ID numbers. Namespace equivalence joins
+Signature comparison uses canonical declaration names and checked reload
+correspondence for the declarations and binders involved. Namespace equivalence joins
 matching states, preserving cycles without flattening or product-graph expansion.
 Typed runtime `bind_function` consumes checked export evidence and retains a live
 call route; explicit declaration/application binding continues to consume installed
@@ -323,12 +322,12 @@ against explicitly supplied records. Module declaration validation also receives
 an explicit receiver-ownership lookup; installed declaration providers supply
 canonical ownership without an implicit standard-library fallback.
 
-Shared substitution, implementation matching and trait ancestry operate on scoped
-`DefinitionId` records. Pure substitution preserves caller/family binders and
-replaces one binder layer; it does not import identities or grant verification
-evidence. Scope validation and interface instantiation require the retained
-`DefinitionTable`. Bound substitution delegates merging and ordering to the shared
-canonical bound normalizer: if two parameters both become `i32`, their constraints
+Shared substitution, implementation matching and trait ancestry use canonical
+`DefinitionId` names. Pure substitution preserves caller/family binders and
+replaces one binder layer; it does not establish declaration membership or grant
+verification evidence. Interface instantiation uses the applicable declarations
+and proofs from its explicit environment. Bound substitution delegates merging and
+ordering to the shared canonical bound normalizer: if two parameters both become `i32`, their constraints
 merge and sort by exact definition identity, independently of ID allocation order.
 Source lowering, linked proofs and Native builders consume that same result.
 
@@ -346,10 +345,8 @@ maps for a closed batch. The SDK builder retains the installation, and
 `KagariEngine::native_installation()` exposes it independently of the frontend.
 Creating a runtime copies its checked registry into fresh runtime
 state instead of repeating module/dependency/callable validation. Construction
-supplies that registry before creating the Host registry, so both use the same
-append-only definition context. Replacing one after construction would split
-identity ownership. Loading and linking each executable still check its contracts
-against the installed entries.
+supplies the checked Native and Host registrations together. Loading and linking
+each executable still check its contracts against the recipient's installed entries.
 Subsequent registration remains transactional and local to that runtime.
 
 Registration records and Rust callback captures retain their existing shared
@@ -361,10 +358,9 @@ applications needing different captures must prepare different registrations.
 The SDK retains a baseline analysis database at engine construction.
 `KagariEngine::new_session(config)` starts with empty user sources and a clone of
 that baseline, not another session's user files or later settings. It also shares
-the sealed installation and any authored provider capture. Analysis clones share
-an append-only `DefinitionContext`, not a separate core input. They do not carry
-parses, previous HIR or checked source facts. Each request prepares fresh
-lowerings and checks the requested stages; a retained snapshot stays readable
+the sealed installation and any authored provider capture. Analysis clones carry
+settings, not parses, previous HIR or checked source facts. Each request prepares
+fresh lowerings and checks the requested stages; a retained snapshot stays readable
 through its own immutable records. See the
 [HIR query contract](architecture/hir.md#query-work-reuse-and-publication).
 
@@ -423,8 +419,8 @@ reachable declarations whose complete SourceUnit matches the prepared owner.
 The owner's constant prerequisites must have no error diagnostics, and the checked
 value type must match its declared/inferred type; recovery facts cannot become
 valid imported values. Each SourceDeclRef maps to the checked scalar and original
-Declaration, so aliases share canonical identity and navigation. Definition
-remapping visits both source keys and declaration sites; scalar payloads are not
+Declaration, so aliases share canonical identity and navigation. The retained
+source addresses are checked against their owners; scalar payloads are not
 reinterpreted from spelling.
 
 Both full and selected-body analysis evaluate constants from the request's inputs.
@@ -611,7 +607,7 @@ runtime models, a universal single-pass verifier or measured speedups.
 Runtime `VerifiedProgram` adopts this bytecode-owned seal and shares immutable code
 across runtime instances. Host bindings, heap state, authority and installed native
 handles remain local to each runtime. Editable bytecode extraction discards the
-seal while retaining the IDs and their immutable definition-table snapshot; decoded
+seal while retaining ordinary records and their declaration names; decoded
 or changed inputs are bounded, validated and sealed again. See
 [artifacts](spec/artifacts.md) and [module loading](spec/module-loading.md).
 
@@ -711,7 +707,7 @@ while these boundaries define continuing ownership.
 
 | Crate | Target responsibility |
 | --- | --- |
-| `kagari-common` | Spans, cooperative cancellation and portable/scoped definition identity, tables and mappings; no host or language API inventory |
+| `kagari-common` | Spans, cooperative cancellation, canonical declaration names and their portable dictionary codec; no host or language API inventory |
 | `kagari-types` | Source-independent types, signatures, traits, generic/member constraints, module declarations/docs, semantic role metadata, offline host schemas, numeric semantics and declaration-level checks |
 | `kagari-source` | Source documents/revisions, line indices, diagnostics, literal grammar and navigation provenance |
 | `kagari-package` | Package acquisition, graph resolution and capture of the selected project sources |
@@ -891,7 +887,7 @@ native consumers can use a prepared installation without parsing or acquiring so
 ### Module-owned authoring and preparation
 
 One `ModuleDefinition` owns a canonical module and a consumed recipe. Runtime's
-`ModuleSetBuilder` adopts external providers once into a shared definition context;
+`ModuleSetBuilder` retains the explicitly supplied provider catalog;
 owner-scoped drafts collect explicit signatures, proof facts, prose, storage and
 implementation associations. Same-batch type/trait/member references retain their
 expected scope/category/arity, not fabricated completed contracts. Semantic sealing
@@ -1004,8 +1000,8 @@ Without a frontend, use `kagari_stdlib::portable::installation(output, cancel)`
 from a direct stdlib dependency. `None` omits `std::io`; a supplied output sink is
 host-owned. `KagariEngine::new(config)` and `default()` install neither route.
 
-`NativeInstallation` owns the checked native registration closure and prepared
-host type/path maps in the same definition scope. Creating a runtime copies these
+`NativeInstallation` owns the checked Native registration closure and prepared
+Host type/path maps. Creating a runtime copies these
 facts into a fresh `HostRegistry` with independent identity, roots, dirty state and
 borrow tracking; it does not repeat registration preparation. Runtime construction
 owns this registry directly. Loading still validates each program's installed
@@ -1168,9 +1164,8 @@ a separate member-by-member type matcher. Each prepared member pairs its applied
 layout with the complete portable declaration identity resolved at preparation.
 Named construction reads the prepared final segment; portable VariantRef admission
 compares the full identity, including module, segment kinds and occurrences, before
-using that layout. Repeated construction no longer walks the definition table to
-recover names or hash a portable path back into an ID. Independently authored equal
-handles remain valid; same-spelled foreign members fail. Payload scope and generation
+using that layout. Repeated construction reads the retained member identity directly.
+Independently authored equal handles remain valid; same-spelled foreign members fail. Payload scope and generation
 still come from the applied layout, with existing owner and heap checks unchanged.
 These facts belong to TypeArgument's existing lazy member list, adding no separate
 global/call-site admission cache, frame field or executable root.
@@ -1343,19 +1338,18 @@ does not imply new native backend coverage.
 
 ## Definition identity ownership
 
-`ModuleIdentity` is portable across tables and runtimes. Clones share immutable
-storage: a `PackageId`, the concatenated UTF-8 path, and per-segment `u16` end
+`ModuleIdentity` names a module independently of any analysis or runtime. Clones
+share immutable storage: a `PackageId`, the concatenated UTF-8 path, and per-segment `u16` end
 offsets. Equality and ordering use package and segment values, not addresses.
 A cached hash accelerates in-memory map lookups; it is not a persistent
 fingerprint. See [module identity and limits](spec/module-loading.md#module-identity-and-package-roots).
 
-`identity::definition::DefinitionId` is an exact declaration name for authoring,
-lookups and diagnostics. It shares immutable parent nodes, compares by value, and
-cannot grant declaration membership. During FA01, published native declarations,
-HIR snapshots, checked MIR/bytecode and runtime metadata still use
-`identity::table::DefinitionId`: an eight-byte Copy handle with private process-local
-table and node indices. Neither bare ID has a Serde codec. Scoped owners still
-retain checked table prefixes and explicitly import identity-bearing records.
+[`DefinitionId`](../crates/kagari-common/src/identity/definition.rs) is the shared,
+immutable declaration name used by HIR, Native/Host declarations, contracts, MIR,
+bytecode and Runtime metadata. A root names a module; each child adds a kind, name
+and occurrence. Clones share the parent chain, but independently constructed equal
+names compare equal. Cached hashes and allocation identity are not persisted.
+Constructing a name checks its path limits, not whether it exists or is accessible.
 
 Graph nodes, namespace owners, dependency edges, checked source exports and
 compiler request/instance indexes use `ModuleIdentity`. `NamespaceCatalog` owns the
@@ -1365,78 +1359,69 @@ Source references require the matching file, revision and HIR arena. Definition
 roots do not register lexical module prefixes; the namespace catalog owns the
 actual hierarchy. Module order and reachability use the exact logical identities.
 
-`identity::wire` owns the canonical identity records and file-local references.
-MIR and KBC retain their existing representation and version identifiers.
-Compiler specialization rounds, source evaluation order and runtime generation
-pins are independent of this logical-module representation.
+### Membership and authority
 
-HIR records and shared semantic algorithms use fixed scoped IDs. Reference visitors
-validate retained fields and keys; ID-to-ID remappers rebuild reusable records in
-another context, rejecting collapsed keys and preserving cancellation and limits.
-Shared type, Native/Host declaration, contract, MIR, bytecode and artifact models
-have no identity representation parameter or direct semantic Serde implementation.
-Their scope visitors and ID-to-ID remappers are separate capabilities; vectors
-compose those capabilities without arbitrary representation rebinding. Callable
-proofs, layouts, Native imports and public ABI records use these fixed models.
-Flat codec records share bounded traversal without admitting path-based semantic
-models; only explicit wire records serialize file-local references. Type remapping
-helpers are private to the semantic owner. Common metadata exposes scope validation
-and ID-to-ID imports, with no arbitrary rebinding or whole-record path/file-reference
-projection. Protocol recognition and Host nominal validation require a retained
-table.
-Bytecode verification, linked executable proofs and Host contract validation use
-scoped records directly.
-Bytecode verification checks the complete input reference
-prefix before collecting implicit public declaration names; interning these names
-is separate from validating their ABI. KBC decoding returns scoped unverified
-records with their table, and editable extraction retains that identity ownership
-while discarding executable evidence. Source checking, editor queries and source
-specialization retain their definition scopes. HIR arenas/body handles and runtime
-generations/epochs remain separate safeguards.
+- **Source:** HIR resolves against the current namespace and declaration records.
+  `CheckedProgram` retains the root's checked module closure; compilation admission
+  checks referenced declarations in their owners and matches provider evidence to
+  the applicable dependencies. Equal names do not make a source address or body
+  fact usable in another lowering or analysis.
+- **Executable:** [MIR](../crates/kagari-mir/src/verify/ownership.rs) and
+  [bytecode](../crates/kagari-bytecode/src/program/identity.rs) check reference
+  membership against inventories derived from actual declaration records (including
+  members derived from their owners), not from layouts, imports or other uses.
+  Standalone bytecode checks local membership; standalone MIR checks its own
+  declarations and can defer foreign references when dependencies are declared.
+  Linked verification checks the supplying owner and its declaration inventory
+  against the referencing module's reachable dependency closure. Retained update
+  evidence uses the body placement's or authored recipe's closure, respectively;
+  the association between an authored source and a materialized body is checked
+  separately. Membership does not replace ABI, visibility, proof, or callable checks.
+- **Native/Host:** `ModuleDecl` and the Native catalog validate against actual local
+  declarations and explicitly supplied providers. An imported requirement is not
+  a declaration or a complete provider. Registration and linking check storage,
+  paths, signatures and bindings against the supplying records before publishing.
+- **Runtime:** Loading shares the immutable verified product and links it to the
+  recipient's providers and installation-owned state. Public paths use the verified
+  export graph; equal declaration names do not identify a product version, a
+  Runtime, or a live installation/generation. Prepared calls and types retain their
+  supplying evidence and still require ownership, borrow and generation checks.
+  Checked [publication correspondence](architecture/runtime/reload.md) can
+  transport selected declaration/binder keys between generations of one installation
+  without rewriting the executable or changing the supplying type provenance.
 
-Loaded modules in one program share its retained definition table. Public path
-queries resolve once against that table; inherent members, executable-entry
-evidence, constructor selection and nominal layout matching use IDs internally.
-An inherent member exposes its ID together with the retained table for explicit
-queries or exports. ID equality selects a declaration, not a supplying version:
-prepared calls still require closed type arguments, checked callable evidence,
-runtime ownership, borrow admission and generation-pinned receiver compatibility.
+For example, independently constructing the name `dep::Point` lets a verifier
+look up the same key, but does not make `Point` present. A linked caller must
+reach `dep`, and `dep` must actually declare `Point`. At execution, matching that
+name still cannot admit a receiver from another installation.
 
-Native `ModuleDecl` validation borrows its supplied identity table. Construction
-collects implicit declaration/member names only after checking the input reference
-scope and declaration count; validation never creates a replacement context.
-Trait implementation construction and contract checking share one scoped method
-projection. Merged bounds use exact semantic order, independent of ID allocation.
-Native catalog imports remap documentation keys and collect implicit method/variant
-names that are not necessarily present in the explicit reference closure. Neither
-operation grants declaration or executable authority. Native module editable
-extraction retains the scoped metadata and discards installation evidence.
+### Wire encoding and version identity
 
 Specialization seeds aggregate layout and implementation queues in exact definition
 order. Associated layout dependencies, callable requirements and collected Host
-type declarations use that same semantic ordering; numeric ID-key order is only
-internal storage order. This keeps layout/native slots and emitted bytes stable
-independent of scoped ID allocation order, without changing source expression
+type declarations use that same semantic ordering. This keeps layout/native slots
+and emitted bytes independent of name allocation order, without changing source expression
 traversal or evaluation order.
 
-Portable KBC/MIR data uses canonical exact tables and four-byte local references.
-Only referenced nodes and ancestors are emitted. Process table numbers, insertion
-order and unrelated interned nodes do not affect canonical bytes or fingerprints;
-ordered arguments, fields and instructions retain their semantic order. Decoding
-rejects invalid/foreign references, duplicate identities, forward/cyclic parents,
-paths above 64 segments and tables above one million records before semantic
-verification and executable adoption. Existing envelope and type limits still apply.
+[`identity::wire`](../crates/kagari-common/src/identity/wire.rs) retains the existing
+portable KBC/MIR identity dictionaries and four-byte file-local references; format
+and ABI identifiers are unchanged. Encoding collects referenced names and their
+ancestors in canonical order. Decoding rejects out-of-range references, duplicate
+identities, invalid parent order, paths above 64 segments and dictionaries above
+one million records. It resolves references to shared names and drops the temporary
+index. Dictionary entries do not declare anything, and decoding is not verification.
+Existing envelope and type limits still apply.
 
 The standalone type-set codec owns private flat node records containing file-local
 references. Encoding orders associated bindings by those references, including their
 paired value subtrees; ID allocation order is not wire order. Serde bounds the flat
 node/binding vectors, then explicit decoding checks shape, depth, canonical binding
-order and references while building scoped types. It creates no execution evidence.
+order and references while building semantic types. It creates no execution evidence.
 The type-set path does not instantiate the semantic type model with file references.
 
 Common native declarations, external type schemas and path requirements use the
 same codec-owned declaration/type records in KBC and portable MIR. Each codec
-visits the scoped reference closure and builds a canonical file table before
+visits the referenced names and builds a canonical file table before
 encoding. Decoding checks that table, resolves file references into IDs and checks
 bounded shapes before semantic verification. Fields, parameters, concrete trait
 arguments and path segments retain their contract order. There is no standalone
@@ -1449,7 +1434,7 @@ with declaration records at kagari-types. Signatures, constraints, trait members
 conversion/default applications and interface/inherent tables encode IDs through
 an explicit canonical table. Type expressions reuse the bounded flat WireType
 codec; nominal associated-output keys and values are encoded together in file-key
-order. Decoding resolves directly into scoped semantic facts without ABI validation
+order. Decoding resolves directly into semantic facts without ABI validation
 or executable evidence. Artifact and reload owners retain their verification and
 publication checks. The fingerprint API accepts specific program, module, artifact
 or public-item inputs rather than arbitrary representation-rebindable records.
@@ -1457,76 +1442,35 @@ or public-item inputs rather than arbitrary representation-rebindable records.
 KBC's private artifact wire records serve file encoding/decoding, encoded-size
 admission and program/module/artifact fingerprints. The same fixed records cover
 functions, instruction operands, interface tables, parent mappings and claimed
-verification summaries, composing the shared contract and Host codecs. Reference
-closure collection and conversion validate the supplied immutable scope before
-implicit declaration collection. Decoding returns unverified facts with their
-table; serialized summary flags grant no executable authority. Header/ABI, resource,
+verification summaries, composing the shared contract and Host codecs. Decoding
+returns unverified records; serialized summary flags grant no executable authority. Header/ABI, resource,
 content hash, graph and loader validation remain at the artifact owners.
 Native-input correspondence requests complete canonical program bytes from this
-wire owner through encode_program_facts, which checks the supplied scope, collection
-and encoded-byte bounds and cancellation. Both the sealed expected program and
+wire owner through `encode_program_facts`, which checks collection and encoded-byte
+bounds and cancellation. Both the sealed expected program and
 fresh MIR lowering use this same fixed conversion. Exact bytes, including floating
 payloads and debug origins, must match; fingerprints do not grant correspondence.
 
 MIR's codec owns fixed module/function/block/instruction records and composes the
 shared layout, Native callable, semantic-slot, module-ABI and Host records at their
 contract owners. It never serializes a semantic MIR model instantiated with file
-references. Encoding reads the verified owner's retained scope and validates the
-bounded wire shape before publishing bytes. Decoding resolves the canonical table
-into scoped unverified facts, explicitly imports them into the verifier context,
-and rebuilds all executable analyses. Shared Host wire conversions accept the
+references. Encoding reads the verified records and checks the bounded wire shape
+before publishing bytes. Decoding resolves the dictionary into unverified records;
+verification rebuilds executable analyses. Shared Host wire conversions accept the
 caller's cancellation token, including member and value-node traversal. Reference
 conversion, record shape checks and executable verification remain separate steps.
 
-Runtime preparation normalizes independent verified inputs into its own context
-while retaining exact immutable version identity and dependency versions.
-`VerifiedProgram` owns a private `Arc<VersionToken>` created at verification;
-`same_version` compares the root and token allocation identity. Clones and
-normalization preserve the token; independently prepared equal bytes do not.
-The token owns neither bytecode nor a definition snapshot and grants no execution
-authority. Source -> A -> B normalization imports from each input's current immutable
-scope, preserving destination references, exports, prepared execution facts and
-accepted-prefix checks. There is no original-only graph or `version_definitions`
-owner. Runtime/epoch admission and actual callable/native dependency leases remain
+`VerifiedProgram` owns a private `Arc<VersionToken>` created at verification.
+`same_version` compares the root and token allocation identity. Clones preserve
+the token; independently prepared equal bytes do not. The token owns no bytecode
+and grants no execution authority.
+authority. Runtime/epoch admission and actual callable/native dependency leases remain
 separate, as specified by the [module store](spec/runtime.md#module-store).
 
-Host registration shares that context with the Native catalog. Function and type
-inputs retain their own checked table until explicit adoption; installed lookup,
-reflection, method binding and path contracts use IDs. A type batch resolves all
-members against a candidate registry and publishes only after the complete batch
-passes validation. Failed adoption may intern identities but publishes no bindings.
-Path descriptor inputs combine scoped semantic segments with runtime-local physical
-type slots; their access, member, schema and canonical fingerprint checks remain
-separate from identity import. Exported Host interfaces retain a table, and foreign
-interfaces validate against their original snapshot before binding comparison.
-Loaded-module Host linking requires the runtime context. Registry replacement is
-not exposed through a mutable runtime accessor.
-
-Runtime/VM interface invocation takes a method ID from the receiver's retained
-execution generation. Explicit Native/storage type resolution likewise takes scoped
-types and checks every reference against the loaded module's immutable prefix before
-preparing type arguments. Later runtime interning cannot enlarge that prefix. External
-path queries resolve through the chosen table at their input boundary; these calls
-never import another scope implicitly. VM reload inputs retain DefinitionMetadata
-through staging and still undergo the runtime's ordinary verification/publication.
-
-Metadata with identity references is copied during contextual normalization;
-reference-free module records can retain their existing Arcs. Implicit public
-names are collected in the destination context by the same bytecode-owned identity
-collector used before verification. Code-image sharing across independent runtimes
-must not be inferred from token sharing. Definition table snapshots share their
-prefix storage, but appending while a snapshot is retained copies the table's
-index containers. The installation-scoped writer deliberately outlives individual
-runtimes and is shared by installation/session clones; independent installations
-provide independent identity lifetimes. Repeated names reuse records, whereas new
-names and retained historical prefixes retain storage until their owners release
-it. The [bounded retention measurements](performance-baseline.md#identity-domain-observations-and-decision)
-support retaining this model for the measured lifetime, not unlimited cheap churn.
-[Snapshot backing evidence](performance-baseline.md#common-owner-snapshot-backing-and-capacity-follow-up)
-separates current capacity, retained COW containers and actual backing release.
-Type/layout holders still retain their supplying program's immutable code after
-executable retirement; [R13](review.md#r13--type-and-layout-provenance-retains-retired-code)
-tracks that separate ownership split, not a new identity writer.
+Retained declaration names keep their own immutable ancestry, not a registry or
+an executable lease. Type/layout holders can still retain their supplying program's
+immutable code after executable retirement; [R13](review.md#r13--type-and-layout-provenance-retains-retired-code)
+tracks that separate ownership issue.
 
 ## Persistent module state
 
@@ -2167,8 +2111,8 @@ value locations, access direction, slots and portable layout IDs. These records
 keep the common instruction stream at 24 bytes. Concrete layouts bind directly to
 the admitted frame's exact version; scoped applications exit the cursor before
 layout preparation, with no operand-bank borrow held. Runtime-linked function
-records retain scoped field type arguments from normalized code; the shared verified
-execution table holds no runtime-local DefinitionIds. Both paths use the same checked
+records retain field type arguments with their supplying environments; the shared
+verified execution table holds no Runtime-local admission keys. Both paths use the same checked
 field storage. Eligible ordinary scalar fields transfer raw payloads directly to
 initialized scalar slots, omitting intermediate Value tags, managed-edge admission
 and generic bank conversion. Prepared slot/domain facts and the closed field codec
@@ -2733,7 +2677,7 @@ member omission or name exemption supplies eligibility.
 Generic and associated bounds directly contain nominal trait applications:
 `NominalType` in HIR and `NominalTy` in portable declarations. There is no separate
 builtin-constraint representation or wire tag. Shared canonical normalization
-preserves scoped identities, arguments and associated bindings; it does not grant
+preserves declaration identities, arguments and associated bindings; it does not grant
 trait proof authority. HIR resolves and selects operations, while source-free
 contract checking independently validates their applications and witnesses.
 

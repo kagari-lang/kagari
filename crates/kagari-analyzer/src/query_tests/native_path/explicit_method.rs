@@ -27,7 +27,7 @@ fn explicitly_declared_host_method_does_not_create_index_or_virtual_members() {
     let queries = file.queries();
     let offset = CLIENT.find("read_selected(").unwrap();
     let target = snapshot.queries().definition_at(root, offset).unwrap();
-    let expected = DeclarationId::Definition(file.definitions().lookup(&method_path).unwrap());
+    let expected = DeclarationId::Definition(method_path);
     assert_eq!(target.id, expected);
     assert_eq!(target.source_location(), location);
     let signature = queries.call_signature_at(offset).unwrap();

@@ -222,8 +222,7 @@ fn parked_program(runtime: &mut Runtime) -> InstalledProgram {
             ..Default::default()
         }],
     }
-    .metadata(runtime.host().definitions(), &Default::default())
-    .unwrap();
+    .build();
     load_bytecode(runtime, "parked", program).unwrap()
 }
 

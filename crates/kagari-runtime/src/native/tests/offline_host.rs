@@ -15,10 +15,7 @@ use kagari_bytecode::{
     instruction::ModuleSlot,
     program::BytecodeProgram,
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
-    scoped::DefinitionReferences, table::DefinitionTable,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
     callable::{CallableImplementation, MethodPolicy},
     declaration::{
@@ -42,19 +39,10 @@ use std::{
 };
 use support::native::{invoke::invoke, program::free_function_program};
 
-pub fn scoped<T>(definitions: &DefinitionTable, records: T) -> DefinitionMetadata<T>
-where
-    T: DefinitionReferences,
-{
-    DefinitionMetadata::checked(definitions.clone(), records, &Default::default()).unwrap()
-}
-
-fn declaration(context: &DefinitionContext, package: &str) -> DefinitionMetadata<ModuleDecl> {
+fn declaration(package: &str) -> ModuleDecl {
     let identity = ModuleIdentity::root(package);
-    let root = context.intern_root(&identity).unwrap();
-    let echo = context
-        .intern_child(root, DefinitionKind::Function, "echo", 0)
-        .unwrap();
+    let root = DefinitionId::root(identity.clone()).unwrap();
+    let echo = root.child(DefinitionKind::Function, "echo", 0).unwrap();
     let mut module = ModuleDecl::new(identity);
     module.functions.push(FnDecl {
         host_policy: Some(HostCallPolicy {
@@ -73,12 +61,12 @@ fn declaration(context: &DefinitionContext, package: &str) -> DefinitionMetadata
         }],
         return_type: Ty::Builtin(BuiltinType::I32),
     });
-    module.collect_definitions(context).unwrap();
-    scoped(&context.snapshot(), module)
+
+    module
 }
 
 fn bound(
-    declarations: DefinitionMetadata<ModuleDecl>,
+    declarations: ModuleDecl,
     callback: impl for<'call> Fn(
         &mut HostCallContext<'call>,
         &[ValueView<'call>],
@@ -103,28 +91,23 @@ fn bound(
     builder.finish()
 }
 
-fn artifact(program: DefinitionMetadata<BytecodeProgram>) -> DefinitionMetadata<KbcArtifact> {
-    let context = DefinitionContext::new().unwrap();
-    let program = program.import_into(&context, &Default::default()).unwrap();
-    let artifact = KbcArtifact::from_program(
-        program.into_records(),
+fn artifact(program: BytecodeProgram) -> KbcArtifact {
+    KbcArtifact::from_program(
+        program,
         ArtifactBuildOptions::default(),
-        &context,
         &Default::default(),
     )
-    .unwrap();
-    scoped(&context.snapshot(), artifact)
+    .unwrap()
 }
 
-fn encoded(declarations: &DefinitionMetadata<ModuleDecl>) -> Vec<u8> {
+fn encoded(declarations: &ModuleDecl) -> Vec<u8> {
     let artifact = artifact(free_function_program(declarations));
-    artifact.records().to_bytes(artifact.definitions()).unwrap()
+    artifact.to_bytes().unwrap()
 }
 
 #[test]
 fn module_load_and_reload_require_matching_bindings_before_publication() {
-    let context = DefinitionContext::new().unwrap();
-    let required = declaration(&context, "game");
+    let required = declaration("game");
     let bytecode = free_function_program(&required);
     let mut runtime = Runtime::default();
     assert!(load_bytecode(&mut runtime, "host", bytecode.clone()).is_err());
@@ -141,14 +124,14 @@ fn module_load_and_reload_require_matching_bindings_before_publication() {
     assert!(std::ptr::eq(&loaded.bytecode, &shared.bytecode));
     assert!(std::ptr::eq(&loaded.bytecode, &loaded.clone().bytecode));
     let before = runtime.resources().counters();
-    let (definitions, mut mismatch) = required.into_parts();
+    let mut mismatch = required;
     mismatch.functions[0]
         .host_policy
         .as_mut()
         .unwrap()
         .effects
         .may_mutate_host_state = true;
-    let mismatch = free_function_program(&scoped(&definitions, mismatch));
+    let mismatch = free_function_program(&mismatch);
     assert!(
         runtime
             .stage_reload_program(&loaded_program, None, mismatch.clone())
@@ -173,8 +156,7 @@ fn module_load_and_reload_require_matching_bindings_before_publication() {
 
 #[test]
 fn bound_slots_and_loaded_handles_reject_another_runtime() {
-    let context = DefinitionContext::new().unwrap();
-    let declaration = declaration(&context, "game");
+    let declaration = declaration("game");
     let module = bound(declaration.clone(), |_, args| Ok(args[0])).unwrap();
     let mut first = Runtime::default();
     let mut second = Runtime::default();
@@ -208,8 +190,7 @@ fn bound_slots_and_loaded_handles_reject_another_runtime() {
 
 #[test]
 fn callback_arguments_and_result_obey_the_declared_representation() {
-    let context = DefinitionContext::new().unwrap();
-    let declaration = declaration(&context, "game");
+    let declaration = declaration("game");
     let calls = Arc::new(AtomicUsize::new(0));
     let called = calls.clone();
     let module = bound(declaration.clone(), move |_, _| {
@@ -233,33 +214,20 @@ fn callback_arguments_and_result_obey_the_declared_representation() {
 
 #[test]
 fn offline_roundtrip_and_binding_link_do_not_run_callbacks() {
-    let context = DefinitionContext::new().unwrap();
-    let prior = context.snapshot();
-    let declaration = declaration(&context, "game");
+    let declaration = declaration("game");
     let program = free_function_program(&declaration);
     let encoded = encoded(&declaration);
     let decoded = KbcArtifact::from_bytes(&encoded).unwrap();
-    let target = DefinitionContext::new().unwrap();
-    let source = program.import_into(&target, &Default::default()).unwrap();
-    let imported = decoded.import_into(&target, &Default::default()).unwrap();
+
+    let source = &program;
+    let imported = decoded;
     assert_eq!(
-        imported.records().program.modules[0].native_declarations,
-        source.records().modules[0].native_declarations
+        imported.program.modules[0].native_declarations,
+        source.modules[0].native_declarations
     );
     assert_eq!(
-        imported.records().program.modules[0].native_imports,
-        source.records().modules[0].native_imports
-    );
-    assert!(
-        DefinitionMetadata::checked(prior, program.records().clone(), &Default::default()).is_err()
-    );
-    assert!(
-        DefinitionMetadata::checked(
-            target.snapshot(),
-            program.records().clone(),
-            &Default::default()
-        )
-        .is_err()
+        imported.program.modules[0].native_imports,
+        source.modules[0].native_imports
     );
     let calls = Arc::new(AtomicUsize::new(0));
     let called = calls.clone();
@@ -271,28 +239,20 @@ fn offline_roundtrip_and_binding_link_do_not_run_callbacks() {
     .unwrap()
     .install(&mut runtime)
     .unwrap();
-    let (definitions, decoded) = imported.into_parts();
-    let loaded_program = load_bytecode(
-        &mut runtime,
-        "offline",
-        scoped(&definitions, decoded.program),
-    )
-    .unwrap();
+    let decoded = imported;
+    let loaded_program = load_bytecode(&mut runtime, "offline", decoded.program).unwrap();
     let loaded = runtime.select_program(&loaded_program).unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_ne!(
+    assert_eq!(
         loaded.bytecode.native_imports[0].instance.declaration,
-        program.records().modules[0].native_imports[0]
-            .instance
-            .declaration
+        program.modules[0].native_imports[0].instance.declaration
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 #[test]
 fn linking_checks_identity_signature_borrow_and_effects() {
-    let context = DefinitionContext::new().unwrap();
-    let original = declaration(&context, "game");
+    let original = declaration("game");
     let mut runtime = Runtime::default();
     bound(original.clone(), |_, _| {
         panic!("linking must not invoke Rust")
@@ -300,9 +260,9 @@ fn linking_checks_identity_signature_borrow_and_effects() {
     .unwrap()
     .install(&mut runtime)
     .unwrap();
-    let mut changes = vec![declaration(&context, "another-provider")];
+    let mut changes = vec![declaration("another-provider")];
     for change in [0, 1, 2] {
-        let mut records = original.records().clone();
+        let mut records = original.clone();
         let function = &mut records.functions[0];
         match change {
             0 => function.params[0].ty = Ty::Builtin(BuiltinType::Bool),
@@ -317,49 +277,45 @@ fn linking_checks_identity_signature_borrow_and_effects() {
             }
             _ => unreachable!(),
         }
-        changes.push(scoped(original.definitions(), records));
+        changes.push(records);
     }
     for expected in changes {
         assert_ne!(encoded(&expected), encoded(&original));
         assert!(load_bytecode(&mut runtime, "mismatch", free_function_program(&expected)).is_err());
     }
-    let mut text = declaration(&context, "text").into_records();
+    let mut text = declaration("text");
     text.functions[0].params[0].ty = Ty::Builtin(BuiltinType::String);
-    let text = scoped(&context.snapshot(), text);
+
     bound(text.clone(), |_, _| panic!("linking must not invoke Rust"))
         .unwrap()
         .install(&mut runtime)
         .unwrap();
-    let (definitions, mut borrowed) = text.into_parts();
+    let mut borrowed = text;
     borrowed.functions[0].host_policy.as_mut().unwrap().passing[0] = HostPassingStyle::SharedBorrow;
     assert!(
         load_bytecode(
             &mut runtime,
             "borrow-mismatch",
-            free_function_program(&scoped(&definitions, borrowed))
+            free_function_program(&borrowed)
         )
         .is_err()
     );
-    let mut docs = original.records().clone();
-    let function = original
-        .records()
-        .native_declarations(original.definitions())
-        .unwrap()[0]
-        .declaration;
+    let mut docs = original.clone();
+    let function = original.native_declarations().unwrap()[0]
+        .declaration
+        .clone();
     docs.documentation
         .insert(function, "Updated help text".into());
-    let docs = scoped(original.definitions(), docs);
+
     assert_eq!(encoded(&docs), encoded(&original));
     load_bytecode(&mut runtime, "docs", free_function_program(&docs)).unwrap();
 }
 
 #[test]
 fn offline_encoding_is_canonical_and_rejects_invalid_input() {
-    let context = DefinitionContext::new().unwrap();
-    let original = declaration(&context, "game");
-    let other = DefinitionContext::new().unwrap();
-    declaration(&other, "unrelated");
-    let relocated = declaration(&other, "game");
+    let original = declaration("game");
+
+    let relocated = declaration("game");
     let first = encoded(&original);
     assert_eq!(first, encoded(&relocated));
     let mut trailing = first.clone();
@@ -372,34 +328,21 @@ fn offline_encoding_is_canonical_and_rejects_invalid_input() {
     let mut old_version = first;
     old_version[4..6].copy_from_slice(&0_u16.to_le_bytes());
     assert!(KbcArtifact::from_bytes(&old_version).is_err());
-    let (definitions, mut duplicate) = free_function_program(&original).into_parts();
+    let mut duplicate = free_function_program(&original);
     let module = &mut duplicate.modules[0];
     module
         .native_declarations
         .push(module.native_declarations[0].clone());
-    let duplicate = scoped(&definitions, duplicate);
-    let context = DefinitionContext::new().unwrap();
-    let duplicate = duplicate
-        .import_into(&context, &Default::default())
-        .unwrap();
-    assert!(
-        KbcArtifact::from_program(
-            duplicate.into_records(),
-            Default::default(),
-            &context,
-            &Default::default()
-        )
-        .is_err()
-    );
+
+    assert!(KbcArtifact::from_program(duplicate, Default::default(), &Default::default()).is_err());
 }
 
 #[test]
 fn invalid_registration_leaves_registry_unchanged() {
-    let context = DefinitionContext::new().unwrap();
-    let original = declaration(&context, "game");
-    let mut bad = original.records().clone();
+    let original = declaration("game");
+    let mut bad = original.clone();
     bad.functions[0].host_policy.as_mut().unwrap().passing[0] = HostPassingStyle::UniqueBorrow;
-    assert!(bound(scoped(original.definitions(), bad), |_, _| unreachable!()).is_err());
+    assert!(bound(bad, |_, _| unreachable!()).is_err());
     let mut runtime = Runtime::default();
     assert!(load_bytecode(&mut runtime, "missing", free_function_program(&original)).is_err());
     assert_eq!(runtime.modules().loaded_count(), 0);
@@ -422,26 +365,22 @@ fn invalid_registration_leaves_registry_unchanged() {
 
 #[test]
 fn immutable_configuration_contracts_are_portable_and_reject_shared_objects() {
-    let context = DefinitionContext::new().unwrap();
-    let pure = declaration(&context, "game");
-    let mut configuration = pure.records().clone();
+    let pure = declaration("game");
+    let mut configuration = pure.clone();
     configuration.functions[0]
         .host_policy
         .as_mut()
         .unwrap()
         .effects
         .may_read_immutable_configuration = true;
-    let configuration = scoped(pure.definitions(), configuration);
+
     assert_ne!(encoded(&pure), encoded(&configuration));
     let decoded = KbcArtifact::from_bytes(&encoded(&configuration)).unwrap();
-    let target = DefinitionContext::new().unwrap();
-    let decoded = decoded.import_into(&target, &Default::default()).unwrap();
-    let source = free_function_program(&configuration)
-        .import_into(&target, &Default::default())
-        .unwrap();
+
+    let source = free_function_program(&configuration);
     assert_eq!(
-        decoded.records().program.modules[0].native_declarations,
-        source.records().modules[0].native_declarations
+        decoded.program.modules[0].native_declarations,
+        source.modules[0].native_declarations
     );
     let mut runtime = Runtime::default();
     bound(pure, |_, _| panic!("effect mismatch must not call Rust"))
@@ -456,22 +395,18 @@ fn immutable_configuration_contracts_are_portable_and_reject_shared_objects() {
         )
         .is_err()
     );
-    let option = context.intern(&binding::option_declaration()).unwrap();
-    let root = context
-        .snapshot()
-        .lookup_root(&configuration.records().identity)
-        .unwrap();
-    let object = context
-        .intern_child(root, DefinitionKind::HostType, "Object", 0)
-        .unwrap();
+    let option = binding::option_declaration().clone();
+
+    let root = DefinitionId::root(configuration.identity.clone()).unwrap();
+    let object = root.child(DefinitionKind::HostType, "Object", 0).unwrap();
     let option_of = |argument| {
         Ty::Enum(NominalTy {
-            declaration: option,
+            declaration: option.clone(),
             arguments: vec![argument],
             associated_types: Default::default(),
         })
     };
-    let mut records = configuration.into_records();
+    let mut records = configuration;
     records.types.push(TypeDef {
         name: "Object".into(),
         kind: TypeDefKind::Host(HostTypePolicy {
@@ -484,7 +419,7 @@ fn immutable_configuration_contracts_are_portable_and_reject_shared_objects() {
         fields: vec![],
         variants: vec![],
     });
-    records.collect_definitions(&context).unwrap();
+
     for result in [
         Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32))),
         Ty::Tuple(vec![Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)))]),
@@ -492,14 +427,14 @@ fn immutable_configuration_contracts_are_portable_and_reject_shared_objects() {
     ] {
         let mut invalid = records.clone();
         invalid.functions[0].return_type = result;
-        assert!(invalid.validate(&|_| None, &context.snapshot()).is_err());
+        assert!(invalid.validate(&|_| None).is_err());
     }
     let mut invalid = records.clone();
     invalid.functions[0].params[0].ty = Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)));
-    assert!(invalid.validate(&|_| None, &context.snapshot()).is_err());
+    assert!(invalid.validate(&|_| None).is_err());
     records.functions[0].return_type = option_of(Ty::Tuple(vec![
         Ty::Builtin(BuiltinType::String),
         Ty::Builtin(BuiltinType::I32),
     ]));
-    records.validate(&|_| None, &context.snapshot()).unwrap();
+    records.validate(&|_| None).unwrap();
 }

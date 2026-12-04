@@ -1,7 +1,6 @@
 //! Library-authored collection equality and hashing over checked reads and callbacks.
 mod readers;
 use crate::foundation::comparison::operations::readers::{Cursor, Reader};
-use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_runtime::{
     error::RuntimeError,
     native::{
@@ -33,10 +32,9 @@ type Equality = SelectedMethod<(ScriptValue, ScriptValue), bool>;
 
 pub(crate) fn binding(
     shape: Shape,
-    declaration: &DefinitionMetadata<NativeDeclaration>,
+    declaration: &NativeDeclaration,
 ) -> NativeResult<NativeBinding> {
     let calls = declaration
-        .records()
         .callable_requirements
         .iter()
         .map(|required| SelectedCall::from_declaration(declaration, required))

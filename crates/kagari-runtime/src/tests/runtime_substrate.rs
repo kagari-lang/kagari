@@ -19,7 +19,6 @@ use crate::{
     },
 };
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
-use kagari_common::identity::map::DefinitionContext;
 
 use kagari_gc::{
     error::GcError,
@@ -132,7 +131,6 @@ fn explicit_roots_trace_script_objects_without_crossing_host_boundaries() {
 
 #[test]
 fn same_name_loads_have_independent_installations_and_runtime_instances() {
-    let context = DefinitionContext::new().unwrap();
     let mut runtime = Runtime::default();
     let first_program = load_bytecode(
         &mut runtime,
@@ -142,8 +140,7 @@ fn same_name_loads_have_independent_installations_and_runtime_instances() {
             root: ModuleRef::new(0),
             modules: vec![BytecodeModule::default()],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .unwrap();
     let first = runtime.select_program(&first_program).unwrap();
@@ -155,8 +152,7 @@ fn same_name_loads_have_independent_installations_and_runtime_instances() {
             root: ModuleRef::new(0),
             modules: vec![BytecodeModule::default()],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .unwrap();
     let second = runtime.select_program(&second_program).unwrap();

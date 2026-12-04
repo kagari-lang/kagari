@@ -261,9 +261,10 @@ deadlock nor regression; all 53 reorganized tests subsequently passed. Rebuild
 baseline and final binaries at their recorded revisions and compare them when the
 machine is idle, without overlapping compilation/probes or other test projects.
 
-Include retained metadata in that acceptance: forks share an append-only definition
-identity allocator for the baseline's lifetime. Query state is independent, but
-discarded sessions' interned identities can remain until their owner is dropped.
+Include retained metadata in that acceptance. In the measured baseline, forks
+shared an append-only identity allocator that could retain names from discarded
+sessions. This is historical; current lifetimes follow the
+[shared declaration-name model](architecture.md#definition-identity-ownership).
 The [reduced-load recheck](performance-baseline.md#focused-preparation-recheck-2026-10-11)
 ran nine selected tests twice, all passing, and compared the retained pre-change
 preparation probe with current code. Runtime construction fell from a 222.275 ms

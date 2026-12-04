@@ -6,12 +6,10 @@ use crate::{
     resolver::collect::resolve_names,
     tests::common::check_module,
 };
-use kagari_common::identity::map::DefinitionContext;
 use kagari_source::source::SourceFile;
 
 #[test]
 fn embedded_script_definitions_keep_bodies_fields_and_native_binding_separate() {
-    let context = DefinitionContext::new().unwrap();
     let source = SourceFile::new(
         "embedded.kgr",
         include_str!("../../../tests/fixtures/native/embedded-script.kgr"),
@@ -66,7 +64,7 @@ fn embedded_script_definitions_keep_bodies_fields_and_native_binding_separate() 
     assert_eq!(natives.len(), 1);
     assert_eq!(natives[0].name, "native_echo");
     let names = resolve_names(&lowered).unwrap().into_checked().unwrap();
-    let checked = check_module(&context, &lowered, &names);
+    let checked = check_module(&lowered, &names);
     assert!(
         checked.diagnostics().is_empty(),
         "{:?}",

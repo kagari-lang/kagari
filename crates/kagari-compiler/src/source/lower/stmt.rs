@@ -307,12 +307,13 @@ impl FunctionLowerer<'_, '_> {
             &self.protocol_method(Protocol::Iterator, 0)?,
             &[iterator],
         )?;
+        let option = self
+            .planner
+            .catalog
+            .enumeration(&binding::option_declaration())
+            .ok_or(MirLoweringError::MissingBinding("Option declaration"))?;
         let optional = TypeId::Enum(NominalType {
-            declaration: self
-                .planner
-                .definitions()
-                .lookup(&binding::option_declaration())
-                .ok_or(MirLoweringError::MissingBinding("Option declaration"))?,
+            declaration: option.id.clone(),
             arguments: vec![fact.item.clone()],
             associated_types: Default::default(),
         });

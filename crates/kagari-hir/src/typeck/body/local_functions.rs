@@ -51,7 +51,6 @@ impl BodyChecker<'_> {
                 &mut substitution,
                 self.cancel,
                 Some(inference::Context {
-                    definitions: self.declarations.definitions(),
                     aggregates: self.aggregates,
                     assumptions: &env.generic_bounds,
                 }),

@@ -1,7 +1,7 @@
 //! Source-independent public paths and the separate root entry capability.
 
-mod mapping;
 pub mod path;
+mod references;
 pub mod type_validation;
 pub mod wire;
 
@@ -17,10 +17,8 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity,
-        definition::DefinitionId as DeclarationName,
-        mapping::{DefinitionMappingError, check_cancel},
-        scoped::DefinitionReferences,
-        table::{DefinitionId, DefinitionTable},
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
 use kagari_types::{
@@ -81,7 +79,7 @@ impl ProgramExports {
             .resolve_public_path(root, path, PublicPathKind::Function)
             .ok()?
         {
-            PublicPathTarget::Function(declaration) => Some(declaration),
+            PublicPathTarget::Function(declaration) => Some(declaration.clone()),
             _ => None,
         }
     }
@@ -98,13 +96,12 @@ impl ProgramExports {
     pub fn validate(
         &self,
         root: &ModuleIdentity,
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
-        mut executable: impl FnMut(DefinitionId, bool) -> bool,
+        mut executable: impl FnMut(&DefinitionId, bool) -> bool,
         mut type_export: impl FnMut(&TypeExport) -> bool,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         self.check_shape(cancel)?;
-        let invalid = DefinitionMappingError::InvalidContract;
+        let invalid = DefinitionReferenceError::InvalidContract;
         let mut seen = HashSet::new();
         let mut pending = Vec::new();
         if !self.namespaces.is_empty() {
@@ -119,8 +116,8 @@ impl ProgramExports {
             pending.extend(namespace.modules.values());
             for id in namespace.functions.values() {
                 check_cancel(cancel)?;
-                free_function(*id, definitions)?;
-                if !executable(*id, false) {
+                free_function(id)?;
+                if !executable(id, false) {
                     return Err(invalid);
                 }
             }
@@ -128,7 +125,7 @@ impl ProgramExports {
                 check_cancel(cancel)?;
                 match export {
                     TypeExport::Declaration(id) => {
-                        let path = definitions.resolve(*id)?.to_name();
+                        let path = id;
                         if path.depth() != 1
                             || path.occurrence() != Some(0)
                             || !matches!(
@@ -146,8 +143,7 @@ impl ProgramExports {
                         }
                     }
                     TypeExport::Closed(ty) => {
-                        let valid =
-                            ty.is_concrete() && concrete_type_valid(ty, cancel, definitions);
+                        let valid = ty.is_concrete() && concrete_type_valid(ty, cancel);
                         check_cancel(cancel)?;
                         if !valid {
                             return Err(invalid);
@@ -163,8 +159,8 @@ impl ProgramExports {
         if seen.len() != self.namespaces.len() {
             return Err(invalid);
         }
-        if let Some(entry) = self.entry {
-            let path = free_function(entry, definitions)?;
+        if let Some(entry) = &self.entry {
+            let path = free_function(entry)?;
             if path.module() != root || path.name() != Some("main") || !executable(entry, true) {
                 return Err(invalid);
             }
@@ -175,11 +171,11 @@ impl ProgramExports {
     pub(super) fn check_shape(
         &self,
         cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
         let mut count = self.namespaces.len() + usize::from(self.entry.is_some());
         if count > MAX_EXPORT_RECORDS {
-            return Err(DefinitionMappingError::LimitExceeded);
+            return Err(DefinitionReferenceError::LimitExceeded);
         }
         for (identity, namespace) in &self.namespaces {
             check_cancel(cancel)?;
@@ -188,7 +184,7 @@ impl ProgramExports {
                 .and_then(|count| count.checked_add(namespace.functions.len()))
                 .and_then(|count| count.checked_add(namespace.types.len()))
                 .filter(|count| *count <= MAX_EXPORT_RECORDS)
-                .ok_or(DefinitionMappingError::LimitExceeded)?;
+                .ok_or(DefinitionReferenceError::LimitExceeded)?;
             if !identity.within_path_limit()
                 || identity.package().as_str().is_empty()
                 || identity.segments().any(|name| !valid_name(name))
@@ -203,7 +199,7 @@ impl ProgramExports {
                     .keys()
                     .any(|name| namespace.modules.contains_key(name))
             {
-                return Err(DefinitionMappingError::InvalidContract);
+                return Err(DefinitionReferenceError::InvalidContract);
             }
             for export in namespace.types.values() {
                 check_cancel(cancel)?;
@@ -214,7 +210,7 @@ impl ProgramExports {
                     TypeExport::OpenAlias { arity }
                         if *arity == 0 || *arity as usize > MAX_NESTED_RECORDS =>
                     {
-                        return Err(DefinitionMappingError::InvalidContract);
+                        return Err(DefinitionReferenceError::InvalidContract);
                     }
                     _ => {}
                 }
@@ -236,9 +232,8 @@ pub fn public_generic_function_matches(
     record: &NamedDeclaration,
     owner: &ModuleIdentity,
     items: &[PublicItem],
-    definitions: &DefinitionTable,
 ) -> bool {
-    let Ok(path) = free_function(record.declaration, definitions) else {
+    let Ok(path) = free_function(&record.declaration) else {
         return false;
     };
     let NamedContract::Function(function) = &record.contract else {
@@ -257,13 +252,12 @@ pub fn public_generic_function_matches(
 /// Match a public, non-generic script declaration against its semantic signature.
 /// Executable owners additionally check body existence and physical layout.
 pub fn public_function_matches(
-    id: DefinitionId,
+    id: &DefinitionId,
     owner: &ModuleIdentity,
     items: &[PublicItem],
     semantic: &impl FunctionTypeFacts,
-    definitions: &DefinitionTable,
 ) -> bool {
-    let Ok(path) = free_function(id, definitions) else {
+    let Ok(path) = free_function(id) else {
         return false;
     };
     let Some(function) = items.iter().find_map(|item| match item {
@@ -287,16 +281,13 @@ pub fn public_function_matches(
         && semantic.result() == Some(&function.return_type)
 }
 
-fn free_function(
-    id: DefinitionId,
-    definitions: &DefinitionTable,
-) -> Result<DeclarationName, DefinitionMappingError> {
-    let path = definitions.resolve(id)?.to_name();
+fn free_function(id: &DefinitionId) -> Result<&DefinitionId, DefinitionReferenceError> {
+    let path = id;
     if path.depth() != 1
         || path.kind() != Some(DefinitionKind::Function)
         || path.occurrence() != Some(0)
     {
-        return Err(DefinitionMappingError::InvalidContract);
+        return Err(DefinitionReferenceError::InvalidContract);
     }
     Ok(path)
 }
@@ -305,20 +296,19 @@ fn free_function(
 /// The graph validator checks its canonical root `main` identity; the executable
 /// owner checks its physical parameter count. Native declarations never grant this entry.
 pub fn entry_function_matches(
-    id: DefinitionId,
+    id: &DefinitionId,
     items: &[PublicItem],
     native: &[NativeDeclaration],
     semantic: &impl FunctionTypeFacts,
-    definitions: &DefinitionTable,
 ) -> bool {
-    let Ok(path) = free_function(id, definitions) else {
+    let Ok(path) = free_function(id) else {
         return false;
     };
     semantic.generic().is_none()
         && semantic.params().is_empty()
         && semantic.result().is_some()
-        && !native.iter().any(|record| record.declaration == id)
+        && !native.iter().any(|record| &record.declaration == id)
         && (!items.iter().any(
             |item| matches!(item, PublicItem::Function(record) if path.name() == Some(record.name.as_str())),
-        ) || public_function_matches(id, path.module(), items, semantic, definitions))
+        ) || public_function_matches(id, path.module(), items, semantic))
 }

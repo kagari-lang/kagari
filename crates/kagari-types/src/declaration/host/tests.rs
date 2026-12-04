@@ -26,13 +26,12 @@ use crate::{
 };
 use bincode::{DefaultOptions, Options};
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, mapping::DefinitionMappingError,
-    metadata::DefinitionMetadata, table::DefinitionTable, wire::PortableDefinitionTable,
+    DefinitionKind, ModuleIdentity, references::DefinitionReferenceError,
+    wire::PortableDefinitionTable,
 };
 use std::slice;
 
-fn fixture() -> (DefinitionContext, ModuleDecl) {
-    let context = DefinitionContext::new().unwrap();
+fn fixture() -> ModuleDecl {
     let mut module = ModuleDecl::new(ModuleIdentity::single_file("host_policy"));
     module.types.push(TypeDef {
         name: "Player".into(),
@@ -55,15 +54,10 @@ fn fixture() -> (DefinitionContext, ModuleDecl) {
             mutable: true,
         }],
     });
-    module.collect_definitions(&context).unwrap();
-    let root = context.snapshot().lookup_root(&module.identity).unwrap();
-    let player = context
-        .snapshot()
-        .lookup_child(root, DefinitionKind::HostType, "Player", 0)
+    let player = module
+        .definition(DefinitionKind::HostType, "Player")
         .unwrap();
-    let heal = context
-        .intern_child(root, DefinitionKind::Function, "heal", 0)
-        .unwrap();
+    let heal = module.definition(DefinitionKind::Function, "heal").unwrap();
     module.functions.push(FnDecl {
         host_policy: Some(HostCallPolicy {
             passing: vec![HostPassingStyle::UniqueBorrow, HostPassingStyle::Owned],
@@ -80,7 +74,7 @@ fn fixture() -> (DefinitionContext, ModuleDecl) {
         params: vec![
             Param {
                 name: "player".into(),
-                ty: Ty::Host(player),
+                ty: Ty::Host(player.clone()),
                 mutable: false,
             },
             Param {
@@ -91,70 +85,39 @@ fn fixture() -> (DefinitionContext, ModuleDecl) {
         ],
         return_type: Ty::Builtin(BuiltinType::I32),
     });
-    module.collect_definitions(&context).unwrap();
-    (context, module)
+    module
 }
 
-fn checked(function: &FnDecl, table: &DefinitionTable) -> bool {
-    let CallableImplementation::Native(id) = function.implementation else {
+fn checked(function: &FnDecl) -> bool {
+    let CallableImplementation::Native(id) = &function.implementation else {
         return false;
     };
-    function_valid(
-        function,
-        id,
-        &Parameters::new(),
-        None,
-        &Default::default(),
-        table,
-    ) && validate_native_declarations(
-        slice::from_ref(&NativeDeclaration {
-            path_operation: None,
-            declaration: id,
-            function: function.clone(),
-            concrete_result: None,
-            callable_requirements: vec![],
-        }),
-        table.resolve(id).unwrap().module(),
-        table,
-        &Default::default(),
-    )
-    .is_ok()
+    function_valid(function, id, &Parameters::new(), None, &Default::default())
+        && validate_native_declarations(
+            slice::from_ref(&NativeDeclaration {
+                path_operation: None,
+                declaration: id.clone(),
+                function: function.clone(),
+                concrete_result: None,
+                callable_requirements: vec![],
+            }),
+            id.module(),
+            &Default::default(),
+        )
+        .is_ok()
 }
 
 #[test]
-fn host_policy_records_round_trip_and_remap_without_second_signatures() {
-    let (context, module) = fixture();
-    let definitions = context.snapshot();
+fn host_policy_records_round_trip_without_second_signatures() {
+    let module = fixture();
     let cancel = Default::default();
-    module.validate(&|_| None, &definitions).unwrap();
-    assert!(checked(&module.functions[0], &definitions));
-    let metadata =
-        DefinitionMetadata::checked(definitions.clone(), module.clone(), &cancel).unwrap();
-    let destination = DefinitionContext::new().unwrap();
-    let adopted = metadata.import_into(&destination, &cancel).unwrap();
-    adopted
-        .records()
-        .validate(&|_| None, adopted.definitions())
+    module.validate(&|_| None).unwrap();
+    assert!(checked(&module.functions[0]));
+    let heal = module.definition(DefinitionKind::Function, "heal").unwrap();
+    let player = module
+        .definition(DefinitionKind::HostType, "Player")
         .unwrap();
-    assert!(checked(
-        &adopted.records().functions[0],
-        adopted.definitions()
-    ));
-    assert_eq!(
-        module.compiler_input_bytes(&definitions, &cancel).unwrap(),
-        adopted
-            .records()
-            .compiler_input_bytes(adopted.definitions(), &cancel)
-            .unwrap()
-    );
-    let root = definitions.lookup_root(&module.identity).unwrap();
-    let heal = definitions
-        .lookup_child(root, DefinitionKind::Function, "heal", 0)
-        .unwrap();
-    let player = definitions
-        .lookup_child(root, DefinitionKind::HostType, "Player", 0)
-        .unwrap();
-    let encoding = definitions.encode([heal, player]).unwrap();
+    let encoding = PortableDefinitionTable::encode([&heal, &player]).unwrap();
     let type_record = TypeDefRecord::encode(&module.types[0], &encoding, &cancel).unwrap();
     let function_record = FnDeclRecord::encode(&module.functions[0], &encoding, &cancel).unwrap();
     let bytes = DefaultOptions::new()
@@ -169,9 +132,9 @@ fn host_policy_records_round_trip_and_remap_without_second_signatures() {
     let ty = type_record.decode(&decoding, &cancel).unwrap();
     let function = function_record.decode(&decoding, &cancel).unwrap();
     assert_eq!(ty, module.types[0]);
-    assert_eq!(function.host_policy, module.functions[0].host_policy);
-    assert!(checked(&function, &decoding.table));
-    let mut changed = module;
+    assert_eq!(function, module.functions[0]);
+    assert!(checked(&function));
+    let mut changed = module.clone();
     changed.types[0].fields[0]
         .host_policy
         .as_mut()
@@ -179,38 +142,30 @@ fn host_policy_records_round_trip_and_remap_without_second_signatures() {
         .readable = false;
     assert!(!aggregate_shape_valid(&changed.types[0], &cancel));
     assert_ne!(
-        changed.compiler_input_bytes(&definitions, &cancel).unwrap(),
-        metadata
-            .records()
-            .compiler_input_bytes(&definitions, &cancel)
-            .unwrap()
+        changed.compiler_input_bytes(&cancel).unwrap(),
+        module.compiler_input_bytes(&cancel).unwrap()
     );
 }
 
 #[test]
 fn explicit_call_contract_uses_segment_order_and_checks_the_writable_leaf() {
-    let (context, mut module) = fixture();
-    let definitions = context.snapshot();
+    let mut module = fixture();
     let player = module
-        .definition(DefinitionKind::HostType, "Player", &definitions)
+        .definition(DefinitionKind::HostType, "Player")
         .unwrap();
-    let heal = module
-        .definition(DefinitionKind::Function, "heal", &definitions)
-        .unwrap();
-    let hp = definitions
-        .lookup_child(player, DefinitionKind::Field, "hp", 0)
-        .unwrap();
+    let heal = module.definition(DefinitionKind::Function, "heal").unwrap();
+    let hp = player.child(DefinitionKind::Field, "hp", 0).unwrap();
     let index = |slot, ty| {
         HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
             slot,
-            collection: Ty::Host(player),
-            result: Ty::Host(player),
+            collection: Ty::Host(player.clone()),
+            result: Ty::Host(player.clone()),
             index: Ty::Builtin(ty),
             access: PathAccess::ReadWrite,
         })
     };
     let path = HostPathDeclaration {
-        root: player,
+        root: player.clone(),
         access: PathAccess::ReadWrite,
         schema_epoch: 7,
         segments: vec![
@@ -236,45 +191,34 @@ fn explicit_call_contract_uses_segment_order_and_checks_the_writable_leaf() {
             path: path.clone(),
         },
     );
-    assert!(module.validate(&|_| None, &definitions).is_err());
+    assert!(module.validate(&|_| None).is_err());
     module.paths.push(path);
     let cancel = Default::default();
-    let bytes = module.compiler_input_bytes(&definitions, &cancel).unwrap();
+    let bytes = module.compiler_input_bytes(&cancel).unwrap();
     let mut omitted = module.clone();
     omitted.path_operations.clear();
-    assert_ne!(
-        bytes,
-        omitted.compiler_input_bytes(&definitions, &cancel).unwrap()
-    );
-    let foreign = DefinitionContext::new().unwrap();
-    let adopted = DefinitionMetadata::checked(definitions.clone(), module.clone(), &cancel)
-        .unwrap()
-        .import_into(&foreign, &cancel)
-        .unwrap();
-    adopted
-        .records()
-        .validate(&|_| None, adopted.definitions())
-        .unwrap();
-    assert_eq!(
-        bytes,
-        adopted
-            .records()
-            .compiler_input_bytes(adopted.definitions(), &cancel)
-            .unwrap()
-    );
-    module.validate(&|_| None, &definitions).unwrap();
-    let declaration = module
-        .native_declarations(&definitions)
-        .unwrap()
-        .pop()
-        .unwrap();
+    assert_ne!(bytes, omitted.compiler_input_bytes(&cancel).unwrap());
+    module.validate(&|_| None).unwrap();
+    let declaration = module.native_declarations().unwrap().pop().unwrap();
     let schemas = [TypeDeclaration {
-        declaration: player,
+        declaration: player.clone(),
         definition: module.types[0].clone(),
     }];
-    let check = |decl: &NativeDeclaration| decl.validate_path_operation(&schemas, &definitions);
+    let check = |decl: &NativeDeclaration| decl.validate_path_operation(&schemas);
     check(&declaration).unwrap();
-    let invalid = Err(DefinitionMappingError::InvalidContract);
+    let invalid = Err(DefinitionReferenceError::InvalidContract);
+    let mut absent_field = declaration.clone();
+    *absent_field
+        .path_operation
+        .as_mut()
+        .unwrap()
+        .path
+        .segments
+        .last_mut()
+        .unwrap() = HostPathSegmentDeclaration::Field(
+        player.child(DefinitionKind::Field, "unbacked", 0).unwrap(),
+    );
+    assert_eq!(check(&absent_field), invalid);
     let mut wrong = declaration.clone();
     wrong.function.params.swap(1, 2);
     assert_eq!(check(&wrong), invalid);
@@ -307,35 +251,25 @@ fn explicit_call_contract_uses_segment_order_and_checks_the_writable_leaf() {
     let mut concat = declaration;
     concat.function.params[3].ty = Ty::Builtin(BuiltinType::String);
     concat.function.return_type = Ty::Builtin(BuiltinType::String);
-    assert_eq!(
-        concat.validate_path_operation(&string_leaf, &definitions),
-        invalid
-    );
+    assert_eq!(concat.validate_path_operation(&string_leaf), invalid);
 }
 
 #[test]
 fn whole_path_write_traverses_only_a_readable_object_val() {
-    let (context, module) = fixture();
-    let table = context.snapshot();
+    let module = fixture();
     let player = module
-        .definition(DefinitionKind::HostType, "Player", &table)
+        .definition(DefinitionKind::HostType, "Player")
         .unwrap();
     let mut schema = TypeDeclaration {
-        declaration: player,
+        declaration: player.clone(),
         definition: module.types[0].clone(),
     };
-    let hp = HostPathSegmentDeclaration::Field(
-        table
-            .lookup_child(player, DefinitionKind::Field, "hp", 0)
-            .unwrap(),
-    );
+    let hp =
+        HostPathSegmentDeclaration::Field(player.child(DefinitionKind::Field, "hp", 0).unwrap());
     let baseline = HostPathSegmentDeclaration::Field(
-        context
-            .intern_child(player, DefinitionKind::Field, "baseline", 0)
-            .unwrap(),
+        player.child(DefinitionKind::Field, "baseline", 0).unwrap(),
     );
-    let table = context.snapshot();
-    let object = Ty::Host(player);
+    let object = Ty::Host(player.clone());
     let scalar = Ty::Builtin(BuiltinType::I32);
     schema.definition.fields.push(FieldDef {
         name: "baseline".into(),
@@ -349,24 +283,24 @@ fn whole_path_write_traverses_only_a_readable_object_val() {
     });
     let check = |schema: &TypeDeclaration, segments, writable| {
         let mut path = HostPathDeclaration {
-            root: player,
+            root: player.clone(),
             segments,
             access: PathAccess::ReadOnly,
             schema_epoch: 0,
         };
-        let mut contract = path.contract(slice::from_ref(schema), &table).unwrap();
-        let read = contract.fingerprint(&table).unwrap();
+        let mut contract = path.contract(slice::from_ref(schema)).unwrap();
+        let read = contract.fingerprint().unwrap();
         contract.access = PathAccess::ReadWrite;
         path.access = PathAccess::ReadWrite;
-        let resolved = path.contract(slice::from_ref(schema), &table);
+        let resolved = path.contract(slice::from_ref(schema));
         if writable {
             assert_eq!(resolved.unwrap(), contract);
-            assert_ne!(contract.fingerprint(&table).unwrap(), read);
+            assert_ne!(contract.fingerprint().unwrap(), read);
         } else {
-            assert_eq!(resolved, Err(DefinitionMappingError::InvalidContract));
+            assert_eq!(resolved, Err(DefinitionReferenceError::InvalidContract));
             assert_eq!(
-                contract.fingerprint(&table),
-                Err(DefinitionMappingError::InvalidContract)
+                contract.fingerprint(),
+                Err(DefinitionReferenceError::InvalidContract)
             );
         }
     };
@@ -414,14 +348,9 @@ fn whole_path_write_traverses_only_a_readable_object_val() {
 
 #[test]
 fn host_policy_checks_unused_inherited_binders_on_the_executable_template() {
-    let (context, mut module) = fixture();
-    let root = context.snapshot().lookup_root(&module.identity).unwrap();
-    let owner = context
-        .intern_child(root, DefinitionKind::Trait, "Service", 0)
-        .unwrap();
-    let id = context
-        .intern_child(owner, DefinitionKind::Method, "heal", 0)
-        .unwrap();
+    let mut module = fixture();
+    let owner = module.definition(DefinitionKind::Trait, "Service").unwrap();
+    let id = owner.child(DefinitionKind::Method, "heal", 0).unwrap();
     let mut method = module.functions.remove(0);
     method.implementation = CallableImplementation::Native(id);
     module.traits.push(TraitDef {
@@ -434,12 +363,10 @@ fn host_policy_checks_unused_inherited_binders_on_the_executable_template() {
         associated_consts: vec![],
         conversion_adapter: None,
     });
-    let table = context.snapshot();
     let check = |module: &ModuleDecl| {
         validate_native_declarations(
-            &module.native_declarations(&table).unwrap(),
+            &module.native_declarations().unwrap(),
             &module.identity,
-            &table,
             &Default::default(),
         )
     };
@@ -459,33 +386,32 @@ fn host_policy_rejects_invalid_borrow_access_and_immutable_configuration_shapes(
         .unwrap_err()
         .to_string();
     assert!(error.contains("nested declaration"), "{error}");
-    let (context, module) = fixture();
-    let table = context.snapshot();
+    let module = fixture();
     let original = &module.functions[0];
     let mut function = original.clone();
     function.host_policy = None;
-    assert!(!checked(&function, &table));
+    assert!(!checked(&function));
     function.params[0].ty = Ty::Tuple(vec![function.params[0].ty.clone()]);
-    assert!(!checked(&function, &table));
+    assert!(!checked(&function));
     function = original.clone();
     function.params[1].name = function.params[0].name.clone();
-    assert!(!checked(&function, &table));
+    assert!(!checked(&function));
     function = original.clone();
     function.host_policy.as_mut().unwrap().passing.pop();
-    assert!(!checked(&function, &table));
+    assert!(!checked(&function));
     function = original.clone();
     function.host_policy.as_mut().unwrap().passing[1] = HostPassingStyle::UniqueBorrow;
-    assert!(!checked(&function, &table));
+    assert!(!checked(&function));
     function.params[1].ty = Ty::Builtin(BuiltinType::String);
     function.host_policy.as_mut().unwrap().passing[1] = HostPassingStyle::SharedBorrow;
-    assert!(checked(&function, &table));
+    assert!(checked(&function));
     function
         .host_policy
         .as_mut()
         .unwrap()
         .effects
         .may_read_immutable_configuration = true;
-    assert!(!checked(&function, &table));
+    assert!(!checked(&function));
     function
         .host_policy
         .as_mut()
@@ -493,16 +419,16 @@ fn host_policy_rejects_invalid_borrow_access_and_immutable_configuration_shapes(
         .passing
         .fill(HostPassingStyle::Owned);
     function.params[0].ty = Ty::Builtin(BuiltinType::I32);
-    assert!(checked(&function, &table));
+    assert!(checked(&function));
     function.params[0].ty = Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)));
-    assert!(!checked(&function, &table));
-    let option = context.intern(&binding::option_declaration()).unwrap();
+    assert!(!checked(&function));
+    let option = binding::option_declaration();
     function.params[0].ty = Ty::Enum(NominalTy {
         declaration: option,
         arguments: vec![Ty::Builtin(BuiltinType::I32)],
         associated_types: Default::default(),
     });
-    assert!(checked(&function, &context.snapshot()));
+    assert!(checked(&function));
     let mut ordinary = module.types[0].clone();
     ordinary.kind = TypeDefKind::Struct;
     assert!(!aggregate_shape_valid(&ordinary, &Default::default()));

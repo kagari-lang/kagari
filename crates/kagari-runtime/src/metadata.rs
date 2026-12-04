@@ -1,5 +1,5 @@
 use crate::{error::RuntimeError, reload::ModuleEpoch};
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_types::{
     declaration::{TypeDef, VariantShape, host::PathAccess},
     ty::Ty,

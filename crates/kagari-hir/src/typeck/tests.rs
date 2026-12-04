@@ -2,25 +2,18 @@
 
 use crate::{
     hir::ids::{LoweringId, ParamId},
-    tests::common::import_facts,
     typeck::ModuleSignatures,
 };
-use kagari_common::identity::{map::DefinitionContext, table::DefinitionTable};
 
 impl ModuleSignatures {
     pub(crate) fn assert_same_source_facts(
         &self,
-        definitions: &DefinitionTable,
         other: &Self,
-        other_definitions: &DefinitionTable,
+
         arena: LoweringId,
         other_arena: LoweringId,
     ) {
-        let context = DefinitionContext::new().unwrap();
-        let left = import_facts(self, definitions, &context);
-        let right = import_facts(other, other_definitions, &context);
-        let this = left.records();
-        let other = right.records();
+        let this = self;
         let mut functions = this.functions.clone();
         for function in &mut functions {
             for param in &mut function.params {
@@ -36,12 +29,7 @@ impl ModuleSignatures {
         assert_eq!(functions, other.functions);
         assert_eq!(this.type_bounds, other.type_bounds);
         assert_eq!(this.statics, other.statics);
-        this.type_table.assert_same_source_facts(
-            left.definitions(),
-            &other.type_table,
-            right.definitions(),
-            arena,
-            other_arena,
-        );
+        this.type_table
+            .assert_same_source_facts(&other.type_table, arena, other_arena);
     }
 }

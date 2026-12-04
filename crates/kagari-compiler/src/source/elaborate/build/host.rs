@@ -3,7 +3,7 @@
 
 use super::Builder;
 use crate::source::elaborate::{ElaborationError, model::HostFields};
-use kagari_common::{identity::table::DefinitionId, span::Span};
+use kagari_common::{identity::definition::DefinitionId, span::Span};
 use kagari_hir::{
     hir::{
         expr::ExprKind,
@@ -29,7 +29,7 @@ impl Builder<'_, '_> {
             |node| {
                 self.input
                     .expression_facts(node)
-                    .map(|f| (f.field.copied(), f.ty))
+                    .map(|f| (f.field.cloned(), f.ty))
             },
         )
     }
@@ -49,7 +49,7 @@ impl Builder<'_, '_> {
             |node| {
                 self.input
                     .place_facts(node)
-                    .map(|f| (f.field.copied(), f.ty))
+                    .map(|f| (f.field.cloned(), f.ty))
             },
         )
     }

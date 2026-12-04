@@ -148,7 +148,7 @@ impl Runtime {
         supplied.extend(operations);
         let operations = supplied;
         let mut binders = EnvironmentRecord::new(
-            view.proof_implementation().definitions(),
+            view.proof_implementation(),
             view.type_parameters().to_vec(),
             arguments.values().to_vec(),
         )?;
@@ -201,7 +201,7 @@ impl Runtime {
             None
         } else {
             let mut environment = EnvironmentRecord::new(
-                view.proof_implementation().definitions(),
+                view.proof_implementation(),
                 view.entry_parameters().to_vec(),
                 self.type_arguments(
                     view.proof_implementation(),

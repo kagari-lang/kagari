@@ -14,11 +14,8 @@ use kagari_bytecode::{
 
 #[test]
 fn char_constants_keep_distinct_pool_domains_and_slot_types() {
-    let context = DefinitionContext::new().unwrap();
-    let bytecode = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok("fn main() -> (char, char, u32, String) { ('A', 'A', 65u32, \"A\") }"),
-    );
+    let bytecode =
+        common::bytecode_ok("fn main() -> (char, char, u32, String) { ('A', 'A', 65u32, \"A\") }");
     let module = &bytecode.modules[bytecode.root.index()];
     assert_eq!(
         module
@@ -36,14 +33,14 @@ fn char_constants_keep_distinct_pool_domains_and_slot_types() {
             .iter()
             .any(|function| function.metadata.slots.contains(&ValueType::Char))
     );
-    verify_program(&bytecode, &context.snapshot(), &Default::default()).unwrap();
+    verify_program(&bytecode, &Default::default()).unwrap();
     let mut invalid = bytecode.clone();
     for constant in &mut invalid.modules[bytecode.root.index()].constants {
         if matches!(constant, ConstantOperand::Char(_)) {
             *constant = ConstantOperand::I64(65);
         }
     }
-    assert!(verify_program(&invalid, &context.snapshot(), &Default::default()).is_err());
+    assert!(verify_program(&invalid, &Default::default()).is_err());
 }
 
 #[test]
@@ -63,7 +60,7 @@ fn string_literals_decode_once_into_bytecode_constants() {
     ] {
         let source = format!("fn main() -> String {{ {literal} }}");
         let bytecode = common::bytecode_ok(&source);
-        let program = bytecode.records();
+        let program = bytecode;
         let root = &program.modules[program.root.index()];
         assert!(
             root.constants
@@ -78,7 +75,7 @@ fn interpolated_text_escapes_reach_bytecode_without_redecoding() {
     let bytecode = common::bytecode_ok(
         r#"fn main(value: i32) -> String { "\u{7B}{value}\u{7D} {{literal}} \\n" }"#,
     );
-    let program = bytecode.records();
+    let program = bytecode;
     let root = &program.modules[program.root.index()];
     for expected in ["{", "} {literal} \\n"] {
         assert!(
@@ -91,11 +88,7 @@ fn interpolated_text_escapes_reach_bytecode_without_redecoding() {
 
 #[test]
 fn lowers_function_metadata_into_bytecode() {
-    let context = DefinitionContext::new().unwrap();
-    let bytecode = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok("fn add(a: i32, b: i32) -> i32 { val c = a + b; c }"),
-    );
+    let bytecode = common::bytecode_ok("fn add(a: i32, b: i32) -> i32 { val c = a + b; c }");
     let function = &bytecode.modules[bytecode.root.index()].functions[0];
 
     assert_eq!(function.id, FunctionRef::new(0));
@@ -137,13 +130,9 @@ fn lowers_function_metadata_into_bytecode() {
 
 #[test]
 fn lowers_debugger_metadata_into_bytecode() {
-    let context = DefinitionContext::new().unwrap();
-    let bytecode = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok_with_io(include_str!(
-            "../../../tests/fixtures/debug-native-call.kgr"
-        )),
-    );
+    let bytecode = common::bytecode_ok_with_io(include_str!(
+        "../../../tests/fixtures/debug-native-call.kgr"
+    ));
     let function = &bytecode.modules[bytecode.root.index()].functions[0];
     let debug = &function.metadata.debug;
 
@@ -218,9 +207,8 @@ fn lowers_debugger_metadata_into_bytecode() {
 
 #[test]
 fn debug_local_ranges_close_when_their_lexical_block_ends() {
-    let context = DefinitionContext::new().unwrap();
     let source = include_str!("../../../tests/fixtures/debug-lexical-range.kgr");
-    let bytecode = common::adopt_bytecode(&context, common::bytecode_ok_with_io(source));
+    let bytecode = common::bytecode_ok_with_io(source);
     let function = bytecode.modules[bytecode.root.index()]
         .functions
         .iter()
@@ -252,13 +240,9 @@ fn debug_local_ranges_close_when_their_lexical_block_ends() {
 
 #[test]
 fn populates_bytecode_tables_and_effect_metadata() {
-    let context = DefinitionContext::new().unwrap();
-    let bytecode = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok_with_io(include_str!(
-            "../../../tests/fixtures/native-call-tables.kgr"
-        )),
-    );
+    let bytecode = common::bytecode_ok_with_io(include_str!(
+        "../../../tests/fixtures/native-call-tables.kgr"
+    ));
     let main = bytecode.modules[bytecode.root.index()]
         .functions
         .iter()
@@ -318,20 +302,16 @@ fn populates_bytecode_tables_and_effect_metadata() {
     );
     assert!(main.metadata.effects.calls);
     assert!(main.metadata.effects.touches_runtime);
-    assert!(verify_program(&bytecode, &context.snapshot(), &Default::default()).is_ok());
+    assert!(verify_program(&bytecode, &Default::default()).is_ok());
 }
 
 #[test]
 fn lowers_direct_function_calls_to_function_refs() {
-    let context = DefinitionContext::new().unwrap();
-    let bytecode = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            r#"
+    let bytecode = common::bytecode_ok(
+        r#"
 fn callee() -> i32 { 1 }
 fn caller() -> i32 { callee() }
 "#,
-        ),
     );
     let function = &bytecode.modules[bytecode.root.index()].functions[1];
 
@@ -346,11 +326,7 @@ fn caller() -> i32 { callee() }
 
 #[test]
 fn lowers_unary_and_short_circuit_expressions() {
-    let context = DefinitionContext::new().unwrap();
-    let bytecode = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok("fn main() -> bool { !false && true }"),
-    );
+    let bytecode = common::bytecode_ok("fn main() -> bool { !false && true }");
     let function = &bytecode.modules[bytecode.root.index()].functions[0];
 
     assert!(function.instructions.iter().any(|instruction| matches!(
@@ -371,17 +347,13 @@ fn lowers_unary_and_short_circuit_expressions() {
 
 #[test]
 fn lowers_loops_and_loop_control_to_jumps() {
-    let context = DefinitionContext::new().unwrap();
-    let bytecode = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            r#"
+    let bytecode = common::bytecode_ok(
+        r#"
 fn main() -> () {
     while true { break; }
     loop { continue; }
 }
 "#,
-        ),
     );
     let function = &bytecode.modules[bytecode.root.index()].functions[0];
 
@@ -422,11 +394,8 @@ fn main() -> () {
 
 #[test]
 fn lowers_aggregate_and_access_instructions() {
-    let context = DefinitionContext::new().unwrap();
-    let bytecode = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            r#"
+    let bytecode = common::bytecode_ok(
+        r#"
 struct Point { var x: i32 }
 
 fn main() -> () {
@@ -438,7 +407,6 @@ fn main() -> () {
     point.x;
 }
 "#,
-        ),
     );
     let function = &bytecode.modules[bytecode.root.index()].functions[0];
 
@@ -491,7 +459,6 @@ fn main() -> () {
 
 #[test]
 fn verifier_accepts_resolved_typed_path_instructions() {
-    let context = DefinitionContext::new().unwrap();
     let mut module = BytecodeModule {
         types: vec![ValueType::HostHandle, ValueType::I32],
         function_table: vec![FunctionRecord {
@@ -549,27 +516,21 @@ fn verifier_accepts_resolved_typed_path_instructions() {
                 instructions: fixture_instructions,
             }
         }],
-        ..actor_path_module(&context, "health", PathAccess::ReadWrite)
+        ..actor_path_module("health", PathAccess::ReadWrite)
     };
 
-    assert_eq!(
-        verify_module(&module, &context.snapshot(), &Default::default()),
-        Ok(())
-    );
+    assert_eq!(verify_module(&module, &Default::default()), Ok(()));
     module.paths[0].root_ty = ValueType::HeapObject;
     assert_eq!(
-        verify_module(&module, &context.snapshot(), &Default::default()),
+        verify_module(&module, &Default::default()),
         Err(BytecodeVerificationError::InvalidPathLayout)
     );
 }
 
 #[test]
 fn lowers_named_match_pattern_to_local_traffic() {
-    let context = DefinitionContext::new().unwrap();
-    let bytecode = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok("fn main(value: i32) -> i32 { match value { bound => bound } }"),
-    );
+    let bytecode =
+        common::bytecode_ok("fn main(value: i32) -> i32 { match value { bound => bound } }");
     let function = &bytecode.modules[bytecode.root.index()].functions[0];
 
     assert!(
@@ -588,11 +549,8 @@ fn lowers_named_match_pattern_to_local_traffic() {
 
 #[test]
 fn lowers_place_assignments_to_aggregate_writes() {
-    let context = DefinitionContext::new().unwrap();
-    let bytecode = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            r#"
+    let bytecode = common::bytecode_ok(
+        r#"
 struct Point { var x: i32 }
 struct Holder { var inner: Point }
 
@@ -604,7 +562,6 @@ fn main() -> i32 {
     holder.inner.x + values[0]
 }
 "#,
-        ),
     );
     let function = &bytecode.modules[bytecode.root.index()].functions[0];
 
@@ -627,17 +584,13 @@ fn main() -> i32 {
 
 #[test]
 fn does_not_allocate_module_slots_for_const_items() {
-    let context = DefinitionContext::new().unwrap();
-    let bytecode = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            r#"
+    let bytecode = common::bytecode_ok(
+        r#"
 const BASE: i32 = 1;
 const VALUE: i32 = BASE + 2;
 
 fn main() -> i32 { VALUE }
 "#,
-        ),
     );
     let function = bytecode.modules[bytecode.root.index()]
         .functions
@@ -667,10 +620,7 @@ fn main() -> i32 { VALUE }
 /* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn foundation_calls_lower_to_provider_qualified_native_imports() {
-    let context = DefinitionContext::new().unwrap();
-    let bytecode = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
+    let bytecode = common::bytecode_ok(
             r#"
 fn main() -> u64 {
     val values = Vec::from([1, 2]);
@@ -679,8 +629,7 @@ fn main() -> u64 {
     values.len()
 }
 "#,
-        ),
-    );
+        );
     let function = bytecode.modules[bytecode.root.index()]
         .functions
         .iter()
@@ -702,11 +651,7 @@ fn main() -> u64 {
                     return None;
                 };
                 let import = &imports[import.index()];
-                (context
-                    .snapshot()
-                    .resolve(import.binding)
-                    .unwrap()
-                    .to_name()
+                (import.binding.clone()
                     == expected)
                     .then_some(import)
             })
@@ -724,7 +669,6 @@ fn main() -> u64 {
 
 #[test]
 fn bytecode_initializers_use_layout_order_after_source_order_evaluation() {
-    let context = DefinitionContext::new().unwrap();
     for expression in [
         "P { second: true, first: 42 }",
         "P { ..base() }",
@@ -735,8 +679,7 @@ fn bytecode_initializers_use_layout_order_after_source_order_evaluation() {
             "struct P {{ val first: i32, val second: bool }} fn base() -> P {{ P {{ first: 0, second: false }} }} fn main() -> P {{ {expression} }}",
         ));
         let module = lower_root(&input, &Default::default()).unwrap();
-        let bytecode =
-            common::adopt_bytecode(&context, common::bytecode_with_edited_root(&input, &module));
+        let bytecode = common::bytecode_with_edited_root(&input, &module);
         let main = bytecode.modules[bytecode.root.index()]
             .functions
             .iter()
@@ -776,25 +719,18 @@ fn bytecode_initializers_use_layout_order_after_source_order_evaluation() {
 
 #[test]
 fn emits_the_declared_entry_block_first() {
-    let context = DefinitionContext::new().unwrap();
     let input = common::program_ok("fn main() -> i32 { 7 }");
-    let mut module = common::adopt(
-        &context,
-        lower_root(&input, &Default::default())
-            .unwrap()
-            .into_unverified(),
-    );
+    let mut module = lower_root(&input, &Default::default())
+        .unwrap()
+        .into_unverified();
     let mut entry = module.functions[0].blocks[0].clone();
     if let Instruction::LoadConst { constant, .. } = &mut entry.instructions[0] {
         *constant = Constant::I32(42);
     }
     module.functions[0].blocks.push(entry);
     module.functions[0].entry = BlockId::new(1);
-    let checked = common::verify_edited(&context, module).unwrap();
-    let bytecode = common::adopt_bytecode(
-        &context,
-        common::bytecode_with_edited_root(&input, &checked),
-    );
+    let checked = common::verify_edited(module).unwrap();
+    let bytecode = common::bytecode_with_edited_root(&input, &checked);
     assert!(matches!(
         bytecode.modules[bytecode.root.index()].functions[0].instructions[0],
         BytecodeInstruction::LoadConst {

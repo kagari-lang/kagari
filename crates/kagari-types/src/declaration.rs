@@ -4,13 +4,13 @@ pub mod conversion;
 pub mod executable;
 pub mod fingerprint;
 pub mod host;
-mod mapping;
 pub mod module;
 pub mod names;
 pub mod native;
 pub mod ownership;
 pub mod package;
 pub mod path;
+mod references;
 pub mod requirement;
 pub mod script;
 pub mod verify;
@@ -30,7 +30,7 @@ use crate::{
 };
 use kagari_common::{
     identifier::is_identifier,
-    identity::{DefinitionKind, table::DefinitionId},
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;

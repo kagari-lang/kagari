@@ -3,7 +3,7 @@ use crate::source::lower::{
     MirLoweringError,
     instances::{InstancePlanner, constructions::BoundEvidence},
 };
-use kagari_common::{identity::table::DefinitionId, span::Span};
+use kagari_common::{identity::definition::DefinitionId, span::Span};
 use kagari_hir::types::{TypeId, semantic::raise_type};
 use kagari_types::ty::{
     GenericParam, NominalTy, Ty,
@@ -35,7 +35,7 @@ impl InstancePlanner<'_> {
                 .generic_params
                 .iter()
                 .map(|parameter| GenericParam {
-                    owner: parameter.owner,
+                    owner: parameter.owner.clone(),
                     position: parameter.position,
                 })
                 .collect();
@@ -67,7 +67,7 @@ impl InstancePlanner<'_> {
                 })
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(invalid)?;
-            selected = Some((implementation.id, arguments));
+            selected = Some((implementation.id.clone(), arguments));
         }
         Ok(selected)
     }

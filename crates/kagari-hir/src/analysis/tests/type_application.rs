@@ -24,8 +24,8 @@ fn native_collection_constructors_infer_items_through_source_aliases() {
         "{:?}",
         file.result().diagnostics()
     );
-    let authoring_facts = file.to_unverified(&Default::default()).unwrap();
-    let facts = authoring_facts.records().facts();
+    let authoring_facts = file.to_unverified();
+    let facts = authoring_facts.facts();
     let call_type = |name: &str| {
         facts
             .lowered
@@ -77,8 +77,8 @@ fn explicit_empty_applications_are_not_erased_to_bare_types() {
             .unwrap();
         let analysis = snapshot(&mut AnalysisDatabase::default(), &sources);
         let file = analysis.file(file).unwrap();
-        let authoring_facts = file.to_unverified(&Default::default()).unwrap();
-        let facts = authoring_facts.records().facts();
+        let authoring_facts = file.to_unverified();
+        let facts = authoring_facts.facts();
         let start = text.find(&format!("{name}<>")).unwrap();
         let reference = facts
             .lowered
@@ -207,24 +207,18 @@ fn signature_applications_keep_recovery_facts_until_repaired() {
     let file = changed.file(id).unwrap();
 
     let fresh = snapshot(&mut AnalysisDatabase::default(), &sources);
-    file.to_unverified(&Default::default())
-        .unwrap()
-        .records()
+    file.to_unverified()
         .facts()
         .typed
         .type_table
         .assert_same_source_facts(
-            file.definitions(),
             &fresh
                 .file(id)
                 .unwrap()
-                .to_unverified(&Default::default())
-                .unwrap()
-                .records()
+                .to_unverified()
                 .facts()
                 .typed
                 .type_table,
-            fresh.file(id).unwrap().definitions(),
             file.result().facts().lowered.module.nodes.arena(),
             fresh
                 .file(id)

@@ -111,8 +111,8 @@ handle or impl-list index:
 
 Use `bind` for an ordinary adapter, or `bind_contract` with a `PendingBinding`
 when the implementation needs a factory or extra Host facts. The configurator
-receives `&DefinitionMetadata<FnDecl>` for the checked target and a
-`&DeclarationCatalog`, and returns `NativeResult<DefinitionMetadata<NativeCallableContract>>`.
+receives `&FnDecl` for the checked target and a `&DeclarationCatalog`, and
+returns `NativeResult<NativeCallableContract>`.
 That contract can add call policy, receiver access, a path operation, ordered
 callable requirements or a concrete result. It does not supply
 another Kagari signature. Pass separate schemas and path adapters in
@@ -138,16 +138,16 @@ the runtime has the matching contracts and bindings.
 
 The following steps describe structured module assembly.
 
-1. `ModuleSetBuilder::new(&providers)` imports the external provider catalog once
-   into one shared definition context. `add` records recipes, rejecting duplicate
-   and external owners, including empty/export-only owners, before running them.
+1. `ModuleSetBuilder::new(&providers)` retains the supplied provider catalog.
+   `add` records recipes and rejects duplicate or external owners, including
+   empty/export-only owners, before running them.
 2. Consuming `finish()` runs recipes sequentially in insertion order, then lowers
    implementation/default intents against the complete contracts and seals the
-   batch. Missing forward declarations/members, foreign scopes, wrong categories
-   or arities, invalid bounds/requirements/concrete results, incomplete native
+   batch. Missing forward declarations/members, undeclared dependencies, wrong
+   categories or arities, invalid bounds/requirements/concrete results, incomplete native
    associations and invalid exports reject here. Factories are not invoked.
 3. `assembly.declarations()` clones an independently retained `DeclarationSnapshot`.
-   `modules()` exposes this batch's records; `catalog()` includes adopted providers.
+   `modules()` exposes this batch's records; `catalog()` includes the supplied providers.
    The snapshot contains no recipes, pending factories or runtime roots. Dropping
    an unused assembly drops its pending work without invalidating the snapshot.
 4. Consuming `into_modules()` invokes each pending factory/adapter at most once,
@@ -200,7 +200,7 @@ never captures an engine, bundle, heap root or runtime-specific enum layout.
 
 ```rust
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
+    DefinitionKind, ModuleIdentity, definition::DefinitionId,
 };
 use kagari_runtime::native::{
     assembly::{
@@ -221,8 +221,8 @@ fn owner(module: &str) -> ModuleIdentity {
     ModuleIdentity::new("demo", [module]).expect("fixed example module name")
 }
 
-fn path(module: &str, kind: DefinitionKind, name: &str) -> DeclarationName {
-    DeclarationName::root(owner(module))
+fn path(module: &str, kind: DefinitionKind, name: &str) -> DefinitionId {
+    DefinitionId::root(owner(module))
         .and_then(|root| root.child(kind, name, 0))
         .expect("fixed example declaration name")
 }
@@ -234,7 +234,7 @@ fn string() -> Type {
 fn contracts(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
     module.documentation("Read-only text projection implemented by packet owners.");
     let id = module.definition(DefinitionKind::Trait, "TextView")?;
-    let text = module.trait_method(id, MethodDecl::instance("text").returns(string()))?;
+    let text = module.trait_method(id.clone(), MethodDecl::instance("text").returns(string()))?;
     module.define_trait("TextView", 0, |record, _| {
         record.methods.push(text);
         Ok(())
@@ -262,14 +262,10 @@ fn packets(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
                 .returns(concrete.clone())
                 .documentation("Retain text in a new packet.")
                 .implementation_with_send(|sealed: &SealedPreparation<'_>| {
-                    let declaration = sealed.declaration();
-                    let result = Type::from_semantic(
-                        declaration.records().function.return_type.clone(),
-                        declaration.definitions(),
-                    )?;
-                    let variant = sealed.catalog()
-                        .type_reference(&path("packets", DefinitionKind::Enum, "Packet"))?
-                        .variant("Text")?;
+                    let packet = sealed.catalog()
+                        .type_reference(&path("packets", DefinitionKind::Enum, "Packet"))?;
+                    let result = packet.apply([])?;
+                    let variant = packet.variant("Text")?;
                     Ok(NativeBinding::new(
                         vec![Codec::Exact(string())], Codec::Exact(result),
                         move |cx| {
@@ -374,12 +370,12 @@ of where `.configure(...)` appeared in the chain.
 For a nominal type, call `draft.reference_type(&owner, name)`: the owner supplies
 kind and arity through its declaration, a forward `ModuleDefinition::with_type_header`,
 or the selected provider catalog. Sealing checks the owner's headers against the
-completed records, including unused headers. With independent scoped records,
-use `TypeRef::from_module` or `DeclarationCatalog::named_type`; `Type::in_context`
-adopts the applied type into the signature writer's context. Do not reconstruct a
-type by guessing its kind from its spelling. Trait and member forward references
-are still incomplete promises; sealing checks their fulfillment. `DraftMember::projection`/`bind` express
-associated outputs. `DraftMember::requirement` creates a `DraftCallableRequirement`;
+completed records, including unused headers. For an existing nominal declaration,
+use `TypeRef::from_module` or `DeclarationCatalog::named_type`, then apply its type
+arguments. The result uses the same declaration name without conversion; sealing
+still checks the owner and dependencies. Do not guess a type's kind from its spelling.
+Trait and member forward references are still incomplete promises; sealing checks
+that they are fulfilled. `DraftMember::projection`/`bind` express associated outputs. `DraftMember::requirement` creates a `DraftCallableRequirement`;
 `FunctionBuilder::requires_draft` submits that selected member call;
 `bound_draft` expresses an admission bound. A bound alone is not a selected call.
 Preserve requirement insertion order: distinct slots remain distinct even when

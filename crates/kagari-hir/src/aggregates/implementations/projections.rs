@@ -7,10 +7,7 @@ use crate::{
     language::semantics as traits,
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::identity::{
-    DefinitionKind,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::definition::DefinitionId;
 use kagari_types::language::Protocol;
 
 impl ImplementationSignature {
@@ -38,20 +35,13 @@ impl ImplementationSignature {
 impl AggregateCatalog {
     pub(super) fn primitive_projection(
         &self,
-        definitions: &DefinitionTable,
+
         interface: &NominalType,
         receiver: &TypeId,
-        member: DefinitionId,
+        member: &DefinitionId,
     ) -> Option<TypeId> {
-        if Some(member)
-            == definitions.lookup_child(
-                interface.declaration,
-                DefinitionKind::AssociatedType,
-                "Output",
-                0,
-            )
-        {
-            return traits::intrinsic_output(definitions, interface, receiver);
+        if Some(member) == self.associated_member(&interface.declaration, "Output") {
+            return traits::intrinsic_output(interface, receiver);
         }
         None
     }
@@ -119,16 +109,14 @@ impl AggregateCatalog {
                         .filter(|bound| bound.satisfies(interface))
                         .find_map(|bound| bound.associated_types.get(member).cloned())
                 })
-                .or_else(|| {
-                    self.primitive_projection(budget.definitions, interface, receiver, *member)
-                });
+                .or_else(|| self.primitive_projection(interface, receiver, member));
             if let Some(output) = known {
                 // A reflexive caller equality names the symbolic projection itself.
                 return Ok((output != *ty).then_some(output));
             }
             if let TypeId::Trait(view) = receiver.as_ref() {
                 return Ok(self
-                    .interface_closure(budget.definitions, view, receiver, budget.cancel)?
+                    .interface_closure(view, receiver, budget.cancel)?
                     .into_iter()
                     .find(|parent| parent.satisfies(interface))
                     .and_then(|parent| parent.associated_types.get(member).cloned()));
@@ -140,18 +128,16 @@ impl AggregateCatalog {
                 Ok(implementation.project(member, arguments, substitution))
             }
             [] if arguments.is_empty()
-                && let Some(iterator) =
-                    traits::iterator_requirement(budget.definitions, interface, receiver)
+                && let Some(iterator) = traits::iterator_requirement(self, interface, receiver)
                 && self.assumed_or_declared(&iterator, receiver, visiting, budget)? =>
             {
                 let assumptions = [(receiver.as_ref().clone(), vec![iterator])]
                     .into_iter()
                     .collect();
-                Ok(traits::iteration_outputs(
-                    budget.definitions,
+                Ok(traits::assumed_iteration_outputs(
                     Protocol::Iterable,
                     receiver,
-                    None,
+                    self,
                     &assumptions,
                 )
                 .and_then(|outputs| outputs.get(member).cloned()))

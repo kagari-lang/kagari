@@ -2,7 +2,7 @@
 use crate::{types::ConcreteFunctionIdentity, updates::BodyApplication};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{mapping::DefinitionMappingError, table::DefinitionId},
+    identity::{definition::DefinitionId, references::DefinitionReferenceError},
 };
 use kagari_types::ty::substitution::TypeTransformError;
 use std::{collections::HashSet, error::Error, fmt};
@@ -36,7 +36,7 @@ pub enum UpdateError {
     Cancelled,
     LimitExceeded,
     InvalidEvidence,
-    Identity(DefinitionMappingError),
+    Identity(DefinitionReferenceError),
     MissingBody(ConcreteFunctionIdentity),
     MissingTarget(ConcreteFunctionIdentity),
     /// No exact registered/verified native application was supplied by the caller.
@@ -57,11 +57,11 @@ impl fmt::Display for UpdateError {
 
 impl Error for UpdateError {}
 
-impl From<DefinitionMappingError> for UpdateError {
-    fn from(value: DefinitionMappingError) -> Self {
+impl From<DefinitionReferenceError> for UpdateError {
+    fn from(value: DefinitionReferenceError) -> Self {
         match value {
-            DefinitionMappingError::Cancelled => Self::Cancelled,
-            DefinitionMappingError::LimitExceeded => Self::LimitExceeded,
+            DefinitionReferenceError::Cancelled => Self::Cancelled,
+            DefinitionReferenceError::LimitExceeded => Self::LimitExceeded,
             other => Self::Identity(other),
         }
     }

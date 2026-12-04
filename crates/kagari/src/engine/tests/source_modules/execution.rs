@@ -91,9 +91,7 @@ fn execution_report_records_code_inputs_and_ordered_host_results() {
     context.tracing_enabled = true;
     context.inputs.unix_time_millis = 31_415;
     context.inputs.random_seed = 27;
-    let decoded =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
+    let decoded = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     let mut traces = Vec::new();
     for artifact in [artifact, decoded] {
         let mut runtime = engine.runtime(context.clone());
@@ -142,7 +140,7 @@ fn dependency_bindings_are_checked_before_execution() {
     );
     let artifact = compile_with_trace(&engine, root);
     assert!(
-        artifact.records().program.modules[artifact.records().program.root.index()]
+        artifact.program.modules[artifact.program.root.index()]
             .native_imports
             .is_empty()
     );
@@ -200,12 +198,9 @@ fn reload_rejects_same_named_dependency_type_changes_before_publication() {
         artifacts.push(compile(&engine, root));
     }
     for encoded in [false, true] {
-        let prepare = |artifact: &DefinitionMetadata<BytecodeArtifact>| {
+        let prepare = |artifact: &BytecodeArtifact| {
             let artifact = if encoded {
-                BytecodeArtifact::from_bytes(
-                    &artifact.records().to_bytes(artifact.definitions()).unwrap(),
-                )
-                .unwrap()
+                BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
             } else {
                 artifact.clone()
             };
@@ -380,18 +375,13 @@ fn malformed_programs_are_rejected_before_any_member_is_published() {
         "use pkg::dependency::number; fn main() -> i32 { number(42) }",
     );
     let artifact = compile(&engine, root);
-    let definitions = DefinitionContext::new().unwrap();
-    let artifact = artifact
-        .import_into(&definitions, &Default::default())
-        .unwrap();
     BytecodeArtifact::from_program(
-        artifact.records().program.clone(),
+        artifact.program.clone(),
         Default::default(),
-        &definitions,
         &Default::default(),
     )
     .unwrap();
-    let program = &artifact.records().program;
+    let program = &artifact.program;
     let dependency = ModuleRef::new(
         program
             .modules
@@ -453,17 +443,12 @@ fn malformed_programs_are_rejected_before_any_member_is_published() {
     let mut runtime = engine.runtime(ExecutionContext::default());
     for bad in malformed {
         assert!(
-            BytecodeArtifact::from_program(
-                bad.clone(),
-                Default::default(),
-                &definitions,
-                &Default::default()
-            )
-            .is_err()
+            BytecodeArtifact::from_program(bad.clone(), Default::default(), &Default::default())
+                .is_err()
         );
-        let mut corrupted = artifact.records().clone();
+        let mut corrupted = artifact.clone();
         corrupted.program = bad;
-        let encoded = corrupted.to_bytes(artifact.definitions()).unwrap();
+        let encoded = corrupted.to_bytes().unwrap();
         let decoded = BytecodeArtifact::from_bytes(&encoded).unwrap();
         assert!(Program::from_artifact(decoded, &Default::default(), &Default::default()).is_err());
         assert_eq!(runtime.modules().loaded_count(), 0);

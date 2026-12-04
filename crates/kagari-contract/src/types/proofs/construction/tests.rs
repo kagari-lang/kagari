@@ -13,7 +13,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext, table::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::{
     callable::{CallableImplementation, MethodPolicy},
@@ -25,7 +25,6 @@ use kagari_types::{
 };
 
 struct Fixture {
-    context: DefinitionContext,
     read: DefinitionId,
     view: DefinitionId,
     output: DefinitionId,
@@ -63,15 +62,12 @@ fn contract(name: &str) -> TraitDef {
 
 impl Fixture {
     fn new() -> Self {
-        let context = DefinitionContext::new().unwrap();
-        let root = context
-            .intern_root(&ModuleIdentity::single_file("derivation.kgr"))
-            .unwrap();
-        let id = |kind, name| context.intern_child(root, kind, name, 0).unwrap();
+        let root = DefinitionId::root(ModuleIdentity::single_file("derivation.kgr")).unwrap();
+        let id = |kind, name| root.child(kind, name, 0).unwrap();
         let read = id(DefinitionKind::Trait, "Read");
         let view = id(DefinitionKind::Trait, "View");
-        let output = context
-            .intern_child(view, DefinitionKind::AssociatedType, "Item", 0)
+        let output = view
+            .child(DefinitionKind::AssociatedType, "Item", 0)
             .unwrap();
         let selected_id = id(DefinitionKind::Impl, "ViewForTuple");
         let leaf_id = id(DefinitionKind::Impl, "ReadForI32");
@@ -80,15 +76,11 @@ impl Fixture {
             position: 0,
         };
         let applied = GenericParam {
-            owner: selected_id,
+            owner: selected_id.clone(),
             position: 0,
         };
-        context
-            .intern_child(read, DefinitionKind::Method, "read", 0)
-            .unwrap();
-        context
-            .intern_child(leaf_id, DefinitionKind::Method, "read", 0)
-            .unwrap();
+        read.child(DefinitionKind::Method, "read", 0).unwrap();
+        leaf_id.child(DefinitionKind::Method, "read", 0).unwrap();
         let method = FnDecl {
             name: "read".into(),
             host_policy: None,
@@ -98,7 +90,7 @@ impl Fixture {
             bounds: vec![],
             params: vec![Param {
                 name: "self".into(),
-                ty: Ty::SelfType(read),
+                ty: Ty::SelfType(read.clone()),
                 mutable: false,
             }],
             return_type: Ty::Builtin(BuiltinType::Bool),
@@ -107,13 +99,15 @@ impl Fixture {
         read_contract.methods.push(method.clone());
         let mut view_contract = contract("View");
         view_contract.associated_types.push(AssociatedTypeDef {
-            declaration: output,
+            declaration: output.clone(),
             parameter_bounds: vec![],
             generic_params: vec![],
             bounds: vec![],
         });
-        let mut interface = nominal(view);
-        interface.associated_types.insert(output, applied.as_type());
+        let mut interface = nominal(view.clone());
+        interface
+            .associated_types
+            .insert(output.clone(), applied.as_type());
         let selected = InterfaceTable {
             method_origins: Vec::new(),
             declaration: selected_id,
@@ -121,7 +115,7 @@ impl Fixture {
             generic_params: vec![applied.clone()],
             bounds: vec![GenericBound {
                 ty: applied.as_type(),
-                constraints: vec![nominal(read)],
+                constraints: vec![nominal(read.clone())],
             }],
             trait_type: Ty::Trait(interface),
             for_type: Ty::Tuple(vec![applied.as_type()]),
@@ -136,7 +130,7 @@ impl Fixture {
             name: "ReadForI32".into(),
             generic_params: vec![],
             bounds: vec![],
-            trait_type: Ty::Trait(nominal(read)),
+            trait_type: Ty::Trait(nominal(read.clone())),
             for_type: scalar(),
             methods: vec![FnDecl {
                 implementation: CallableImplementation::Script,
@@ -152,7 +146,6 @@ impl Fixture {
             bridge: None,
         };
         Self {
-            context,
             read,
             view,
             output,
@@ -169,28 +162,27 @@ impl Fixture {
             tables.into_iter().map(Implementation::Interface).collect(),
             [],
             [
-                (self.read, &self.read_contract),
-                (self.view, &self.view_contract),
+                (self.read.clone(), &self.read_contract),
+                (self.view.clone(), &self.view_contract),
             ],
             [],
-            &self.context.snapshot(),
             &Default::default(),
         )
         .unwrap()
     }
 
     fn request(&self, argument: Ty) -> (ConstructionRequirement, ConcreteFunctionIdentity) {
-        let mut interface = nominal(self.view);
+        let mut interface = nominal(self.view.clone());
         interface
             .associated_types
-            .insert(self.output, argument.clone());
+            .insert(self.output.clone(), argument.clone());
         (
             ConstructionRequirement {
                 receiver: Ty::Tuple(vec![argument.clone()]),
                 interface,
             },
             ConcreteFunctionIdentity {
-                declaration: self.selected.declaration,
+                declaration: self.selected.declaration.clone(),
                 arguments: vec![argument],
             },
         )
@@ -201,7 +193,7 @@ impl Fixture {
             parameters: vec![self.parameter.clone()],
             bounds: vec![GenericBound {
                 ty: self.parameter.as_type(),
-                constraints: vec![nominal(self.read)],
+                constraints: vec![nominal(self.read.clone())],
             }],
         }
     }
@@ -211,11 +203,11 @@ impl Fixture {
     fn operation(&self, receiver: Ty) -> NativeCallableRequirement {
         NativeCallableRequirement {
             receiver,
-            interface: nominal(self.read),
+            interface: nominal(self.read.clone()),
             member: self
-                .context
-                .snapshot()
-                .lookup_child(self.read, DefinitionKind::Method, "read", 0)
+                .read
+                .child(DefinitionKind::Method, "read", 0)
+                .ok()
                 .unwrap(),
             arguments: vec![],
         }
@@ -245,7 +237,7 @@ impl Fixture {
             ConstructionWitness {
                 requirement: ConstructionRequirement {
                     receiver,
-                    interface: nominal(self.read),
+                    interface: nominal(self.read.clone()),
                 },
                 selection: ConstructionSelection::Forward,
             },
@@ -264,11 +256,11 @@ impl Fixture {
             vec![ConstructionWitness {
                 requirement: ConstructionRequirement {
                     receiver: scalar(),
-                    interface: nominal(self.read),
+                    interface: nominal(self.read.clone()),
                 },
                 selection: ConstructionSelection::Declared {
                     implementation: ConcreteFunctionIdentity {
-                        declaration: self.leaf.declaration,
+                        declaration: self.leaf.declaration.clone(),
                         arguments: vec![],
                     },
                     operations: vec![],
@@ -346,14 +338,14 @@ fn wrong_selected_application_receiver_and_associated_outputs_fail_closed() {
             unreachable!()
         };
         match change {
-            0 => implementation.declaration = fixture.leaf.declaration,
+            0 => implementation.declaration = fixture.leaf.declaration.clone(),
             1 => implementation.arguments.clear(),
             2 => {
                 witness
                     .requirement
                     .interface
                     .associated_types
-                    .insert(fixture.output, Ty::Builtin(BuiltinType::Bool));
+                    .insert(fixture.output.clone(), Ty::Builtin(BuiltinType::Bool));
             }
             _ => witness.requirement.receiver = scalar(),
         }
@@ -364,29 +356,22 @@ fn wrong_selected_application_receiver_and_associated_outputs_fail_closed() {
 #[test]
 fn nested_shared_method_retains_forwarded_dependencies() {
     let fixture = Fixture::new();
-    let root = fixture
-        .context
-        .intern_root(&ModuleIdentity::single_file("derivation.kgr"))
-        .unwrap();
-    let declaration = fixture
-        .context
-        .intern_child(root, DefinitionKind::Impl, "ReadForTuple", 0)
-        .unwrap();
-    fixture
-        .context
-        .intern_child(declaration, DefinitionKind::Method, "read", 0)
+    let root = DefinitionId::root(ModuleIdentity::single_file("derivation.kgr")).unwrap();
+    let declaration = root.child(DefinitionKind::Impl, "ReadForTuple", 0).unwrap();
+    declaration
+        .child(DefinitionKind::Method, "read", 0)
         .unwrap();
     let parameter = GenericParam {
-        owner: declaration,
+        owner: declaration.clone(),
         position: 0,
     };
     let mut nested = fixture.leaf.clone();
-    nested.declaration = declaration;
+    nested.declaration = declaration.clone();
     nested.name = "ReadForTuple".into();
     nested.generic_params = vec![parameter.clone()];
     nested.bounds = vec![GenericBound {
         ty: parameter.as_type(),
-        constraints: vec![nominal(fixture.read)],
+        constraints: vec![nominal(fixture.read.clone())],
     }];
     nested.for_type = Ty::Tuple(vec![parameter.as_type()]);
     nested.methods[0].params[0].ty = nested.for_type.clone();
@@ -410,7 +395,7 @@ fn nested_shared_method_retains_forwarded_dependencies() {
         vec![ConstructionWitness {
             requirement: ConstructionRequirement {
                 receiver: argument,
-                interface: nominal(fixture.read),
+                interface: nominal(fixture.read.clone()),
             },
             selection: ConstructionSelection::Declared {
                 implementation,
@@ -436,16 +421,13 @@ fn nested_shared_method_retains_forwarded_dependencies() {
 #[test]
 fn normalized_outputs_and_inherited_views_preserve_the_selected_application() {
     let mut fixture = Fixture::new();
-    let root = fixture
-        .context
-        .intern_root(&ModuleIdentity::single_file("derivation.kgr"))
-        .unwrap();
-    let parent = fixture
-        .context
-        .intern_child(root, DefinitionKind::Trait, "Parent", 0)
-        .unwrap();
+    let root = DefinitionId::root(ModuleIdentity::single_file("derivation.kgr")).unwrap();
+    let parent = root.child(DefinitionKind::Trait, "Parent", 0).unwrap();
     let parent_contract = contract("Parent");
-    fixture.view_contract.supertraits.push(nominal(parent));
+    fixture
+        .view_contract
+        .supertraits
+        .push(nominal(parent.clone()));
     let catalog = ProofCatalog::new(
         vec![
             Implementation::Interface(&fixture.selected),
@@ -453,20 +435,19 @@ fn normalized_outputs_and_inherited_views_preserve_the_selected_application() {
         ],
         [],
         [
-            (fixture.read, &fixture.read_contract),
-            (fixture.view, &fixture.view_contract),
-            (parent, &parent_contract),
+            (fixture.read.clone(), &fixture.read_contract),
+            (fixture.view.clone(), &fixture.view_contract),
+            (parent.clone(), &parent_contract),
         ],
         [],
-        &fixture.context.snapshot(),
         &Default::default(),
     )
     .unwrap();
     let mut witness = fixture.concrete();
     let projection = Ty::Projection {
         receiver: Box::new(witness.requirement.receiver.clone()),
-        interface: Box::new(nominal(fixture.view)),
-        member: fixture.output,
+        interface: Box::new(nominal(fixture.view.clone())),
+        member: fixture.output.clone(),
         arguments: vec![],
     };
     witness.requirement.receiver = Ty::Tuple(vec![projection.clone()]);
@@ -474,7 +455,7 @@ fn normalized_outputs_and_inherited_views_preserve_the_selected_application() {
         .requirement
         .interface
         .associated_types
-        .insert(fixture.output, projection);
+        .insert(fixture.output.clone(), projection);
     witness.requirement = witness
         .requirement
         .normalize(&catalog, &Default::default())
@@ -509,5 +490,5 @@ fn supplied_construction_tree_is_bounded_and_cancellation_is_preserved() {
         unreachable!()
     };
     *operations = vec![fixture.forwarded().0; 4097];
-    assert!(!witness.structurally_valid(&[], catalog.definitions(), &Default::default()));
+    assert!(!witness.structurally_valid(&[], &Default::default()));
 }

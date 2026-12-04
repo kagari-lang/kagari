@@ -22,10 +22,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_types::{declaration::names::NameNamespace, language::Protocol, scalar::BuiltinType};
 use std::iter;
@@ -62,22 +59,24 @@ pub(super) fn native_type(
             if let Some(kind) = declarations.native_type(id) {
                 return Some(kind);
             }
-            let declaration = *declarations.definition(ResolvedName::NativeType(id))?;
+            let declaration = declarations
+                .definition(ResolvedName::NativeType(id))?
+                .clone();
             Some(TypeConstructor::Native {
-                declaration,
+                declaration: declaration.clone(),
                 arity: declarations.parameters_of(&declaration).len(),
             })
         }
         ResolvedTypeTarget::Source(id) => {
             let imported = declarations.imported_types().by_declaration(&id)?;
             if let Some(kind) = &imported.native_type {
-                return Some(*kind);
+                return Some(kind.clone());
             }
             let TypeId::NativeObject(nominal) = &imported.ty else {
                 return None;
             };
             Some(TypeConstructor::Native {
-                declaration: nominal.declaration,
+                declaration: nominal.declaration.clone(),
                 arity: nominal.arguments.len(),
             })
         }
@@ -147,7 +146,7 @@ fn resolve_declaration_reference(
 ) -> Option<TypeId> {
     if let Some(imported) = context.declarations.imported_types().resolved(resolved) {
         *target = Some(ResolvedTypeTarget::Source(match &imported.declaration.id {
-            DeclarationId::Definition(id) => *id,
+            DeclarationId::Definition(id) => id.clone(),
             _ => return None,
         }));
         if !materialize_alias && alias_target(target.as_ref(), context.declarations).is_some() {
@@ -155,9 +154,9 @@ fn resolve_declaration_reference(
         }
         return Some(imported.ty.clone());
     }
-    let definition = *context.declarations.definition(resolved)?;
+    let definition = context.declarations.definition(resolved)?.clone();
     if let ResolvedName::TypeAlias(_) = resolved {
-        *target = Some(ResolvedTypeTarget::Source(definition));
+        *target = Some(ResolvedTypeTarget::Source(definition.clone()));
         if !materialize_alias {
             return Some(TypeId::Error);
         }
@@ -210,13 +209,14 @@ fn resolve_declaration_reference(
 }
 
 fn associated_member<'a>(
-    definitions: &DefinitionTable,
-    owner: DefinitionId,
+    declarations: &Declarations,
+    owner: &DefinitionId,
     member: &'a TypeMember,
 ) -> Option<(DefinitionId, &'a str)> {
     let name = member.name();
-    definitions
-        .lookup_child(owner, DefinitionKind::AssociatedType, name, 0)
+    declarations
+        .member(owner, DefinitionKind::AssociatedType, name, 0)
+        .cloned()
         .map(|id| (id, name))
 }
 
@@ -432,17 +432,15 @@ fn resolve_type_bounded(
                                 && (!nominal.arguments.is_empty() || !bindings.is_empty())
                                 && !*positional_after_binding
                                 && (!*callable_syntax
-                                    || Protocol::from_definition(
-                                        &nominal.declaration,
-                                        context.declarations.definitions(),
-                                    ) == Some(Protocol::Fn)) =>
+                                    || Protocol::from_definition(&nominal.declaration)
+                                        == Some(Protocol::Fn)) =>
                         {
                             nominal.arguments = args;
                             let mut valid = true;
                             for (member, value) in resolved_bindings {
                                 let Some((id, name)) = associated_member(
-                                    context.declarations.definitions(),
-                                    nominal.declaration,
+                                    context.declarations,
+                                    &nominal.declaration,
                                     member,
                                 ) else {
                                     valid = false;
@@ -481,11 +479,9 @@ fn resolve_type_bounded(
                 .map(|arg| resolve_type_argument(module, *arg, context, table, cancel, budget))
                 .collect();
             let selected = match &interface {
-                TypeId::Trait(interface) => associated_member(
-                    context.declarations.definitions(),
-                    interface.declaration,
-                    member,
-                ),
+                TypeId::Trait(interface) => {
+                    associated_member(context.declarations, &interface.declaration.clone(), member)
+                }
                 _ => None,
             };
             if let Some((id, name)) = selected {
@@ -680,6 +676,6 @@ pub(super) fn display_type(module: &Module, ty: TypeRefId) -> String {
     }
 }
 
-pub(crate) fn display_type_id(definitions: &DefinitionTable, ty: &TypeId) -> String {
-    ty.display_name(definitions)
+pub(crate) fn display_type_id(ty: &TypeId) -> String {
+    ty.display_name()
 }

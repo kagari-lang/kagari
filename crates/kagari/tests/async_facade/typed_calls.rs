@@ -5,18 +5,41 @@ use kagari::{
     engine::KagariEngine,
     program::Program,
 };
-use kagari_bytecode::artifact::KbcArtifact;
+use kagari_abi::representation::ValueType;
+use kagari_bytecode::{
+    artifact::KbcArtifact,
+    instruction::{BytecodeInstruction, CallTarget, ConstantId, ConstantOperand, Slot},
+    module::{
+        BytecodeFunction, BytecodeModule, CallableTarget, FunctionMetadata, FunctionRecord,
+        InstructionOrigin,
+    },
+    program::{
+        BytecodeProgram, ModuleRef,
+        updates::{self, EvidenceInputs},
+    },
+};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{program::lower_program_to_mir, source_package::build_source_package},
 };
-use kagari_contract::source::ExecutableOrigin;
+use kagari_contract::{
+    callable::{generic::GenericBody, shared::SharedCall},
+    ids::FunctionRef,
+    source::ExecutableOrigin,
+    types::{
+        ConcreteFunctionIdentity, PublicItem,
+        named::{NamedContract, NamedDeclaration},
+    },
+    updates::{BodyClassification, SourceRecord},
+};
 use kagari_core_source::include_foundation;
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
 use kagari_runtime::{
     Runtime,
     error::{RuntimeError, RuntimeErrorKind},
     frame::ExecutionFrame,
+    module::dispatch::CallRouteKind,
     native::{function_handle::Function, interfaces::Interface, objects::Object},
     reload::ReloadValidationError,
     session::{ExecutionEvent, ExecutionObserver},
@@ -25,6 +48,13 @@ use kagari_runtime::{
 use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer},
+};
+use kagari_types::{
+    callable::{CallableImplementation, Signature},
+    declaration::{FnDecl, TypeDef, TypeDefKind},
+    scalar::BuiltinType,
+    ty::{GenericParam, NominalTy, Ty},
+    visibility::Visibility,
 };
 
 use std::{
@@ -145,7 +175,254 @@ fn existing_typed_handles_select_current_implementations_and_keep_closure_bodies
         runtime.set_default_context(Default::default());
         runtime
     };
-    assert!(foreign.call(&function, ()).is_err());
+    let foreign_program = foreign.load_program(&first, Default::default()).unwrap();
+    let foreign_function = foreign
+        .bind_function::<(), i32>(&foreign_program.root(), "selected")
+        .unwrap();
+    assert_eq!(foreign.call(&foreign_function, ()).unwrap(), 10);
+    assert_eq!(
+        foreign.call(&function, ()).unwrap_err().kind(),
+        RuntimeErrorKind::ModuleValidation
+    );
+}
+
+#[test]
+fn typed_shared_handle_uses_the_client_witness_after_provider_reload() {
+    let (first, declaration, payload) = shared_entry_program(10);
+    let (second, _, _) = shared_entry_program(20);
+    let mut runtime = Runtime::default();
+    runtime.set_default_context(Default::default());
+    let installed = runtime.load_program(&first, Default::default()).unwrap();
+    let old = runtime.select_program(&installed).unwrap();
+    let old_token = runtime.publication_token(&installed).unwrap();
+    let args = runtime.resolve_type_arguments(&old, &[payload]).unwrap();
+    let function = runtime
+        .bind_function_application_declaration::<(), i32>(&installed.root(), &declaration, &args)
+        .unwrap();
+    assert_eq!(function.call_route().unwrap().kind(), CallRouteKind::Shared);
+    let pinned = function.prepare_call(&mut runtime).unwrap();
+    assert_eq!(pinned.owner().publication_token(), old_token);
+    assert_eq!(pinned.owner().bytecode.identity, *declaration.module());
+    assert_ne!(pinned.owner().slot(), old.slot());
+    assert!(pinned.owner().bytecode.dependencies.is_empty());
+    assert_eq!(runtime.call(&function, ()).unwrap(), 10);
+
+    let replacement = runtime
+        .program(&installed)
+        .unwrap()
+        .prepare_replacement(&second, &Default::default())
+        .unwrap();
+    runtime
+        .replace_program(&installed, &replacement, Default::default())
+        .unwrap();
+    let current = runtime.select_program(&installed).unwrap();
+    assert_ne!(current.publication_token(), old_token);
+    assert_eq!(
+        function
+            .prepare_call(&mut runtime)
+            .unwrap()
+            .owner()
+            .publication_token(),
+        current.publication_token()
+    );
+    runtime
+        .with_context(&current, &Default::default(), |cx| {
+            assert_eq!(pinned.call_with_options(cx, (), Default::default())?, 10);
+            Ok(())
+        })
+        .unwrap();
+    drop(pinned);
+    runtime.collect_garbage().unwrap();
+    assert_eq!(
+        runtime.validate_executable_module(&old).unwrap_err().kind(),
+        RuntimeErrorKind::StaleHandle
+    );
+    assert_eq!(runtime.call(&function, ()).unwrap(), 20);
+}
+
+// A checked shared witness is authored directly so concrete specialization cannot
+// relocate the provider or make its lexical scope depend on the client.
+fn shared_entry_program(answer: i32) -> (Program, DefinitionId, Ty) {
+    let client = ModuleIdentity::single_file("shared-client.kgr");
+    let provider = ModuleIdentity::single_file("shared-provider.kgr");
+    let child = |module: &ModuleIdentity, kind, name| {
+        DefinitionId::root(module.clone())
+            .unwrap()
+            .child(kind, name, 0)
+            .unwrap()
+    };
+    let declaration = child(&provider, DefinitionKind::Function, "read");
+    let witness = child(&client, DefinitionKind::Function, "witness");
+    let payload = child(&client, DefinitionKind::Struct, "Payload");
+    let ty = Ty::Struct(NominalTy {
+        declaration: payload,
+        arguments: vec![],
+        associated_types: Default::default(),
+    });
+    let parameter = GenericParam {
+        owner: declaration.clone(),
+        position: 0,
+    };
+    let scalar = Ty::Builtin(BuiltinType::I32);
+    let (read, mut provider) = shared_entry_member(
+        declaration.clone(),
+        vec![parameter],
+        Visibility::Public,
+        BytecodeInstruction::LoadConst {
+            dst: Slot::new(0),
+            constant: ConstantId::new(0),
+        },
+    );
+    provider.constants.push(ConstantOperand::I32(answer));
+    let (witness, mut client) = shared_entry_member(
+        witness,
+        vec![],
+        Visibility::Private,
+        BytecodeInstruction::Call {
+            dst: Some(Slot::new(0)),
+            callee: CallTarget::Shared {
+                module: ModuleRef::new(1),
+                target: CallableTarget::Script(FunctionRef::new(0)),
+                contract: Box::new(SharedCall {
+                    instance: read.clone(),
+                    implementation: CallableImplementation::Script,
+                    arguments: vec![ty.clone()],
+                    signature: Signature {
+                        params: vec![],
+                        result: scalar,
+                    },
+                    operations: vec![],
+                    constructions: vec![],
+                    receiver_access: None,
+                }),
+            },
+            args: vec![],
+        },
+    );
+    client.dependencies.push(ModuleRef::new(1));
+    client.public_items.push(PublicItem::Type(TypeDef {
+        name: "Payload".into(),
+        kind: TypeDefKind::Struct,
+        generic_params: vec![],
+        bounds: vec![],
+        fields: vec![],
+        variants: vec![],
+    }));
+
+    let modules = vec![client, provider];
+    let inputs = EvidenceInputs {
+        sources: [(&witness, &modules[0]), (&read, &modules[1])]
+            .into_iter()
+            .map(|(identity, module)| SourceRecord {
+                declaration: identity.declaration.clone(),
+                generic: module.functions[0].metadata.semantic.generic.clone(),
+                tokens: vec![],
+                inputs: vec![],
+                calls: vec![],
+                bodies: vec![],
+            })
+            .collect(),
+        classifications: [witness, read]
+            .into_iter()
+            .map(|identity| {
+                let classification = BodyClassification::Named(identity.declaration.clone());
+                (identity, classification)
+            })
+            .collect(),
+        initializers: vec![],
+        selections: vec![],
+    };
+    let cancel = Default::default();
+    let update_evidence = updates::build(&modules, inputs, &cancel).unwrap();
+    let bytecode = BytecodeProgram {
+        root: ModuleRef::new(0),
+        modules,
+        exports: Default::default(),
+        update_evidence,
+    };
+    let artifact = KbcArtifact::from_program(bytecode, Default::default(), &cancel).unwrap();
+    (
+        Program::from_artifact(artifact, &Default::default(), &cancel).unwrap(),
+        declaration,
+        ty,
+    )
+}
+
+fn shared_entry_member(
+    declaration: DefinitionId,
+    parameters: Vec<GenericParam>,
+    visibility: Visibility,
+    instruction: BytecodeInstruction,
+) -> (ConcreteFunctionIdentity, BytecodeModule) {
+    let result = Ty::Builtin(BuiltinType::I32);
+    let id = FunctionRef::new(0);
+    let name = declaration.name().unwrap().to_owned();
+    let instance = ConcreteFunctionIdentity {
+        declaration: declaration.clone(),
+        arguments: vec![],
+    };
+    let mut metadata = FunctionMetadata {
+        return_type: ValueType::I32,
+        slots: vec![ValueType::I32],
+        origins: (0..2)
+            .map(|instruction| InstructionOrigin {
+                instruction,
+                span: Default::default(),
+                line: None,
+                column: None,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    metadata.semantic.generic = (!parameters.is_empty()).then(|| GenericBody {
+        parameters: parameters.clone(),
+        bounds: vec![],
+    });
+    metadata.semantic.slots.insert(0, result.clone());
+    metadata.semantic.result = Some(result.clone());
+    let abi = FnDecl {
+        name: name.clone(),
+        implementation: CallableImplementation::Script,
+        generic_params: parameters,
+        bounds: vec![],
+        params: vec![],
+        return_type: result,
+        host_policy: None,
+        method_policy: Default::default(),
+    };
+    let module = BytecodeModule {
+        identity: declaration.module().clone(),
+        types: vec![ValueType::I32],
+        functions: vec![BytecodeFunction {
+            id,
+            identity: Some(instance.clone()),
+            name: name.clone(),
+            parameter_count: 0,
+            slot_count: 1,
+            instructions: vec![instruction, BytecodeInstruction::Return(Some(Slot::new(0)))],
+            metadata,
+        }],
+        function_table: vec![FunctionRecord {
+            id,
+            identity: Some(instance.clone()),
+            name,
+            params: vec![],
+            return_type: ValueType::I32,
+            effects: Default::default(),
+        }],
+        public_items: (visibility == Visibility::Public)
+            .then(|| PublicItem::Function(abi.clone()))
+            .into_iter()
+            .collect(),
+        named_declarations: vec![NamedDeclaration {
+            declaration,
+            visibility,
+            ambiguous_local_body: None,
+            contract: NamedContract::Function(abi),
+        }],
+        ..Default::default()
+    };
+    (instance, module)
 }
 
 #[test]

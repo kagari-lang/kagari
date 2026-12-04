@@ -258,7 +258,7 @@ fn output_requires_explicit_io_installation() {
             ArtifactOptions::default(),
         )
         .expect("the explicitly installed I/O provider should expose both functions");
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let decoded = BytecodeArtifact::from_bytes(&bytes).unwrap();
     let program = Program::from_artifact(decoded, &Default::default(), &Default::default())
         .expect("portable decoding does not need a sink");

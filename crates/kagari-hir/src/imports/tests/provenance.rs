@@ -8,18 +8,13 @@ use crate::{
         tests::{analyze, insert},
     },
     lower::lower_module,
-    resolver::resolved::DeclarationNames,
     tests::with_standard_sources,
 };
-use kagari_common::{
-    identity::{ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata},
-    span::Span,
-};
+use kagari_common::{identity::ModuleIdentity, span::Span};
 use kagari_source::{
     diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceDatabase,
 };
 use kagari_std_source::LIBRARY;
-use kagari_stdlib::namespaces;
 use kagari_syntax::parser::{ParseOptions, parse};
 use kagari_types::declaration::names::NameNamespace;
 use std::sync::Arc;
@@ -30,16 +25,11 @@ fn catalog_checks_exact_source_units_and_actual_prefix_membership() {
     let lowered = lower_module(
         &SourceFile::new_in_module("same", "pub fn value() {}", identity.clone()).unwrap(),
     );
-    let context = DefinitionContext::new().unwrap();
+
     let late = ModuleIdentity::new("test", ["not_installed"]).unwrap();
-    context.intern_root(&late).unwrap();
     let cancel = Default::default();
-    let graph = ModuleGraph::build([&lowered], &context, &cancel).unwrap();
-    let foreign = ModuleGraph::build([&lowered], &context, &cancel).unwrap();
-    assert_eq!(
-        graph.catalog.definitions().id(),
-        foreign.catalog.definitions().id()
-    );
+    let graph = ModuleGraph::build([&lowered], &cancel).unwrap();
+    let foreign = ModuleGraph::build([&lowered], &cancel).unwrap();
     let unit = graph.catalog.source_unit(&identity).unwrap();
     let foreign_unit = foreign.catalog.source_unit(&identity).unwrap();
     assert_eq!(unit.file, foreign_unit.file);
@@ -108,37 +98,8 @@ fn catalog_checks_exact_source_units_and_actual_prefix_membership() {
             .unwrap(),
         LookupResult::NotNamespace
     );
-    let imports = graph.imports_for(&unit).unwrap().clone();
-    let names = DeclarationNames {
-        items: imports.scope.clone(),
-        imports,
-        catalog: graph.catalog.clone(),
-    };
-    assert!(
-        DefinitionMetadata::checked(
-            graph.catalog.definitions.clone(),
-            names.clone(),
-            &Default::default()
-        )
-        .is_ok()
-    );
-    let foreign_declarations = DefinitionContext::new().unwrap().snapshot();
-    assert!(
-        DefinitionMetadata::checked(foreign_declarations, names.clone(), &Default::default())
-            .is_err()
-    );
-    let mixed = DeclarationNames {
-        catalog: foreign.catalog.clone(),
-        ..names
-    };
-    assert!(
-        DefinitionMetadata::checked(
-            graph.catalog.definitions.clone(),
-            mixed,
-            &Default::default()
-        )
-        .is_err()
-    );
+    assert!(graph.catalog.source_declarations(&unit).is_some());
+    assert!(graph.catalog.source_declarations(&foreign_unit).is_none());
 }
 
 #[test]
@@ -193,12 +154,7 @@ fn recovered_import_leaves_preserve_names_and_physical_sites() {
             assert_eq!(import.span, Span::new(4, 4));
         }
 
-        let graph = ModuleGraph::build(
-            [&lowered],
-            &DefinitionContext::new().unwrap(),
-            &Default::default(),
-        )
-        .unwrap();
+        let graph = ModuleGraph::build([&lowered], &Default::default()).unwrap();
         let facts = graph
             .imports_for(&graph.catalog.unit_for_lowering(&lowered).unwrap())
             .unwrap();
@@ -234,7 +190,9 @@ fn authored_prelude_reexport_keeps_its_physical_import_site() {
         )
         .unwrap();
     let graph = snapshot.module_graph();
-    let owner = namespaces::type_owner("Option");
+    let owner = kagari_types::language::binding::option_declaration()
+        .module()
+        .clone();
     let prelude = LIBRARY.offered_preludes().next().unwrap().unwrap();
     let provider = graph.node(&prelude).unwrap();
     let analysis = snapshot.file(provider.file).unwrap();
@@ -332,12 +290,7 @@ fn duplicate_logical_modules_keep_source_units_and_reject_absolute_lookup() {
         "same",
         "fn right() -> i32 { 2 } use missing::two;",
     ));
-    let graph = ModuleGraph::build(
-        [&left, &right],
-        &DefinitionContext::new().unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
+    let graph = ModuleGraph::build([&left, &right], &Default::default()).unwrap();
     for (lowered, own, other) in [(&left, "left", "right"), (&right, "right", "left")] {
         let unit = graph.catalog.unit_for_lowering(lowered).unwrap();
         let facts = graph.imports_for(&unit).unwrap();
@@ -378,10 +331,10 @@ fn relowered_same_revision_targets_are_stale_and_strong_collisions_do_not_filter
     );
     let first = lower_module(&source);
     let second = lower_module(&source);
-    let definitions = DefinitionContext::new().unwrap();
+
     let importer = lower_module(&SourceFile::new("other", ""));
-    let old = ModuleGraph::build([&first, &importer], &definitions, &Default::default()).unwrap();
-    let new = ModuleGraph::build([&second, &importer], &definitions, &Default::default()).unwrap();
+    let old = ModuleGraph::build([&first, &importer], &Default::default()).unwrap();
+    let new = ModuleGraph::build([&second, &importer], &Default::default()).unwrap();
     let old_importer = old.catalog.unit_for_lowering(&importer).unwrap();
     let new_importer = new.catalog.unit_for_lowering(&importer).unwrap();
     let ctx = LookupContext::new(&old_importer);

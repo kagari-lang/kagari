@@ -84,8 +84,8 @@ impl References {
                     self.operations(resolution, &contract.operations, pending);
                 }
                 CallTarget::InterfaceMethod { module, contract } => {
-                    let reference =
-                        resolution.trait_reference(module.index(), contract.interface.declaration);
+                    let reference = resolution
+                        .trait_reference(module.index(), contract.interface.declaration.clone());
                     let category = match reference.source {
                         TraitSource::PublicItem => Category::PublicTrait,
                         TraitSource::Contract => Category::TraitContract,
@@ -266,7 +266,6 @@ impl References {
                     types.push(result);
                 }
                 Ty::Range(item, _) | Ty::Array(item) => types.push(item),
-
                 Ty::Host(_) | Ty::SelfType(_) | Ty::Parameter { .. } | Ty::Builtin(_) => {}
             }
         }

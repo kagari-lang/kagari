@@ -63,14 +63,7 @@ fn public_generic_layouts_keep_private_argument_contracts(
         .find(|record| record.definition.name == "Hidden")
         .unwrap();
     assert_eq!(hidden.definition.kind, TypeDefKind::Struct);
-    assert_eq!(
-        decoded
-            .definitions()
-            .resolve(hidden.declaration)
-            .unwrap()
-            .module(),
-        decoded.root()
-    );
+    assert_eq!(hidden.declaration.module(), decoded.root());
     if bounded {
         let nested = owner
             .abi
@@ -150,10 +143,7 @@ fn unused_nonobject_exports_retain_enum_layouts_for_structural_bound_proofs() {
     };
     assert_eq!(option.arguments, [Ty::Builtin(BuiltinType::I32)]);
     for application in [wrapper, option] {
-        let identity = decoded
-            .definitions()
-            .resolve(application.declaration)
-            .unwrap();
+        let identity = &application.declaration.clone();
         let owner = decoded
             .modules()
             .iter()

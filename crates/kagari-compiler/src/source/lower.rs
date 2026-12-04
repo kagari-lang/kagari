@@ -7,8 +7,8 @@ use crate::source::lower::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        definition::DefinitionId as DeclarationName, map::DefinitionContext,
-        mapping::DefinitionMappingError, metadata::DefinitionMetadata, table::DefinitionId,
+        definition::{DefinitionId, DefinitionIdError},
+        references::DefinitionReferenceError,
     },
 };
 use kagari_contract::{
@@ -23,7 +23,7 @@ use kagari_hir::{
     hir::ids::{ExprId, FunctionId, LocalId, PlaceId},
 };
 use kagari_mir::{
-    function::MirFunction,
+    function::{MirFunction, MirModule},
     passes::optimize,
     verify::{MirVerificationError, MirVerificationErrorKind, VerifiedMirModule},
 };
@@ -56,7 +56,7 @@ pub enum MirLoweringError {
     Cancelled,
     /// Candidate or recursive requirement limits exhausted implementation selection.
     ImplementationSearchLimitExceeded,
-    Identity(DefinitionMappingError),
+    Identity(DefinitionReferenceError),
     Update(UpdateError),
     MissingTypedFunction(FunctionId),
     MissingExprType(ExprId),
@@ -64,8 +64,8 @@ pub enum MirLoweringError {
     UnresolvedExpr(ExprId),
     UnresolvedPlace(PlaceId),
     MissingBinding(&'static str),
-    MissingHostDeclaration(DeclarationName),
-    MissingHostPassingPolicy(DeclarationName),
+    MissingHostDeclaration(DefinitionId),
+    MissingHostPassingPolicy(DefinitionId),
     UnsupportedExpr(&'static str),
     UnsupportedStatement(&'static str),
     InvalidLoopControl,
@@ -101,10 +101,16 @@ impl From<MirVerificationError> for MirLoweringError {
     }
 }
 
-impl From<DefinitionMappingError> for MirLoweringError {
-    fn from(error: DefinitionMappingError) -> Self {
+impl From<DefinitionIdError> for MirLoweringError {
+    fn from(_: DefinitionIdError) -> Self {
+        Self::Identity(DefinitionReferenceError::LimitExceeded)
+    }
+}
+
+impl From<DefinitionReferenceError> for MirLoweringError {
+    fn from(error: DefinitionReferenceError) -> Self {
         match error {
-            DefinitionMappingError::Cancelled => Self::Cancelled,
+            DefinitionReferenceError::Cancelled => Self::Cancelled,
             error => Self::Identity(error),
         }
     }
@@ -114,16 +120,15 @@ impl From<DefinitionMappingError> for MirLoweringError {
 ///
 /// The catalog must cover the complete checked dependency closure, including
 /// caller-private generic arguments. Construct once and reuse for every step;
-/// states and their definition IDs must not be transferred between input contexts.
+/// states are tied to the checked module that supplied their facts.
 pub(crate) struct ModuleLoweringInputs<'a> {
     compilation: &'a CheckedCompilation<'a>,
     catalog: &'a AggregateCatalog,
-    context: &'a DefinitionContext,
     native_declarations: HashMap<DefinitionId, NativeDeclaration>,
 }
 
 impl<'a> ModuleLoweringInputs<'a> {
-    pub fn new(compilation: &'a CheckedCompilation<'a>, context: &'a DefinitionContext) -> Self {
+    pub fn new(compilation: &'a CheckedCompilation<'a>) -> Self {
         let modules = compilation.modules();
         let catalog = compilation
             .module(compilation.root())
@@ -133,13 +138,12 @@ impl<'a> ModuleLoweringInputs<'a> {
         let native_declarations = modules
             .iter()
             .flat_map(abi::native_declarations)
-            .map(|item| (item.declaration, item))
+            .map(|item| (item.declaration.clone(), item))
             .collect();
         Self {
             native_declarations,
             compilation,
             catalog,
-            context,
         }
     }
 }
@@ -200,19 +204,17 @@ pub(crate) struct ModuleLoweringProducts<'a> {
 pub fn module_contract(
     module: &CheckedModule<'_>,
     cancel: &CancellationToken,
-) -> Result<DefinitionMetadata<ModuleContract>, MirLoweringError> {
+) -> Result<ModuleContract, MirLoweringError> {
     cancel.check().map_err(|_| MirLoweringError::Cancelled)?;
-    Ok(DefinitionMetadata::checked(
-        module.environment().definitions().clone(),
-        abi::collect_module_abi(module)?,
-        cancel,
-    )?)
+    let contract = abi::collect_module_abi(module)?;
+    cancel.check().map_err(|_| MirLoweringError::Cancelled)?;
+    Ok(contract)
 }
 
-/// Verified lowering before optional simplification. Publication evidence must be
-/// extracted from this module before `optimize_module` consumes it.
-pub(crate) struct LoweredModule {
-    pub module: VerifiedMirModule,
+/// Unoptimized lowering records. The program candidate must complete their
+/// executable dependency edges and check them before extracting publication evidence.
+pub(crate) struct ModuleSnapshot {
+    pub module: MirModule,
     pub classifications: Vec<(ConcreteFunctionIdentity, BodyClassification)>,
     pub source_bodies: Vec<(DefinitionId, ConcreteFunctionIdentity)>,
 }

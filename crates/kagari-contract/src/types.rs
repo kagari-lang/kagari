@@ -1,3 +1,4 @@
+use crate::types::identity::last_segment;
 use crate::{
     callable::interface::InterfaceCallContract, representation::semantic_representation,
     statics::StaticContract, types::inherent::InherentTable,
@@ -8,7 +9,8 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity,
-        table::{DefinitionId, DefinitionTable, DefinitionTableError},
+        definition::DefinitionId,
+        wire::{PortableDefinitionError, PortableDefinitionTable},
     },
 };
 use kagari_types::{
@@ -87,21 +89,18 @@ impl PublicItem {
 }
 
 impl PublicItem {
-    pub fn fingerprint_name(
-        &self,
-        definitions: &DefinitionTable,
-    ) -> Result<String, DefinitionTableError> {
+    pub fn fingerprint_name(&self) -> Result<String, PortableDefinitionError> {
         let declaration = match self {
             Self::InterfaceTable(table) => Some(&table.declaration),
             Self::InherentTable(table) => Some(&table.declaration),
             _ => None,
         };
         if let Some(declaration) = declaration {
-            let encoding = definitions.encode([*declaration])?;
+            let encoding = PortableDefinitionTable::encode([declaration])?;
             let encoded = DefaultOptions::new()
                 .with_fixint_encoding()
                 .with_little_endian()
-                .serialize(&(encoding.reference(*declaration)?, encoding.table))
+                .serialize(&(encoding.reference(declaration)?, encoding.table))
                 .expect("validated interface declaration identity");
             let mut name = format!("{}:", self.category());
             for byte in encoded {
@@ -143,14 +142,9 @@ impl InterfaceTable {
     /// until the linked proof catalog resolves them. Implementation bounds retain
     /// their concrete substitutions for downstream method applications. The verifier proves template
     /// validity, bounds and method slots.
-    pub fn instantiate(
-        &self,
-        arguments: &[Ty],
-        parameters: &[GenericParam],
-        table: &DefinitionTable,
-    ) -> Option<Self> {
+    pub fn instantiate(&self, arguments: &[Ty], parameters: &[GenericParam]) -> Option<Self> {
         if arguments.len() != self.generic_params.len()
-            || !types_in_scope(arguments, parameters, &CancellationToken::default(), table)
+            || !types_in_scope(arguments, parameters, &CancellationToken::default())
         {
             return None;
         }
@@ -175,9 +169,7 @@ impl InterfaceTable {
                         .filter(|parameter| !self.generic_params.contains(parameter))
                         .cloned()
                         .collect(),
-                    bounds: substitution
-                        .apply_bounds(&method.bounds, table, &cancel)
-                        .ok()?,
+                    bounds: substitution.apply_bounds(&method.bounds, &cancel).ok()?,
                     params: method
                         .params
                         .iter()
@@ -200,23 +192,19 @@ impl InterfaceTable {
                 .iter()
                 .map(|family| {
                     Some(AssociatedTypeFamily {
-                        declaration: family.declaration,
+                        declaration: family.declaration.clone(),
                         generic_params: family.generic_params.clone(),
-                        bounds: substitution
-                            .apply_bounds(&family.bounds, table, &cancel)
-                            .ok()?,
+                        bounds: substitution.apply_bounds(&family.bounds, &cancel).ok()?,
                         value: substitution.apply(&family.value, &cancel).ok()?,
                     })
                 })
                 .collect::<Option<_>>()?,
             associated_consts: self.associated_consts.clone(),
             bridge: self.bridge,
-            declaration: self.declaration,
+            declaration: self.declaration.clone(),
             name: self.name.clone(),
             generic_params: Vec::new(),
-            bounds: substitution
-                .apply_bounds(&self.bounds, table, &cancel)
-                .ok()?,
+            bounds: substitution.apply_bounds(&self.bounds, &cancel).ok()?,
             trait_type: apply(&self.trait_type)?,
             for_type: apply(&self.for_type)?,
             methods,
@@ -233,16 +221,9 @@ pub fn interface_method_types(
     trait_contracts: &[TraitContract],
     interface: &NominalTy,
     slot: usize,
-    definitions: &DefinitionTable,
 ) -> Option<(Vec<ValueType>, ValueType)> {
-    let (params, result) = interface_method_semantics(
-        owner,
-        public_items,
-        trait_contracts,
-        interface,
-        slot,
-        definitions,
-    )?;
+    let (params, result) =
+        interface_method_semantics(owner, public_items, trait_contracts, interface, slot)?;
     Some((
         params.iter().map(semantic_representation).collect(),
         semantic_representation(&result),
@@ -255,22 +236,11 @@ pub fn interface_method_semantics(
     trait_contracts: &[TraitContract],
     interface: &NominalTy,
     slot: usize,
-    definitions: &DefinitionTable,
 ) -> Option<(Vec<Ty>, Ty)> {
-    if definitions
-        .resolve(interface.declaration)
-        .map(|view| view.module())
-        != Ok(owner)
-    {
+    if (interface.declaration).module() != owner {
         return None;
     }
-    let contract = trait_contract(
-        owner,
-        public_items,
-        trait_contracts,
-        &interface.declaration,
-        definitions,
-    )?;
+    let contract = trait_contract(owner, public_items, trait_contracts, &interface.declaration)?;
     let call = InterfaceCallContract {
         constructions: vec![],
         normalizations: vec![],
@@ -281,7 +251,7 @@ pub fn interface_method_semantics(
         arguments: vec![],
     };
     let signature = call
-        .signature(contract, &CancellationToken::default(), definitions)
+        .signature(contract, &CancellationToken::default())
         .ok()?;
     if !signature
         .params
@@ -316,12 +286,11 @@ pub fn trait_contract<'a>(
     public_items: &'a [PublicItem],
     private: &'a [TraitContract],
     id: &DefinitionId,
-    definitions: &DefinitionTable,
 ) -> Option<&'a TraitDef> {
-    let view = definitions.resolve(*id).ok()?;
-    let part = view.last()?;
+    let view = &id;
+    let part = last_segment(view)?;
     if view.module() != owner
-        || view.segments().count() != 1
+        || view.depth() != 1
         || part.kind != DefinitionKind::Trait
         || part.occurrence != 0
     {
@@ -344,11 +313,10 @@ pub fn type_contract<'a>(
     owner: &ModuleIdentity,
     items: &'a [PublicItem],
     id: &DefinitionId,
-    definitions: &DefinitionTable,
 ) -> Option<&'a TypeDef> {
-    let view = definitions.resolve(*id).ok()?;
-    let part = view.last()?;
-    if view.module() != owner || view.segments().count() != 1 || part.occurrence != 0 {
+    let view = &id;
+    let part = last_segment(view)?;
+    if view.module() != owner || view.depth() != 1 || part.occurrence != 0 {
         return None;
     }
     items.iter().find_map(|item| match item {
@@ -361,7 +329,7 @@ pub fn type_contract<'a>(
     })
 }
 
-mod mapping;
+mod references;
 
 #[cfg(test)]
 mod native_tests;

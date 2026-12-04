@@ -11,7 +11,7 @@ pub mod correspondence;
 pub mod demands;
 pub mod initializers;
 pub mod limits;
-mod mapping;
+mod references;
 #[doc(hidden)]
 pub mod wire;
 
@@ -25,7 +25,7 @@ use crate::{
     source::manifest::SourceManifest,
     types::ConcreteFunctionIdentity,
 };
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_types::{
     callable::Signature,
     ty::{NominalTy, Ty},

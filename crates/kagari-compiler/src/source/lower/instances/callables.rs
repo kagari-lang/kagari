@@ -1,9 +1,6 @@
 //! Specialize declared native trait dependencies using the checked source catalog.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::{
-    identity::{DefinitionKind, table::DefinitionId},
-    span::Span,
-};
+use kagari_common::{identity::definition::DefinitionId, span::Span};
 use kagari_contract::{
     callable::{
         adapter::SharedAdapterWitness,
@@ -99,7 +96,7 @@ impl InstancePlanner<'_> {
             if !required.receiver.is_concrete()
                 && matches!(&required.receiver, Ty::Tuple(items) if !items.is_empty())
                 && let Some(protocol @ (Protocol::PartialEq | Protocol::Hash)) =
-                    Protocol::from_definition(&required.interface.declaration, &self.definitions())
+                    Protocol::from_definition(&required.interface.declaration)
             {
                 let function = self.enqueue_selected_protocol(
                     protocol,
@@ -129,7 +126,6 @@ impl InstancePlanner<'_> {
                 let implementation = self
                     .catalog
                     .concrete_interface_implementation(
-                        &self.definitions(),
                         &raise_nominal_type(&required.interface),
                         &raise_type(&required.receiver),
                         &Default::default(),
@@ -207,47 +203,44 @@ impl InstancePlanner<'_> {
         &self,
         mut required: NativeCallableRequirement,
     ) -> Result<NativeCallableRequirement, MirLoweringError> {
-        let receiver = self
+        let receiver = self.catalog.normalize_type(&raise_type(&required.receiver));
+        let TypeId::Trait(mut interface) = self
             .catalog
-            .normalize_type(&self.definitions(), &raise_type(&required.receiver));
-        let TypeId::Trait(mut interface) = self.catalog.normalize_type(
-            &self.definitions(),
-            &TypeId::Trait(raise_nominal_type(&required.interface)),
-        ) else {
+            .normalize_type(&TypeId::Trait(raise_nominal_type(&required.interface)))
+        else {
             return Err(MirLoweringError::MissingBinding(
                 "normalized callable interface",
             ));
         };
         if matches!(receiver, TypeId::Trait(_))
-            && Protocol::from_definition(&interface.declaration, &self.definitions())
-                .is_some_and(Protocol::iteration)
+            && Protocol::from_definition(&interface.declaration).is_some_and(Protocol::iteration)
         {
             for name in ["Item", "Iter"] {
                 if name == "Iter"
-                    && Protocol::from_definition(&interface.declaration, &self.definitions())
-                        != Some(Protocol::Iterable)
+                    && Protocol::from_definition(&interface.declaration) != Some(Protocol::Iterable)
                 {
                     continue;
                 }
                 let member = self
-                    .definitions()
-                    .lookup_child(
-                        interface.declaration,
-                        DefinitionKind::AssociatedType,
-                        name,
-                        0,
-                    )
-                    .expect("registered associated member");
+                    .catalog
+                    .trait_(&interface.declaration)
+                    .and_then(|signature| {
+                        signature
+                            .associated_types
+                            .keys()
+                            .find(|id| id.name() == Some(name))
+                    })
+                    .ok_or(MirLoweringError::MissingBinding(
+                        "registered associated member",
+                    ))?
+                    .clone();
                 if !interface.associated_types.contains_key(&member) {
-                    let output = self.catalog.normalize_type(
-                        &self.definitions(),
-                        &TypeId::Projection {
-                            receiver: Box::new(receiver.clone()),
-                            interface: Box::new(interface.clone()),
-                            member,
-                            arguments: vec![],
-                        },
-                    );
+                    let output = self.catalog.normalize_type(&TypeId::Projection {
+                        receiver: Box::new(receiver.clone()),
+                        interface: Box::new(interface.clone()),
+                        member: member.clone(),
+                        arguments: vec![],
+                    });
                     interface.associated_types.insert(member, output);
                 }
             }
@@ -260,13 +253,7 @@ impl InstancePlanner<'_> {
         required.arguments = required
             .arguments
             .iter()
-            .map(|ty| {
-                self.encode_type(
-                    &self
-                        .catalog
-                        .normalize_type(&self.definitions(), &raise_type(ty)),
-                )
-            })
+            .map(|ty| self.encode_type(&self.catalog.normalize_type(&raise_type(ty))))
             .collect();
         Ok(required)
     }
@@ -285,7 +272,6 @@ impl InstancePlanner<'_> {
             let implementation = self
                 .catalog
                 .concrete_interface_implementation(
-                    &self.definitions(),
                     &interface,
                     &receiver,
                     &Default::default(),
@@ -300,7 +286,6 @@ impl InstancePlanner<'_> {
                 let application = self
                     .catalog
                     .implicit_protocol_application(
-                        &self.definitions(),
                         &required,
                         &receiver,
                         &interface,
@@ -315,12 +300,8 @@ impl InstancePlanner<'_> {
                     span,
                     false,
                 )?;
-                let instance = self.instances[id.index()].lower(
-                    self.catalog,
-                    self.options,
-                    &self.definitions(),
-                    span,
-                )?;
+                let instance =
+                    self.instances[id.index()].lower(self.catalog, self.options, span)?;
                 selected.push(NativeCallableApplication {
                     origin: NativeCallableOrigin::ProtocolAdapter,
                     requirement: application.requirement,
@@ -345,7 +326,7 @@ impl InstancePlanner<'_> {
                 .ok_or_else(invalid)?;
             let target = self
                 .catalog
-                .implementation_method_target(&self.definitions(), contract, &required.member)
+                .implementation_method_target(contract, &required.member)
                 .ok_or_else(invalid)?;
             let own = &signature.generic_params[trait_.generic_params.len()..];
             if own.len() != required.arguments.len() {
@@ -362,11 +343,10 @@ impl InstancePlanner<'_> {
                         .zip(required.arguments.iter().map(raise_type)),
                 )
                 .collect();
-            substitution.insert_receiver(interface.declaration, receiver.clone());
+            substitution.insert_receiver(interface.declaration.clone(), receiver.clone());
             let normalize = |ty: &TypeId| {
                 self.encode_type(
                     &self.catalog.normalize_type(
-                        &self.definitions(),
                         &ty.instantiate(&substitution)
                             .with_associated_types(&interface, &receiver),
                     ),
@@ -380,7 +360,7 @@ impl InstancePlanner<'_> {
                     .collect(),
                 result: normalize(&signature.return_type),
             };
-            let kind = if let Some(declaration) = self.native_declaration(&target) {
+            let kind = if let Some(declaration) = self.native_declaration(target) {
                 declaration.function.implementation.clone()
             } else {
                 CallableImplementation::Script
@@ -393,13 +373,13 @@ impl InstancePlanner<'_> {
             self.record_interface(&implementation, &arguments, span)?;
             self.record_layout_root(&receiver, &Default::default(), span)?;
             if kind == CallableImplementation::Script && self.owns(target) {
-                self.enqueue_declaration(&target, instance_arguments.clone(), span)?;
+                self.enqueue_declaration(target, instance_arguments.clone(), span)?;
             }
             selected.push(NativeCallableApplication {
                 origin: NativeCallableOrigin::Implementation,
                 requirement: required,
                 instance: ConcreteFunctionIdentity {
-                    declaration: target,
+                    declaration: target.clone(),
                     arguments: instance_arguments
                         .iter()
                         .map(|ty| self.encode_type(ty))

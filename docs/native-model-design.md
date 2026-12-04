@@ -303,15 +303,15 @@ installation out of that graph.
 ### Reservation, references and checking
 
 Authored HIR retains written references; ordinary resolution and checking select the declaration
-and enforce category, arity, bounds, dependencies and access. Admission maps portable provider
-references into that checked scope and checks the accessible namespace. A public re-export can
-expose a public declaration inside a private module without exposing its defining path. Interning
+and enforce category, arity, bounds, dependencies and access. Admission checks provider
+references against actual declarations in the checked dependency closure. A public re-export can
+expose a public declaration inside a private module without exposing its defining path. Constructing
 a `DefinitionId` is not proof of a declaration, application, trait bound or implementation.
 
 A new public session/reservation/body-builder framework remains a possible future authoring design,
 not part of this implementation. Any such framework must reserve actual owners before filling
 references, reject foreign/unfinished slots, retain binder ownership and publish no authority on
-failure or cancellation. Current checked-library import uses explicit scope remapping.
+failure or cancellation.
 
 ### Source declarations and ordinary defaults
 
@@ -343,13 +343,13 @@ these are not lowered by HIR.
 
 HIR nodes retain ranges in the authored source, including recovery anchors. Inline modules
 retain their logical AST and physical source offsets. Runtime-only registration can retain
-scoped declaration attribution without source locations. Source-free loading remains valid;
+canonical declaration attribution without source locations. Source-free loading remains valid;
 debug capture omits unavailable positions rather than inventing implementation spans.
 
 SDK preparation checks authored source independently of editor export. The exporter copies
 the supplied text, not a rendered signature or a provider image. Those files are not
 installation authority. Future build data must encode portable library/member attribution
-and remap identities, not persist process-local handles.
+through file-local references, not persist process-local handles.
 
 ### Library APIs versus compiler intrinsics
 
@@ -512,10 +512,10 @@ visibility and `val`/`var`. The Host marker preserves handle identity in source;
 it grants neither a Script constructor nor a loan. [Executable admission](../crates/kagari-hir/src/compile_input/program/source_registration.rs)
 matches independent Host schemas, path evidence and callable policies to checked owners.
 
-**Identity and origins.** Retain the existing DefinitionContext/DefinitionTable, declaration-to-
-definition correspondence, module ownership, lowering-local IDs and explicit scope import/remapping.
-A table entry alone proves no declaration or language obligation. There is no registration-only
-HIR identity scope, global name lookup authority or universal node ID. HIR records carry a
+**Identity and origins.** Shared `DefinitionId` names are distinct from declaration
+membership, module ownership and lowering-local IDs. A name alone proves no declaration
+or language obligation. There is no registration-only HIR identity scope, global name
+lookup authority or universal node ID. HIR records carry a
 [NodeOrigin](../crates/kagari-hir/src/hir/origin.rs) in the retained source, including recovery
 anchors where needed.
 
@@ -583,7 +583,7 @@ struct ModuleImportFacts {
     directives: Vec<ImportDirective>,
     scope: Arc<NameTable>,
     diagnostics: Vec<Diagnostic>,
-    dependencies: Vec<ModuleHandle>, // Resolved closure, not new dependency declarations.
+    dependencies: Vec<ModuleIdentity>, // Resolved edges, not new dependency declarations.
 }
 
 struct NameEntry {
@@ -667,7 +667,7 @@ CheckedCompilation/CheckedModule/CheckedBodyInput admit matching facts and depen
 ```rust,ignore
 // Selected-field projection of the existing checked view, not another owned catalog.
 struct CheckedModule<'a> {
-    handle: ModuleHandle,
+
     lowered: &'a LoweredModule,
     environment: CheckedEnvironment<'a>,
     bodies: HashMap<BodyOwner, CheckedBodyInput<'a>>,
@@ -678,7 +678,7 @@ struct CheckedModule<'a> {
 Recovered/selected-body facts alone do not authorize compilation. Views check input ownership and
 completion, not implementation availability or installed adapters. Retained snapshots and
 analyzer/lint projections preserve or read these results in their original semantic environment,
-identity scope, source revision, analysis scope and settings. Provider-only changes grant no static
+source revision, analysis scope and settings. Provider-only changes grant no static
 authority. Editor indexes remain analyzer-owned.
 
 The word "derived" does not require rerunning analysis for every consumer, storing every fact twice,
@@ -697,7 +697,7 @@ live services and Runtime generations belong outside this model and are supplied
 #### Derivation invariant and operation example
 
 For the `answer()` example in [section 9](#boundary-and-operation-example), the core contains the
-Native declaration, its declared signature, the call structure, identity context and complete
+Native declaration, its declared signature, the call structure and complete
 semantic environment. Resolution/checking derives the selected declaration and `() -> i32` call
 contract without an implementation set. Supplying or removing a Rust implementation changes
 linking's outcome, not those facts. The editor and compiler share the same static rules
@@ -766,7 +766,7 @@ an optional persistence/build integration choice, not a mandatory render/parse/r
 CheckedLibrary { contracts: Arc<LibraryContracts>, bodies: CheckedBodies }
 
 LibraryContracts {
-    definitions: DefinitionTable,
+
     modules: CheckedModuleMetadata,
     declarations: CheckedDeclarations,
     host_paths: HostPathContracts,
@@ -789,9 +789,9 @@ RustTypeBinding {
 
 LibraryContracts owns checked declarations/relationships and body identities/entry requirements,
 not HIR, code, callbacks or whole Programs. CheckedBodies owns frontend body facts separately.
-A function's own DefinitionId is its binding identity; generated keys identify its ordinary
-encoded definition-table entry, not another Native entry namespace. NativeImportId may still
-index an executable import table. Runtime imports/remaps identities before accepting binding keys.
+A function's `DefinitionId` names its binding; the supplying declarations and checked
+provider contracts determine whether that binding can be used. `NativeImportId` may
+still index an executable import table. Matching a name is not installation authority.
 
 RustTypeBinding supplies a declared NativeManaged implementation, not automatic exposure of a
 Rust type. GcProviderBinding uses the existing layout/scan/accounting/drop protocol, not another
@@ -856,7 +856,7 @@ LibraryBuildProduct {
 }
 
 MirLibrary {
-    definition_scope, contracts_identity,
+    contracts_identity,
     modules: existing_typed_MIR_records,
     typed_imports, body_owners_and_default_applications,
     source_availability,
@@ -864,7 +864,7 @@ MirLibrary {
 ```
 
 These are sections owned by contract/bytecode/MIR, not one large record forced into contract.
-Compiler assembles them. Reuse existing MIR instructions, SemanticSlots and scoped types with
+Compiler assembles them. Reuse existing MIR instructions, SemanticSlots and semantic types with
 library import metadata; do not invent a second body IR. Runtime reads contracts/executable code;
 application tooling reads templates. No HIR handles, callback pointers, Rust TypeIds, physical GC
 hooks or live Runtime environments are encoded.
@@ -1236,7 +1236,8 @@ analysis scope rather than registration status.
 **Implemented ownership.** The authored signature determines ordinary call selection.
 [CheckedModule](../crates/kagari-hir/src/compile_input/program.rs) exposes checked environments
 and body views. Its [provider admission](../crates/kagari-hir/src/compile_input/program/source_registration.rs)
-maps evidence into the checked identity scope and verifies schemas, storage, paths, callable
+checks provider evidence against declarations in the checked dependency closure and verifies
+schemas, storage, paths, callable
 signatures, ordered operation requirements and concrete results. Receiver policies are executable
 evidence, not inputs to script method selection.
 

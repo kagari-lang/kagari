@@ -1,8 +1,5 @@
 //! Checked implementation sources share pattern matching without invented tables.
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 
 use {
     crate::types::InterfaceTable,
@@ -105,10 +102,9 @@ impl<'a> Implementation<'a> {
         name: &str,
         arguments: &[Ty],
         contract: Option<&TraitDef>,
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
     ) -> Result<Option<FnDecl>, TypeTransformError> {
-        self.method_in(name, arguments, contract, &[], definitions, cancel)
+        self.method_in(name, arguments, contract, &[], cancel)
     }
 
     pub(super) fn method_in(
@@ -117,19 +113,18 @@ impl<'a> Implementation<'a> {
         arguments: &[Ty],
         contract: Option<&TraitDef>,
         parameters: &[GenericParam],
-        definitions: &DefinitionTable,
         cancel: &CancellationToken,
     ) -> Result<Option<FnDecl>, TypeTransformError> {
         if let Self::Interface(table) = self {
             return Ok(table
-                .instantiate(arguments, parameters, definitions)
+                .instantiate(arguments, parameters)
                 .and_then(|table| table.methods.into_iter().find(|method| method.name == name)));
         }
         let Self::Native { implementation, .. } = self else {
             unreachable!()
         };
         if arguments.len() != self.parameters().len()
-            || !types_in_scope(arguments, parameters, cancel, definitions)
+            || !types_in_scope(arguments, parameters, cancel)
         {
             return Err(TypeTransformError::InvalidContract);
         }
@@ -188,7 +183,7 @@ impl<'a> Implementation<'a> {
             param.ty = apply(&param.ty)?;
         }
         method.return_type = apply(&method.return_type)?;
-        method.bounds = bindings.apply_bounds(&method.bounds, definitions, cancel)?;
+        method.bounds = bindings.apply_bounds(&method.bounds, cancel)?;
         Ok(Some(method))
     }
 }

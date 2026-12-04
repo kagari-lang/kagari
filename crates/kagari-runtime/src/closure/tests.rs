@@ -95,7 +95,7 @@ fn named_values_and_named_locals_select_current_but_zero_capture_bodies_stay_exa
         };
         let observation = runtime.observe_callable_value(root).unwrap().unwrap();
         assert_eq!(observation.publication, expected);
-        observed.push(observation);
+        observed.push(observation.clone());
         assert!(Runtime::default().observe_callable_value(root).is_err());
         let current = runtime.select_program(&program).unwrap();
         // A Host source outlives the nested execution activation. Its locals do

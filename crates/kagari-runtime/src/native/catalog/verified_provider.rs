@@ -13,12 +13,7 @@ use crate::native::{
 use kagari_bytecode::{module::BytecodeModule, program::verified::VerifiedBytecodeProgram};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        ModuleIdentity,
-        definition::DefinitionId as DeclarationName,
-        metadata::DefinitionMetadata,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{ModuleIdentity, definition::DefinitionId},
 };
 use kagari_contract::types::{InterfaceTable, PublicItem, named::NamedContract};
 use kagari_types::{
@@ -36,8 +31,7 @@ impl DeclarationCatalog {
     /// owners contribute contracts; neither dependencies nor re-exports select other owners.
     /// Add separately trusted bundled Core contracts with [`Self::with_verified_modules`].
     ///
-    /// The keys are portable definition paths, including lexical owner and occurrence;
-    /// the records' IDs belong to the bytecode scope, not the returned catalog. Source
+    /// The keys are exact declaration names, including lexical owner and occurrence. Source
     /// selector spelling is not reconstructed; keep selector-to-path mappings paired with
     /// the matching image. Supply one matching adapter per record and any required Host
     /// and Native storage registrations to
@@ -48,10 +42,7 @@ impl DeclarationCatalog {
         program: &VerifiedBytecodeProgram,
         owners: impl IntoIterator<Item = &'a ModuleIdentity>,
         cancel: &CancellationToken,
-    ) -> NativeResult<(
-        Self,
-        BTreeMap<DeclarationName, DefinitionMetadata<NativeDeclaration>>,
-    )> {
+    ) -> NativeResult<(Self, BTreeMap<DefinitionId, NativeDeclaration>)> {
         let mut pending = BTreeSet::new();
         for owner in owners {
             check_cancel(cancel)?;
@@ -61,13 +52,12 @@ impl DeclarationCatalog {
                 )));
             }
         }
-        let definitions = program.definitions();
         let mut modules = Vec::new();
         let mut declarations = BTreeMap::new();
         for module in &program.program().modules {
             check_cancel(cancel)?;
             if pending.remove(&module.identity) {
-                modules.push(project(module, definitions, &mut declarations, cancel)?);
+                modules.push(project(module, &mut declarations, cancel)?);
             }
         }
         if let Some(owner) = pending.first() {
@@ -79,15 +69,13 @@ impl DeclarationCatalog {
     }
 }
 
-fn project<'a>(
+fn project(
     module: &BytecodeModule,
-    definitions: &'a DefinitionTable,
-    declarations: &mut BTreeMap<DeclarationName, DefinitionMetadata<NativeDeclaration>>,
+    declarations: &mut BTreeMap<DefinitionId, NativeDeclaration>,
     cancel: &CancellationToken,
-) -> NativeResult<CheckedSourceModule<'a>> {
+) -> NativeResult<CheckedSourceModule> {
     let mut checked = CheckedSourceModule {
         identity: module.identity.clone(),
-        definitions,
         types: module
             .private_types
             .iter()
@@ -98,7 +86,7 @@ fn project<'a>(
             .iter()
             .map(|tr| tr.abi.clone())
             .collect(),
-        implementations: inherent_implementations(module, definitions, cancel)?,
+        implementations: inherent_implementations(module, cancel)?,
         native_signatures: Vec::new(),
     };
     for item in &module.public_items {
@@ -109,7 +97,7 @@ fn project<'a>(
             PublicItem::InterfaceTable(table) if table.bridge.is_none() => {
                 checked
                     .implementations
-                    .push((table.declaration, interface_impl(table, definitions)?));
+                    .push((table.declaration.clone(), interface_impl(table)?));
             }
             _ => {}
         }
@@ -123,20 +111,19 @@ fn project<'a>(
     }
     for declaration in &module.native_declarations {
         check_cancel(cancel)?;
-        let id = declaration.declaration;
+        let id = &declaration.declaration;
         // Materialized defaults have a local placement ID, but their Native
         // implementation still names the original method, even in the same module.
-        if declaration.function.implementation != CallableImplementation::Native(id) {
+        if declaration.function.implementation != CallableImplementation::Native(id.clone()) {
             continue;
         }
-        let view = definitions.resolve(id).map_err(conflict)?;
-        if view.module() != &module.identity {
+        if id.module() != &module.identity {
             continue;
         }
-        let metadata =
-            DefinitionMetadata::checked(definitions.clone(), declaration.clone(), cancel)
-                .map_err(conflict)?;
-        if declarations.insert(view.to_name(), metadata).is_some() {
+        if declarations
+            .insert(id.clone(), declaration.clone())
+            .is_some()
+        {
             return Err(conflict("duplicate verified provider Native declaration"));
         }
         checked.native_signatures.push(declaration.function.clone());
@@ -144,7 +131,7 @@ fn project<'a>(
     Ok(checked)
 }
 
-fn interface_impl(table: &InterfaceTable, definitions: &DefinitionTable) -> NativeResult<ImplDecl> {
+fn interface_impl(table: &InterfaceTable) -> NativeResult<ImplDecl> {
     let Ty::Trait(interface) = &table.trait_type else {
         return Err(conflict(
             "verified provider implementation is not a trait impl",
@@ -152,11 +139,11 @@ fn interface_impl(table: &InterfaceTable, definitions: &DefinitionTable) -> Nati
     };
     let mut inherited = BTreeSet::new();
     for origin in &table.method_origins {
-        let placement = definitions.resolve(origin.placement).map_err(conflict)?;
-        let method = placement
-            .last()
+        let name = origin
+            .placement
+            .name()
             .ok_or_else(|| conflict("missing inherited method name"))?;
-        inherited.insert(method.name);
+        inherited.insert(name);
     }
     Ok(ImplDecl {
         generic_params: table.generic_params.clone(),
@@ -174,7 +161,6 @@ fn interface_impl(table: &InterfaceTable, definitions: &DefinitionTable) -> Nati
 
 fn inherent_implementations(
     module: &BytecodeModule,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> NativeResult<Vec<(DefinitionId, ImplDecl)>> {
     let mut implementations = BTreeMap::new();
@@ -187,7 +173,7 @@ fn inherent_implementations(
         };
         if header.trait_type.is_none() {
             implementations.insert(
-                item.declaration,
+                item.declaration.clone(),
                 ImplDecl {
                     generic_params: header.generic_params.clone(),
                     bounds: header.bounds.clone(),
@@ -203,10 +189,10 @@ fn inherent_implementations(
         let NamedContract::Function(function) = &item.contract else {
             continue;
         };
-        if let Some(implementation) = definitions
-            .parent(item.declaration)
-            .map_err(conflict)?
-            .and_then(|parent| implementations.get_mut(&parent))
+        if let Some(implementation) = item
+            .declaration
+            .parent()
+            .and_then(|parent| implementations.get_mut(parent))
         {
             implementation.methods.push(function.clone());
         }

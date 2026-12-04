@@ -1,5 +1,5 @@
 use super::*;
-use kagari_common::identity::{ModuleIdentity, map::DefinitionContext};
+use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
     callable::CallableImplementation,
     declaration::{Param, TraitDef},
@@ -9,15 +9,13 @@ use kagari_types::{
 
 #[test]
 fn optimized_from_requires_the_proven_conversion_not_just_a_scalar_result() {
-    let context = DefinitionContext::new().unwrap();
-    let root = context.intern_root(&Protocol::From.module()).unwrap();
-    let owner = context
-        .intern_child(root, DefinitionKind::Trait, "From", 0)
-        .unwrap();
-    let member = context
-        .intern_child(owner, DefinitionKind::Method, "from", 0)
-        .unwrap();
-    let parameter = GenericParam { owner, position: 0 };
+    let root = DefinitionId::root(Protocol::From.module().clone()).unwrap();
+    let owner = root.child(DefinitionKind::Trait, "From", 0).unwrap();
+    let member = owner.child(DefinitionKind::Method, "from", 0).unwrap();
+    let parameter = GenericParam {
+        owner: owner.clone(),
+        position: 0,
+    };
     let contract = TraitDef {
         name: "From".into(),
         generic_params: vec![parameter.clone()],
@@ -38,25 +36,23 @@ fn optimized_from_requires_the_proven_conversion_not_just_a_scalar_result() {
                 ty: parameter.as_type(),
                 mutable: false,
             }],
-            return_type: Ty::SelfType(owner),
+            return_type: Ty::SelfType(owner.clone()),
         }],
     };
-    let definitions = context.snapshot();
     let catalog = ProofCatalog::new(
         vec![],
         [],
-        [(owner, &contract)],
+        [(owner.clone(), &contract)],
         [],
-        &definitions,
         &Default::default(),
     )
     .unwrap();
     let check = |source, target, actual_source, callee, entry| {
         let method = QualifiedMethod {
             receiver: Ty::Builtin(target),
-            member,
+            member: member.clone(),
             interface: NominalTy {
-                declaration: owner,
+                declaration: owner.clone(),
                 arguments: vec![Ty::Builtin(source)],
                 associated_types: Default::default(),
             },
@@ -86,7 +82,7 @@ fn optimized_from_requires_the_proven_conversion_not_just_a_scalar_result() {
             U8,
             I64,
             U8,
-            Value::Definition(member),
+            Value::Definition(member.clone()),
             Some(CallableImplementation::Script),
         ), // no selected Script impl
     ] {
@@ -96,21 +92,19 @@ fn optimized_from_requires_the_proven_conversion_not_just_a_scalar_result() {
 
 #[test]
 fn checked_generic_slot_still_has_to_use_the_installed_receiver_and_method_arguments() {
-    let context = DefinitionContext::new().unwrap();
     let identity = ModuleIdentity::single_file("forward.kgr");
-    let root = context.intern_root(&identity).unwrap();
-    let owner = context
-        .intern_child(root, DefinitionKind::Trait, "Read", 0)
-        .unwrap();
-    let member = context
-        .intern_child(owner, DefinitionKind::Method, "read", 0)
-        .unwrap();
-    let caller = context
-        .intern_child(root, DefinitionKind::Function, "forward", 0)
-        .unwrap();
-    let parameters = |owner| [0, 1].map(|position| GenericParam { owner, position });
+    let root = DefinitionId::root(identity.clone()).unwrap();
+    let owner = root.child(DefinitionKind::Trait, "Read", 0).unwrap();
+    let member = owner.child(DefinitionKind::Method, "read", 0).unwrap();
+    let caller = root.child(DefinitionKind::Function, "forward", 0).unwrap();
+    let parameters = |owner: DefinitionId| {
+        [0, 1].map(|position| GenericParam {
+            owner: owner.clone(),
+            position,
+        })
+    };
     let interface = NominalTy {
-        declaration: owner,
+        declaration: owner.clone(),
         arguments: vec![],
         associated_types: Default::default(),
     };
@@ -120,7 +114,7 @@ fn checked_generic_slot_still_has_to_use_the_installed_receiver_and_method_argum
         methods: vec![FnDecl {
             name: "read".into(),
             implementation: CallableImplementation::Required,
-            generic_params: parameters(member).into(),
+            generic_params: parameters(member.clone()).into(),
             host_policy: None,
             method_policy: Default::default(),
             bounds: vec![],
@@ -138,10 +132,8 @@ fn checked_generic_slot_still_has_to_use_the_installed_receiver_and_method_argum
         public_items: vec![PublicItem::Trait(contract.clone())],
         ..Default::default()
     };
-    let definitions = context.snapshot();
     let cancel = CancellationToken::default();
-    let catalog =
-        ProofCatalog::new(vec![], [], [(owner, &contract)], [], &definitions, &cancel).unwrap();
+    let catalog = ProofCatalog::new(vec![], [], [(owner, &contract)], [], &cancel).unwrap();
     let scope = parameters(caller);
     let assumptions = scope.each_ref().map(|p| GenericBound {
         ty: p.as_type(),
@@ -169,8 +161,7 @@ fn checked_generic_slot_still_has_to_use_the_installed_receiver_and_method_argum
             slot.check(&contract, &catalog, &scope, &assumptions, &cancel)
                 .unwrap()
         );
-        let (selected, signature) =
-            QualifiedMethod::checked_slot(&slot, &module, &definitions).unwrap();
+        let (selected, signature) = QualifiedMethod::checked_slot(&slot, &module).unwrap();
         assert_eq!(
             signature,
             Signature {

@@ -6,20 +6,12 @@ use crate::{
     module::{ExecutableModule, ModuleKey, VerifiedProgram},
     reload::{ReloadValidationError, contracts, updates::coverage::CoverageFacts},
 };
-use kagari_bytecode::{module::BytecodeModule, program::verified::VerifiedBytecodeProgram};
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{
-        DefinitionKind,
-        mapping::{DefinitionMapper, DefinitionMappingError, check_cancel, map_sequence},
-        metadata::DefinitionMetadata,
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::{DefinitionId, DefinitionTable},
-    },
-};
+use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
+use kagari_common::cancellation::CancellationToken;
+use kagari_common::identity::references::DefinitionReferenceError;
 use kagari_contract::{
     types::{
-        ConcreteFunctionIdentity, PublicItem,
+        ConcreteFunctionIdentity,
         named::{NamedContract, NamedDeclaration, correspondence::DeclarationCorrespondence},
     },
     updates::{
@@ -27,8 +19,7 @@ use kagari_contract::{
         correspondence::import_verified_evidence,
         demands::{Coverage, check_coverage, publication_demands, union_demands},
         initializers::compare_initializers,
-        limits::{Budget, MAX_RECORDS, UpdateError},
-        wire::UpdateEvidenceRecord,
+        limits::{Budget, UpdateError},
     },
 };
 use std::{collections::HashSet, sync::Arc};
@@ -46,7 +37,7 @@ pub(crate) struct ReloadAdmission {
 /// a separate prospective snapshot; abandoning it cannot change the current one.
 #[derive(Debug, Clone)]
 pub struct RetainedDemands {
-    metadata: DefinitionMetadata<DemandEnvelope>,
+    metadata: DemandEnvelope,
     headers: Vec<NamedDeclaration>,
 }
 
@@ -54,7 +45,7 @@ impl RetainedDemands {
     /// All historically published body requirements in an explicit comparison scope.
     /// Source compilation must import these with `implementation_headers()` through
     /// checked declaration correspondence; comparison IDs are not source placements.
-    pub fn metadata(&self) -> &DefinitionMetadata<DemandEnvelope> {
+    pub fn metadata(&self) -> &DemandEnvelope {
         &self.metadata
     }
 
@@ -77,38 +68,23 @@ impl RetainedDemands {
         program: &VerifiedProgram,
         cancel: &CancellationToken,
     ) -> Result<Arc<Self>, ReloadValidationError> {
-        let mut correspondence = DeclarationCorrespondence::new().map_err(identity_error)?;
+        let mut correspondence = DeclarationCorrespondence::new();
         let headers = headers(program);
-        let evidence = correspondence
-            .import(
-                program.update_evidence(),
-                headers.iter().cloned(),
-                program.definitions(),
-                cancel,
-            )
-            .map_err(identity_error)?;
-        let imported_headers = correspondence
-            .import(
-                &headers,
-                headers.iter().cloned(),
-                program.definitions(),
-                cancel,
-            )
-            .map_err(identity_error)?;
-        let definitions = imported_headers.definitions();
         let result = (|| {
             let mut budget = Budget::new(Default::default(), cancel)?;
-            charge(evidence.records(), definitions, cancel, &mut budget)?;
-            let demands = publication_demands(evidence.records(), &mut budget)?;
-            let demands = union_demands(
-                &DemandEnvelope::default(),
-                &demands,
-                definitions,
+            let evidence = import_verified_evidence(
+                &mut correspondence,
+                program.update_evidence(),
+                &headers,
                 &mut budget,
             )?;
-            finish(demands, imported_headers.records(), definitions, cancel)
+            let imported_headers =
+                correspondence.import(&headers, headers.iter().cloned(), cancel)?;
+            let demands = publication_demands(&evidence, &mut budget)?;
+            let demands = union_demands(&DemandEnvelope::default(), &demands, &mut budget)?;
+            finish(demands, imported_headers, cancel)
         })();
-        result.map_err(|error| admission_error(error, definitions))
+        result.map_err(admission_error)
     }
 }
 
@@ -138,13 +114,7 @@ pub(crate) fn prepare_history(
         Candidate {
             evidence: candidate.update_evidence(),
             coverage: candidate.update_coverage(),
-            definitions: candidate.definitions(),
             headers: headers(candidate),
-            proof_names: proof_names(
-                candidate.modules().iter().map(Arc::as_ref),
-                candidate.definitions(),
-            )
-            .map_err(identity_error)?,
         },
         cancel,
     )
@@ -154,23 +124,17 @@ pub(super) fn validate_bytecode(
     previous: &ExecutableModule,
     candidate: &VerifiedBytecodeProgram,
 ) -> Result<(), ReloadValidationError> {
-    let coverage = CoverageFacts::from_checked(
-        candidate.update_coverage(),
-        &candidate.program().modules,
-        candidate.definitions(),
-    );
+    let coverage =
+        CoverageFacts::from_checked(candidate.update_coverage(), &candidate.program().modules);
     prepare_records(
         previous.verified_program(),
         previous.retained_demands(),
         Candidate {
             evidence: &candidate.program().update_evidence,
             coverage: &coverage,
-            definitions: candidate.definitions(),
             headers: contracts::inventory(&candidate.program().modules)
                 .filter(|record| matches!(record.contract, NamedContract::Implementation(_)))
                 .collect(),
-            proof_names: proof_names(&candidate.program().modules, candidate.definitions())
-                .map_err(identity_error)?,
         },
         &CancellationToken::default(),
     )
@@ -180,77 +144,7 @@ pub(super) fn validate_bytecode(
 struct Candidate<'a> {
     evidence: &'a UpdateEvidence,
     coverage: &'a CoverageFacts,
-    definitions: &'a DefinitionTable,
     headers: Vec<NamedDeclaration>,
-    proof_names: ProofNames,
-}
-
-struct ProofNames(Vec<DefinitionId>);
-
-impl DefinitionReferences for ProofNames {
-    fn visit_definition_ids(
-        &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionMappingError>,
-        cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
-        for id in &self.0 {
-            check_cancel(cancel)?;
-            visit(id)?;
-        }
-        Ok(())
-    }
-}
-
-impl RemapDefinitions for ProofNames {
-    fn remap_definitions(
-        &self,
-        mapper: &mut DefinitionMapper<'_>,
-    ) -> Result<Self, DefinitionMappingError> {
-        Ok(Self(map_sequence(&self.0, |id| mapper.reference(id))?))
-    }
-}
-
-/// Preserve implicit method references from checked proof contracts. Generic
-/// signatures may reference their method owner explicitly; nongeneric signatures
-/// need the same identity even when no executable currently calls that method.
-fn proof_names<'a>(
-    modules: impl IntoIterator<Item = &'a BytecodeModule>,
-    definitions: &DefinitionTable,
-) -> Result<ProofNames, DefinitionMappingError> {
-    let mut names = HashSet::new();
-    let mut method = |owner, name: &str| {
-        let id = definitions
-            .lookup_child(owner, DefinitionKind::Method, name, 0)
-            .ok_or(DefinitionMappingError::InvalidContract)?;
-        names.insert(id);
-        Ok::<_, DefinitionMappingError>(())
-    };
-    for module in modules {
-        for item in &module.public_items {
-            let (owner, methods) = match item {
-                PublicItem::InterfaceTable(table) => (table.declaration, &table.methods),
-                PublicItem::Trait(contract) => {
-                    let root = definitions
-                        .lookup_root(&module.identity)
-                        .ok_or(DefinitionMappingError::InvalidContract)?;
-                    let owner = definitions
-                        .lookup_child(root, DefinitionKind::Trait, &contract.name, 0)
-                        .ok_or(DefinitionMappingError::InvalidContract)?;
-                    (owner, &contract.methods)
-                }
-                _ => continue,
-            };
-            for signature in methods {
-                method(owner, &signature.name)?;
-            }
-        }
-        for contract in &module.trait_contracts {
-            for signature in &contract.abi.methods {
-                method(contract.declaration, &signature.name)?;
-            }
-        }
-    }
-    Ok(ProofNames(names.into_iter().collect()))
 }
 
 fn prepare_records(
@@ -259,7 +153,7 @@ fn prepare_records(
     candidate: Candidate<'_>,
     cancel: &CancellationToken,
 ) -> Result<Arc<RetainedDemands>, ReloadValidationError> {
-    let mut correspondence = DeclarationCorrespondence::new().map_err(identity_error)?;
+    let mut correspondence = DeclarationCorrespondence::new();
     let old_headers = headers(old_program);
     let new_headers = candidate.headers;
     let mut budget = Budget::new(Default::default(), cancel)
@@ -268,65 +162,36 @@ fn prepare_records(
         &mut correspondence,
         old_program.update_evidence(),
         &old_headers,
-        old_program.definitions(),
         &mut budget,
     )
     .map_err(|error| ReloadValidationError::UpdateEvidence(error.to_string()))?;
     let history = correspondence
-        .import(
-            retained.metadata.records(),
-            retained.headers.iter().cloned(),
-            retained.metadata.definitions(),
-            cancel,
-        )
+        .import(&retained.metadata, retained.headers.iter().cloned(), cancel)
         .map_err(identity_error)?;
     let evidence = import_verified_evidence(
         &mut correspondence,
         candidate.evidence,
         &new_headers,
-        candidate.definitions,
         &mut budget,
     )
     .map_err(|error| ReloadValidationError::UpdateEvidence(error.to_string()))?;
     let coverage = correspondence
-        .import(
-            candidate.coverage,
-            new_headers.iter().cloned(),
-            candidate.definitions,
-            cancel,
-        )
-        .map_err(identity_error)?;
-    correspondence
-        .import(
-            &candidate.proof_names,
-            new_headers.iter().cloned(),
-            candidate.definitions,
-            cancel,
-        )
+        .import(candidate.coverage, new_headers.iter().cloned(), cancel)
         .map_err(identity_error)?;
     let imported_headers = correspondence
-        .import(
-            &new_headers,
-            new_headers.iter().cloned(),
-            candidate.definitions,
-            cancel,
-        )
+        .import(&new_headers, new_headers.iter().cloned(), cancel)
         .map_err(identity_error)?;
-    let definitions = imported_headers.definitions();
     let result = (|| {
-        compare_initializers(previous_evidence.records(), evidence.records(), &mut budget)?;
-        let published = publication_demands(evidence.records(), &mut budget)?;
-        let demands = union_demands(history.records(), &published, definitions, &mut budget)?;
-        let facts = coverage.records();
+        compare_initializers(&previous_evidence, &evidence, &mut budget)?;
+        let published = publication_demands(&evidence, &mut budget)?;
+        let demands = union_demands(&history, &published, &mut budget)?;
+        let facts = &coverage;
         let natives = facts.natives();
-        let catalog = facts
-            .proofs
-            .catalog(definitions, cancel)
-            .map_err(UpdateError::from)?;
+        let catalog = facts.proofs.catalog(cancel).map_err(UpdateError::from)?;
         check_coverage(
             &demands,
             &Coverage {
-                evidence: evidence.records(),
+                evidence: &evidence,
                 methods: &facts.methods,
                 constructions: &facts.constructions,
                 layouts: &facts.layouts,
@@ -335,9 +200,9 @@ fn prepare_records(
             &catalog,
             &mut budget,
         )?;
-        finish(demands, imported_headers.records(), definitions, cancel)
+        finish(demands, imported_headers, cancel)
     })();
-    result.map_err(|error| admission_error(error, definitions))
+    result.map_err(admission_error)
 }
 
 pub(crate) fn headers(program: &VerifiedProgram) -> Vec<NamedDeclaration> {
@@ -348,98 +213,64 @@ pub(crate) fn headers(program: &VerifiedProgram) -> Vec<NamedDeclaration> {
 
 fn finish(
     demands: DemandEnvelope,
-    headers: &[NamedDeclaration],
-    definitions: &DefinitionTable,
+    headers: Vec<NamedDeclaration>,
     cancel: &CancellationToken,
 ) -> Result<Arc<RetainedDemands>, UpdateError> {
     let mut seen = HashSet::new();
-    let headers = headers
-        .iter()
-        .filter(|record| seen.insert(record.declaration))
-        .cloned()
-        .collect();
+    let mut retained = Vec::new();
+    for record in headers {
+        cancel.check().map_err(|_| UpdateError::Cancelled)?;
+        if seen.insert(record.declaration.clone()) {
+            retained.push(record);
+        }
+    }
     Ok(Arc::new(RetainedDemands {
-        metadata: DefinitionMetadata::checked(definitions.clone(), demands, cancel)?,
-        headers,
+        metadata: demands,
+        headers: retained,
     }))
 }
 
-fn charge(
-    evidence: &UpdateEvidence,
-    definitions: &DefinitionTable,
-    cancel: &CancellationToken,
-    budget: &mut Budget<'_>,
-) -> Result<(), UpdateError> {
-    let mut references = HashSet::new();
-    let mut remaining = MAX_RECORDS;
-    evidence.visit_definition_ids(
-        &mut |id| {
-            remaining = remaining
-                .checked_sub(1)
-                .ok_or(DefinitionMappingError::LimitExceeded)?;
-            references.insert(*id);
-            Ok(())
-        },
-        cancel,
-    )?;
-    let encoding = definitions
-        .encode(references)
-        .map_err(DefinitionMappingError::from)?;
-    UpdateEvidenceRecord::encode(evidence, &encoding, budget)?;
-    Ok(())
-}
-
-fn identity_error(error: DefinitionMappingError) -> ReloadValidationError {
+fn identity_error(error: DefinitionReferenceError) -> ReloadValidationError {
     ReloadValidationError::UpdateEvidence(error.to_string())
 }
 
-fn admission_error(error: UpdateError, definitions: &DefinitionTable) -> ReloadValidationError {
+fn admission_error(error: UpdateError) -> ReloadValidationError {
     let message = match error {
         UpdateError::InitializerChange { declaration } => format!(
             "static initializer {} changed",
-            display(
-                &ConcreteFunctionIdentity {
-                    declaration,
-                    arguments: vec![],
-                },
-                definitions,
-            ),
+            display(&ConcreteFunctionIdentity {
+                declaration,
+                arguments: vec![],
+            },),
         ),
-        UpdateError::MissingTarget(target) => format!(
-            "candidate is missing current target {}",
-            display(&target, definitions)
-        ),
-        UpdateError::MissingBody(body) => format!(
-            "candidate is missing required body {}",
-            display(&body, definitions)
-        ),
+        UpdateError::MissingTarget(target) => {
+            format!("candidate is missing current target {}", display(&target))
+        }
+        UpdateError::MissingBody(body) => {
+            format!("candidate is missing required body {}", display(&body))
+        }
         UpdateError::MissingNative(application) => format!(
             "candidate is missing required native application {}",
-            display(&application, definitions)
+            display(&application)
         ),
         UpdateError::UnresolvedSymbolicRoute(application) => format!(
             "candidate has no checked shared route for {}",
-            display(&application, definitions)
+            display(&application)
         ),
         error => error.to_string(),
     };
     ReloadValidationError::UpdateEvidence(message)
 }
 
-fn display(identity: &ConcreteFunctionIdentity, definitions: &DefinitionTable) -> String {
-    let name = definitions
-        .resolve(identity.declaration)
-        .map(|view| {
-            format!(
-                "{}::{}",
-                view.module(),
-                view.segments()
-                    .map(|part| part.name)
-                    .collect::<Vec<_>>()
-                    .join("::")
-            )
-        })
-        .unwrap_or_else(|_| "invalid declaration".into());
+fn display(identity: &ConcreteFunctionIdentity) -> String {
+    let declaration = &identity.declaration;
+    let path = declaration
+        .segments()
+        .iter()
+        .map(|part| part.name)
+        .collect::<Vec<_>>()
+        .join("::");
+    let name = format!("{}::{path}", declaration.module());
     if identity.arguments.is_empty() {
         name
     } else {

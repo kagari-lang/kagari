@@ -34,17 +34,12 @@ fn selected_body_follows_the_current_transitive_alias_target() {
         .iter()
         .find(|d| d.name == "main")
         .unwrap();
-    let DeclarationId::Definition(id) = declaration.id else {
+    let DeclarationId::Definition(id) = &declaration.id else {
         panic!("function definition");
     };
-    let owner = file
-        .declarations()
-        .definitions()
-        .resolve(id)
-        .unwrap()
-        .to_name();
+    let owner = id.clone();
     let first = analysis
-        .body(sources.snapshot(), &id, &Default::default())
+        .body(sources.snapshot(), id, &Default::default())
         .unwrap()
         .unwrap();
     assert!(first.diagnostics().is_empty());
@@ -56,7 +51,7 @@ fn selected_body_follows_the_current_transitive_alias_target() {
         )
         .unwrap();
     let incremental = analysis
-        .body(sources.snapshot(), &id, &Default::default())
+        .body(sources.snapshot(), id, &Default::default())
         .unwrap()
         .unwrap();
     let mut fresh_database = AnalysisDatabase::default();
@@ -67,11 +62,10 @@ fn selected_body_follows_the_current_transitive_alias_target() {
         .file(root)
         .unwrap()
         .declarations()
-        .definitions()
-        .lookup(&owner)
+        .canonical_source_name(&owner)
         .unwrap();
     let fresh = fresh_database
-        .body(sources.snapshot(), &fresh_owner, &Default::default())
+        .body(sources.snapshot(), fresh_owner, &Default::default())
         .unwrap()
         .unwrap();
     assert_eq!(incremental.diagnostics(), fresh.diagnostics());

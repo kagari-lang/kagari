@@ -33,12 +33,8 @@ fn verified_owner(engine: &KagariEngine, file: FileId) -> VerifiedBytecodeProgra
         .compile_snapshot(engine.source_snapshot(), file, &Default::default())
         .unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-    let definitions = DefinitionContext::new().unwrap();
     artifact
-        .import_into(&definitions, &Default::default())
-        .unwrap()
-        .into_records()
-        .into_verified(&Default::default(), &definitions, &Default::default())
+        .into_verified(&Default::default(), &Default::default())
         .unwrap()
         .into_bytecode()
 }
@@ -51,8 +47,8 @@ fn owner_catalog(baseline: &VerifiedBytecodeProgram) -> DeclarationCatalog {
         .unwrap()
 }
 
-fn trait_path(owner: &ModuleIdentity, name: &str) -> DeclarationName {
-    DeclarationName::root(owner.clone())
+fn trait_path(owner: &ModuleIdentity, name: &str) -> DefinitionId {
+    DefinitionId::root(owner.clone())
         .unwrap()
         .child(DefinitionKind::Trait, name, 0)
         .unwrap()
@@ -178,9 +174,7 @@ fn source_trait_reference_uses_explicit_binding_and_portable_abi() {
     let artifact = engine
         .emit_artifact(&checked, ArtifactOptions::default())
         .unwrap();
-    let artifact =
-        KbcArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
+    let artifact = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     let prepared =
         Compilation::from_artifact(artifact.clone(), &Default::default(), &Default::default())
             .unwrap();
@@ -207,18 +201,14 @@ fn source_trait_reference_uses_explicit_binding_and_portable_abi() {
     assert_eq!(report.return_value.as_i32(), Some(42));
     // Public lookup still works without a reference record, but the installed
     // module must not accept omission of its declared requirement.
-    let definitions = DefinitionContext::new().unwrap();
-    let imported = artifact
-        .clone()
-        .import_into(&definitions, &Default::default())
-        .unwrap();
-    let mut omitted = imported.records().program.clone();
+    let imported = artifact.clone();
+    let mut omitted = imported.program.clone();
     let provider = omitted
         .modules
         .iter_mut()
         .find(|module| module.identity == importer)
         .unwrap();
-    let required = definitions.snapshot().lookup(&trait_path).unwrap();
+    let required = trait_path.clone();
     assert!(
         provider
             .trait_references
@@ -228,15 +218,8 @@ fn source_trait_reference_uses_explicit_binding_and_portable_abi() {
     provider
         .trait_references
         .retain(|r| r.declaration != required);
-    let omitted = KbcArtifact::from_program(
-        omitted,
-        Default::default(),
-        &definitions,
-        &Default::default(),
-    )
-    .unwrap();
     let omitted =
-        DefinitionMetadata::checked(definitions.snapshot(), omitted, &Default::default()).unwrap();
+        KbcArtifact::from_program(omitted, Default::default(), &Default::default()).unwrap();
     let omitted =
         Compilation::from_artifact(omitted, &Default::default(), &Default::default()).unwrap();
     let error = runtime
@@ -281,8 +264,8 @@ fn source_trait_reference_uses_explicit_binding_and_portable_abi() {
         .unwrap();
     // Even before checking installation pins, verification rejects a carried
     // requirement that omits the new default from its own reachable owner's ABI.
-    let mut inconsistent = changed.records().program.clone();
-    let required = changed.definitions().lookup(&trait_path).unwrap();
+    let mut inconsistent = changed.program.clone();
+    let required = trait_path;
     let requirement = inconsistent
         .modules
         .iter_mut()
@@ -300,12 +283,10 @@ fn source_trait_reference_uses_explicit_binding_and_portable_abi() {
         .unwrap();
     requirement.abi.methods.remove(extra);
     assert!(matches!(
-        verify_program(&inconsistent, changed.definitions(), &Default::default()),
+        verify_program(&inconsistent, &Default::default()),
         Err(BytecodeVerificationError::InvalidInterfaceTable)
     ));
-    let changed =
-        KbcArtifact::from_bytes(&changed.records().to_bytes(changed.definitions()).unwrap())
-            .unwrap();
+    let changed = KbcArtifact::from_bytes(&changed.to_bytes().unwrap()).unwrap();
     let changed =
         Compilation::from_artifact(changed, &Default::default(), &Default::default()).unwrap();
     let error = runtime
@@ -401,12 +382,7 @@ fn host_trait_table_is_checked_against_script_trait_signatures() {
     let module = build_module(Type::i32());
     let table = module.to_declaration();
     // Keep the real binding and verified core evidence fixed; vary only the candidate ABI.
-    let [entry] = table
-        .records()
-        .native_declarations(table.definitions())
-        .unwrap()
-        .try_into()
-        .unwrap();
+    let [entry] = table.native_declarations().unwrap().try_into().unwrap();
     let CallableImplementation::Native(id) = entry.function.implementation else {
         unreachable!()
     };
@@ -418,17 +394,15 @@ fn host_trait_table_is_checked_against_script_trait_signatures() {
         |_, args| Ok(args[1]),
     );
     let validate = |candidate| {
-        let candidate = DefinitionMetadata::checked(
-            table.definitions().clone(),
+        ModuleBuilder::from_declaration(
             candidate,
-            &Default::default(),
-        )
-        .unwrap();
-        ModuleBuilder::from_declaration(candidate, &providers, [(id, binding.clone())].into())?
-            .finish()
+            &providers,
+            [(id.clone(), binding.clone())].into(),
+        )?
+        .finish()
     };
-    validate(table.records().clone()).unwrap();
-    let mut wrong_result = table.records().clone();
+    validate(table.clone()).unwrap();
+    let mut wrong_result = table.clone();
     wrong_result.implementations[0].methods[0].return_type = Ty::Builtin(BuiltinType::Bool);
     assert!(
         validate(wrong_result)
@@ -436,7 +410,7 @@ fn host_trait_table_is_checked_against_script_trait_signatures() {
             .to_string()
             .contains("trait implementation differs")
     );
-    let mut missing = table.records().clone();
+    let mut missing = table.clone();
     missing.implementations[0].methods.clear();
     assert!(
         validate(missing)
@@ -444,7 +418,7 @@ fn host_trait_table_is_checked_against_script_trait_signatures() {
             .to_string()
             .contains("missing method")
     );
-    let mut wrong_argument = table.records().clone();
+    let mut wrong_argument = table.clone();
     wrong_argument.implementations[0].methods[0].params[1].ty = Ty::Builtin(BuiltinType::Bool);
     assert!(
         validate(wrong_argument)
@@ -452,7 +426,7 @@ fn host_trait_table_is_checked_against_script_trait_signatures() {
             .to_string()
             .contains("trait implementation differs")
     );
-    let mut wrong_arity = table.records().clone();
+    let mut wrong_arity = table.clone();
     wrong_arity.implementations[0]
         .trait_type
         .as_mut()
@@ -460,7 +434,7 @@ fn host_trait_table_is_checked_against_script_trait_signatures() {
         .arguments
         .clear();
     assert!(validate(wrong_arity).is_err());
-    let mut extra = table.records().clone();
+    let mut extra = table.clone();
     let mut method = extra.implementations[0].methods[0].clone();
     method.name = "extra".into();
     extra.implementations[0].methods.push(method);
@@ -605,7 +579,7 @@ fn trait_client(engine: &KagariEngine, text: &str) -> (FileId, SourceSnapshot) {
     )
 }
 
-fn counter_type(provider: &ModuleDecl) -> DefinitionMetadata<TypeDeclaration> {
+fn counter_type(provider: &ModuleDecl) -> TypeDeclaration {
     host_type(
         provider,
         "Counter",
@@ -743,7 +717,6 @@ fn host_trait_bound_calls_use_bound_methods_across_execution_routes() {
         .unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     let executable = artifact
-        .records()
         .program
         .modules
         .iter()
@@ -759,8 +732,7 @@ fn host_trait_bound_calls_use_bound_methods_across_execution_routes() {
     for (encoded, jit) in [(false, false), (true, false), (true, true)] {
         calls.lock().unwrap().clear();
         let artifact = if encoded {
-            KbcArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-                .unwrap()
+            KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
             artifact.clone()
         };

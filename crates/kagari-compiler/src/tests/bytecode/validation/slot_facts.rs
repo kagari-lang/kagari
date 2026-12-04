@@ -13,32 +13,26 @@ use kagari_types::{
 };
 
 fn verify_source_free_fixture(
-    context: &DefinitionContext,
     valid: &BytecodeProgram,
     mut forged: BytecodeProgram,
     expected: Result<(), BytecodeVerificationError>,
 ) {
     if expected.is_ok() {
-        common::project_bytecode(context, &mut forged);
+        common::project_bytecode(&mut forged);
     }
-    assert_eq!(
-        verify_program(&forged, &context.snapshot(), &Default::default()),
-        expected
-    );
+    assert_eq!(verify_program(&forged, &Default::default()), expected);
     let base = if expected.is_ok() {
         forged.clone()
     } else {
         let mut base = valid.clone();
-        common::project_bytecode(context, &mut base);
+        common::project_bytecode(&mut base);
         base
     };
     let mut artifact =
-        KbcArtifact::from_program(base, Default::default(), context, &Default::default()).unwrap();
+        KbcArtifact::from_program(base, Default::default(), &Default::default()).unwrap();
     artifact.program = forged;
-    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap())
-        .map(|metadata| common::adopt(context, metadata))
-        .unwrap();
-    match decoded.validate_for_loader(&Default::default(), context, &Default::default()) {
+    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
+    match decoded.validate_for_loader(&Default::default(), &Default::default()) {
         Ok(()) => assert_eq!(expected, Ok(())),
         Err(ArtifactValidationError::Bytecode(error)) => assert_eq!(Err(error), expected),
         Err(error) => panic!("unexpected loader failure: {error}"),
@@ -47,11 +41,8 @@ fn verify_source_free_fixture(
 
 #[test]
 fn hash_results_join_scalar_constants_without_declared_slot_types() {
-    let context = DefinitionContext::new().unwrap();
-    let mut valid = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok("fn probe(flag: bool, value: i64) -> i64 { value } fn main() {}"),
-    );
+    let mut valid =
+        common::bytecode_ok("fn probe(flag: bool, value: i64) -> i64 { value } fn main() {}");
     let module = &mut valid.modules[valid.root.index()];
     let zero = ConstantId::new(module.constants.len());
     module.constants.push(ConstantOperand::I64(0));
@@ -88,16 +79,12 @@ fn hash_results_join_scalar_constants_without_declared_slot_types() {
             BytecodeInstruction::Return(Some(result)),
         ],
     );
-    verify_source_free_fixture(&context, &valid, valid.clone(), Ok(()));
+    verify_source_free_fixture(&valid, valid.clone(), Ok(()));
 }
 
 #[test]
 fn scalar_constant_forms_reject_missing_constants_ranges_width_erasure_and_uninitialized_slots() {
-    let context = DefinitionContext::new().unwrap();
-    let valid = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok("fn probe(x: i8) -> i8 { x + 1i8 } fn main() {}"),
-    );
+    let valid = common::bytecode_ok("fn probe(x: i8) -> i8 { x + 1i8 } fn main() {}");
     for mutation in 0..5 {
         let mut forged = valid.clone();
         let module = &mut forged.modules[forged.root.index()];
@@ -144,18 +131,14 @@ fn scalar_constant_forms_reject_missing_constants_ranges_width_erasure_and_unini
             function: function.id,
             reason,
         });
-        verify_source_free_fixture(&context, &valid, forged, expected);
+        verify_source_free_fixture(&valid, forged, expected);
     }
 }
 
 #[test]
 fn predicate_branches_verify_operation_targets_and_initialization_without_source() {
-    let context = DefinitionContext::new().unwrap();
-    let valid = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            "fn probe(x: i32) -> i32 { if x < 1 { x } else { x + 2 } } fn main() {}",
-        ),
+    let valid = common::bytecode_ok(
+        "fn probe(x: i32) -> i32 { if x < 1 { x } else { x + 2 } } fn main() {}",
     );
     for mutation in 0..3 {
         let mut forged = valid.clone();
@@ -204,17 +187,13 @@ fn predicate_branches_verify_operation_targets_and_initialization_without_source
                 reason: "uninitialized executable slot",
             },
         };
-        verify_source_free_fixture(&context, &valid, forged, Err(error));
+        verify_source_free_fixture(&valid, forged, Err(error));
     }
 }
 
 #[test]
 fn inferred_tuple_node_and_depth_limits_apply_before_convergence() {
-    let context = DefinitionContext::new().unwrap();
-    let valid = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok("fn probe(seed: i32) {} fn main() {}"),
-    );
+    let valid = common::bytecode_ok("fn probe(seed: i32) {} fn main() {}");
     for width in [1, 2] {
         let mut forged = valid.clone();
         let module = &mut forged.modules[forged.root.index()];
@@ -241,18 +220,17 @@ fn inferred_tuple_node_and_depth_limits_apply_before_convergence() {
             function: function.id,
             reason: "access flow type shape limit",
         });
-        verify_source_free_fixture(&context, &valid, forged, expected);
+        verify_source_free_fixture(&valid, forged, expected);
     }
 }
 
 #[test]
 fn inferred_type_storage_is_bounded_but_cfg_copies_share_charged_trees() {
-    let context = DefinitionContext::new().unwrap();
     let source = format!(
         "fn probe(seed: ({})) {{}} fn main() {{}}",
         vec!["i32"; 256].join(",")
     );
-    let valid = common::adopt_bytecode(&context, common::bytecode_ok(&source));
+    let valid = common::bytecode_ok(&source);
     for share in [false, true] {
         let mut forged = valid.clone();
         let function = forged.modules[forged.root.index()]
@@ -292,37 +270,34 @@ fn inferred_type_storage_is_bounded_but_cfg_copies_share_charged_trees() {
                 reason: "access flow state limit",
             })
         };
-        verify_source_free_fixture(&context, &valid, forged, expected);
+        verify_source_free_fixture(&valid, forged, expected);
     }
 }
 
 #[test]
 fn unused_generic_parameters_cannot_hide_a_scalar_layout_by_omitting_the_home_type() {
-    let context = DefinitionContext::new().unwrap();
-    let valid = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            "trait Ignore { fn probe<T>(self, value: T) {} } impl Ignore for i32 {} fn main() { val receiver: Ignore = 1; receiver.probe(1); }",
-        ),
+    let valid = common::bytecode_ok(
+        "trait Ignore { fn probe<T>(self, value: T) {} } impl Ignore for i32 {} fn main() { val receiver: Ignore = 1; receiver.probe(1); }",
     );
     let function = valid.modules[valid.root.index()]
         .functions
         .iter()
         .find(|function| {
             function.metadata.semantic.generic.is_some()
-                && context
-                    .snapshot()
-                    .resolve(function.identity.as_ref().unwrap().declaration)
+                && function
+                    .identity
+                    .as_ref()
                     .unwrap()
-                    .last()
-                    .is_some_and(|part| part.name == "probe")
+                    .declaration
+                    .name()
+                    .is_some_and(|name| name == "probe")
         })
         .unwrap();
     let home = function.metadata.parameter_slots[1];
     assert!(function.metadata.semantic.generic.is_some());
     assert_eq!(function.metadata.params[1], ValueType::Generic);
     let id = function.id;
-    verify_source_free_fixture(&context, &valid, valid.clone(), Ok(()));
+    verify_source_free_fixture(&valid, valid.clone(), Ok(()));
     let mut forged = valid.clone();
     let module = &mut forged.modules[forged.root.index()];
     let function = &mut module.functions[id.index()];
@@ -335,5 +310,5 @@ fn unused_generic_parameters_cannot_hide_a_scalar_layout_by_omitting_the_home_ty
         function: id,
         reason: "invalid collection access flow",
     });
-    verify_source_free_fixture(&context, &valid, forged, expected);
+    verify_source_free_fixture(&valid, forged, expected);
 }

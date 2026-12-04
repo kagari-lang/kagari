@@ -3,9 +3,9 @@ use crate::ty::{
     NominalTy, Ty,
     substitution::{TypeSubstitution, TypeTransformError},
 };
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionId};
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 
-mod mapping;
+mod references;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NativeCallableRequirement {
     pub receiver: Ty,
@@ -23,7 +23,7 @@ impl NativeCallableRequirement {
         Ok(Self {
             receiver: substitution.apply(&self.receiver, cancel)?,
             interface: substitution.apply_nominal(&self.interface, cancel)?,
-            member: self.member,
+            member: self.member.clone(),
             arguments: self
                 .arguments
                 .iter()

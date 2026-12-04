@@ -6,11 +6,7 @@ use crate::{
     verify::analysis::Budget,
 };
 use kagari_abi::representation::ValueType;
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, metadata::DefinitionMetadata, table::DefinitionTable},
-    span::Span,
-};
+use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind, span::Span};
 use kagari_contract::{
     contracts,
     contracts::ContractError,
@@ -47,7 +43,7 @@ mod suspension;
 /// ```
 #[derive(Debug, Clone)]
 pub struct VerifiedMirModule {
-    metadata: DefinitionMetadata<MirModule>,
+    module: MirModule,
     analyses: Vec<FunctionAnalysis>,
 }
 
@@ -55,13 +51,13 @@ impl Deref for VerifiedMirModule {
     type Target = MirModule;
 
     fn deref(&self) -> &Self::Target {
-        self.metadata.records()
+        &self.module
     }
 }
 
 /// Ephemeral verifier state; it cannot be submitted to a backend.
 pub(crate) struct ValidatedMirModule {
-    pub(crate) metadata: DefinitionMetadata<MirModule>,
+    module: MirModule,
     pub(crate) analyses: Vec<FunctionAnalysis>,
 }
 
@@ -69,7 +65,7 @@ impl ValidatedMirModule {
     /// Seal a module only after the owning verifier has completed its checks.
     pub(crate) fn seal(self) -> VerifiedMirModule {
         VerifiedMirModule {
-            metadata: self.metadata,
+            module: self.module,
             analyses: self.analyses,
         }
     }
@@ -79,11 +75,16 @@ impl Deref for ValidatedMirModule {
     type Target = MirModule;
 
     fn deref(&self) -> &Self::Target {
-        self.metadata.records()
+        &self.module
     }
 }
 
 impl VerifiedMirModule {
+    /// Transfer editable records while discarding the verification seal.
+    pub fn into_unverified(self) -> MirModule {
+        self.module
+    }
+
     /// Facts belong to this immutable module revision and cannot survive mutation.
     pub fn analysis(&self, function: InstanceId) -> Option<&FunctionAnalysis> {
         self.analyses.get(function.index())
@@ -179,13 +180,14 @@ impl MirVerificationError {
 
 /// Validates representation contracts and definite initialization before any
 /// narrowing of IDs or flattening of control flow into bytecode offsets.
-/// Input metadata owns reference validation only. ABI-owned names must already
-/// be present in its table; this function neither interns names nor imports IDs.
+/// Checks local declaration membership. Imported names are not authenticated here;
+/// only linked program verification can prove their exact dependency membership.
 pub fn verify_mir(
-    metadata: DefinitionMetadata<MirModule>,
+    module: MirModule,
     cancel: &CancellationToken,
 ) -> Result<VerifiedMirModule, MirVerificationError> {
-    let checked = verify_with_budget(metadata, cancel, &mut VerificationBudget::default())?;
+    let checked = verify_with_budget(module, cancel, &mut VerificationBudget::default())?;
+    ownership::validate_local(&checked, cancel).map_err(ownership::reference_error)?;
     Ok(checked.seal())
 }
 
@@ -194,13 +196,11 @@ pub fn verify_mir(
 pub(crate) struct VerificationBudget(Budget);
 
 pub(crate) fn verify_with_budget(
-    metadata: DefinitionMetadata<MirModule>,
+    module: MirModule,
     cancel: &CancellationToken,
     budget: &mut VerificationBudget,
 ) -> Result<ValidatedMirModule, MirVerificationError> {
-    let module = metadata.records();
     let context = Context {
-        definitions: metadata.definitions(),
         function: None,
         block: None,
         instruction: None,
@@ -208,7 +208,7 @@ pub(crate) fn verify_with_budget(
         cancel,
     };
     context.check_cancel()?;
-    layout::verify(module, context)?;
+    layout::verify(&module, context)?;
     context.limit(
         module.interface_instances.len(),
         4096,
@@ -223,12 +223,7 @@ pub(crate) fn verify_with_budget(
                     || matches!(ty, Ty::Parameter { owner, position: index }
                     if *owner == instance.declaration && *index == position)
             })
-            || context
-                .definitions
-                .resolve(instance.declaration)
-                .ok()
-                .and_then(|view| view.last())
-                .is_none_or(|part| part.kind != DefinitionKind::Impl)
+            || instance.declaration.kind() != Some(DefinitionKind::Impl)
         {
             return Err(context.error(MirVerificationErrorKind::InvalidInterfaceTable));
         }
@@ -239,7 +234,7 @@ pub(crate) fn verify_with_budget(
         context.check_cancel()?;
         // A table may retain a default from another module. Linked validation
         // authenticates the target against that owner's declaration and closure.
-        if !target.structurally_valid(context.definitions) || !native.insert(&target.instance) {
+        if !target.structurally_valid() || !native.insert(&target.instance) {
             return Err(context.error(MirVerificationErrorKind::InvalidNativeTarget));
         }
     }
@@ -262,12 +257,7 @@ pub(crate) fn verify_with_budget(
         };
         context.check_cancel()?;
         if function.id.index() != index
-            || context
-                .definitions
-                .resolve(function.instance.declaration)
-                .map_err(|_| context.error(MirVerificationErrorKind::InvalidInstance))?
-                .module()
-                != &module.identity
+            || function.instance.declaration.module() != &module.identity
             || !function
                 .instance
                 .arguments
@@ -278,13 +268,13 @@ pub(crate) fn verify_with_budget(
             return Err(context.error(MirVerificationErrorKind::InvalidInstance));
         }
     }
-    if !statics::valid_module(module, None, context.definitions, context.cancel) {
+    if !statics::valid_module(&module, None, context.cancel) {
         return Err(context.error(MirVerificationErrorKind::InvalidModuleSlot));
     }
     let mut analyses = Vec::new();
     for function in &module.functions {
         analyses.push(verify_function(
-            module,
+            &module,
             function,
             Context {
                 function: Some(function.id),
@@ -294,12 +284,11 @@ pub(crate) fn verify_with_budget(
             &mut budget.0,
         )?);
     }
-    Ok(ValidatedMirModule { metadata, analyses })
+    Ok(ValidatedMirModule { module, analyses })
 }
 
 #[derive(Clone, Copy)]
 struct Context<'a> {
-    definitions: &'a DefinitionTable,
     function: Option<InstanceId>,
     block: Option<BlockId>,
     instruction: Option<usize>,
@@ -379,24 +368,22 @@ fn verify_function(
         &module.abi.public_items,
         &function.instance,
         &function.semantic,
-        context.definitions,
     ) || !signature_matches(
         SignatureScope::Local,
         &module.abi.named_declarations,
         &function.instance,
         &function.semantic,
-        context.definitions,
         context.cancel,
-    ) || !function.semantic.types_valid(
-        Some(&function.instance),
-        context.cancel,
-        context.definitions,
-    ) || !function.semantic.generic_layout_valid(
-        function.params.iter().map(|param| param.ty),
-        function.locals.iter().map(|local| local.ty),
-        function.temps.iter().map(|temp| temp.ty),
-        function.return_type,
-    ) {
+    ) || !function
+        .semantic
+        .types_valid(Some(&function.instance), context.cancel)
+        || !function.semantic.generic_layout_valid(
+            function.params.iter().map(|param| param.ty),
+            function.locals.iter().map(|local| local.ty),
+            function.temps.iter().map(|temp| temp.ty),
+            function.return_type,
+        )
+    {
         return Err(context.error(MirVerificationErrorKind::InvalidParameterLayout));
     }
     for (count, name) in [

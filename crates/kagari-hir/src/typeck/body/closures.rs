@@ -139,8 +139,8 @@ impl BodyChecker<'_> {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::ReturnTypeMismatch {
                         function_name: name.into(),
-                        expected: display_type_id(self.declarations.definitions(), &result),
-                        found: display_type_id(self.declarations.definitions(), &returned),
+                        expected: display_type_id(&result),
+                        found: display_type_id(&returned),
                     })
                     .with_span(self.lowered.module.expr(body).origin.diagnostic_span()),
                 );

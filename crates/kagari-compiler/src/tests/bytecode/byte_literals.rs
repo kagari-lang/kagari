@@ -7,37 +7,27 @@ use kagari_bytecode::{
     artifact::KbcArtifact,
     instruction::{BytecodeInstruction, ConstantOperand},
 };
-use kagari_common::identity::map::DefinitionContext;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[test]
 fn byte_literals_keep_fresh_make_array_sites_in_source_free_bytecode() {
     let bytes = {
-        let context = DefinitionContext::new().unwrap();
-        let program = common::adopt_bytecode(
-            &context,
-            common::bytecode_ok(
-                r##"
+        let program = common::bytecode_ok(
+            r##"
                 fn main() -> ([u8], [u8], [u8], [u8], [u8], [u8], [u8], u8) {
                     (b"\0\xFF", b"\0\xFF", b"", b"", br#"\xFF{name}"#, br"", br"", b'A')
                 }
                 "##,
-            ),
         );
-        KbcArtifact::from_program(program, Default::default(), &context, &Default::default())
+        KbcArtifact::from_program(program, Default::default(), &Default::default())
             .unwrap()
-            .to_bytes(&context.snapshot())
+            .to_bytes()
             .unwrap()
     };
-    let fresh = DefinitionContext::new().unwrap();
-    let artifact = KbcArtifact::from_bytes(&bytes)
-        .unwrap()
-        .import_into(&fresh, &Default::default())
-        .unwrap()
-        .into_records();
-    assert_eq!(artifact.to_bytes(&fresh.snapshot()).unwrap(), bytes);
+    let artifact = KbcArtifact::from_bytes(&bytes).unwrap();
+    assert_eq!(artifact.to_bytes().unwrap(), bytes);
     let verified = artifact
-        .into_verified(&Default::default(), &fresh, &Default::default())
+        .into_verified(&Default::default(), &Default::default())
         .unwrap()
         .into_bytecode();
     let program = verified.program();

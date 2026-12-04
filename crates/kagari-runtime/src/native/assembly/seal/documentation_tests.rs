@@ -10,18 +10,15 @@ use crate::native::{
     declarations::MethodDecl,
     types::Type,
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
-    map::DefinitionContext,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::declaration::module::ModuleDecl;
 
 fn owner(name: &str) -> ModuleIdentity {
-    ModuleIdentity::single_file(name)
+    ModuleIdentity::new("documentation", [name]).unwrap()
 }
 
-fn contract_path(name: &str) -> DeclarationName {
-    DeclarationName::root(owner(name))
+fn contract_path(name: &str) -> DefinitionId {
+    DefinitionId::root(owner(name))
         .unwrap()
         .child(DefinitionKind::Trait, "Read", 0)
         .unwrap()
@@ -41,7 +38,7 @@ fn contract(name: &'static str, text: &'static str) -> ModuleDefinition {
                 module.document(member.id(), text)?;
             }
         }
-        module.define_trait("Read", 0, |record, _| {
+        module.define_trait("Read", 0, |record| {
             record.methods = methods;
             Ok(())
         })?;
@@ -101,45 +98,29 @@ fn canonical_member_docs_inherit_in_both_orders_without_overwriting_explicit_pro
         let module = snapshot
             .modules()
             .iter()
-            .find(|module| module.records().identity == owner("implementation"))
+            .find(|module| module.identity == owner("implementation"))
             .unwrap();
-        for (index, implementation) in module.records().implementations.iter().enumerate() {
+        for (index, implementation) in module.implementations.iter().enumerate() {
             let interface = implementation.trait_type.as_ref().unwrap();
             let source = snapshot
                 .modules()
                 .iter()
-                .find(|source| {
-                    &source.records().identity
-                        == module
-                            .definitions()
-                            .resolve(interface.declaration)
-                            .unwrap()
-                            .module()
-                })
+                .find(|source| &source.identity == interface.declaration.module())
                 .unwrap();
-            let id = module
-                .records()
-                .implementation_id(index, module.definitions())
-                .unwrap();
+            let id = module.implementation_id(index).unwrap();
             for method in &implementation.methods {
-                let target = ModuleDecl::method_id(id, &method.name, module.definitions()).unwrap();
-                let origin = ModuleDecl::method_id(
-                    interface.declaration,
-                    &method.name,
-                    module.definitions(),
-                )
-                .unwrap();
+                let target = ModuleDecl::method_id(&id, &method.name).unwrap();
+                let origin = ModuleDecl::method_id(&interface.declaration, &method.name).unwrap();
                 match method.name.as_str() {
-                    "get" => assert_eq!(
-                        module.records().documentation[&target],
-                        source.records().documentation[&origin]
-                    ),
+                    "get" => {
+                        assert_eq!(module.documentation[&target], source.documentation[&origin])
+                    }
                     "explicit" => assert_eq!(
-                        module.records().documentation[&target],
+                        module.documentation[&target],
                         "Implementation-specific prose."
                     ),
                     "undocumented" => {
-                        assert!(!module.records().documentation.contains_key(&target))
+                        assert!(!module.documentation.contains_key(&target))
                     }
                     _ => unreachable!(),
                 }
@@ -149,16 +130,15 @@ fn canonical_member_docs_inherit_in_both_orders_without_overwriting_explicit_pro
 }
 
 #[test]
-fn authored_documentation_rejects_foreign_scope_and_owner() {
-    let foreign = DefinitionContext::new().unwrap();
-    let foreign_id = foreign.intern(&contract_path("consumer")).unwrap();
+fn authored_documentation_accepts_exact_local_names_but_not_foreign_owners() {
+    let foreign_id = contract_path("consumer").clone();
     let mut set = ModuleSetBuilder::new(&DeclarationCatalog::default()).unwrap();
     set.add(contract("left", "Owner prose.")).unwrap();
     set.add(ModuleDefinition::new(owner("consumer"), move |module| {
         module.documentation("Module prose.");
-        let local = module.define_trait("Read", 0, |_, _| Ok(()))?;
+        let local = module.define_trait("Read", 0, |_| Ok(()))?;
         module.document(local.id(), "Local prose.")?;
-        assert!(module.document(foreign_id, "Foreign scope").is_err());
+        module.document(foreign_id, "Same exact local identity")?;
         let reference = module.reference_trait(&contract_path("left"), 0)?;
         assert!(module.document(reference.id(), "Foreign owner").is_err());
         Ok(())
@@ -169,12 +149,9 @@ fn authored_documentation_rejects_foreign_scope_and_owner() {
     let module = snapshot
         .modules()
         .iter()
-        .find(|module| module.records().identity == owner("consumer"))
+        .find(|module| module.identity == owner("consumer"))
         .unwrap();
-    assert_eq!(module.records().module_documentation, "Module prose.");
-    let id = module
-        .records()
-        .definition(DefinitionKind::Trait, "Read", module.definitions())
-        .unwrap();
-    assert_eq!(module.records().documentation[&id], "Local prose.");
+    assert_eq!(module.module_documentation, "Module prose.");
+    let id = module.definition(DefinitionKind::Trait, "Read").unwrap();
+    assert_eq!(module.documentation[&id], "Same exact local identity");
 }

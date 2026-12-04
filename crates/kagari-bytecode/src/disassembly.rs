@@ -26,10 +26,6 @@ use crate::{
     },
     program::verified::VerifiedBytecodeProgram,
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{map::DefinitionContext, mapping::DefinitionMappingError},
-};
 use std::{
     error::Error,
     fmt,
@@ -38,8 +34,8 @@ use std::{
 
 /// A verified bytecode program and the small envelope summary needed for inspection.
 ///
-/// The program owns its definition scope. Decoded envelopes, import contexts and
-/// optional MIR buffers are released before preparation returns.
+/// The program owns its definition names. The envelope and optional MIR bytes
+/// are released before preparation returns.
 #[derive(Debug)]
 pub struct PreparedDisassembly {
     program: VerifiedBytecodeProgram,
@@ -48,29 +44,18 @@ pub struct PreparedDisassembly {
 }
 
 impl PreparedDisassembly {
-    /// Decodes, imports and verifies a complete bounded artifact offline.
+    /// Decodes and verifies a complete bounded artifact offline.
     ///
     /// Uses the codec's byte/count/depth limits and current compatibility defaults.
     /// Every function is validated before any selection or output is possible.
-    /// Returns decode, identity-import or envelope/bytecode validation errors;
+    /// Returns decode or envelope/bytecode validation errors;
     /// optional MIR is retained only as a presence flag, not semantically checked.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, DisassemblyError> {
-        let decoded = KbcArtifact::from_bytes(bytes).map_err(DisassemblyError::Decode)?;
-        let context =
-            DefinitionContext::new().map_err(|error| DisassemblyError::Identity(error.into()))?;
-        let imported = decoded
-            .import_into(&context, &CancellationToken::default())
-            .map_err(DisassemblyError::Identity)?;
-        drop(decoded);
-        let artifact = imported.into_records();
+        let artifact = KbcArtifact::from_bytes(bytes).map_err(DisassemblyError::Decode)?;
         let header = artifact.header.clone();
         let has_portable_mir = artifact.portable_mir.is_some();
         let program = artifact
-            .into_verified(
-                &ArtifactCompatibility::default(),
-                &context,
-                &Default::default(),
-            )
+            .into_verified(&ArtifactCompatibility::default(), &Default::default())
             .map_err(|error| DisassemblyError::Validation(Box::new(error)))?
             .into_bytecode();
         Ok(Self {
@@ -93,11 +78,9 @@ impl PreparedDisassembly {
     ) -> Result<(), DisassemblyError> {
         let selected = self.select(selector)?;
         let program = self.program.program();
-        let context = DisplayContext {
-            definitions: self.program.definitions(),
-        };
+        let context = DisplayContext;
         self.write_summary(writer).map_err(DisassemblyError::Io)?;
-        let resolution = Resolution::new(program, context.definitions);
+        let resolution = Resolution::new(program);
         let references = References::collect(&resolution, &selected);
         references
             .write(writer, &context, &resolution)
@@ -118,7 +101,7 @@ impl PreparedDisassembly {
         Ok(())
     }
 
-    /// Borrows immutable bytecode evidence, including its retained definition table.
+    /// Borrows the immutable verified bytecode program.
     pub fn program(&self) -> &VerifiedBytecodeProgram {
         &self.program
     }
@@ -130,9 +113,7 @@ impl PreparedDisassembly {
     /// Stops at the first IO error; buffering and flushing belong to the caller.
     pub fn write_directory(&self, writer: &mut impl Write) -> io::Result<()> {
         self.write_summary(writer)?;
-        let context = DisplayContext {
-            definitions: self.program.definitions(),
-        };
+        let context = DisplayContext;
         for (m, module) in self.program.program().modules.iter().enumerate() {
             writeln!(
                 writer,
@@ -173,9 +154,7 @@ impl PreparedDisassembly {
         )?;
         writeln!(writer, "content_hash: {}", header.content_hash.to_hex())?;
         let program = self.program.program();
-        let context = DisplayContext {
-            definitions: self.program.definitions(),
-        };
+        let context = DisplayContext;
         writeln!(
             writer,
             "root: @{} {}",
@@ -223,7 +202,6 @@ impl PreparedDisassembly {
 pub enum DisassemblyError {
     Io(io::Error),
     Decode(ArtifactCodecError),
-    Identity(DefinitionMappingError),
     Validation(Box<ArtifactValidationError>),
     InvalidSelector(String),
     FunctionNotFound(String),
@@ -245,11 +223,6 @@ impl fmt::Display for DisassemblyError {
             Self::Decode(error) => write!(
                 f,
                 "disassembly decode failed: {}",
-                quoted(&error.to_string())
-            ),
-            Self::Identity(error) => write!(
-                f,
-                "disassembly identity import failed: {}",
                 quoted(&error.to_string())
             ),
             Self::Validation(error) => write!(
@@ -284,7 +257,6 @@ impl Error for DisassemblyError {
         match self {
             Self::Io(error) => Some(error),
             Self::Decode(error) => Some(error),
-            Self::Identity(error) => Some(error),
             Self::Validation(error) => Some(error.as_ref()),
             Self::InvalidSelector(_)
             | Self::FunctionNotFound(_)

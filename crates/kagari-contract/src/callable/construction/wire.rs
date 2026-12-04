@@ -3,8 +3,8 @@ use crate::callable::construction::evidence::ConstructionRequirement;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
 use kagari_types::{declaration::wire::leaf::NominalTyRecord, ty::wire::WireType};
@@ -21,7 +21,7 @@ impl ConstructionRequirementRecord {
         value: &ConstructionRequirement,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             receiver: WireType::encode(&value.receiver, encoding, cancel)?,
@@ -33,7 +33,7 @@ impl ConstructionRequirementRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<ConstructionRequirement, DefinitionMappingError> {
+    ) -> Result<ConstructionRequirement, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(ConstructionRequirement {
             receiver: self.receiver.decode(decoding, cancel)?,

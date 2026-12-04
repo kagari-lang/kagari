@@ -9,7 +9,7 @@ use crate::{
         semantic::{lower_nominal_type, lower_type},
     },
 };
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionTable};
+use kagari_common::cancellation::CancellationToken;
 use kagari_types::{
     callable::Signature,
     declaration::requirement::NativeCallableRequirement,
@@ -35,21 +35,20 @@ impl AggregateCatalog {
     /// supported implicit application was selected.
     pub fn implicit_protocol_application(
         &self,
-        definitions: &DefinitionTable,
+
         required: &NativeCallableRequirement,
         receiver: &TypeId,
         interface: &NominalType,
         cancel: &CancellationToken,
     ) -> Result<Option<ImplicitProtocolApplication>, ImplementationSearchError> {
-        let Some((kind, expected)) = adapter_contract(required, definitions) else {
+        let Some((kind, expected)) = adapter_contract(required) else {
             return Ok(None);
         };
         if lower_type(receiver) != required.receiver
             || lower_nominal_type(interface) != required.interface
-            || !self.intrinsic_implementation(definitions, interface, receiver, &Default::default())
+            || !self.intrinsic_implementation(interface, receiver, &Default::default())
             || self
                 .concrete_interface_implementation(
-                    definitions,
                     interface,
                     receiver,
                     &Default::default(),
@@ -82,11 +81,10 @@ impl AggregateCatalog {
                 .cloned()
                 .zip(interface.arguments.iter().cloned()),
         );
-        substitution.insert_receiver(interface.declaration, receiver.clone());
+        substitution.insert_receiver(interface.declaration.clone(), receiver.clone());
         let normalize = |ty: &TypeId| {
             lower_type(
                 &self.normalize_type(
-                    definitions,
                     &ty.instantiate(&substitution)
                         .with_associated_types(interface, receiver),
                 ),

@@ -141,7 +141,6 @@ fn direct_local_overflow_keeps_the_old_destination_and_prior_commit() {
     ));
     assert!(
         direct
-            .records()
             .modules
             .iter()
             .flat_map(|module| &module.functions)

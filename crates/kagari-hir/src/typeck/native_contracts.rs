@@ -19,7 +19,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, mapping::DefinitionMappingError, table::DefinitionId},
+    identity::{DefinitionKind, definition::DefinitionId, references::DefinitionReferenceError},
     span::Span,
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
@@ -40,16 +40,15 @@ fn validate_type_access(
     declarations: &Declarations,
     catalog: &AggregateCatalog,
     cancel: &CancellationToken,
-) -> Result<(), DefinitionMappingError> {
-    let definitions = declarations.definitions();
+) -> Result<(), DefinitionReferenceError> {
     let type_head = |id| {
         let resolved = declarations
             .resolve_definition(id, NameNamespace::Type, cancel)
-            .map_err(|_| DefinitionMappingError::Cancelled)?;
+            .map_err(|_| DefinitionReferenceError::Cancelled)?;
         let selected = resolved.and_then(|resolved| {
-            declarations.definition(resolved).copied().or_else(|| {
+            declarations.definition(resolved).or_else(|| {
                 let imported = declarations.imported_types().resolved(resolved)?;
-                match imported.declaration.id {
+                match &imported.declaration.id {
                     DeclarationId::Definition(id) => Some(id),
                     _ => None,
                 }
@@ -58,37 +57,32 @@ fn validate_type_access(
         if selected == Some(id) {
             Ok(())
         } else {
-            Err(DefinitionMappingError::InvalidContract)
+            Err(DefinitionReferenceError::InvalidContract)
         }
     };
-    let member = |owner: DefinitionId, id: DefinitionId, arity: usize| {
-        let valid = definitions.parent(id) == Ok(Some(owner))
-            && definitions
-                .resolve(id)
-                .ok()
-                .and_then(|view| view.last())
-                .is_some_and(|part| {
-                    part.kind == DefinitionKind::AssociatedType && part.occurrence == 0
-                })
-            && catalog.trait_(&owner).is_some_and(|contract| {
-                contract.associated_types.contains_key(&id)
+    let member = |owner: &DefinitionId, id: &DefinitionId, arity: usize| {
+        let valid = id.parent() == Some(owner)
+            && id.kind() == Some(DefinitionKind::AssociatedType)
+            && id.occurrence() == Some(0)
+            && catalog.trait_(owner).is_some_and(|contract| {
+                contract.associated_types.contains_key(id)
                     && contract
                         .associated_type_parameters
-                        .get(&id)
+                        .get(id)
                         .map_or(0, |parameters| parameters.parameters.len())
                         == arity
             });
         if valid {
             Ok(())
         } else {
-            Err(DefinitionMappingError::InvalidContract)
+            Err(DefinitionReferenceError::InvalidContract)
         }
     };
     let mut pending = vec![ty];
     while let Some(ty) = pending.pop() {
         cancel
             .check()
-            .map_err(|_| DefinitionMappingError::Cancelled)?;
+            .map_err(|_| DefinitionReferenceError::Cancelled)?;
         match ty {
             Ty::Projection {
                 receiver,
@@ -96,11 +90,11 @@ fn validate_type_access(
                 member: id,
                 arguments,
             } => {
-                member(interface.declaration, *id, arguments.len())?;
+                member(&interface.declaration, id, arguments.len())?;
                 pending.push(receiver);
                 pending.extend(arguments);
             }
-            Ty::Host(id) => type_head(*id)?,
+            Ty::Host(id) => type_head(id)?,
             Ty::Array(target) | Ty::Range(target, _) => pending.push(target),
             Ty::Tuple(items) => pending.extend(items),
             Ty::Function { params, result } => {
@@ -124,10 +118,10 @@ fn validate_type_access(
             _ => None,
         };
         if let Some(nominal) = nominal {
-            type_head(nominal.declaration)?;
+            type_head(&nominal.declaration)?;
             pending.extend(&nominal.arguments);
             for (id, value) in &nominal.associated_types {
-                member(nominal.declaration, *id, 0)?;
+                member(&nominal.declaration, id, 0)?;
                 pending.push(value);
             }
         }
@@ -169,7 +163,7 @@ fn validate_operation(
                 .zip(required.arguments.iter().map(raise_type)),
         )
         .collect();
-    substitution.insert_receiver(contract.id, receiver.clone());
+    substitution.insert_receiver(contract.id.clone(), receiver.clone());
     let apply = |ty: &TypeId| {
         ty.instantiate(&substitution)
             .with_associated_types(&interface, &receiver)
@@ -187,15 +181,14 @@ fn validate_operation(
             })
             .filter(|constraint| {
                 !required.arguments.is_empty()
-                    || !mentions_binder(&parameter, method.id)
-                        && !mentions_binder(&TypeId::Trait(constraint.clone()), method.id)
+                    || !mentions_binder(&parameter, method.id.clone())
+                        && !mentions_binder(&TypeId::Trait(constraint.clone()), method.id.clone())
             })
             .collect();
         method_bounds.insert(parameter, constraints);
     }
     applications::validate_requirements(
         ApplicationContext {
-            definitions: context.definitions,
             catalog,
             receiver: Some(&receiver),
         },
@@ -258,7 +251,7 @@ pub(crate) fn trait_self_owner(
     catalog: &AggregateCatalog,
 ) -> Option<DefinitionId> {
     let id = declarations.definition(ResolvedName::Function(function))?;
-    Some(catalog.trait_method(id)?.owner)
+    Some(catalog.trait_method(id)?.owner.clone())
 }
 
 pub(crate) struct NativeContractCheck<'a> {
@@ -269,12 +262,11 @@ pub(crate) struct NativeContractCheck<'a> {
 
 impl NativeContractCheck<'_> {
     /// Check a type supplied by an executable contract, not by source syntax.
-    pub(crate) fn validate_concrete_type(&self, ty: &Ty) -> Result<(), DefinitionMappingError> {
+    pub(crate) fn validate_concrete_type(&self, ty: &Ty) -> Result<(), DefinitionReferenceError> {
         validate_type_access(ty, self.declarations, self.catalog, self.cancel)?;
         let mut diagnostics = DiagnosticBuffer::default();
         applications::validate(
             ApplicationContext {
-                definitions: self.declarations.definitions(),
                 catalog: self.catalog,
                 receiver: None,
             },
@@ -286,11 +278,11 @@ impl NativeContractCheck<'_> {
         );
         self.cancel
             .check()
-            .map_err(|_| DefinitionMappingError::Cancelled)?;
+            .map_err(|_| DefinitionReferenceError::Cancelled)?;
         if diagnostics.is_empty() {
             Ok(())
         } else {
-            Err(DefinitionMappingError::InvalidContract)
+            Err(DefinitionReferenceError::InvalidContract)
         }
     }
 
@@ -300,7 +292,10 @@ impl NativeContractCheck<'_> {
         self_owner: Option<DefinitionId>,
     ) -> (TypeSubstitution, GenericBounds) {
         let mut substitution = TypeSubstitution::default();
-        let Some(owner) = self_owner.and_then(|owner| self.catalog.trait_(&owner)) else {
+        let Some(owner) = self_owner
+            .as_ref()
+            .and_then(|owner| self.catalog.trait_(owner))
+        else {
             return (substitution, signature.bounds.clone());
         };
 
@@ -308,9 +303,9 @@ impl NativeContractCheck<'_> {
         // sees only written bounds: use an opaque, proof-local binder so it cannot
         // gain that implicit implementation or defer the obligation as unbound Self.
         substitution.insert_receiver(
-            owner.id,
+            owner.id.clone(),
             TypeId::Generic(GenericParameterType {
-                owner: owner.id,
+                owner: owner.id.clone(),
                 position: owner.generic_params.len(),
                 name: "Self".into(),
             }),
@@ -348,17 +343,14 @@ impl NativeContractCheck<'_> {
             catalog,
             cancel,
         } = *self;
-        let definitions = declarations.definitions();
         let params = signature
             .generic_params
             .iter()
-            .map(|param| (param.owner, param.position))
+            .map(|param| (param.owner.clone(), param.position))
             .collect::<HashSet<_>>();
-        let (self_identity, available) = self.proof_scope(signature, self_owner);
+        let (self_identity, available) = self.proof_scope(signature, self_owner.clone());
         let valid = |ty: &Ty| {
-            if !ty.within_wire_limits()
-                || !type_valid(ty, &params, self_owner.as_ref(), cancel, definitions)
-            {
+            if !ty.within_wire_limits() || !type_valid(ty, &params, self_owner.as_ref(), cancel) {
                 return Err("invalid type scope or shape");
             }
             validate_type_access(ty, declarations, catalog, cancel)
@@ -368,17 +360,13 @@ impl NativeContractCheck<'_> {
         let mut invalid_types = Vec::new();
         let mut check_application = |ty: &Ty, receiver: Option<&TypeId>| {
             if let Err(reason) = valid(ty) {
-                invalid_types.push(format!(
-                    "{}: {reason}",
-                    raise_type(ty).display_name(definitions)
-                ));
+                invalid_types.push(format!("{}: {reason}", raise_type(ty).display_name()));
                 return false;
             }
             let diagnostic_start = diagnostics.len();
             let receiver = receiver.map(|ty| ty.instantiate(&self_identity));
             applications::validate(
                 ApplicationContext {
-                    definitions,
                     catalog,
                     receiver: receiver.as_ref(),
                 },
@@ -428,7 +416,6 @@ impl NativeContractCheck<'_> {
             for required in requirements {
                 if let Err(ImplementationSearchError::LimitExceeded) = validate_operation(
                     ApplicationContext {
-                        definitions,
                         catalog,
                         receiver: None,
                     },
@@ -459,7 +446,6 @@ impl NativeContractCheck<'_> {
             if let Err(ImplementationSearchError::LimitExceeded) =
                 applications::validate_requirements(
                     ApplicationContext {
-                        definitions,
                         catalog,
                         receiver: None,
                     },

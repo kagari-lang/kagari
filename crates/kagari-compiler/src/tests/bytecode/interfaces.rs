@@ -14,6 +14,7 @@ use kagari_mir::instruction::ConstructionTarget as MirConstruction;
 use kagari_mir::{
     instruction::{CallTarget, Instruction},
     program as mir_program,
+    verify::{MirVerificationError, MirVerificationErrorKind},
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
@@ -45,8 +46,7 @@ fn erased_iterator_identity_uses_only_next_from_the_cursor_vtable() {
     let checked = snapshot.check_program(root, &cancel).unwrap();
     let mir = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
     let bytecode = crate::bytecode::lower_program_to_bytecode(&mir, &cancel).unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let program = common::adopt(&context, bytecode.into_unverified());
+    let program = bytecode.into_unverified();
     let function = program.modules[program.root.index()]
         .functions
         .iter()
@@ -59,29 +59,19 @@ fn erased_iterator_identity_uses_only_next_from_the_cursor_vtable() {
             BytecodeInstruction::Call {
                 callee: KagaribytecodeCallTarget::InterfaceMethod { contract, .. },
                 ..
-            } => Some((contract.interface.declaration, contract.method_slot)),
+            } => Some((contract.interface.declaration.clone(), contract.method_slot)),
             _ => None,
         })
         .collect();
-    assert_eq!(
-        dynamic,
-        [(
-            Protocol::Iterator.definition(&context.snapshot()).unwrap(),
-            0
-        )]
-    );
+    assert_eq!(dynamic, [(Protocol::Iterator.definition(), 0)]);
 }
 
 #[test]
 fn applied_trait_bounds_change_public_abi_fingerprint() {
-    let context = DefinitionContext::new().unwrap();
     let fingerprint = |argument: &str| {
-        let module = common::adopt_bytecode(
-            &context,
-            common::bytecode_ok(&format!(
-                "pub trait Echo<T> {{}} pub struct Bag<T: Echo<{argument}>> {{ val value: T }} fn main() {{}}"
-            )),
-        );
+        let module = common::bytecode_ok(&format!(
+            "pub trait Echo<T> {{}} pub struct Bag<T: Echo<{argument}>> {{ val value: T }} fn main() {{}}"
+        ));
         let bag = module.modules[module.root.index()]
             .public_items
             .iter()
@@ -91,13 +81,9 @@ fn applied_trait_bounds_change_public_abi_fingerprint() {
             })
             .unwrap();
         assert_eq!(bag.bounds[0].constraints[0].arguments.len(), 1);
-        let artifact = KbcArtifact::from_program(
-            module,
-            ArtifactBuildOptions::default(),
-            &context,
-            &Default::default(),
-        )
-        .unwrap();
+        let artifact =
+            KbcArtifact::from_program(module, ArtifactBuildOptions::default(), &Default::default())
+                .unwrap();
         artifact
             .verification
             .public_abi_fingerprints
@@ -111,12 +97,8 @@ fn applied_trait_bounds_change_public_abi_fingerprint() {
 
 #[test]
 fn applied_trait_bound_rejects_a_foreign_binder_before_loading() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            "pub trait Echo<T> {} pub struct Bag<T: Echo<T>> { val value: T } fn main() {}",
-        ),
+    let mut module = common::bytecode_ok(
+        "pub trait Echo<T> {} pub struct Bag<T: Echo<T>> { val value: T } fn main() {}",
     );
     let bag = module.modules[module.root.index()]
         .public_items
@@ -130,30 +112,21 @@ fn applied_trait_bound_rejects_a_foreign_binder_before_loading() {
     let Ty::Parameter { owner, .. } = &mut ty.arguments[0] else {
         panic!("template argument");
     };
-    *owner = ty.declaration;
+    *owner = ty.declaration.clone();
     assert!(matches!(
-        verify_program(&module, &context.snapshot(), &Default::default()),
+        verify_program(&module, &Default::default()),
         Err(BytecodeVerificationError::InvalidPublicAbi)
     ));
     assert!(matches!(
-        KbcArtifact::from_program(
-            module,
-            ArtifactBuildOptions::default(),
-            &context,
-            &Default::default()
-        ),
+        KbcArtifact::from_program(module, ArtifactBuildOptions::default(), &Default::default()),
         Err(ArtifactValidationError::Bytecode(_))
     ));
 }
 
 #[test]
 fn applied_trait_interface_table_preserves_method_contract() {
-    let context = DefinitionContext::new().unwrap();
-    let module = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            "pub trait Echo<T> { fn get(self) -> T; } pub struct Pair { val number: i32 } impl Echo<i32> for Pair { fn get(self) -> i32 { self.number } } fn main() {}",
-        ),
+    let module = common::bytecode_ok(
+        "pub trait Echo<T> { fn get(self) -> T; } pub struct Pair { val number: i32 } impl Echo<i32> for Pair { fn get(self) -> i32 { self.number } } fn main() {}",
     );
     assert_eq!(
         module.modules[module.root.index()].interface_tables.len(),
@@ -165,45 +138,28 @@ fn applied_trait_interface_table_preserves_method_contract() {
             .len(),
         1
     );
-    verify_program(&module, &context.snapshot(), &Default::default()).unwrap();
-    let artifact = KbcArtifact::from_program(
-        module,
-        ArtifactBuildOptions::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap())
-        .map(|metadata| common::adopt(&context, metadata))
+    verify_program(&module, &Default::default()).unwrap();
+    let artifact =
+        KbcArtifact::from_program(module, ArtifactBuildOptions::default(), &Default::default())
+            .unwrap();
+    KbcArtifact::from_bytes(&artifact.to_bytes().unwrap())
         .unwrap()
-        .validate_for_loader(
-            &ArtifactCompatibility::default(),
-            &context,
-            &Default::default(),
-        )
+        .validate_for_loader(&ArtifactCompatibility::default(), &Default::default())
         .unwrap();
 }
 
 #[test]
 fn applied_trait_method_bounds_match_across_binder_owners() {
-    let context = DefinitionContext::new().unwrap();
-    let module = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            "pub trait Marker<T> {} pub struct Holder {} impl Marker<i32> for Holder {} pub trait Consumer<T> { fn take<U: Marker<T>>(self, value: U) -> U; } impl Consumer<i32> for Holder { fn take<V: Marker<i32>>(self, value: V) -> V { value } } fn main() {}",
-        ),
+    let module = common::bytecode_ok(
+        "pub trait Marker<T> {} pub struct Holder {} impl Marker<i32> for Holder {} pub trait Consumer<T> { fn take<U: Marker<T>>(self, value: U) -> U; } impl Consumer<i32> for Holder { fn take<V: Marker<i32>>(self, value: V) -> V { value } } fn main() {}",
     );
-    verify_program(&module, &context.snapshot(), &Default::default()).unwrap();
+    verify_program(&module, &Default::default()).unwrap();
 }
 
 #[test]
 fn applied_trait_template_keeps_impl_and_trait_arguments() {
-    let context = DefinitionContext::new().unwrap();
-    let module = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            "pub trait Echo<T> { fn get(self) -> T; } pub struct Holder<T> { val value: T } impl<T> Echo<T> for Holder<T> { fn get(self) -> T { self.value } } fn main() {}",
-        ),
+    let module = common::bytecode_ok(
+        "pub trait Echo<T> { fn get(self) -> T; } pub struct Holder<T> { val value: T } impl<T> Echo<T> for Holder<T> { fn get(self) -> T { self.value } } fn main() {}",
     );
     assert_eq!(
         module.modules[module.root.index()].interface_tables.len(),
@@ -223,12 +179,8 @@ fn applied_trait_template_keeps_impl_and_trait_arguments() {
 
 #[test]
 fn generic_interface_implementation_specializes_reachable_method() {
-    let context = DefinitionContext::new().unwrap();
-    let module = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            "pub trait Get { fn get(self) -> i32; } pub struct Holder<T> { val value: T } impl<T> Get for Holder<T> { fn get(self) -> i32 { 42 } } fn erase<T: Get>(x: T) -> Get { x } fn read(x: Get) -> i32 { x.get() } fn main() -> (i32, i32) { (read(erase(Holder { value: 1 })), read(Holder { value: \"a\" })) }",
-        ),
+    let module = common::bytecode_ok(
+        "pub trait Get { fn get(self) -> i32; } pub struct Holder<T> { val value: T } impl<T> Get for Holder<T> { fn get(self) -> i32 { 42 } } fn erase<T: Get>(x: T) -> Get { x } fn read(x: Get) -> i32 { x.get() } fn main() -> (i32, i32) { (read(erase(Holder { value: 1 })), read(Holder { value: \"a\" })) }",
     );
     assert_eq!(
         module.modules[module.root.index()].interface_tables.len(),
@@ -280,7 +232,7 @@ fn generic_interface_implementation_specializes_reachable_method() {
             .clone();
     // Named-signature arity is checked during access-flow validation, before
     // interface-table validation can inspect the malformed method target.
-    let error = verify_program(&wrong_arity, &context.snapshot(), &Default::default()).unwrap_err();
+    let error = verify_program(&wrong_arity, &Default::default()).unwrap_err();
     assert!(
         matches!(
             error,
@@ -295,12 +247,8 @@ fn generic_interface_implementation_specializes_reachable_method() {
 
 #[test]
 fn generic_interface_slot_requires_instantiated_method_layout() {
-    let context = DefinitionContext::new().unwrap();
-    let module = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            "pub trait Echo<T> { fn get(self) -> T; } pub struct Holder<T> { val value: T } impl<T> Echo<T> for Holder<T> { fn get(self) -> T { self.value } } fn read(x: Echo<i32>) -> i32 { x.get() } fn main() -> i32 { read(Holder { value: 7 }) }",
-        ),
+    let module = common::bytecode_ok(
+        "pub trait Echo<T> { fn get(self) -> T; } pub struct Holder<T> { val value: T } impl<T> Echo<T> for Holder<T> { fn get(self) -> T { self.value } } fn read(x: Echo<i32>) -> i32 { x.get() } fn main() -> i32 { read(Holder { value: 7 }) }",
     );
     assert_eq!(
         module.modules[module.root.index()]
@@ -310,7 +258,7 @@ fn generic_interface_slot_requires_instantiated_method_layout() {
             .sum::<usize>(),
         1
     );
-    verify_program(&module, &context.snapshot(), &Default::default()).unwrap();
+    verify_program(&module, &Default::default()).unwrap();
     let mut wrong_instance = module;
     let method = wrong_instance.modules[wrong_instance.root.index()]
         .interface_tables
@@ -330,7 +278,7 @@ fn generic_interface_slot_requires_instantiated_method_layout() {
             .identity
             .clone();
     assert!(matches!(
-        verify_program(&wrong_instance, &context.snapshot(), &Default::default()),
+        verify_program(&wrong_instance, &Default::default()),
         Err(BytecodeVerificationError::InvalidOperation {
             reason: "invalid collection access flow",
             ..
@@ -340,12 +288,8 @@ fn generic_interface_slot_requires_instantiated_method_layout() {
 
 #[test]
 fn concrete_interface_methods_have_verified_executable_slots() {
-    let context = DefinitionContext::new().unwrap();
-    let module = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            "pub struct Pair { val number: i32 } pub trait Number { fn get(self) -> i32; } impl Number for Pair { fn get(self) -> i32 { self.number } } fn main() -> i32 { 1 }",
-        ),
+    let module = common::bytecode_ok(
+        "pub struct Pair { val number: i32 } pub trait Number { fn get(self) -> i32; } impl Number for Pair { fn get(self) -> i32 { self.number } } fn main() -> i32 { 1 }",
     );
     assert_eq!(
         module.modules[module.root.index()].interface_tables.len(),
@@ -354,59 +298,27 @@ fn concrete_interface_methods_have_verified_executable_slots() {
     let table = &module.modules[module.root.index()].interface_tables[0];
     assert_eq!(table.methods.len(), 1);
     let slot = &table.methods[0];
-    assert_eq!(
-        context
-            .snapshot()
-            .resolve(slot.method)
-            .unwrap()
-            .last()
-            .unwrap()
-            .name,
-        "get"
-    );
+    assert_eq!(slot.method.name().unwrap(), "get");
     let function =
         &module.modules[module.root.index()].functions[script_target(slot.target).index()];
     let identity = function.identity.as_ref().unwrap();
+    assert_eq!(identity.declaration.name().unwrap(), "get");
     assert_eq!(
-        context
-            .snapshot()
-            .resolve(identity.declaration)
-            .unwrap()
-            .last()
-            .unwrap()
-            .name,
-        "get"
-    );
-    assert_eq!(
-        context
-            .snapshot()
-            .resolve(identity.declaration)
-            .unwrap()
-            .segments()
-            .next()
-            .unwrap()
-            .kind,
+        identity.declaration.segments().first().unwrap().kind,
         kagari_common::identity::DefinitionKind::Impl
     );
     assert!(identity.arguments.is_empty());
-    verify_program(&module, &context.snapshot(), &Default::default()).unwrap();
+    verify_program(&module, &Default::default()).unwrap();
 
     let artifact = KbcArtifact::from_program(
         module.clone(),
         ArtifactBuildOptions::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
-    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap())
-        .map(|metadata| common::adopt(&context, metadata))
-        .unwrap();
+    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     decoded
-        .validate_for_loader(
-            &ArtifactCompatibility::default(),
-            &context,
-            &Default::default(),
-        )
+        .validate_for_loader(&ArtifactCompatibility::default(), &Default::default())
         .unwrap();
     assert_eq!(
         decoded.program.modules[decoded.program.root.index()].interface_tables[0].methods[0].target,
@@ -418,7 +330,7 @@ fn concrete_interface_methods_have_verified_executable_slots() {
         .methods
         .clear();
     assert!(matches!(
-        verify_program(&missing, &context.snapshot(), &Default::default()),
+        verify_program(&missing, &Default::default()),
         Err(BytecodeVerificationError::InvalidInterfaceTable)
     ));
     let mut wrong_target = module.clone();
@@ -432,17 +344,16 @@ fn concrete_interface_methods_have_verified_executable_slots() {
                 .id,
         );
     assert!(matches!(
-        verify_program(&wrong_target, &context.snapshot(), &Default::default()),
+        verify_program(&wrong_target, &Default::default()),
         Err(BytecodeVerificationError::InvalidInterfaceTable)
     ));
     let mut wrong_method = module.clone();
     common::edit_definition(
-        &context,
         &mut wrong_method.modules[wrong_method.root.index()].interface_tables[0].methods[0].method,
         |_, segments| segments.last_mut().unwrap().name = "other",
     );
     assert!(matches!(
-        verify_program(&wrong_method, &context.snapshot(), &Default::default()),
+        verify_program(&wrong_method, &Default::default()),
         Err(BytecodeVerificationError::InvalidInterfaceTable)
     ));
     let mut missing_table = module;
@@ -450,15 +361,13 @@ fn concrete_interface_methods_have_verified_executable_slots() {
         .interface_tables
         .clear();
     assert!(matches!(
-        verify_program(&missing_table, &context.snapshot(), &Default::default()),
+        verify_program(&missing_table, &Default::default()),
         Err(BytecodeVerificationError::InvalidInterfaceTable)
     ));
 }
 
 #[test]
 fn source_interface_coercion_links_an_imported_implementation_table() {
-    let context = DefinitionContext::new().unwrap();
-
     let mut sources = SourceDatabase::default();
     let mut root = None;
     for (name, source) in [
@@ -487,7 +396,7 @@ fn source_interface_coercion_links_an_imported_implementation_table() {
         .check_program(root.unwrap(), &Default::default())
         .unwrap();
     let ir = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
-    let mut forged = common::adopt(&context, ir.clone().into_unverified());
+    let mut forged = ir.clone().into_unverified();
     let root_ir = forged
         .modules
         .iter_mut()
@@ -506,17 +415,22 @@ fn source_interface_coercion_links_an_imported_implementation_table() {
             _ => None,
         })
         .unwrap();
-    common::edit_definition(&context, implementation, |_, segments| {
+    common::edit_definition(implementation, |_, segments| {
         segments.last_mut().unwrap().name = "forged"
     });
-    assert!(matches!(
-        mir_program::verify_program(forged, &context, &Default::default()),
-        Err(mir_program::ProgramError {
-            kind: mir_program::ProgramErrorKind::InterfaceContract(_),
-            ..
-        })
-    ));
-    let mut forged_call = common::adopt(&context, ir.clone().into_unverified());
+    let error = mir_program::verify_program(forged, &Default::default()).unwrap_err();
+    assert!(
+        matches!(
+            error.kind,
+            mir_program::ProgramErrorKind::Verification(MirVerificationError {
+                kind: MirVerificationErrorKind::InvalidInstance,
+                ..
+            })
+        ),
+        "{error:?}"
+    );
+    assert!(error.module.path_eq(&["root"]));
+    let mut forged_call = ir.clone().into_unverified();
     let method_slot = forged_call
         .modules
         .iter_mut()
@@ -536,18 +450,15 @@ fn source_interface_coercion_links_an_imported_implementation_table() {
         .unwrap();
     *method_slot = 99;
     assert!(matches!(
-        mir_program::verify_program(forged_call, &context, &Default::default()),
+        mir_program::verify_program(forged_call, &Default::default()),
         Err(mir_program::ProgramError {
             kind: mir_program::ProgramErrorKind::InterfaceContract(_),
             ..
         })
     ));
-    let bytecode = common::adopt(
-        &context,
-        crate::bytecode::lower_program_to_bytecode(&ir, &Default::default())
-            .map(|program| program.into_unverified())
-            .unwrap(),
-    );
+    let bytecode = crate::bytecode::lower_program_to_bytecode(&ir, &Default::default())
+        .map(|program| program.into_unverified())
+        .unwrap();
     let root_module = &bytecode.modules[bytecode.root.index()];
     assert!(root_module.functions.iter().flat_map(|function| &function.instructions).any(
         |instruction| matches!(instruction, BytecodeInstruction::MakeInterface { target: BytecodeConstruction::Declared { module, .. }, .. } if module.index() != bytecode.root.index())
@@ -555,7 +466,7 @@ fn source_interface_coercion_links_an_imported_implementation_table() {
     assert!(root_module.functions.iter().flat_map(|function| &function.instructions).any(
         |instruction| matches!(instruction, BytecodeInstruction::Call { callee: KagaribytecodeCallTarget::InterfaceMethod { module, .. }, .. } if module.index() != bytecode.root.index())
     ));
-    verify_program(&bytecode, &context.snapshot(), &Default::default()).unwrap();
+    verify_program(&bytecode, &Default::default()).unwrap();
     let mut invalid = bytecode.clone();
     let call = invalid.modules[bytecode.root.index()]
         .functions
@@ -570,7 +481,7 @@ fn source_interface_coercion_links_an_imported_implementation_table() {
         })
         .unwrap();
     *call = 99;
-    assert!(verify_program(&invalid, &context.snapshot(), &Default::default()).is_err());
+    assert!(verify_program(&invalid, &Default::default()).is_err());
     let mut wrong_owner = bytecode.clone();
     let owner_slot = wrong_owner.modules[bytecode.root.index()]
         .functions
@@ -585,19 +496,15 @@ fn source_interface_coercion_links_an_imported_implementation_table() {
         })
         .unwrap();
     *owner_slot = bytecode.root;
-    assert!(verify_program(&wrong_owner, &context.snapshot(), &Default::default()).is_err());
+    assert!(verify_program(&wrong_owner, &Default::default()).is_err());
 }
 
 #[test]
 fn forged_interface_method_slots_are_rejected_before_execution() {
-    let context = DefinitionContext::new().unwrap();
-    let original = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            "trait Tag { fn tag(self) -> i32; } impl Tag for i32 { fn tag(self) -> i32 { self } } fn read(value: Tag) -> i32 { value.tag() } fn main() -> i32 { read(7) }",
-        ),
+    let original = common::bytecode_ok(
+        "trait Tag { fn tag(self) -> i32; } impl Tag for i32 { fn tag(self) -> i32 { self } } fn read(value: Tag) -> i32 { value.tag() } fn main() -> i32 { read(7) }",
     );
-    verify_program(&original, &context.snapshot(), &Default::default()).unwrap();
+    verify_program(&original, &Default::default()).unwrap();
     for corruption in ["slot", "owner", "argument"] {
         let mut forged = original.clone();
         let function = forged.modules[forged.root.index()]
@@ -626,16 +533,16 @@ fn forged_interface_method_slots_are_rejected_before_execution() {
         };
         match corruption {
             "slot" => contract.method_slot = 99,
-            "owner" => common::edit_definition(
-                &context,
-                &mut contract.interface.declaration,
-                |_, segments| segments.last_mut().unwrap().name = "Other",
-            ),
+            "owner" => {
+                common::edit_definition(&mut contract.interface.declaration, |_, segments| {
+                    segments.last_mut().unwrap().name = "Other"
+                })
+            }
             "argument" => args[0] = Slot::new(999),
             _ => unreachable!(),
         }
         assert!(
-            verify_program(&forged, &context.snapshot(), &Default::default()).is_err(),
+            verify_program(&forged, &Default::default()).is_err(),
             "accepted {corruption}"
         );
     }
@@ -643,13 +550,8 @@ fn forged_interface_method_slots_are_rejected_before_execution() {
 
 #[test]
 fn private_interface_tables_must_match_their_trait_contract() {
-    let context = DefinitionContext::new().unwrap();
-
-    let original = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            "trait Readable { fn get(self) -> i32; } struct Counter { val value: i32 } impl Readable for Counter { fn get(self) -> i32 { self.value } } fn main() {}",
-        ),
+    let original = common::bytecode_ok(
+        "trait Readable { fn get(self) -> i32; } struct Counter { val value: i32 } impl Readable for Counter { fn get(self) -> i32 { self.value } } fn main() {}",
     );
     let index = original.modules[original.root.index()]
         .public_items
@@ -662,7 +564,7 @@ fn private_interface_tables_must_match_their_trait_contract() {
             .len(),
         1
     );
-    verify_program(&original, &context.snapshot(), &Default::default()).unwrap();
+    verify_program(&original, &Default::default()).unwrap();
     for corruption in ["result", "roster", "missing trait"] {
         let mut forged = original.clone();
         match corruption {
@@ -687,7 +589,7 @@ fn private_interface_tables_must_match_their_trait_contract() {
         }
         assert!(
             matches!(
-                verify_program(&forged, &context.snapshot(), &Default::default()),
+                verify_program(&forged, &Default::default()),
                 Err(BytecodeVerificationError::InvalidPublicAbi)
             ),
             "{corruption}"

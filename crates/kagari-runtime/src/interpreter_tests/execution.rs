@@ -22,9 +22,7 @@ use kagari_bytecode::{
     },
 };
 use kagari_common::{
-    identity::{
-        DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
-    },
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
 use kagari_contract::statics::{StaticContract, StaticDescriptor};
@@ -122,7 +120,7 @@ fn verified_module(
     }
 }
 
-fn module_with_mutable_slot(context: &DefinitionContext, value: i32) -> BytecodeModule {
+fn module_with_mutable_slot(value: i32) -> BytecodeModule {
     let mut module = verified_module(
         vec![
             test_function(
@@ -154,12 +152,10 @@ fn module_with_mutable_slot(context: &DefinitionContext, value: i32) -> Bytecode
         ],
         vec![ConstantOperand::I32(value)],
     );
-    let root = context.intern_root(&module.identity).unwrap();
+    let root = DefinitionId::root((module.identity).clone()).unwrap();
     module.module_slots = vec![StaticDescriptor {
         contract: StaticContract {
-            declaration: context
-                .intern_child(root, DefinitionKind::Static, "private", 0)
-                .unwrap(),
+            declaration: (root).child(DefinitionKind::Static, "private", 0).unwrap(),
             supplier: module.identity.clone(),
             name: "private".into(),
             ty: Ty::Builtin(BuiltinType::I32),
@@ -210,11 +206,10 @@ fn debug_runtime(_module_name: &str) -> Runtime {
     })
 }
 
-fn interface_instruction_module() -> DefinitionMetadata<BytecodeModule> {
+fn interface_instruction_module() -> BytecodeModule {
     let identity = ModuleIdentity::single_file("interface-instruction.kgr");
-    let context = DefinitionContext::new().unwrap();
-    let root = context.intern_root(&identity).unwrap();
-    let declaration = |kind, name: &str| context.intern_child(root, kind, name, 0).unwrap();
+    let root = DefinitionId::root((identity).clone()).unwrap();
+    let declaration = |kind, name: &str| (root).child(kind, name, 0).unwrap();
     let trait_id = declaration(DefinitionKind::Trait, "Tag");
     let impl_id = declaration(DefinitionKind::Impl, "");
     let mut module = verified_module(
@@ -247,7 +242,7 @@ fn interface_instruction_module() -> DefinitionMetadata<BytecodeModule> {
     module.identity = identity;
     let result = Ty::Trait(NominalTy {
         associated_types: Default::default(),
-        declaration: trait_id,
+        declaration: trait_id.clone(),
         arguments: vec![],
     });
     module.functions[0]
@@ -277,7 +272,7 @@ fn interface_instruction_module() -> DefinitionMetadata<BytecodeModule> {
             associated_type_families: Vec::new(),
             associated_consts: Vec::new(),
             bridge: None,
-            declaration: impl_id,
+            declaration: impl_id.clone(),
             name: String::new(),
             generic_params: vec![],
             bounds: vec![],
@@ -291,7 +286,7 @@ fn interface_instruction_module() -> DefinitionMetadata<BytecodeModule> {
         })),
     ];
     module.named_declarations.push(NamedDeclaration {
-        declaration: impl_id,
+        declaration: impl_id.clone(),
         visibility: Visibility::Private,
         ambiguous_local_body: None,
         contract: NamedContract::Implementation(ImplementationContract {
@@ -309,33 +304,29 @@ fn interface_instruction_module() -> DefinitionMetadata<BytecodeModule> {
         declaration: impl_id,
         methods: vec![],
     }];
-    DefinitionMetadata::checked(context.snapshot(), module, &Default::default()).unwrap()
+    module
 }
 
 // This fixture authors an empty marker implementation, unlike the common free-function
 // helper. Keep its declaration/source inventory explicit and reuse the canonical builder.
-fn interface_program(
-    context: &DefinitionContext,
-    mut modules: Vec<BytecodeModule>,
-    root: ModuleRef,
-) -> BytecodeProgram {
+fn interface_program(mut modules: Vec<BytecodeModule>, root: ModuleRef) -> BytecodeProgram {
     let mut classifications = HashMap::new();
     let mut sources = Vec::new();
     for module in &mut modules {
-        let owner = context.intern_root(&module.identity).unwrap();
+        let owner = DefinitionId::root((module.identity).clone()).unwrap();
         for function in &mut module.functions {
             assert_eq!(function.parameter_count, 0);
-            let declaration = context
-                .intern_child(owner, DefinitionKind::Function, &function.name, 0)
+            let declaration = (owner)
+                .child(DefinitionKind::Function, &function.name, 0)
                 .unwrap();
             let identity = ConcreteFunctionIdentity {
-                declaration,
+                declaration: declaration.clone(),
                 arguments: vec![],
             };
             function.identity = Some(identity.clone());
             module.function_table[function.id.index()].identity = Some(identity.clone());
             module.named_declarations.push(NamedDeclaration {
-                declaration,
+                declaration: declaration.clone(),
                 visibility: Visibility::Private,
                 ambiguous_local_body: None,
                 contract: NamedContract::Function(FnDecl {
@@ -353,7 +344,7 @@ fn interface_program(
         }
         sources.extend(module.named_declarations.iter().map(|record| {
             SourceRecord {
-                declaration: record.declaration,
+                declaration: record.declaration.clone(),
                 generic: None,
                 tokens: vec![],
                 inputs: vec![],
@@ -376,7 +367,6 @@ fn interface_program(
             selections: vec![],
             classifications,
         },
-        &context.snapshot(),
         &Default::default(),
     )
     .unwrap();

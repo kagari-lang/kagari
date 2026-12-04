@@ -126,11 +126,8 @@ impl Runtime {
                 .as_ref()
                 .map(|environment| self.environment_snapshot_in(&sources, environment))
                 .transpose()?;
-            let mut environment = EnvironmentRecord::new(
-                owner.definitions(),
-                template.generic_params.clone(),
-                arguments,
-            )?;
+            let mut environment =
+                EnvironmentRecord::new(owner, template.generic_params.clone(), arguments)?;
             let mut constructions = ConstructionScope::new(owner);
             if let Some(parent) = &parent {
                 environment.extend_operations(parent.record.operations().clone());
@@ -160,7 +157,6 @@ impl Runtime {
                         &member.bytecode.public_items,
                         &member.bytecode.trait_contracts,
                         &interface.declaration,
-                        member.definitions(),
                     )
                     .cloned()
                 })
@@ -169,7 +165,7 @@ impl Runtime {
                 if index.is_multiple_of(1024) {
                     self.resources.poll_execution()?;
                 }
-                let name = owner.definition_name(slot.method).ok_or_else(invalid)?;
+                let name = slot.method.name().ok_or_else(invalid)?;
                 let method = template
                     .methods
                     .iter()
@@ -190,7 +186,7 @@ impl Runtime {
                 let requirement = NativeCallableRequirement {
                     receiver: receiver.clone(),
                     interface: interface.clone(),
-                    member: slot.method,
+                    member: slot.method.clone(),
                     arguments: vec![],
                 };
                 let mut duplicate = false;
@@ -230,19 +226,11 @@ impl Runtime {
                     .try_reserve(1)
                     .map_err(|_| RuntimeError::resource_limit("receiver operation members"))?;
                 operations.push(BoundOperation {
-                    requirement_key: owner.identity_admission().runtime_in(
-                        &requirement,
-                        &self.definition_context().snapshot(),
-                        &Default::default(),
-                    )?,
+                    requirement_key: requirement.clone(),
                     receiver_identity: receiver_identity.clone(),
                     application: None,
                     associated_interface: interface.clone(),
-                    interface_key: owner.identity_admission().runtime_in(
-                        &interface,
-                        &self.definition_context().snapshot(),
-                        &Default::default(),
-                    )?,
+                    interface_key: interface.clone(),
                     generic: Some(BoundGenericMethod {
                         receiver_table: binding.clone(),
                         receiver_environment: Some(environment.clone()),

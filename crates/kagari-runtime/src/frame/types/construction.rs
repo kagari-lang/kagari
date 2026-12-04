@@ -78,7 +78,7 @@ impl ConstructionScope {
                 binding.lookup_scope = Some(selected.owner().publication_definitions());
             } else if !binding
                 .owner
-                .is_shared_native_trait(binding.associated.interface.declaration)
+                .is_shared_native_trait(&binding.associated.interface.declaration)
             {
                 return Err(RuntimeError::module_validation(
                     "script trait construction belongs to another installation",

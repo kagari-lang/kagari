@@ -39,8 +39,7 @@ fn host_policy(parameters: usize) -> HostCallPolicy {
 }
 
 fn native_slot(owner: &ExecutableModule, provider: &NativeModule, name: &str) -> usize {
-    let query = super::support::declaration_query(provider, DefinitionKind::Function, name);
-    let declaration = owner.definitions().lookup(&query).unwrap();
+    let declaration = super::support::declaration_query(provider, DefinitionKind::Function, name);
     owner
         .bytecode
         .native_imports

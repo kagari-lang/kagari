@@ -4,15 +4,15 @@ use kagari_bytecode::module::BytecodeModule;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMapper, DefinitionMappingError, check_cancel},
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::{DefinitionId, DefinitionTable},
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
 use kagari_contract::{
     callable::construction::ConstructionMethod,
     native_import::NativeImport,
     types::ConcreteFunctionIdentity,
+    types::named::correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
     updates::demands::{Coverage, NativeClosure},
 };
 use kagari_types::ty::Ty;
@@ -38,11 +38,7 @@ impl fmt::Debug for CoverageFacts {
 }
 
 impl CoverageFacts {
-    pub(crate) fn from_checked(
-        coverage: Coverage<'_>,
-        modules: &[BytecodeModule],
-        definitions: &DefinitionTable,
-    ) -> Self {
+    pub(crate) fn from_checked(coverage: Coverage<'_>, modules: &[BytecodeModule]) -> Self {
         Self {
             methods: coverage
                 .methods
@@ -63,7 +59,7 @@ impl CoverageFacts {
                 .flat_map(|module| &module.native_imports)
                 .cloned()
                 .collect(),
-            proofs: ProofFacts::from_checked(modules, definitions),
+            proofs: ProofFacts::from_checked(modules),
         }
     }
 
@@ -83,9 +79,9 @@ impl CoverageFacts {
 impl DefinitionReferences for CoverageFacts {
     fn visit_definition_ids(
         &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionMappingError>,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
         cancel: &CancellationToken,
-    ) -> Result<(), DefinitionMappingError> {
+    ) -> Result<(), DefinitionReferenceError> {
         for method in &self.methods {
             check_cancel(cancel)?;
             method.interface.visit_definition_ids(visit, cancel)?;
@@ -101,32 +97,32 @@ impl DefinitionReferences for CoverageFacts {
     }
 }
 
-impl RemapDefinitions for CoverageFacts {
-    fn remap_definitions(
+impl NormalizeDefinitions for CoverageFacts {
+    fn normalize_definitions(
         &self,
-        mapper: &mut DefinitionMapper<'_>,
-    ) -> Result<Self, DefinitionMappingError> {
+        normalization: &mut DefinitionNormalization<'_>,
+    ) -> Result<Self, DefinitionReferenceError> {
         let methods = self
             .methods
             .iter()
             .map(|method| {
-                mapper.check()?;
+                normalization.check()?;
                 Ok(ConstructionMethod {
-                    interface: method.interface.remap_definitions(mapper)?,
-                    receiver: method.receiver.remap_definitions(mapper)?,
+                    interface: method.interface.normalize_definitions(normalization)?,
+                    receiver: method.receiver.normalize_definitions(normalization)?,
                     slot: method.slot,
-                    body: method.body.remap_definitions(mapper)?,
-                    parameters: method.parameters.remap_definitions(mapper)?,
-                    arguments: method.arguments.remap_definitions(mapper)?,
+                    body: method.body.normalize_definitions(normalization)?,
+                    parameters: method.parameters.normalize_definitions(normalization)?,
+                    arguments: method.arguments.normalize_definitions(normalization)?,
                 })
             })
-            .collect::<Result<_, DefinitionMappingError>>()?;
+            .collect::<Result<_, DefinitionReferenceError>>()?;
         Ok(Self {
             methods,
-            constructions: self.constructions.remap_definitions(mapper)?,
-            layouts: self.layouts.remap_definitions(mapper)?,
-            natives: self.natives.remap_definitions(mapper)?,
-            proofs: self.proofs.remap_definitions(mapper)?,
+            constructions: self.constructions.normalize_definitions(normalization)?,
+            layouts: self.layouts.normalize_definitions(normalization)?,
+            natives: self.natives.normalize_definitions(normalization)?,
+            proofs: self.proofs.normalize_definitions(normalization)?,
         })
     }
 }

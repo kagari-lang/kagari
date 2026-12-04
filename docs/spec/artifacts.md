@@ -196,9 +196,9 @@ contracts, not live heap state, Rust references or function pointers.
 ### Public type exports
 
 Dependency-only `private_types: Vec<TypeDeclaration>` records retain full declared
-binders/bounds separately from `public_items`. Compiler emission, contract identity
-mapping/bounded codecs and independent MIR/KBC verification preserve this separation,
-so valid internal `Cell<Hidden>` applications can be verified without exporting
+binders/bounds separately from `public_items`. Compiler emission, bounded codecs
+and independent MIR/KBC verification preserve this separation, so valid internal
+`Cell<Hidden>` applications can be verified without exporting
 `Hidden`. Missing/unknown constraints reject rather than being skipped; private
 evidence cannot authorize a public type leaf.
 
@@ -219,7 +219,7 @@ For example, `pub type IntCell = internal::Cell<i32>;` carries the canonical
 module need not become publicly navigable. Retaining layout/proof dependencies
 never grants private-field access or additional public names.
 
-Bounded codecs preserve canonical identity remapping and reject duplicate records
+Bounded codecs preserve canonical declaration names and reject duplicate records
 and type/module name collisions. Independent MIR and bytecode verification prove
 public declaration authority, exact declaration-owned binders, nominal kind/arity,
 closedness, associated bindings, substituted nested bounds and matching script-
@@ -235,8 +235,8 @@ order; runtime performs no alias expansion, type inference or compilation. Enum
 proof layouts do not make enums host ObjectTypes. Open declarations do not demand
 all possible specializations, and open-alias markers demand none.
 
-Reload compares normalized type leaves in a common identity context through the
-bounded cyclic namespace graph. Equivalent declaration/closed-alias targets agree;
+Reload compares normalized type leaves through the bounded cyclic namespace graph
+using checked declaration correspondence. Equivalent declaration/closed-alias targets agree;
 a different nominal target or applied argument does not. Existing declaration,
 member and static compatibility checks remain separate. Export records are not a
 complete frozen declaration/dependency inventory, and open-alias markers do not
@@ -297,9 +297,8 @@ the existing codec and verifier, not a permissive second decoder:
 
 1. The CLI reads at most `MAX_ARTIFACT_BYTES` plus one sentinel byte and rejects
    oversized input. Decoding also enforces existing byte/count/depth limits.
-2. `KbcArtifact::from_bytes` decodes records with their definition metadata.
-   Scope-preserving import into an offline `DefinitionContext` remaps identities;
-   numeric IDs are never interpreted in an unrelated table.
+2. `KbcArtifact::from_bytes` resolves file-local references through the artifact's
+   identity dictionary and returns unverified records with shared declaration names.
 3. `KbcArtifact::into_verified` uses current `ArtifactCompatibility::default()`
    requirements. Header/version/ABI, content hash, envelope/table consistency and
    complete bytecode graph/type/reference/resource checks remain in force. A stored
@@ -409,12 +408,18 @@ semantic type tree. Generic binders retain declaration owner and position;
 foreign/unbound parameters, escaped Self, invalid constructor arities and
 noncanonical bounds reject verification.
 
-The codec stores a canonical exact definition table and local u32 references.
-Process-local table discriminators never enter portable bytes. Only referenced
-definitions and their ancestors are included; unrelated names and allocation
-order do not change identity. Duplicate identities, invalid parents, cycles and
-out-of-range references reject before adoption. Scope validation and semantic
-verification remain separate; interning a name does not supply a declaration.
+The existing binary dictionary and its file-local `u32` references are unchanged.
+Only referenced names and their ancestors are encoded, in canonical order.
+Allocation order and process-local hashes do not affect the bytes. Decoding
+rejects duplicate identities, invalid parents, cycles and out-of-range references.
+It resolves references to `DefinitionId` names and discards the temporary index.
+A dictionary entry is not evidence that a declaration exists.
+
+Standalone bytecode verification checks references against the module's own
+declaration inventory. Standalone MIR checks local names and may defer foreign
+references when dependencies are declared. Linked verification requires actual
+membership in the supplying module and reachability through the caller's checked
+dependency closure. ABI, visibility and proof checks still apply independently.
 
 ABI types use bounded flat preorder nodes. Decoding checks at most 4,096 nodes
 and depth 64 before rebuilding recursive types. Module, function and instruction
@@ -635,7 +640,8 @@ Equal display URIs in distinct modules are allowed and do not merge their identi
 These checks establish internal consistency, **not authenticity** or proof that
 untrusted bytes were produced by a trusted compiler. They do not parse source,
 fetch files, confer call authority or weaken executable verification. Attachment to
-an already verified product requires its exact product identity and definition scope.
+an already verified product requires correspondence with that product's executable
+fingerprint and retained source-manifest anchors.
 Source retention is independent of local/debug information and optional portable MIR;
 stripping either does not imply stripping source, and retaining MIR does not imply
 retaining source. Native/intrinsic provenance is diagnostic, never fabricated script

@@ -4,7 +4,6 @@ use crate::{
     host::{HostPathDescriptorId, HostRegistryId},
     metadata::TypeId,
     module::{
-        admission::DefinitionAdmission,
         dispatch::{
             PublicationDispatch, PublicationToken, bindings::PublishedRoutes, facts::DispatchFacts,
         },
@@ -32,7 +31,6 @@ use crate::{
     },
     source::ProgramSourceSnapshot,
 };
-pub(crate) mod admission;
 mod applied_layout_identity;
 pub(crate) mod constants;
 mod descriptor_index;
@@ -42,7 +40,7 @@ pub mod entry;
 pub mod execution;
 mod exports;
 mod installation;
-mod inventory;
+pub(crate) mod inventory;
 pub(crate) mod layout_admission;
 mod layout_identity;
 pub(crate) mod layout_scope;
@@ -60,7 +58,7 @@ pub mod state;
 mod tests;
 
 use kagari_bytecode::{
-    artifact::{ArtifactFingerprint, ArtifactValidationError, validate_program_resource_limits},
+    artifact::{ArtifactFingerprint, ArtifactValidationError},
     instruction::{EnumId, PathId, StructId},
     module::BytecodeModule,
     program::{
@@ -81,13 +79,7 @@ use kagari_contract::{
 
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        ModuleIdentity,
-        map::DefinitionContext,
-        mapping::DefinitionMappingError,
-        metadata::DefinitionMetadata,
-        table::{DefinitionId, DefinitionTable, DefinitionView},
-    },
+    identity::{ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError},
 };
 use kagari_gc::root::Root;
 use std::{
@@ -201,8 +193,8 @@ pub struct VerifiedProgram {
     export_targets: Arc<HashMap<DefinitionId, ExportTarget>>,
     root: ModuleRef,
     modules: Arc<[Arc<BytecodeModule>]>,
-    definitions: DefinitionTable,
     definition_references: Arc<[DefinitionId]>,
+    local_definitions: Arc<[HashSet<DefinitionId>]>,
     execution: Arc<[ExecutionModule]>,
     initial_demands: Arc<OnceLock<Arc<RetainedDemands>>>,
     layout_facts: Arc<LayoutFacts>,
@@ -241,12 +233,12 @@ impl VerifiedProgram {
             .map_err(Clone::clone)
     }
 
-    /// Import scoped editable records, verify once, and retain immutable evidence.
-    pub fn new(
-        program: DefinitionMetadata<BytecodeProgram>,
-        context: &DefinitionContext,
-    ) -> Result<Self, RuntimeError> {
+    /// Verify editable records once and retain immutable evidence.
+    pub fn new(program: BytecodeProgram, cancel: &CancellationToken) -> Result<Self, RuntimeError> {
         let invalid = |error: ArtifactValidationError| match error {
+            ArtifactValidationError::Identity(DefinitionReferenceError::Cancelled) => {
+                RuntimeError::from(CancellationReason::ExecutionCancelled)
+            }
             ArtifactValidationError::ResourceLimit(_) => {
                 RuntimeError::resource_limit(error.to_string())
             }
@@ -255,32 +247,15 @@ impl VerifiedProgram {
             }
             error => RuntimeError::module_validation(error.to_string()),
         };
-        validate_program_resource_limits(
-            program.records(),
-            program.definitions(),
-            &Default::default(),
-        )
-        .map_err(invalid)?;
-        let program = if program.definitions().id() == context.snapshot().id() {
-            program.into_records()
-        } else {
-            program
-                .import_into(context, &CancellationToken::default())
-                .map_err(|error| RuntimeError::module_validation(error.to_string()))?
-                .into_records()
-        };
-        let program =
-            VerifiedBytecodeProgram::new(program, context, &Default::default()).map_err(invalid)?;
+        let program = VerifiedBytecodeProgram::new(program, cancel).map_err(invalid)?;
         Ok(Self::from_bytecode(program))
     }
 
     /// Adopt bytecode-owned immutable verification evidence. Runtime-local host,
     /// native, ownership and generation checks still run when linking this code.
     pub fn from_bytecode(program: VerifiedBytecodeProgram) -> Self {
-        let dependencies =
-            ReloadDependencySnapshot::from_program(program.program(), program.definitions())
-                .expect("verified bytecode retains its bounded identity scope");
-        let definitions = program.definitions().clone();
+        let dependencies = ReloadDependencySnapshot::from_program(program.program())
+            .expect("verified bytecode retains bounded definition references");
         let modules: Arc<[Arc<BytecodeModule>]> = program
             .program()
             .modules
@@ -291,7 +266,6 @@ impl VerifiedProgram {
         let update_coverage = Arc::new(CoverageFacts::from_checked(
             program.update_coverage(),
             &program.program().modules,
-            program.definitions(),
         ));
         let definition_references = Self::prepare_definition_references(
             &modules,
@@ -302,6 +276,14 @@ impl VerifiedProgram {
             &CancellationToken::default(),
         )
         .expect("verified program retains bounded definition references");
+        let local_definitions = modules
+            .iter()
+            .map(|module| {
+                Self::collect_local_definitions(module, &CancellationToken::default())
+                    .expect("verified bytecode retains bounded declaration records")
+            })
+            .collect::<Vec<_>>()
+            .into();
         let mut allocation_work = 0;
         let mut execution: Vec<ExecutionModule> = modules
             .iter()
@@ -317,7 +299,7 @@ impl VerifiedProgram {
             })
             .collect();
         for (index, prepared) in execution.iter_mut().enumerate() {
-            prepared.prepare_calls(ModuleRef::new(index), program.program(), &definitions);
+            prepared.prepare_calls(ModuleRef::new(index), program.program());
         }
 
         let initializers = modules
@@ -347,26 +329,24 @@ impl VerifiedProgram {
             exports: Arc::new(program.program().exports.clone()),
             export_targets: Arc::new(program.export_targets().clone()),
             version: ProgramRevision::new(),
-            definitions,
             definition_references,
+            local_definitions,
             modules,
             dependencies,
         }
     }
 
-    /// Attach separately verified source for this canonical product without reading
-    /// or reverifying executable bodies. Exact portable identities must exist in this
-    /// retained scope; all authored references join publication/import inventory.
-    /// Cancellation, missing identities and product mismatch reject atomically.
+    /// Attach source verified for this canonical product without reading or
+    /// reverifying bodies. Its anchors participate in correspondence, not admission.
     pub fn with_source_package(
         mut self,
         package: VerifiedSourcePackage,
         cancel: &CancellationToken,
     ) -> Result<Self, RuntimeError> {
         let package = package
-            .for_product(self.product_identity, &self.definitions, cancel)
+            .for_product(self.product_identity, cancel)
             .map_err(|error| match error {
-                SourcePackageError::Identity(DefinitionMappingError::Cancelled) => {
+                SourcePackageError::Identity(DefinitionReferenceError::Cancelled) => {
                     RuntimeError::from(CancellationReason::SourcePackageAttachmentCancelled)
                 }
                 error => RuntimeError::module_validation(error.to_string()),
@@ -389,7 +369,7 @@ impl VerifiedProgram {
         self.source_package.as_ref()
     }
 
-    /// Independently verified publication evidence, in `definitions()`'s scope.
+    /// Independently verified publication evidence.
     pub fn update_evidence(&self) -> &UpdateEvidence {
         &self.update_evidence
     }
@@ -430,16 +410,11 @@ impl VerifiedProgram {
     pub(crate) fn product(&self) -> Option<&Program> {
         self.product.as_ref()
     }
-
-    pub fn definitions(&self) -> &DefinitionTable {
-        &self.definitions
-    }
 }
 
 #[derive(Debug)]
 struct ProgramDescriptor {
     conversion_catalog: DeclarationCatalog,
-    definitions: Arc<DefinitionAdmission>,
     source: ProgramSourceSnapshot,
     installation: InstallationId,
     code: VerifiedProgram,
@@ -469,7 +444,6 @@ pub struct LinkedModule {
 #[derive(Debug)]
 pub(crate) struct LinkedProgramBindings {
     pub conversion_catalog: DeclarationCatalog,
-    pub definitions: Arc<DefinitionAdmission>,
     pub members: Vec<LinkedHostBindings>,
     pub shared_traits: HashSet<DefinitionId>,
 }
@@ -492,10 +466,6 @@ impl Deref for ExecutableModule {
 impl ExecutableModule {
     pub(crate) fn conversion_catalog(&self) -> &DeclarationCatalog {
         &self.program.conversion_catalog
-    }
-
-    pub(crate) fn identity_admission(&self) -> &Arc<DefinitionAdmission> {
-        &self.program.definitions
     }
 
     /// Copy immutable source metadata without retaining this executable descriptor.
@@ -522,53 +492,17 @@ impl ExecutableModule {
         &self.program.code.execution[self.slot.index()]
     }
 
-    pub(crate) fn is_shared_native_trait(&self, declaration: DefinitionId) -> bool {
-        self.identity_admission()
-            .lexical_id(declaration)
-            .is_some_and(|id| self.program.layouts.is_shared_native_trait(id))
+    pub(crate) fn is_shared_native_trait(&self, declaration: &DefinitionId) -> bool {
+        self.program.layouts.is_shared_native_trait(declaration)
     }
 
-    pub(crate) fn host_type(&self, id: DefinitionId) -> Option<TypeId> {
-        self.host_types
-            .get(&self.identity_admission().lexical_id(id)?)
-            .copied()
+    pub(crate) fn host_type(&self, id: &DefinitionId) -> Option<TypeId> {
+        self.host_types.get(id).copied()
     }
 
-    /// Copy editable records and their retained identity scope, without the seal.
-    pub fn to_unverified(
-        &self,
-        cancel: &CancellationToken,
-    ) -> Result<DefinitionMetadata<BytecodeModule>, RuntimeError> {
-        DefinitionMetadata::checked(
-            self.definitions().clone(),
-            self.bytecode.as_ref().clone(),
-            cancel,
-        )
-        .map_err(|error| RuntimeError::module_validation(error.to_string()))
-    }
-
-    pub(crate) fn definition(&self, id: DefinitionId) -> Result<DefinitionView<'_>, RuntimeError> {
-        let id = self
-            .identity_admission()
-            .lexical_id(id)
-            .ok_or_else(|| RuntimeError::module_validation("unadmitted declaration"))?;
-        self.definitions()
-            .resolve(id)
-            .map_err(|error| RuntimeError::module_validation(error.to_string()))
-    }
-
-    pub(crate) fn definition_name(&self, id: DefinitionId) -> Option<&str> {
-        let id = self.identity_admission().lexical_id(id)?;
-        self.definitions()
-            .resolve(id)
-            .ok()?
-            .segments()
-            .last()
-            .map(|part| part.name)
-    }
-
-    pub fn definitions(&self) -> &DefinitionTable {
-        self.program.code.definitions()
+    /// Copy editable records without the verification seal.
+    pub fn to_unverified(&self) -> BytecodeModule {
+        self.bytecode.as_ref().clone()
     }
 
     pub fn verified_program(&self) -> &VerifiedProgram {
@@ -863,7 +797,6 @@ impl ModuleStore {
         self.validate_installation(&installation, installation.registry_owner)?;
         let LinkedProgramBindings {
             conversion_catalog,
-            definitions,
             members: host_bindings,
             shared_traits,
         } = bindings;
@@ -904,7 +837,6 @@ impl ModuleStore {
                 .as_ref()
                 .map(|previous| previous.program.dispatch.as_ref()),
             &program,
-            definitions.clone(),
         )?;
         let source = ProgramSourceSnapshot::prepare(
             installation.registry_owner,
@@ -956,10 +888,8 @@ impl ModuleStore {
                 let static_contracts = bytecode
                     .module_slots
                     .iter()
-                    .map(|descriptor| {
-                        definitions.runtime(&descriptor.contract, &CancellationToken::default())
-                    })
-                    .collect::<Result<_, _>>()?;
+                    .map(|descriptor| descriptor.contract.clone())
+                    .collect();
                 Ok(LinkedModule {
                     id,
                     name: display,
@@ -976,7 +906,6 @@ impl ModuleStore {
         let dispatch = Arc::new(dispatch);
         let program = Arc::new(ProgramDescriptor {
             conversion_catalog,
-            definitions,
             source,
             installation: installation.id,
             retained_demands,

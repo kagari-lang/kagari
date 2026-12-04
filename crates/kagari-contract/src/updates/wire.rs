@@ -20,8 +20,8 @@ use crate::{
     },
 };
 use bincode::{DefaultOptions, Options};
-use kagari_common::identity::table::{
-    DefinitionId,
+use kagari_common::identity::{
+    definition::DefinitionId,
     wire::{DefinitionDecoding, DefinitionEncoding},
 };
 use kagari_types::{callable::Signature, ty::Ty};

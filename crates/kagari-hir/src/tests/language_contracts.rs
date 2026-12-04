@@ -8,10 +8,9 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, map::DefinitionContext, table::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer, SourceSnapshot};
-use kagari_stdlib::identity as library;
 use kagari_types::{
     language::Protocol,
     scalar::BuiltinType,
@@ -21,7 +20,10 @@ use kagari_types::{
 #[test]
 fn portable_collection_view_preserves_concrete_iterator_proofs() {
     let cancel = CancellationToken::default();
-    let list_path = library::trait_id("List");
+    let list_path = DefinitionId::root(ModuleIdentity::new("kagari-std", ["collections"]).unwrap())
+        .unwrap()
+        .child(DefinitionKind::Trait, "List", 0)
+        .unwrap();
     let owners = [
         list_path.module().clone(),
         Protocol::Index.module(),
@@ -37,60 +39,49 @@ fn portable_collection_view_preserves_concrete_iterator_proofs() {
         .filter(|file| owners.contains(file.source().module_identity()))
         .map(|file| file.source().id());
     let modules = project_provider_modules(&signatures, files, &cancel).unwrap();
-    let definitions = modules.first().expect("projected trait owners").definitions;
     let lookup = |id: &DefinitionId| {
-        let view = definitions.resolve(*id).ok()?;
-        let member = view.last()?;
-        if member.kind != DefinitionKind::Trait || member.occurrence != 0 {
+        if id.kind() != Some(DefinitionKind::Trait) || id.occurrence() != Some(0) || id.depth() != 1
+        {
             return None;
         }
         modules
             .iter()
-            .find(|module| &module.identity == view.module())?
+            .find(|module| &module.identity == id.module())?
             .traits
             .iter()
-            .find(|contract| contract.name == member.name)
+            .find(|contract| Some(contract.name.as_str()) == id.name())
     };
     let list = NominalTy {
-        declaration: definitions.lookup(&list_path).unwrap(),
+        declaration: list_path,
         arguments: vec![Ty::Builtin(BuiltinType::I32)],
         associated_types: Default::default(),
     };
     let receiver = Ty::Trait(list.clone());
     let original = inheritance::trait_closure(&list, &receiver, &cancel, &lookup).unwrap();
-    let views =
-        inheritance::interface_views(&list, &receiver, &cancel, definitions, &lookup).unwrap();
-    let iter = definitions
-        .lookup_child(
-            Protocol::Iterable.definition(definitions).unwrap(),
-            DefinitionKind::AssociatedType,
-            "Iter",
-            0,
-        )
+    let views = inheritance::interface_views(&list, &receiver, &cancel, &lookup).unwrap();
+    let iter = Protocol::Iterable
+        .definition()
+        .child(DefinitionKind::AssociatedType, "Iter", 0)
         .unwrap();
     let original = original
         .iter()
-        .find(|parent| {
-            Protocol::from_definition(&parent.declaration, definitions) == Some(Protocol::Iterable)
-        })
+        .find(|parent| Protocol::from_definition(&parent.declaration) == Some(Protocol::Iterable))
         .unwrap();
     assert!(!original.associated_types.contains_key(&iter));
     let view = views
         .iter()
-        .find(|parent| {
-            Protocol::from_definition(&parent.declaration, definitions) == Some(Protocol::Iterable)
-        })
+        .find(|parent| Protocol::from_definition(&parent.declaration) == Some(Protocol::Iterable))
         .unwrap();
     assert!(matches!(&view.associated_types[&iter], Ty::Trait(iterator)
-        if Protocol::from_definition(&iterator.declaration, definitions) == Some(Protocol::Iterator)
-            && iterator.associated_types[&definitions.lookup_child(iterator.declaration, DefinitionKind::AssociatedType, "Item", 0).unwrap()] == Ty::Builtin(BuiltinType::I32)));
+        if Protocol::from_definition(&iterator.declaration) == Some(Protocol::Iterator)
+            && iterator.associated_types[&iterator.declaration.child(DefinitionKind::AssociatedType, "Item", 0).unwrap()] == Ty::Builtin(BuiltinType::I32)));
     let mut actual = original.clone();
     actual
         .associated_types
         .insert(iter, Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32))));
     let receiver = Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)));
     assert_eq!(
-        inheritance::interface_views(&actual, &receiver, &cancel, definitions, &lookup).unwrap()[0],
+        inheritance::interface_views(&actual, &receiver, &cancel, &lookup).unwrap()[0],
         actual
     );
 }
@@ -176,32 +167,24 @@ fn builtin_arrays_type_check_without_installed_library_declarations() {
 
 #[test]
 fn intrinsic_equality_without_providers_does_not_fabricate_nominal_views() {
-    let definitions = DefinitionContext::new().unwrap().snapshot();
     let catalog = AggregateCatalog::default();
     let bounds = Default::default();
     let integer = TypeId::Builtin(BuiltinType::I32);
     let float = TypeId::Builtin(BuiltinType::F64);
     for source in [None, Some(&catalog)] {
         for protocol in [Protocol::Eq, Protocol::Hash, Protocol::PartialEq] {
+            assert!(intrinsic_holds(protocol, &integer, source, &bounds));
             assert!(intrinsic_holds(
-                &definitions,
-                protocol,
-                &integer,
-                source,
-                &bounds
-            ));
-            assert!(intrinsic_holds(
-                &definitions,
                 protocol,
                 &TypeId::Tuple(vec![integer.clone()]),
                 source,
                 &bounds
             ));
             assert_eq!(
-                intrinsic_holds(&definitions, protocol, &float, source, &bounds),
+                intrinsic_holds(protocol, &float, source, &bounds),
                 protocol == Protocol::PartialEq
             );
-            assert_eq!(protocol.nominal(&definitions), None);
+            assert_eq!(protocol.nominal(&catalog), None);
         }
     }
 }

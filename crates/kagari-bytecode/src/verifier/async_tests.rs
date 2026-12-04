@@ -16,7 +16,8 @@ use crate::{
     verifier::{BytecodeVerificationError, verify_module},
 };
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext};
+use kagari_common::identity::definition::DefinitionId;
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_contract::{
     ids::FunctionRef,
     types::{ConcreteFunctionIdentity, PublicItem, named::NamedContract},
@@ -34,15 +35,13 @@ use kagari_types::{
     ty::{GenericParam, NominalTy, Ty},
 };
 
-fn program(context: &DefinitionContext) -> BytecodeProgram {
+fn program() -> BytecodeProgram {
     let owner = ModuleDecl::new(ModuleIdentity::single_file("await-contract"));
-    let root = context.intern_root(&owner.identity).unwrap();
-    let id = context
-        .intern_child(root, DefinitionKind::NativeType, "Future", 0)
-        .unwrap();
+    let root = DefinitionId::root(owner.identity.clone()).unwrap();
+    let id = root.child(DefinitionKind::NativeType, "Future", 0).unwrap();
     let output = Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)));
     let future = Ty::NativeObject(NominalTy {
-        declaration: id,
+        declaration: id.clone(),
         arguments: vec![output.clone()],
         associated_types: Default::default(),
     });
@@ -73,79 +72,74 @@ fn program(context: &DefinitionContext) -> BytecodeProgram {
         return_type: metadata.return_type,
         effects: metadata.effects,
     };
-    crate::program::updates::fixtures::certify(
-        BytecodeProgram {
-            update_evidence: crate::program::updates::empty(),
-            exports: Default::default(),
-            root: ModuleRef::new(0),
-            modules: vec![BytecodeModule {
-                identity: owner.identity,
-                types: vec![ValueType::Unit, ValueType::HeapObject],
-                public_items: vec![PublicItem::Type(TypeDef {
-                    name: "Future".into(),
-                    kind: TypeDefKind::NativeStorage(NativeStorageLayout::Future),
-                    generic_params: vec![GenericParam {
-                        owner: id,
-                        position: 0,
-                    }],
-                    bounds: vec![],
-                    fields: vec![],
-                    variants: vec![],
-                })],
-                function_table: vec![record],
-                functions: vec![{
-                    let parameter_base: usize = 2;
-                    let fixture_instructions = vec![
-                        I::Move {
-                            dst: Slot::new(0),
-                            src: Slot::new(parameter_base),
-                        },
-                        I::Await {
-                            dst: Slot::new(1),
-                            value: Slot::new(0),
-                            future,
-                        },
-                        I::Return(Some(Slot::new(1))),
-                    ];
-                    let mut fixture_metadata: crate::module::FunctionMetadata = metadata;
-                    if fixture_metadata.parameter_slots.is_empty() {
-                        fixture_metadata.parameter_slots =
-                            (0..1).map(|i| Slot::new(parameter_base + i)).collect();
-                    }
-                    if fixture_metadata.origins.is_empty() {
-                        fixture_metadata.origins = (0..fixture_instructions.len())
-                            .map(|instruction| crate::module::InstructionOrigin {
-                                span: Default::default(),
-                                line: None,
-                                column: None,
-                                instruction,
-                            })
-                            .collect();
-                    }
-                    BytecodeFunction {
-                        id: FunctionRef::new(0),
-                        identity: None,
-                        name: "wait".into(),
-                        parameter_count: 1,
-                        slot_count: u32::try_from(fixture_metadata.slots.len()).unwrap(),
-                        metadata: fixture_metadata,
-                        instructions: fixture_instructions,
-                    }
+    crate::program::updates::fixtures::certify(BytecodeProgram {
+        update_evidence: crate::program::updates::empty(),
+        exports: Default::default(),
+        root: ModuleRef::new(0),
+        modules: vec![BytecodeModule {
+            identity: owner.identity,
+            types: vec![ValueType::Unit, ValueType::HeapObject],
+            public_items: vec![PublicItem::Type(TypeDef {
+                name: "Future".into(),
+                kind: TypeDefKind::NativeStorage(NativeStorageLayout::Future),
+                generic_params: vec![GenericParam {
+                    owner: id,
+                    position: 0,
                 }],
-                ..Default::default()
+                bounds: vec![],
+                fields: vec![],
+                variants: vec![],
+            })],
+            function_table: vec![record],
+            functions: vec![{
+                let parameter_base: usize = 2;
+                let fixture_instructions = vec![
+                    I::Move {
+                        dst: Slot::new(0),
+                        src: Slot::new(parameter_base),
+                    },
+                    I::Await {
+                        dst: Slot::new(1),
+                        value: Slot::new(0),
+                        future,
+                    },
+                    I::Return(Some(Slot::new(1))),
+                ];
+                let mut fixture_metadata: crate::module::FunctionMetadata = metadata;
+                if fixture_metadata.parameter_slots.is_empty() {
+                    fixture_metadata.parameter_slots =
+                        (0..1).map(|i| Slot::new(parameter_base + i)).collect();
+                }
+                if fixture_metadata.origins.is_empty() {
+                    fixture_metadata.origins = (0..fixture_instructions.len())
+                        .map(|instruction| crate::module::InstructionOrigin {
+                            span: Default::default(),
+                            line: None,
+                            column: None,
+                            instruction,
+                        })
+                        .collect();
+                }
+                BytecodeFunction {
+                    id: FunctionRef::new(0),
+                    identity: None,
+                    name: "wait".into(),
+                    parameter_count: 1,
+                    slot_count: u32::try_from(fixture_metadata.slots.len()).unwrap(),
+                    metadata: fixture_metadata,
+                    instructions: fixture_instructions,
+                }
             }],
-        },
-        context,
-    )
+            ..Default::default()
+        }],
+    })
 }
 
-fn loop_program(context: &DefinitionContext) -> BytecodeProgram {
-    let mut program = program(context);
+fn loop_program() -> BytecodeProgram {
+    let mut program = program();
     let module = &mut program.modules[0];
-    let root = context.intern_root(&module.identity).unwrap();
-    let host = context
-        .intern_child(root, DefinitionKind::HostType, "HostRoot", 0)
-        .unwrap();
+    let root = DefinitionId::root(module.identity.clone()).unwrap();
+    let host = root.child(DefinitionKind::HostType, "HostRoot", 0).unwrap();
     let definition = TypeDef {
         name: "HostRoot".into(),
         kind: TypeDefKind::Host(HostTypePolicy {
@@ -162,31 +156,31 @@ fn loop_program(context: &DefinitionContext) -> BytecodeProgram {
         .public_items
         .push(PublicItem::Type(definition.clone()));
     module.external_types.push(TypeDeclaration {
-        declaration: host,
+        declaration: host.clone(),
         definition,
     });
     module
         .types
         .extend([ValueType::Bool, ValueType::HostHandle]);
     let path = HostPathDeclaration {
-        root: host,
+        root: host.clone(),
         segments: vec![HostPathSegmentDeclaration::Virtual(
             HostVirtualSegmentDeclaration {
                 name: "related".into(),
-                result: Ty::Host(host),
+                result: Ty::Host(host.clone()),
                 access: PathAccess::ReadOnly,
             },
         )],
         access: PathAccess::ReadOnly,
         schema_epoch: 1,
     };
-    let definitions = context.snapshot();
+
     module.paths.push(PathRecord {
         id: PathId::new(0),
         contract_fingerprint: path
-            .contract(&module.external_types, &definitions)
+            .contract(&module.external_types)
             .unwrap()
-            .fingerprint(&definitions)
+            .fingerprint()
             .unwrap(),
         root_ty: ValueType::HostHandle,
         result_ty: ValueType::HostHandle,
@@ -218,7 +212,11 @@ fn loop_program(context: &DefinitionContext) -> BytecodeProgram {
     ];
     function.metadata.parameter_slots = (6..10).map(Slot::new).collect();
     function.metadata.semantic.params.insert(1, array.clone());
-    function.metadata.semantic.params.insert(3, Ty::Host(host));
+    function
+        .metadata
+        .semantic
+        .params
+        .insert(3, Ty::Host(host.clone()));
     function
         .metadata
         .semantic
@@ -296,15 +294,13 @@ fn loop_program(context: &DefinitionContext) -> BytecodeProgram {
     };
     module.function_table[0].params = function.metadata.params.clone();
     module.named_declarations.clear();
-    crate::program::updates::fixtures::certify(program, context)
+    crate::program::updates::fixtures::certify(program)
 }
 
 #[test]
 fn async_flow_validation_contract() {
-    let context = DefinitionContext::new().unwrap();
-    let valid = loop_program(&context);
-    let verified =
-        VerifiedBytecodeProgram::new(valid.clone(), &context, &Default::default()).unwrap();
+    let valid = loop_program();
+    let verified = VerifiedBytecodeProgram::new(valid.clone(), &Default::default()).unwrap();
     let points = verified.suspensions(ModuleRef::new(0)).unwrap();
     assert_eq!(points[0].len(), 1);
     let live: Vec<_> = points[0][0].live_slots().collect();
@@ -379,7 +375,7 @@ fn async_flow_validation_contract() {
             _ => unreachable!(),
         };
         assert_eq!(
-            verify_program(&invalid, &context.snapshot(), &Default::default()),
+            verify_program(&invalid, &Default::default()),
             Err(BytecodeVerificationError::InvalidOperation {
                 function: FunctionRef::new(0),
                 reason,
@@ -395,11 +391,10 @@ fn async_flow_validation_contract() {
     backedge.update_evidence = crate::program::updates::project(
         &backedge.modules,
         &backedge.update_evidence,
-        &context.snapshot(),
         &Default::default(),
     )
     .unwrap();
-    let verified = VerifiedBytecodeProgram::new(backedge, &context, &Default::default()).unwrap();
+    let verified = VerifiedBytecodeProgram::new(backedge, &Default::default()).unwrap();
     let live = &verified.suspensions(ModuleRef::new(0)).unwrap()[0][0];
     assert!(
         live.live_slots().any(|slot| slot == 9),
@@ -413,8 +408,7 @@ fn async_flow_validation_contract() {
 
 #[test]
 fn source_free_retention_checks_only_the_projected_tuple_member() {
-    let context = DefinitionContext::new().unwrap();
-    let mut program = loop_program(&context);
+    let mut program = loop_program();
     let module = &mut program.modules[0];
     module
         .constants
@@ -485,9 +479,8 @@ fn source_free_retention_checks_only_the_projected_tuple_member() {
             column: None,
         })
         .collect();
-    let valid = crate::program::updates::fixtures::certify(program, &context);
-    let verified =
-        VerifiedBytecodeProgram::new(valid.clone(), &context, &Default::default()).unwrap();
+    let valid = crate::program::updates::fixtures::certify(program);
+    let verified = VerifiedBytecodeProgram::new(valid.clone(), &Default::default()).unwrap();
     let point = &verified.suspensions(ModuleRef::new(0)).unwrap()[0][0];
     assert_eq!(point.live_slots().collect::<Vec<_>>(), [4, 6]);
     let mut invalid = valid.clone();
@@ -495,7 +488,7 @@ fn source_free_retention_checks_only_the_projected_tuple_member() {
     // selects the view; the other edge must not erase that possibility.
     invalid.modules[0].functions[0].instructions[3] = load_index(0);
     assert_eq!(
-        verify_program(&invalid, &context.snapshot(), &Default::default()),
+        verify_program(&invalid, &Default::default()),
         Err(BytecodeVerificationError::InvalidOperation {
             function: FunctionRef::new(0),
             reason: "host capability live across await"
@@ -512,10 +505,10 @@ fn source_free_retention_checks_only_the_projected_tuple_member() {
         future: f.metadata.semantic.params[&0].clone(),
     };
     f.instructions[12] = I::Return(Some(slot(7)));
-    verify_module(&module, &context.snapshot(), &Default::default()).unwrap();
+    verify_module(&module, &Default::default()).unwrap();
     module.functions[0].instructions[3] = load_index(0);
     assert_eq!(
-        verify_module(&module, &context.snapshot(), &Default::default()),
+        verify_module(&module, &Default::default()),
         Err(BytecodeVerificationError::InvalidOperation {
             function: FunctionRef::new(0),
             reason: "cannot capture a host path view"
@@ -525,8 +518,7 @@ fn source_free_retention_checks_only_the_projected_tuple_member() {
 
 #[test]
 fn ordinary_closure_rejects_a_view_on_one_incoming_edge() {
-    let context = DefinitionContext::new().unwrap();
-    let mut program = loop_program(&context);
+    let mut program = loop_program();
     let module = &mut program.modules[0];
     let function = &mut module.functions[0];
     function.metadata.effects.may_suspend = false;
@@ -557,10 +549,10 @@ fn ordinary_closure_rejects_a_view_on_one_incoming_edge() {
         dst: Slot::new(1),
         src: Slot::new(7),
     };
-    verify_module(module, &context.snapshot(), &Default::default()).unwrap();
+    verify_module(module, &Default::default()).unwrap();
     module.functions[0].instructions[3] = view;
     assert_eq!(
-        verify_module(module, &context.snapshot(), &Default::default()),
+        verify_module(module, &Default::default()),
         Err(BytecodeVerificationError::InvalidOperation {
             function: FunctionRef::new(0),
             reason: "cannot capture a host path view"
@@ -570,30 +562,18 @@ fn ordinary_closure_rejects_a_view_on_one_incoming_edge() {
 
 #[test]
 fn async_artifact_validation_contract() {
-    let context = DefinitionContext::new().unwrap();
     for layout in [NativeStorageLayout::Future, NativeStorageLayout::Task] {
-        let mut valid = program(&context);
+        let mut valid = program();
         let PublicItem::Type(ty) = &mut valid.modules[0].public_items[0] else {
             unreachable!()
         };
         ty.kind = TypeDefKind::NativeStorage(layout);
-        let artifact = KbcArtifact::from_program(
-            valid.clone(),
-            Default::default(),
-            &context,
-            &Default::default(),
-        )
-        .unwrap();
-        let decoded = KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap())
-            .map(|metadata| {
-                metadata
-                    .import_into(&context, &Default::default())
-                    .unwrap()
-                    .into_records()
-            })
-            .unwrap();
+        let artifact =
+            KbcArtifact::from_program(valid.clone(), Default::default(), &Default::default())
+                .unwrap();
+        let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
         decoded
-            .validate_for_loader(&Default::default(), &context, &Default::default())
+            .validate_for_loader(&Default::default(), &Default::default())
             .unwrap();
         // Every case keeps the physical heap-object representation unchanged.
         for mutation in 0..6 {
@@ -637,7 +617,7 @@ fn async_artifact_validation_contract() {
                 _ => unreachable!(),
             }
             assert!(
-                verify_program(&invalid, &context.snapshot(), &Default::default()).is_err(),
+                verify_program(&invalid, &Default::default()).is_err(),
                 "invalid {layout:?} await contract {mutation}"
             );
         }
@@ -646,32 +626,23 @@ fn async_artifact_validation_contract() {
 
 #[test]
 fn async_factory_artifact_contract() {
-    let context = DefinitionContext::new().unwrap();
-    let mut valid = loop_program(&context);
+    let mut valid = loop_program();
     let module = &mut valid.modules[0];
     let mut factory = module.functions[0].clone();
     let future = factory.metadata.semantic.params[&0].clone();
     factory.id = FunctionRef::new(1);
     factory.name = "factory".into();
     let factory_identity = ConcreteFunctionIdentity {
-        declaration: context
-            .intern_child(
-                context.intern_root(&module.identity).unwrap(),
-                DefinitionKind::Function,
-                "factory",
-                0,
-            )
+        declaration: DefinitionId::root(module.identity.clone())
+            .unwrap()
+            .child(DefinitionKind::Function, "factory", 0)
             .unwrap(),
         arguments: vec![],
     };
     let resume_identity = ConcreteFunctionIdentity {
-        declaration: context
-            .intern_child(
-                factory_identity.declaration,
-                DefinitionKind::Function,
-                "$resume",
-                0,
-            )
+        declaration: factory_identity
+            .declaration
+            .child(DefinitionKind::Function, "$resume", 0)
             .unwrap(),
         arguments: factory_identity.arguments.clone(),
     };
@@ -679,7 +650,7 @@ fn async_factory_artifact_contract() {
     module.function_table[0].identity = Some(resume_identity.clone());
     factory.identity = Some(factory_identity.clone());
     let declaration = &mut module.named_declarations[0];
-    declaration.declaration = factory_identity.declaration;
+    declaration.declaration = factory_identity.declaration.clone();
     let NamedContract::Function(signature) = &mut declaration.contract else {
         unreachable!()
     };
@@ -712,7 +683,7 @@ fn async_factory_artifact_contract() {
     });
     module.functions.push(factory);
     let mut sources = valid.update_evidence.sources.clone();
-    sources[0].declaration = factory_identity.declaration;
+    sources[0].declaration = factory_identity.declaration.clone();
     sources[0].bodies = vec![resume_identity.clone()];
     valid.update_evidence = updates::build(
         &valid.modules,
@@ -732,26 +703,14 @@ fn async_factory_artifact_contract() {
             ]
             .into(),
         },
-        &context.snapshot(),
         &Default::default(),
     )
     .unwrap();
-    let artifact = KbcArtifact::from_program(
-        valid.clone(),
-        Default::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap())
-        .map(|metadata| {
-            metadata
-                .import_into(&context, &Default::default())
-                .unwrap()
-                .into_records()
-        })
+    let artifact =
+        KbcArtifact::from_program(valid.clone(), Default::default(), &Default::default()).unwrap();
+    KbcArtifact::from_bytes(&artifact.to_bytes().unwrap())
         .unwrap()
-        .validate_for_loader(&Default::default(), &context, &Default::default())
+        .validate_for_loader(&Default::default(), &Default::default())
         .unwrap();
     let mut view_capture = valid.clone();
     let factory = &mut view_capture.modules[0].functions[1];
@@ -767,7 +726,7 @@ fn async_factory_artifact_contract() {
     arguments[0] = Slot::new(6);
     arguments[3] = Slot::new(4);
     assert_eq!(
-        verify_program(&view_capture, &context.snapshot(), &Default::default()),
+        verify_program(&view_capture, &Default::default()),
         Err(BytecodeVerificationError::InvalidOperation {
             function: FunctionRef::new(1),
             reason: "cannot capture a host path view"
@@ -809,7 +768,7 @@ fn async_factory_artifact_contract() {
             }
         }
         assert!(
-            verify_program(&invalid, &context.snapshot(), &Default::default()).is_err(),
+            verify_program(&invalid, &Default::default()).is_err(),
             "factory mutation {mutation}"
         );
     }

@@ -23,7 +23,6 @@ pub fn main() -> i32 {
 /* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn applied_interface_associated_signatures_survive_both_artifact_boundaries() {
-    let context = DefinitionContext::new().unwrap();
     let mir = common::mir_ok(SOURCE);
     let mir = decode_program(
         &encode_program(&mir, &Default::default()).unwrap(),
@@ -33,15 +32,12 @@ fn applied_interface_associated_signatures_survive_both_artifact_boundaries() {
     let artifact = KbcArtifact::from_program(
         lower_program_to_bytecode(&mir, &Default::default())
             .map(|program| program.into_unverified())
-            .map(|metadata| common::adopt_bytecode(&context, metadata))
             .unwrap(),
         Default::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
-    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap())
-        .map(|metadata| common::adopt(&context, metadata))
+    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap())
         .unwrap();
     assert_eq!(decoded.header, artifact.header);
     assert_eq!(
@@ -53,7 +49,7 @@ fn applied_interface_associated_signatures_survive_both_artifact_boundaries() {
             .len()
     );
     let artifact = decoded;
-    verify_program(&artifact.program, &context.snapshot(), &Default::default()).unwrap();
+    verify_program(&artifact.program, &Default::default()).unwrap();
     let facts = artifact
         .program
         .modules
@@ -75,7 +71,7 @@ fn applied_interface_associated_signatures_survive_both_artifact_boundaries() {
         matches!(&facts[0].result, Ty::NativeObject(nominal) if matches!(nominal.arguments.as_slice(), [Ty::Struct(_)]))
     );
     artifact
-        .into_verified(&Default::default(), &context, &Default::default())
+        .into_verified(&Default::default(), &Default::default())
         .unwrap();
 }
 */
@@ -83,8 +79,7 @@ fn applied_interface_associated_signatures_survive_both_artifact_boundaries() {
 /* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn interface_signature_normalizations_are_evidence_not_trusted_type_overrides() {
-    let context = DefinitionContext::new().unwrap();
-    let program = common::adopt_bytecode(&context, common::bytecode_ok(SOURCE));
+    let program = common::bytecode_ok(SOURCE);
     for mutation in 0..6 {
         let mut forged = program.clone();
         let call = forged
@@ -124,11 +119,11 @@ fn interface_signature_normalizations_are_evidence_not_trusted_type_overrides() 
             _ => unreachable!(),
         }
         assert!(
-            verify_program(&forged, &context.snapshot(), &Default::default()).is_err(),
+            verify_program(&forged, &Default::default()).is_err(),
             "mutation {mutation}"
         );
         assert!(
-            KbcArtifact::from_program(forged, Default::default(), &context, &Default::default())
+            KbcArtifact::from_program(forged, Default::default(), &Default::default())
                 .is_err(),
             "mutation {mutation}"
         );

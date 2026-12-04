@@ -17,10 +17,7 @@ use kagari_bytecode::{
     module::BytecodeModule,
     program::{ModuleRef, verified::VerifiedBytecodeProgram},
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
-    map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_contract::types::{PublicItem, TraitContract};
 use kagari_core_source::include_foundation;
@@ -42,11 +39,11 @@ use std::{slice, sync::Arc};
 
 fn compiled(text: &str) -> VerifiedBytecodeProgram {
     let decoded = round_trip_bytecode(compile_test_bytecode(text));
-    VerifiedBytecodeProgram::from_metadata(decoded, &Default::default()).unwrap()
+    VerifiedBytecodeProgram::new(decoded, &Default::default()).unwrap()
 }
 
-fn path(owner: &ModuleIdentity, kind: DefinitionKind, name: &str) -> DeclarationName {
-    DeclarationName::root(owner.clone())
+fn path(owner: &ModuleIdentity, kind: DefinitionKind, name: &str) -> DefinitionId {
+    DefinitionId::root(owner.clone())
         .unwrap()
         .child(kind, name, 0)
         .unwrap()
@@ -68,20 +65,10 @@ fn verified_public_owners_support_pre_engine_authoring_and_importer_scoped_admis
     let applied = ty.apply([Type::i32()]).unwrap();
     let variant = ty.variant("Value").unwrap();
     let value = signal.child(DefinitionKind::Variant, "Value", 0).unwrap();
-    assert_eq!(
-        variant
-            .definitions()
-            .resolve(variant.id())
-            .unwrap()
-            .to_name(),
-        value
-    );
+    assert_eq!(variant.id(), value);
     let interface = catalog.trait_reference(&read).unwrap();
     let method = interface.method("read").unwrap();
-    assert_eq!(
-        interface.definitions().parent(method.id()).unwrap(),
-        Some(interface.id())
-    );
+    assert_eq!(method.id().parent().cloned(), Some(interface.id()));
     interface
         .apply([])
         .unwrap()
@@ -108,7 +95,7 @@ fn verified_public_owners_support_pre_engine_authoring_and_importer_scoped_admis
         let record = module.reference_type(envelope.module(), "Envelope")?;
         let applied = record.apply([Type::i32()])?;
         assert!(matches!(applied.abi(), Ty::Struct(ty)
-            if applied.definitions().unwrap().lookup(&envelope) == Some(ty.declaration)
+            if ty.declaration == envelope
                 && ty.arguments.as_slice() == slice::from_ref(Type::i32().abi())));
         module.export_declaration(
             ExportName::new(NameNamespace::Type, "Read"),
@@ -120,7 +107,7 @@ fn verified_public_owners_support_pre_engine_authoring_and_importer_scoped_admis
     let assembly = set.finish().unwrap();
     let snapshot = assembly.declarations();
     assert_eq!(snapshot.modules().len(), 1);
-    assert_eq!(snapshot.modules()[0].records().identity, facade);
+    assert_eq!(snapshot.modules()[0].identity, facade);
     assert_eq!(
         snapshot.catalog().authored_origin(owner),
         Some(program.product_identity())
@@ -215,12 +202,7 @@ fn verified_public_owners_support_pre_engine_authoring_and_importer_scoped_admis
     // The private ABI is a valid additional linked requirement, but not a public provider.
     let mut unregistered = Runtime::default();
     ModuleBuilder::from_declaration(
-        DefinitionMetadata::checked(
-            catalog.definitions(),
-            ModuleDecl::new(facade.clone()),
-            &Default::default(),
-        )
-        .unwrap(),
+        ModuleDecl::new(facade.clone()),
         &Default::default(),
         Default::default(),
     )
@@ -237,12 +219,7 @@ fn verified_public_owners_support_pre_engine_authoring_and_importer_scoped_admis
         .unwrap();
     // An explicit pin without an impl, export, binding or call has the same obligation.
     let mut pin_only = ModuleBuilder::from_declaration(
-        DefinitionMetadata::checked(
-            catalog.definitions(),
-            ModuleDecl::new(facade.clone()),
-            &Default::default(),
-        )
-        .unwrap(),
+        ModuleDecl::new(facade.clone()),
         &catalog,
         Default::default(),
     )
@@ -254,12 +231,8 @@ fn verified_public_owners_support_pre_engine_authoring_and_importer_scoped_admis
         pin_only.required_source_traits().iter().collect::<Vec<_>>(),
         [&read]
     );
-    let expected = pin_only
-        .required_source_trait_contract(&read)
-        .unwrap()
-        .import_into(catalog.types.context(), &Default::default())
-        .unwrap();
-    assert_eq!(expected.records(), interface.contract.as_ref());
+    let expected = pin_only.required_source_trait_contract(&read).unwrap();
+    assert_eq!(expected, interface.contract.as_ref().clone());
     let mut pinned_runtime = Runtime::default();
     pin_only.install(&mut pinned_runtime).unwrap();
     let omitted = admission_product(&program, &facade, Product::Omitted, None);
@@ -295,8 +268,7 @@ fn verified_public_owners_support_pre_engine_authoring_and_importer_scoped_admis
     let mut twin = ModuleDecl::new(owner.clone());
     twin.types.push(ty.declaration.as_ref().clone());
     twin.traits.push(interface.contract.as_ref().clone());
-    let twin =
-        DefinitionMetadata::checked(ty.definitions().clone(), twin, &Default::default()).unwrap();
+    let twin = twin;
     let native = DeclarationCatalog::from_declarations([&twin]).unwrap();
     let twin_module =
         ModuleBuilder::from_declaration(twin, &Default::default(), Default::default())
@@ -362,19 +334,11 @@ fn admission_product(
     case: Product,
     later: Option<&NativeModule>,
 ) -> VerifiedProgram {
-    let context = DefinitionContext::new().unwrap();
     let original = &source.program().modules[source.program().root.index()];
-    let public = DefinitionMetadata::checked(
-        source.definitions().clone(),
-        original.public_items.clone(),
-        &Default::default(),
-    )
-    .unwrap()
-    .import_into(&context, &Default::default())
-    .unwrap();
+    let public = original.public_items.clone();
     let mut owner = BytecodeModule {
         identity: original.identity.clone(),
-        public_items: public.into_records(),
+        public_items: public,
         ..Default::default()
     };
     // The seed retains Envelope for future authors; this product owes neither importer that ABI.
@@ -414,9 +378,7 @@ fn admission_product(
             let PublicItem::Trait(abi) = owner.public_items.remove(index) else {
                 unreachable!()
             };
-            let declaration = context
-                .intern(&path(&owner.identity, DefinitionKind::Trait, "Read"))
-                .unwrap();
+            let declaration = path(&owner.identity, DefinitionKind::Trait, "Read").clone();
             owner
                 .trait_contracts
                 .push(TraitContract { declaration, abi });
@@ -433,9 +395,7 @@ fn admission_product(
             .iter()
             .filter_map(|item| match item {
                 PublicItem::Trait(abi) => Some(TraitContract {
-                    declaration: context
-                        .intern(&path(&owner.identity, DefinitionKind::Trait, &abi.name))
-                        .unwrap(),
+                    declaration: path(&owner.identity, DefinitionKind::Trait, &abi.name).clone(),
                     abi: abi.clone(),
                 }),
                 _ => None,
@@ -468,9 +428,6 @@ fn admission_product(
     ];
     if let Some(later) = later {
         let mut binding = free_function_program(&later.to_declaration())
-            .import_into(&context, &Default::default())
-            .unwrap()
-            .into_records()
             .modules
             .remove(0);
         binding.dependencies.push(ModuleRef::new(3));
@@ -483,9 +440,9 @@ fn admission_product(
         modules,
         exports: Default::default(),
     }
-    .build(&context);
+    .build();
     VerifiedProgram::from_bytecode(
-        VerifiedBytecodeProgram::new(program, &context, &Default::default()).unwrap(),
+        VerifiedBytecodeProgram::new(program, &Default::default()).unwrap(),
     )
 }
 
@@ -542,12 +499,7 @@ fn packaged_range_impl_proves_a_native_result_without_installing_source_as_nativ
     let importer = code.program().modules[code.program().root.index()]
         .identity
         .clone();
-    let record = DefinitionMetadata::checked(
-        seed.definitions(),
-        ModuleDecl::new(importer.clone()),
-        &cancel,
-    )
-    .unwrap();
+    let record = ModuleDecl::new(importer.clone());
     let mut factory = ModuleBuilder::from_declaration(record, &seed, Default::default()).unwrap();
     let create = factory
         .define_function(FunctionDecl::new("make").returns(bounds.ty()))
@@ -576,7 +528,7 @@ fn packaged_range_impl_proves_a_native_result_without_installing_source_as_nativ
     // All nominal declarations still match, but this independently verified owner
     // has no RangeInclusive implementation. Registering the Rust entry cannot supply it.
     let required = module.catalog().authored_contracts();
-    let context = required.types.context();
+
     let input = ProgramFixture {
         root: ModuleRef::new(0),
         exports: Default::default(),
@@ -599,8 +551,8 @@ fn packaged_range_impl_proves_a_native_result_without_installing_source_as_nativ
             },
         ],
     }
-    .build(context);
-    let missing = VerifiedBytecodeProgram::new(input, context, &cancel).unwrap();
+    .build();
+    let missing = VerifiedBytecodeProgram::new(input, &cancel).unwrap();
     let error = runtime
         .load_verified_program("missing impl", VerifiedProgram::from_bytecode(missing))
         .unwrap_err();
@@ -639,11 +591,8 @@ fn packaged_range_impl_proves_a_native_result_without_installing_source_as_nativ
 
 #[test]
 fn verified_host_schema_is_not_an_authored_nominal_contract() {
-    let context = DefinitionContext::new().unwrap();
     let owner = ModuleIdentity::single_file("external");
-    let declaration = context
-        .intern(&path(&owner, DefinitionKind::HostType, "External"))
-        .unwrap();
+    let declaration = path(&owner, DefinitionKind::HostType, "External").clone();
     let definition = TypeDef {
         name: "External".into(),
         kind: TypeDefKind::Host(HostTypePolicy {
@@ -669,8 +618,8 @@ fn verified_host_schema_is_not_an_authored_nominal_contract() {
         }],
         exports: Default::default(),
     }
-    .build(&context);
-    let program = VerifiedBytecodeProgram::new(program, &context, &Default::default()).unwrap();
+    .build();
+    let program = VerifiedBytecodeProgram::new(program, &Default::default()).unwrap();
     let error = DeclarationCatalog::default()
         .with_verified_modules(&program, [&owner])
         .unwrap_err();

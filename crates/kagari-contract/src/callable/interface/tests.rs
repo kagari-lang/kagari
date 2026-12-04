@@ -1,6 +1,6 @@
 use super::*;
 use crate::callable::construction::evidence::{ConstructionRequirement, ConstructionSelection};
-use kagari_common::identity::{ModuleIdentity, map::DefinitionContext, table::DefinitionId};
+use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
     callable::{CallableImplementation, MethodPolicy},
     declaration::{AssociatedTypeDef, FnDecl, Param},
@@ -8,25 +8,19 @@ use kagari_types::{
 };
 use std::{collections::BTreeMap, slice};
 
-fn id(context: &DefinitionContext, module: &str, kind: DefinitionKind, name: &str) -> DefinitionId {
-    let root = context
-        .intern_root(&ModuleIdentity::single_file(module))
-        .unwrap();
-    context.intern_child(root, kind, name, 0).unwrap()
+fn id(module: &str, kind: DefinitionKind, name: &str) -> DefinitionId {
+    let root = DefinitionId::root(ModuleIdentity::single_file(module)).unwrap();
+    root.child(kind, name, 0).unwrap()
 }
 
-fn fixture(context: &DefinitionContext) -> (InterfaceCallContract, TraitDef) {
-    let owner = id(
-        context,
-        "generic-interface.kgr",
-        DefinitionKind::Trait,
-        "Map",
-    );
-    let item = GenericParam { owner, position: 0 };
+fn fixture() -> (InterfaceCallContract, TraitDef) {
+    let owner = id("generic-interface.kgr", DefinitionKind::Trait, "Map");
+    let item = GenericParam {
+        owner: owner.clone(),
+        position: 0,
+    };
     let key = GenericParam {
-        owner: context
-            .intern_child(owner, DefinitionKind::Method, "map", 0)
-            .unwrap(),
+        owner: owner.child(DefinitionKind::Method, "map", 0).unwrap(),
         position: 0,
     };
     let contract = TraitDef {
@@ -47,7 +41,7 @@ fn fixture(context: &DefinitionContext) -> (InterfaceCallContract, TraitDef) {
             params: vec![
                 Param {
                     name: "self".into(),
-                    ty: Ty::SelfType(owner),
+                    ty: Ty::SelfType(owner.clone()),
                     mutable: false,
                 },
                 Param {
@@ -80,18 +74,15 @@ fn fixture(context: &DefinitionContext) -> (InterfaceCallContract, TraitDef) {
 
 #[test]
 fn interface_application_substitutes_both_binders_inside_callbacks_and_results() {
-    let context = DefinitionContext::new().unwrap();
-    let (mut call, contract) = fixture(&context);
+    let (mut call, contract) = fixture();
     let cancel = CancellationToken::default();
-    let catalog = ProofCatalog::new(vec![], [], [], [], &context.snapshot(), &cancel).unwrap();
+    let catalog = ProofCatalog::new(vec![], [], [], [], &cancel).unwrap();
     for key in [
         Ty::Builtin(BuiltinType::I32),
         Ty::Tuple(vec![Ty::Builtin(BuiltinType::String)]),
     ] {
         call.arguments = vec![key.clone()];
-        let signature = call
-            .signature(&contract, &cancel, &context.snapshot())
-            .unwrap();
+        let signature = call.signature(&contract, &cancel).unwrap();
         assert!(signature.has_receiver);
         assert_eq!(
             signature.params[1],
@@ -110,16 +101,10 @@ fn interface_application_substitutes_both_binders_inside_callbacks_and_results()
 
 #[test]
 fn forwarded_parameters_require_the_callers_scope_and_bound_evidence() {
-    let context = DefinitionContext::new().unwrap();
-    let (mut call, mut contract) = fixture(&context);
+    let (mut call, mut contract) = fixture();
     let cancel = CancellationToken::default();
     let marker = NominalTy {
-        declaration: id(
-            &context,
-            "generic-interface.kgr",
-            DefinitionKind::Trait,
-            "Marker",
-        ),
+        declaration: id("generic-interface.kgr", DefinitionKind::Trait, "Marker"),
         arguments: vec![],
         associated_types: BTreeMap::new(),
     };
@@ -129,7 +114,7 @@ fn forwarded_parameters_require_the_callers_scope_and_bound_evidence() {
         constraints: vec![marker.clone()],
     });
     let parameter = GenericParam {
-        owner: id(&context, "caller.kgr", DefinitionKind::Function, "forward"),
+        owner: id("caller.kgr", DefinitionKind::Function, "forward"),
         position: 0,
     };
     call.arguments = vec![parameter.as_type()];
@@ -150,9 +135,8 @@ fn forwarded_parameters_require_the_callers_scope_and_bound_evidence() {
     let catalog = ProofCatalog::new(
         vec![],
         [],
-        [(marker.declaration, &marker_contract)],
+        [(marker.declaration.clone(), &marker_contract)],
         [],
-        &context.snapshot(),
         &cancel,
     )
     .unwrap();
@@ -216,8 +200,7 @@ fn forwarded_parameters_require_the_callers_scope_and_bound_evidence() {
 
 #[test]
 fn malformed_applications_and_erased_self_positions_are_rejected() {
-    let context = DefinitionContext::new().unwrap();
-    let (call, contract) = fixture(&context);
+    let (call, contract) = fixture();
     let cancel = CancellationToken::default();
     for mutation in 0..4 {
         let mut bad = call.clone();
@@ -226,62 +209,46 @@ fn malformed_applications_and_erased_self_positions_are_rejected() {
             1 => bad.interface.arguments.clear(),
             2 => bad.method_slot = 9,
             _ => {
-                bad.interface.declaration = id(
-                    &context,
-                    "generic-interface.kgr",
-                    DefinitionKind::Trait,
-                    "Other",
-                )
+                bad.interface.declaration =
+                    id("generic-interface.kgr", DefinitionKind::Trait, "Other")
             }
         }
-        assert!(
-            bad.signature(&contract, &cancel, &context.snapshot())
-                .is_err()
-        );
+        assert!(bad.signature(&contract, &cancel).is_err());
     }
     let mut bad = contract.clone();
-    bad.methods[0].return_type = Ty::SelfType(call.interface.declaration);
-    let catalog = ProofCatalog::new(vec![], [], [], [], &context.snapshot(), &cancel).unwrap();
+    bad.methods[0].return_type = Ty::SelfType(call.interface.declaration.clone());
+    let catalog = ProofCatalog::new(vec![], [], [], [], &cancel).unwrap();
     assert!(!call.check(&bad, &catalog, &[], &[], &cancel).unwrap());
 }
 
 #[test]
 fn partial_associated_outputs_require_scoped_receiver_evidence() {
-    let context = DefinitionContext::new().unwrap();
-    let (mut call, mut contract) = fixture(&context);
+    let (mut call, mut contract) = fixture();
     let cancel = CancellationToken::default();
-    let residual = context
-        .intern_child(
-            call.interface.declaration,
-            DefinitionKind::AssociatedType,
-            "Residual",
-            0,
-        )
+    let residual = call
+        .interface
+        .declaration
+        .child(DefinitionKind::AssociatedType, "Residual", 0)
         .unwrap();
     contract.associated_types.push(AssociatedTypeDef {
-        declaration: residual,
+        declaration: residual.clone(),
         generic_params: vec![],
         parameter_bounds: vec![],
         bounds: vec![],
     });
     contract.methods[0].return_type = Ty::Projection {
-        receiver: Box::new(Ty::SelfType(call.interface.declaration)),
+        receiver: Box::new(Ty::SelfType(call.interface.declaration.clone())),
         interface: Box::new(call.interface.clone()),
-        member: residual,
+        member: residual.clone(),
         arguments: vec![],
     };
-    assert!(
-        call.signature(&contract, &cancel, &context.snapshot())
-            .is_err()
-    );
+    assert!(call.signature(&contract, &cancel).is_err());
     let parameter = GenericParam {
-        owner: id(&context, "caller.kgr", DefinitionKind::Function, "forward"),
+        owner: id("caller.kgr", DefinitionKind::Function, "forward"),
         position: 0,
     };
     call.receiver = Some(parameter.as_type());
-    let signature = call
-        .signature(&contract, &cancel, &context.snapshot())
-        .unwrap();
+    let signature = call.signature(&contract, &cancel).unwrap();
     assert_eq!(
         signature.result,
         Ty::Projection {
@@ -298,9 +265,8 @@ fn partial_associated_outputs_require_scoped_receiver_evidence() {
     let catalog = ProofCatalog::new(
         vec![],
         [],
-        [(call.interface.declaration, &contract)],
+        [(call.interface.declaration.clone(), &contract)],
         [],
-        &context.snapshot(),
         &cancel,
     )
     .unwrap();
@@ -337,57 +303,39 @@ fn partial_associated_outputs_require_scoped_receiver_evidence() {
             .unwrap()
     );
     call.interface.associated_types.insert(
-        id(
-            &context,
-            "forged.kgr",
-            DefinitionKind::AssociatedType,
-            "Residual",
-        ),
+        id("forged.kgr", DefinitionKind::AssociatedType, "Residual"),
         Ty::Builtin(BuiltinType::I32),
     );
-    assert!(
-        call.signature(&contract, &cancel, &context.snapshot())
-            .is_err()
-    );
+    assert!(call.signature(&contract, &cancel).is_err());
 }
 
 #[test]
 fn static_constraint_calls_do_not_invent_a_receiver_argument() {
-    let context = DefinitionContext::new().unwrap();
-    let (mut call, mut contract) = fixture(&context);
+    let (mut call, mut contract) = fixture();
     let cancel = CancellationToken::default();
     contract.methods[0].params.remove(0);
-    contract.methods[0].return_type = Ty::SelfType(call.interface.declaration);
-    assert!(
-        call.signature(&contract, &cancel, &context.snapshot())
-            .is_err()
-    );
+    contract.methods[0].return_type = Ty::SelfType(call.interface.declaration.clone());
+    assert!(call.signature(&contract, &cancel).is_err());
     let parameter = GenericParam {
-        owner: id(&context, "caller.kgr", DefinitionKind::Function, "forward"),
+        owner: id("caller.kgr", DefinitionKind::Function, "forward"),
         position: 0,
     };
     call.receiver = Some(parameter.as_type());
-    let signature = call
-        .signature(&contract, &cancel, &context.snapshot())
-        .unwrap();
+    let signature = call.signature(&contract, &cancel).unwrap();
     assert!(!signature.has_receiver);
     assert_eq!(signature.params.len(), 1);
     assert_eq!(signature.result, parameter.as_type());
     contract.methods[0].params.clear();
-    let signature = call
-        .signature(&contract, &cancel, &context.snapshot())
-        .unwrap();
+    let signature = call.signature(&contract, &cancel).unwrap();
     assert!(!signature.has_receiver);
     assert!(signature.params.is_empty());
     assert_eq!(signature.result, parameter.as_type());
     contract.methods[0].params.push(Param {
         name: "value".into(),
-        ty: Ty::SelfType(call.interface.declaration),
+        ty: Ty::SelfType(call.interface.declaration.clone()),
         mutable: false,
     });
-    let signature = call
-        .signature(&contract, &cancel, &context.snapshot())
-        .unwrap();
+    let signature = call.signature(&contract, &cancel).unwrap();
     assert!(!signature.has_receiver);
     assert_eq!(signature.params, [parameter.as_type()]);
     let evidence = GenericBound {
@@ -397,9 +345,8 @@ fn static_constraint_calls_do_not_invent_a_receiver_argument() {
     let catalog = ProofCatalog::new(
         vec![],
         [],
-        [(call.interface.declaration, &contract)],
+        [(call.interface.declaration.clone(), &contract)],
         [],
-        &context.snapshot(),
         &cancel,
     )
     .unwrap();
@@ -431,9 +378,8 @@ fn static_constraint_calls_do_not_invent_a_receiver_argument() {
     let catalog = ProofCatalog::new(
         vec![],
         [],
-        [(call.interface.declaration, &contract)],
+        [(call.interface.declaration.clone(), &contract)],
         [],
-        &context.snapshot(),
         &cancel,
     )
     .unwrap();
@@ -456,13 +402,9 @@ fn static_constraint_calls_do_not_invent_a_receiver_argument() {
 
 #[test]
 fn supplied_normalization_cannot_override_a_declared_signature() {
-    let context = DefinitionContext::new().unwrap();
-    let (mut call, contract) = fixture(&context);
+    let (mut call, contract) = fixture();
     let cancel = CancellationToken::default();
-    let source = call
-        .signature(&contract, &cancel, &context.snapshot())
-        .unwrap()
-        .result;
+    let source = call.signature(&contract, &cancel).unwrap().result;
     let forged = Ty::Tuple(vec![
         Ty::Builtin(BuiltinType::Bool),
         Ty::Builtin(BuiltinType::String),
@@ -473,32 +415,26 @@ fn supplied_normalization_cannot_override_a_declared_signature() {
     });
     // Structural use can read the supplied physical signature, but independent
     // linked proof must reject the invented equality before execution.
-    assert_eq!(
-        call.signature(&contract, &cancel, &context.snapshot())
-            .unwrap()
-            .result,
-        forged
-    );
-    let catalog = ProofCatalog::new(vec![], [], [], [], &context.snapshot(), &cancel).unwrap();
+    assert_eq!(call.signature(&contract, &cancel).unwrap().result, forged);
+    let catalog = ProofCatalog::new(vec![], [], [], [], &cancel).unwrap();
     assert!(!call.check(&contract, &catalog, &[], &[], &cancel).unwrap());
 }
 
 #[test]
 fn dynamic_admission_checks_uncalled_members_and_call_constraints() {
-    let context = DefinitionContext::new().unwrap();
-    let (call, contract) = fixture(&context);
+    let (call, contract) = fixture();
     let cancel = CancellationToken::default();
     for mutation in 0..7 {
         let mut call = call.clone();
         let mut changed = contract.clone();
-        let self_type = Ty::SelfType(call.interface.declaration);
+        let self_type = Ty::SelfType(call.interface.declaration.clone());
         let key = changed.methods[0].generic_params[0].as_type();
         match mutation {
             0 => changed.methods[0].params[1].ty = Ty::Array(Box::new(self_type)),
             1 => changed.methods[0].bounds.push(GenericBound {
                 ty: key,
                 constraints: vec![NominalTy {
-                    declaration: call.interface.declaration,
+                    declaration: call.interface.declaration.clone(),
                     arguments: vec![self_type],
                     associated_types: BTreeMap::new(),
                 }],
@@ -509,13 +445,9 @@ fn dynamic_admission_checks_uncalled_members_and_call_constraints() {
                 other.generic_params.clear();
                 other.params.clear();
                 other.return_type = Ty::Builtin(BuiltinType::I32);
-                context
-                    .intern_child(
-                        call.interface.declaration,
-                        DefinitionKind::Method,
-                        &other.name,
-                        0,
-                    )
+                call.interface
+                    .declaration
+                    .child(DefinitionKind::Method, &other.name, 0)
                     .unwrap();
                 changed.methods.push(other);
             }
@@ -528,30 +460,27 @@ fn dynamic_admission_checks_uncalled_members_and_call_constraints() {
                 changed.bounds.push(GenericBound {
                     ty: changed.generic_params[0].as_type(),
                     constraints: vec![NominalTy {
-                        declaration: call.interface.declaration,
+                        declaration: call.interface.declaration.clone(),
                         arguments: vec![self_type],
                         associated_types: BTreeMap::new(),
                     }],
                 });
             }
             5 | 6 => {
-                let member = context
-                    .intern_child(
-                        call.interface.declaration,
-                        DefinitionKind::AssociatedType,
-                        "Item",
-                        0,
-                    )
+                let member = call
+                    .interface
+                    .declaration
+                    .child(DefinitionKind::AssociatedType, "Item", 0)
                     .unwrap();
                 call.interface
                     .associated_types
-                    .insert(member, Ty::Builtin(BuiltinType::I32));
+                    .insert(member.clone(), Ty::Builtin(BuiltinType::I32));
                 changed.associated_types.push(AssociatedTypeDef {
                     declaration: member,
                     generic_params: vec![],
                     parameter_bounds: vec![],
                     bounds: vec![NominalTy {
-                        declaration: call.interface.declaration,
+                        declaration: call.interface.declaration.clone(),
                         arguments: vec![if mutation == 5 {
                             self_type
                         } else {
@@ -567,7 +496,6 @@ fn dynamic_admission_checks_uncalled_members_and_call_constraints() {
             &[],
             &call.interface,
             &|id| (*id == call.interface.declaration).then_some(&changed),
-            &context.snapshot(),
             &cancel,
         );
         assert_eq!(

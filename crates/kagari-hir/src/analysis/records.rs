@@ -13,8 +13,8 @@ pub(crate) struct DeclarationRecord {
     pub(crate) declarations: Declarations,
 }
 
-/// Signature-stage declarations include checked imported types and their exact
-/// definition prefix; they are a distinct semantic stage, not the header record.
+/// Signature-stage declarations include checked imported types and their
+/// authored identities; they are a distinct semantic stage, not the header record.
 #[derive(Debug, Clone)]
 pub(crate) struct SignatureRecord {
     pub(crate) names: Arc<AnalysisResult<DeclarationNames>>,

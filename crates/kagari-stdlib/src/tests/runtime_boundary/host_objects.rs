@@ -1,7 +1,6 @@
 use crate::authored_standard;
 use crate::tests::support::bytecode::load_bytecode;
 use kagari_bytecode::{artifact::KbcArtifact, program::BytecodeProgram};
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
 
 use kagari_runtime::{
     Runtime, RuntimeConfig,
@@ -31,23 +30,15 @@ use std::{
 
 const SOURCE: &str = include_str!("../../../tests/fixtures/runtime_boundary/host_objects.kgr");
 
-fn program(source: &str) -> DefinitionMetadata<BytecodeProgram> {
-    let context = DefinitionContext::new().unwrap();
+fn program(source: &str) -> BytecodeProgram {
     let program = authored_standard::compile("objects.kgr", source, false, &Default::default())
-        .into_unverified()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+        .into_unverified();
     let artifact =
-        KbcArtifact::from_program(program, Default::default(), &context, &Default::default())
-            .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
+        KbcArtifact::from_program(program, Default::default(), &Default::default()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     KbcArtifact::from_bytes(&bytes)
         .unwrap()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records()
-        .into_verified(&Default::default(), &context, &Default::default())
+        .into_verified(&Default::default(), &Default::default())
         .unwrap()
         .into_bytecode()
         .into_unverified()

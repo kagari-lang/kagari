@@ -109,10 +109,12 @@ mod tests {
             let CallTarget::SourceFunction(id) = target.target else {
                 panic!("expected a source Native declaration")
             };
-            let owner = file.definitions().resolve(id).unwrap();
+            let owner = &id;
             assert_eq!(owner.module().package().as_str(), selected);
-            let item = owner.last().unwrap();
-            assert_eq!((item.kind, item.name), (DefinitionKind::Function, "number"));
+            assert_eq!(
+                (owner.kind(), owner.name()),
+                (Some(DefinitionKind::Function), Some("number"))
+            );
             id
         };
         let snapshot = database.snapshot(sources, &cancel).unwrap();

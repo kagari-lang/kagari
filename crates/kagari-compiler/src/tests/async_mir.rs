@@ -2,7 +2,7 @@
 use crate::{bytecode::lower_program_to_bytecode, tests::common};
 use kagari_abi::representation::ValueType;
 use kagari_bytecode::{artifact::KbcArtifact, instruction::BytecodeInstruction};
-use kagari_common::identity::{DefinitionKind, map::DefinitionContext};
+use kagari_common::identity::DefinitionKind;
 use kagari_contract::{
     types::{PublicItem, named::NamedContract},
     updates::UpdateEvidence,
@@ -19,11 +19,11 @@ use kagari_types::{
     ty::Ty,
 };
 
-fn program(context: &DefinitionContext) -> (Vec<MirModule>, usize, UpdateEvidence) {
+fn program() -> (Vec<MirModule>, usize, UpdateEvidence) {
     let program =
         common::mir_ok("pub struct Future<T> {} fn wait(value: Future<i32>) -> i32 { 0 }");
     let root = program.root().clone();
-    let program = common::adopt(context, program.into_unverified());
+    let program = program.into_unverified();
     let mut modules = program.modules;
     let index = modules
         .iter()
@@ -34,7 +34,7 @@ fn program(context: &DefinitionContext) -> (Vec<MirModule>, usize, UpdateEvidenc
         if let PublicItem::Type(ty) = item {
             assert_eq!(ty.name, "Future");
             ty.kind = TypeDefKind::NativeStorage(NativeStorageLayout::Future);
-            common::edit_definition(context, &mut ty.generic_params[0].owner, |_, segments| {
+            common::edit_definition(&mut ty.generic_params[0].owner, |_, segments| {
                 segments.last_mut().unwrap().kind = DefinitionKind::NativeType
             });
         }
@@ -48,7 +48,7 @@ fn program(context: &DefinitionContext) -> (Vec<MirModule>, usize, UpdateEvidenc
     let Ty::Struct(mut nominal) = function.semantic.params[&0].clone() else {
         panic!("Future parameter");
     };
-    common::edit_definition(context, &mut nominal.declaration, |_, segments| {
+    common::edit_definition(&mut nominal.declaration, |_, segments| {
         segments.last_mut().unwrap().kind = DefinitionKind::NativeType
     });
     let future = Ty::NativeObject(nominal);
@@ -97,12 +97,7 @@ fn program(context: &DefinitionContext) -> (Vec<MirModule>, usize, UpdateEvidenc
     (modules, index, program.update_evidence)
 }
 
-fn verified(
-    context: &DefinitionContext,
-    modules: Vec<MirModule>,
-    root: usize,
-    original: UpdateEvidence,
-) -> VerifiedMirProgram {
+fn verified(modules: Vec<MirModule>, root: usize, original: UpdateEvidence) -> VerifiedMirProgram {
     let update_evidence = updates::build(
         &modules,
         updates::EvidenceInputs {
@@ -115,7 +110,6 @@ fn verified(
                 .map(|body| (body.requirement.origin, body.classification))
                 .collect(),
         },
-        &context.snapshot(),
         &Default::default(),
     )
     .unwrap();
@@ -126,7 +120,6 @@ fn verified(
             modules,
             exports: Default::default(),
         },
-        context,
         &Default::default(),
     )
     .unwrap()
@@ -134,17 +127,13 @@ fn verified(
 
 #[test]
 fn async_mir_suspension_contract() {
-    let context = DefinitionContext::new().unwrap();
-    let (modules, root, evidence) = program(&context);
-    let verified = verified(&context, modules.clone(), root, evidence);
+    let (modules, root, evidence) = program();
+    let verified = verified(modules.clone(), root, evidence);
     let bytes = encode_program(&verified, &Default::default()).unwrap();
     let decoded = decode_program(&bytes, &Default::default()).unwrap();
-    let bytecode = common::adopt_bytecode(
-        &context,
-        lower_program_to_bytecode(&decoded, &Default::default())
-            .map(|program| program.into_unverified())
-            .unwrap(),
-    );
+    let bytecode = lower_program_to_bytecode(&decoded, &Default::default())
+        .map(|program| program.into_unverified())
+        .unwrap();
     assert!(
         bytecode
             .modules
@@ -153,9 +142,9 @@ fn async_mir_suspension_contract() {
             .flat_map(|function| &function.instructions)
             .any(|instruction| matches!(instruction, BytecodeInstruction::Await { .. }))
     );
-    KbcArtifact::from_program(bytecode, Default::default(), &context, &Default::default())
+    KbcArtifact::from_program(bytecode, Default::default(), &Default::default())
         .unwrap()
-        .into_verified(&Default::default(), &context, &Default::default())
+        .into_verified(&Default::default(), &Default::default())
         .unwrap();
     for mutation in 0..3 {
         let mut module = modules[root].clone();
@@ -188,7 +177,7 @@ fn async_mir_suspension_contract() {
             _ => unreachable!(),
         }
         assert!(
-            common::verify_edited(&context, module).is_err(),
+            common::verify_edited(module).is_err(),
             "MIR mutation {mutation}"
         );
     }

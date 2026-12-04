@@ -37,7 +37,7 @@ fn call(target: CallTarget) -> BytecodeInstruction {
 impl Fixture {
     fn instance(&self) -> ConcreteFunctionIdentity {
         ConcreteFunctionIdentity {
-            declaration: self.declaration,
+            declaration: self.declaration.clone(),
             arguments: vec![t()],
         }
     }
@@ -65,7 +65,7 @@ impl Fixture {
         NativeCallableRequirement {
             receiver: Ty::Builtin(BuiltinType::U64),
             interface: self.nominal(),
-            member: self.member,
+            member: self.member.clone(),
             arguments: vec![Ty::Builtin(BuiltinType::F64)],
         }
     }
@@ -214,7 +214,7 @@ fn shared_witness_tree_prints_every_nested_contract_fact_and_propagates_io_error
         origin: NativeCallableOrigin::Implementation,
         requirement: fixture.requirement(),
         instance: fixture.instance(),
-        implementation: CallableImplementation::Native(fixture.declaration),
+        implementation: CallableImplementation::Native(fixture.declaration.clone()),
         signature: fixture.signature(),
         effects: EffectSet {
             reads_module: true,
@@ -228,7 +228,7 @@ fn shared_witness_tree_prints_every_nested_contract_fact_and_propagates_io_error
         constructions: vec![],
         requirement: fixture.requirement(),
         implementation: ConcreteFunctionIdentity {
-            declaration: fixture.table,
+            declaration: fixture.table.clone(),
             arguments: vec![t()],
         },
         operations: vec![
@@ -286,7 +286,7 @@ fn selected_origins_and_executable_targets_are_explicit() {
             "@1:0",
         ),
         (
-            CallableImplementation::Native(fixture.declaration),
+            CallableImplementation::Native(fixture.declaration.clone()),
             "native fixture::app::entry",
             NativeCallableOrigin::Implementation,
             "implementation",

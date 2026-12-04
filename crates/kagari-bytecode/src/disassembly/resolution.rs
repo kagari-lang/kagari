@@ -1,10 +1,7 @@
 //! Borrowed executable identity indexes for one immutable disassembly operation.
 
 use crate::program::BytecodeProgram;
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::{
     native_import::callables::NativeCallableApplication,
     types::{ConcreteFunctionIdentity, InterfaceTable, PublicItem},
@@ -64,7 +61,7 @@ impl<'a> LayoutIndex<'a> {
         arguments: &'a [Ty],
     ) {
         self.local
-            .entry((owner, declaration, arguments))
+            .entry((owner, declaration.clone(), arguments))
             .or_insert(slot);
         self.first
             .entry((declaration, arguments))
@@ -73,24 +70,22 @@ impl<'a> LayoutIndex<'a> {
 
     fn get(&self, owner: usize, ty: &NominalTy) -> Option<Slot> {
         self.local
-            .get(&(owner, ty.declaration, ty.arguments.as_slice()))
+            .get(&(owner, ty.declaration.clone(), ty.arguments.as_slice()))
             .map(|slot| (owner, *slot))
             .or_else(|| {
                 self.first
-                    .get(&(ty.declaration, ty.arguments.as_slice()))
+                    .get(&(ty.declaration.clone(), ty.arguments.as_slice()))
                     .copied()
             })
     }
 }
 
-/// Indexes borrow stored keys and declarations; they never infer or substitute types.
+/// Indexes refer to stored keys and declarations; they never infer or substitute types.
 ///
-/// Construct once with the program's retained verified definition scope, then share
-/// between reference collection and both renderers. Hash maps are lookup-only:
+/// Shared by reference collection and both renderers. Hash maps are lookup-only:
 /// emitted order always comes from stored slots or the collector's ordered set.
 pub(crate) struct Resolution<'a> {
     pub(super) program: &'a BytecodeProgram,
-    definitions: &'a DefinitionTable,
     modules: HashMap<&'a ModuleIdentity, usize>,
     scripts: HashMap<&'a ConcreteFunctionIdentity, Slot>,
     natives: HashMap<NativeKey<'a>, Slot>,
@@ -104,10 +99,9 @@ pub(crate) struct Resolution<'a> {
 }
 
 impl<'a> Resolution<'a> {
-    pub(crate) fn new(program: &'a BytecodeProgram, definitions: &'a DefinitionTable) -> Self {
+    pub(crate) fn new(program: &'a BytecodeProgram) -> Self {
         let mut result = Self {
             program,
-            definitions,
             modules: HashMap::new(),
             scripts: HashMap::new(),
             natives: HashMap::new(),
@@ -124,12 +118,12 @@ impl<'a> Resolution<'a> {
             for declaration in &module.native_declarations {
                 result
                     .native_declarations
-                    .insert(declaration.declaration, (owner, declaration));
+                    .insert(declaration.declaration.clone(), (owner, declaration));
             }
             // The verifier's trait_contract lookup prefers a retained private contract.
             for (slot, declaration) in module.trait_contracts.iter().enumerate() {
                 result.traits.insert(
-                    (owner, declaration.declaration),
+                    (owner, declaration.declaration.clone()),
                     TraitReference {
                         owner,
                         source: TraitSource::Contract,
@@ -142,14 +136,13 @@ impl<'a> Resolution<'a> {
                     PublicItem::InterfaceTable(table) => {
                         result
                             .interface_declarations
-                            .insert(table.declaration, table);
+                            .insert(table.declaration.clone(), table);
                     }
                     PublicItem::Trait(record) => {
-                        let root = definitions
-                            .lookup_root(&module.identity)
+                        let root = DefinitionId::root(module.identity.clone())
                             .expect("verified module identity");
-                        let declaration = definitions
-                            .lookup_child(root, DefinitionKind::Trait, &record.name, 0)
+                        let declaration = root
+                            .child(DefinitionKind::Trait, &record.name, 0)
                             .expect("verified public trait identity");
                         result
                             .traits
@@ -178,16 +171,16 @@ impl<'a> Resolution<'a> {
                 {
                     result
                         .natives
-                        .entry((&import.instance, import.binding, &import.signature))
+                        .entry((&import.instance, import.binding.clone(), &import.signature))
                         .or_insert((owner, slot));
                 }
             }
             for (slot, table) in module.interface_tables.iter().enumerate() {
                 result
                     .interfaces
-                    .entry((table.declaration, table.arguments.as_slice()))
+                    .entry((table.declaration.clone(), table.arguments.as_slice()))
                     .or_insert((owner, slot));
-                let template = result.interface_declaration(table.declaration);
+                let template = result.interface_declaration(table.declaration.clone());
                 if template.generic_params.len() == table.arguments.len()
                     && template
                         .generic_params
@@ -197,19 +190,25 @@ impl<'a> Resolution<'a> {
                 {
                     result
                         .symbolic_interfaces
-                        .entry(table.declaration)
+                        .entry(table.declaration.clone())
                         .or_insert((owner, slot));
                 }
             }
             for (slot, layout) in module.structures.iter().enumerate() {
-                result
-                    .structures
-                    .insert(owner, slot, layout.declaration, &layout.arguments);
+                result.structures.insert(
+                    owner,
+                    slot,
+                    layout.declaration.clone(),
+                    &layout.arguments,
+                );
             }
             for (slot, layout) in module.enumerations.iter().enumerate() {
-                result
-                    .enumerations
-                    .insert(owner, slot, layout.declaration, &layout.arguments);
+                result.enumerations.insert(
+                    owner,
+                    slot,
+                    layout.declaration.clone(),
+                    &layout.arguments,
+                );
             }
         }
         result
@@ -234,7 +233,7 @@ impl<'a> Resolution<'a> {
             CallableImplementation::Native(binding) => Some(
                 *self
                     .natives
-                    .get(&(&call.instance, *binding, &call.signature))
+                    .get(&(&call.instance, binding.clone(), &call.signature))
                     .expect("verified selected owner-native entry"),
             ),
             CallableImplementation::Script | CallableImplementation::Required => None,
@@ -248,7 +247,7 @@ impl<'a> Resolution<'a> {
     pub(super) fn interface(&self, identity: &ConcreteFunctionIdentity) -> Slot {
         if identity.arguments.iter().all(Ty::is_concrete) {
             self.interfaces
-                .get(&(identity.declaration, identity.arguments.as_slice()))
+                .get(&(identity.declaration.clone(), identity.arguments.as_slice()))
         } else {
             self.symbolic_interfaces.get(&identity.declaration)
         }
@@ -276,19 +275,16 @@ impl<'a> Resolution<'a> {
         match reference.source {
             TraitSource::Contract => {
                 let contract = &module.trait_contracts[reference.slot];
-                (contract.declaration, &contract.abi)
+                (contract.declaration.clone(), &contract.abi)
             }
             TraitSource::PublicItem => {
                 let PublicItem::Trait(record) = &module.public_items[reference.slot] else {
                     unreachable!("indexed public trait declaration")
                 };
-                let root = self
-                    .definitions
-                    .lookup_root(&module.identity)
-                    .expect("verified module identity");
-                let declaration = self
-                    .definitions
-                    .lookup_child(root, DefinitionKind::Trait, &record.name, 0)
+                let root =
+                    DefinitionId::root(module.identity.clone()).expect("verified module identity");
+                let declaration = root
+                    .child(DefinitionKind::Trait, &record.name, 0)
                     .expect("verified public trait identity");
                 (declaration, record)
             }
@@ -297,13 +293,8 @@ impl<'a> Resolution<'a> {
 
     pub(super) fn trait_member(&self, reference: TraitReference, slot: usize) -> DefinitionId {
         let (declaration, record) = self.trait_declaration(reference);
-        self.definitions
-            .lookup_child(
-                declaration,
-                DefinitionKind::Method,
-                &record.methods[slot].name,
-                0,
-            )
+        declaration
+            .child(DefinitionKind::Method, &record.methods[slot].name, 0)
             .expect("verified interface member")
     }
 

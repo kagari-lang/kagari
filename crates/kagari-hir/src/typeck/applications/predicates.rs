@@ -199,7 +199,6 @@ impl Checker<'_> {
         };
         let span = self.module.type_ref(reference.ty).origin.diagnostic_span();
         let context = || ApplicationContext {
-            definitions: self.declarations.definitions(),
             catalog: self.catalog,
             receiver: subject,
         };

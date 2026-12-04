@@ -7,10 +7,7 @@ use crate::{
         limits::{Budget, UpdateError},
     },
 };
-use kagari_common::identity::{
-    metadata::DefinitionMetadata,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::definition::DefinitionId;
 use std::collections::{HashMap, HashSet};
 
 /// Import verified publication evidence and coalesce equal inherent-impl headers.
@@ -47,36 +44,29 @@ pub fn import_verified_evidence(
     correspondence: &mut DeclarationCorrespondence,
     evidence: &UpdateEvidence,
     inventory: &[NamedDeclaration],
-    definitions: &DefinitionTable,
     budget: &mut Budget<'_>,
-) -> Result<DefinitionMetadata<UpdateEvidence>, UpdateError> {
+) -> Result<UpdateEvidence, UpdateError> {
     // Charge before importing/cloning and before comparing recursively nested values.
-    charge_evidence(evidence, definitions, budget)?;
-    validate_shape(evidence, definitions, budget)?;
+    charge_evidence(evidence, budget)?;
+    validate_shape(evidence, budget)?;
     let mut inherent = HashMap::new();
     for record in inventory {
         budget.visit()?;
         if let NamedContract::Implementation(header) = &record.contract {
             let allowed = header.trait_type.is_none() && header.bridge.is_none();
-            if inherent.insert(record.declaration, allowed).is_some() {
+            if inherent.insert(&record.declaration, allowed).is_some() {
                 return Err(UpdateError::InvalidEvidence);
             }
         }
     }
-    let imported = correspondence.import(
-        evidence,
-        inventory.iter().cloned(),
-        definitions,
-        budget.cancel,
-    )?;
-    let (definitions, mut imported) = imported.into_parts();
+    let mut imported = correspondence.import(evidence, inventory.iter().cloned(), budget.cancel)?;
     if imported.sources.len() != evidence.sources.len() {
         return Err(UpdateError::InvalidEvidence);
     }
     let mut sources: Vec<SourceRecord> = Vec::new();
     let mut seen: HashMap<DefinitionId, (usize, bool)> = HashMap::new();
-    // Remapping preserves vector positions. Keep each original declaration beside
-    // its remapped record so only importer-proven inherent-header collisions qualify.
+    // Normalization preserves vector positions. Keep each original declaration beside
+    // its normalized record so only importer-proven inherent-header collisions qualify.
     for (original, source) in evidence.sources.iter().zip(imported.sources) {
         budget.visit()?;
         let allowed = inherent
@@ -111,7 +101,7 @@ pub fn import_verified_evidence(
                 }
             }
         } else {
-            seen.insert(source.declaration, (sources.len(), allowed));
+            seen.insert(source.declaration.clone(), (sources.len(), allowed));
             sources.push(source);
         }
     }
@@ -120,10 +110,6 @@ pub fn import_verified_evidence(
     // They belong to the original executable, not this comparison-only ID scope.
     imported.source_manifest = None;
     // No other collapsed key is excused; provenance must still name existing bodies.
-    validate_shape(&imported, &definitions, budget)?;
-    Ok(DefinitionMetadata::checked(
-        definitions,
-        imported,
-        budget.cancel,
-    )?)
+    validate_shape(&imported, budget)?;
+    Ok(imported)
 }

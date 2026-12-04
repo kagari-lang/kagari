@@ -2,7 +2,7 @@
 
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::mapping::{DefinitionMappingError, check_cancel},
+    identity::references::{DefinitionReferenceError, check_cancel},
 };
 use kagari_contract::types::named::{NamedContract, NamedDeclaration};
 use kagari_hir::{
@@ -16,7 +16,7 @@ pub fn collect<'a>(
     module: &'a CheckedModule<'_>,
     inventory: &[NamedDeclaration],
     cancel: &CancellationToken,
-) -> Result<&'a SourceEvidence, DefinitionMappingError> {
+) -> Result<&'a SourceEvidence, DefinitionReferenceError> {
     let evidence = module.provenance();
     check_cancel(cancel)?;
     for body in &evidence.bodies {
@@ -38,7 +38,7 @@ pub fn collect<'a>(
                         )
                 )
         }) {
-            return Err(DefinitionMappingError::InvalidContract);
+            return Err(DefinitionReferenceError::InvalidContract);
         }
     }
     Ok(evidence)
@@ -59,10 +59,10 @@ mod tests {
         let cancel = CancellationToken::default();
         assert_eq!(
             collect(module, &[], &cancel),
-            Err(DefinitionMappingError::InvalidContract)
+            Err(DefinitionReferenceError::InvalidContract)
         );
         let inventory = module_contract(module, &cancel).unwrap();
-        let records = collect(module, &inventory.records().named_declarations, &cancel).unwrap();
+        let records = collect(module, &inventory.named_declarations, &cancel).unwrap();
         assert_eq!(records.initializers.len(), 1);
         let function = records
             .bodies

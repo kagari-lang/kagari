@@ -3,10 +3,7 @@ use crate::{
     function::MirModule,
     instruction::{CallTarget, Instruction, Terminator},
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, table::DefinitionTable},
-};
+use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_contract::{
     callable::adapter::SharedAdapterWitness,
     types::{InterfaceBridge, PublicItem},
@@ -18,7 +15,6 @@ use kagari_types::{
 
 pub(super) fn valid(
     module: &MirModule,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<bool, TypeTransformError> {
     for item in &module.abi.public_items {
@@ -33,12 +29,10 @@ pub(super) fn valid(
             return Ok(false);
         };
         for method in &table.methods {
-            let Some(id) = definitions.lookup_child(
-                table.declaration,
-                DefinitionKind::Method,
-                &method.name,
-                0,
-            ) else {
+            let Ok(id) = table
+                .declaration
+                .child(DefinitionKind::Method, &method.name, 0)
+            else {
                 return Ok(false);
             };
             let Some(function) = module.functions.iter().find(|function| {
@@ -66,13 +60,10 @@ pub(super) fn valid(
                     matches!(instruction, Instruction::LoadLocal { dst, local } if dst == arg && local.index() == index)
                 })
                 && matches!(&block.terminator, Some(Terminator::Return(Some(value))) if value == result);
-            let member = definitions.lookup_child(
-                interface.declaration,
-                DefinitionKind::Method,
-                &method.name,
-                0,
-            );
-            let Some(member) = member else {
+            let member = interface
+                .declaration
+                .child(DefinitionKind::Method, &method.name, 0);
+            let Ok(member) = member else {
                 return Ok(false);
             };
             let target_matches = match callee {
@@ -92,9 +83,7 @@ pub(super) fn valid(
                     };
                     let arguments: Vec<_> =
                         body.parameters.iter().map(GenericParam::as_type).collect();
-                    let Some(applied) =
-                        table.instantiate(&arguments, &body.parameters, definitions)
-                    else {
+                    let Some(applied) = table.instantiate(&arguments, &body.parameters) else {
                         return Ok(false);
                     };
                     let witness = SharedAdapterWitness {
@@ -106,7 +95,7 @@ pub(super) fn valid(
                         },
                         call: (**call).clone(),
                     };
-                    let Some((generic, required, _)) = witness.template(definitions) else {
+                    let Some((generic, required, _)) = witness.template() else {
                         return Ok(false);
                     };
                     module

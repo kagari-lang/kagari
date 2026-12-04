@@ -10,8 +10,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity,
-        definition::{DefinitionId as DeclarationName, DefinitionSegment},
-        map::DefinitionContext,
+        definition::{DefinitionId, DefinitionSegment},
     },
 };
 use kagari_runtime::{
@@ -93,7 +92,7 @@ pub fn installation(
                     "missing or repeated checked Native target {path:?}"
                 ))
             })?;
-            if binding.host_policy != declaration.records().function.host_policy {
+            if binding.host_policy != declaration.function.host_policy {
                 return Err(conflict(format!("Host policy mismatch for {path:?}")));
             }
             // The verified Native declaration already includes checked callable requirements.
@@ -138,17 +137,12 @@ fn verify_image(
         .check()
         .map_err(|_| CancellationReason::DeclarationCorrespondenceCancelled)?;
     let artifact = KbcArtifact::from_bytes(IMAGE).map_err(|error| validate(&error))?;
-    if artifact.records().header.content_hash.0 != fingerprint {
+    if artifact.header.content_hash.0 != fingerprint {
         return Err(conflict("binding map was generated for a different image"));
     }
-    let context = DefinitionContext::new().map_err(|error| validate(&error))?;
     // `into_verified` checks envelope resource limits before graph verification.
-    let artifact = artifact
-        .import_into(&context, cancel)
-        .map_err(|error| validate(&error))?;
     let verified = artifact
-        .into_records()
-        .into_verified(&Default::default(), &context, cancel)
+        .into_verified(&Default::default(), cancel)
         .map_err(|error| validate(&error))?;
     Ok(verified.into_bytecode())
 }
@@ -157,7 +151,7 @@ fn verify_image(
 struct ImageMap {
     core: BTreeSet<ModuleIdentity>,
     providers: BTreeSet<ModuleIdentity>,
-    bindings: BTreeMap<(ModuleIdentity, Target), DeclarationName>,
+    bindings: BTreeMap<(ModuleIdentity, Target), DefinitionId>,
 }
 
 impl ImageMap {
@@ -223,7 +217,7 @@ impl ImageMap {
         target: Target,
         segments: impl IntoIterator<Item = DefinitionSegment<'a>>,
     ) -> bool {
-        let Ok(declaration) = DeclarationName::from_segments(owner.clone(), segments) else {
+        let Ok(declaration) = DefinitionId::from_segments(owner.clone(), segments) else {
             return false;
         };
         self.bindings.insert((owner, target), declaration).is_none()

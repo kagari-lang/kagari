@@ -10,7 +10,7 @@ use crate::{
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, PackageId, map::DefinitionContext},
+    identity::{ModuleIdentity, PackageId},
 };
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -300,7 +300,6 @@ fn selected_prelude_requires_one_exact_source_unit() {
         assert!(matches!(
             ModuleGraph::build_with_limits(
                 &lowered,
-                &DefinitionContext::new().unwrap(),
                 &packages,
                 &cancel,
                 None,

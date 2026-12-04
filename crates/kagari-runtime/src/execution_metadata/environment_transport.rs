@@ -34,16 +34,18 @@ impl Runtime {
             return Err(StaleHandleReason::ExecutableModuleBelongsToAnotherRuntime.into());
         }
         self.validate_executable_module(selected.owner())?;
+        if !environment.facts().types.belongs_to(source) {
+            return Err(RuntimeError::module_validation("type environment origin"));
+        }
         if source.publication_token() == selected.publication_token() {
             self.validate_environment(environment)?;
             return Ok(environment.clone());
         }
-        let mapping = selected.mapping_from(source.publication_definitions())?;
         let snapshot = self.environment_snapshot(environment)?;
         let protected = [MetadataSource::AdmittedEnvironment(environment)];
         let record = snapshot
             .record
-            .transported(self, selected, &mapping, &snapshot.groups)?;
+            .transported(self, selected, &snapshot.groups)?;
         self.alloc_environment(execution, record, &protected)
     }
 
@@ -112,11 +114,8 @@ impl Runtime {
                 protected,
             )?
             .transported(self, selected)?;
-        let mut record = EnvironmentRecord::new(
-            selected.owner().definitions(),
-            body.parameters.clone(),
-            arguments,
-        )?;
+        let mut record =
+            EnvironmentRecord::new(selected.owner(), body.parameters.clone(), arguments)?;
         record.set_constructions(constructions);
         record.extend_operations(operations);
         protected

@@ -12,7 +12,6 @@ use crate::{
         source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
     },
 };
-use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_runtime::{
     Runtime,
@@ -340,16 +339,11 @@ fn groups_share_parent_inputs_rng_and_host_recording() {
     bindings
         .bind_contract(
             NativeTarget::Function { name: "probe" },
-            move |function, _| {
-                Ok(DefinitionMetadata::checked(
-                    function.definitions().clone(),
-                    NativeCallableContract {
-                        host_policy: Some(contract_policy),
-                        ..Default::default()
-                    },
-                    &Default::default(),
-                )
-                .unwrap())
+            move |_, _| {
+                Ok(NativeCallableContract {
+                    host_policy: Some(contract_policy),
+                    ..Default::default()
+                })
             },
             PendingBinding::implementation(host::callback(policy, move |cx, _| {
                 assert_eq!(cx.execution_time_millis().unwrap(), 123);

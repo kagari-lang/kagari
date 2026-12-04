@@ -1,11 +1,8 @@
 //! Ordinary source captures paired with independently verified standard provider evidence.
 
-use super::{io, namespaces, portable, source};
+use super::{io, namespaces, portable};
 use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{ModuleIdentity, metadata::DefinitionMetadata},
-};
+use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{lower::instances::MirLoweringOptions, program::lower_program_to_mir},
@@ -18,7 +15,7 @@ use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
-use kagari_std_source::add_standard_defaults;
+use kagari_std_source::{LIBRARY, OUTPUT, add_standard_defaults};
 use kagari_types::declaration::{TypeDeclaration, TypeDefKind, executable::ExecutableModule};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -50,22 +47,20 @@ pub(crate) fn capture_authored(
     output: bool,
     providers: &[Provider<'_>],
 ) -> (SourceSnapshot, FileId) {
-    let output = output.then(|| source::output(io::bindings(|_, _, _| Ok(()))));
-    let modules = source::modules().into_iter().chain(output);
+    let modules = LIBRARY.modules().chain(OUTPUT.modules().filter(|_| output));
     let mut packages = BTreeMap::new();
     let mut documents: Vec<_> = modules
-        .map(|module| {
-            packages
-                .entry(module.identity.package().clone())
-                .or_default();
+        .map(|(package, module)| {
+            let identity = package.identity(module).unwrap();
+            packages.entry(identity.package().clone()).or_default();
             let name = format!(
                 "{}.kgr",
-                namespaces::source_module(&module.identity).replace("::", "/")
+                namespaces::source_module(&identity).replace("::", "/")
             );
             CapturedSource {
                 key: name.clone(),
                 display_name: name,
-                module: module.identity,
+                module: identity,
                 text: module.text.into(),
             }
         })
@@ -162,11 +157,11 @@ pub(crate) fn compile_capture(
         .unwrap_or_else(|error| panic!("{name}: {error:?}"));
     let custom: Vec<_> = providers
         .iter()
-        .map(|(module, _)| registered_evidence(module, cancel))
+        .map(|(module, _)| registered_evidence(module))
         .collect();
     let mut evidence = Vec::new();
     for record in installation.executable_modules().iter().chain(&custom) {
-        let owner = &record.records().identity;
+        let owner = &record.identity;
         if checked.dependencies(owner).is_some() {
             evidence.push((owner, record));
         }
@@ -178,15 +173,11 @@ pub(crate) fn compile_capture(
     lower_program_to_bytecode(&mir, &Default::default()).unwrap()
 }
 
-fn registered_evidence(
-    module: &NativeModule,
-    cancel: &CancellationToken,
-) -> DefinitionMetadata<ExecutableModule> {
+fn registered_evidence(module: &NativeModule) -> ExecutableModule {
     let declarations = module.declaration();
-    let definitions = module.definitions();
     let mut evidence = ExecutableModule {
         identity: declarations.identity.clone(),
-        native_declarations: declarations.native_declarations(definitions).unwrap(),
+        native_declarations: declarations.native_declarations().unwrap(),
         native_storage: vec![],
         host_schemas: vec![],
         host_paths: declarations.paths.clone(),
@@ -199,10 +190,10 @@ fn registered_evidence(
         };
         target.push(TypeDeclaration {
             declaration: declarations
-                .definition(ty.kind.definition_kind(), &ty.name, definitions)
+                .definition(ty.kind.definition_kind(), &ty.name)
                 .unwrap(),
             definition: ty.clone(),
         });
     }
-    DefinitionMetadata::checked(definitions.clone(), evidence, cancel).unwrap()
+    evidence
 }

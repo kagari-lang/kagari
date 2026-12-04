@@ -8,15 +8,17 @@ use crate::{
         limits::{Budget, UpdateError},
     },
 };
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_types::{
     callable::CallableImplementation,
     declaration::verify::types_in_scope,
     ty::{GenericBound, GenericParam, Ty},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(super) fn validate<'a>(
     evidence: &'a UpdateEvidence,
+    direct_declarations: &HashSet<DefinitionId>,
     native_imports: impl IntoIterator<Item = &'a NativeImport>,
     catalog: &ProofCatalog<'_>,
     budget: &mut Budget<'_>,
@@ -34,7 +36,7 @@ pub(super) fn validate<'a>(
     for import in native_imports {
         budget.visit()?;
         let declaration = catalog
-            .native_declaration(import.instance.declaration)
+            .native_declaration(import.instance.declaration.clone())
             .ok_or_else(|| UpdateError::MissingNative(import.instance.clone()))?;
         if !import.matches_declaration(declaration, catalog, budget.cancel)? {
             budget.check()?;
@@ -45,6 +47,7 @@ pub(super) fn validate<'a>(
     }
     let validator = Validator {
         bodies,
+        direct_declarations,
         natives,
         catalog,
     };
@@ -56,7 +59,6 @@ pub(super) fn validate<'a>(
                 .iter()
                 .chain([&body.signature.result])
                 .chain(&body.captures),
-            catalog,
             budget,
         )?;
         for call in &body.requirement.calls {
@@ -86,12 +88,11 @@ impl<'a> Scope<'a> {
     fn types<'b>(
         &self,
         types: impl IntoIterator<Item = &'b Ty>,
-        catalog: &ProofCatalog<'_>,
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
         for ty in types {
             budget.visit()?;
-            if !types_in_scope([ty], self.parameters, budget.cancel, catalog.definitions()) {
+            if !types_in_scope([ty], self.parameters, budget.cancel) {
                 return Err(UpdateError::InvalidEvidence);
             }
         }
@@ -102,6 +103,7 @@ impl<'a> Scope<'a> {
 struct Validator<'a, 'b> {
     bodies: HashMap<&'a ConcreteFunctionIdentity, &'a BodyRecord>,
     catalog: &'a ProofCatalog<'b>,
+    direct_declarations: &'a HashSet<DefinitionId>,
     natives: HashMap<&'a ConcreteFunctionIdentity, Vec<&'a NativeImport>>,
 }
 
@@ -116,11 +118,16 @@ impl Validator<'_, '_> {
         let cancel = budget.cancel;
         let valid = match call {
             CallRequirement::Direct(instance) => {
-                scope.types(&instance.arguments, self.catalog, budget)?;
-                true
+                scope.types(&instance.arguments, budget)?;
+                // Optimization can erase the call and its target application.
+                // The preserved edge must still name a checked callable declaration.
+                matches!(
+                    instance.declaration.kind(),
+                    Some(DefinitionKind::Function | DefinitionKind::Method)
+                ) && self.direct_declarations.contains(&instance.declaration)
             }
             CallRequirement::RetainedBody(application) => {
-                scope.types(&application.arguments, self.catalog, budget)?;
+                scope.types(&application.arguments, budget)?;
                 let body = self
                     .bodies
                     .get(&application.body)
@@ -140,7 +147,7 @@ impl Validator<'_, '_> {
                             .ok_or_else(|| UpdateError::MissingBody(call.instance.clone()))?;
                         (body.requirement.generic.as_ref(), &body.signature)
                     }
-                    CallableImplementation::Native(binding) => {
+                    CallableImplementation::Native(ref binding) => {
                         let imports = self
                             .natives
                             .get(&call.instance)
@@ -149,7 +156,7 @@ impl Validator<'_, '_> {
                         // native application. Check every route; never select one.
                         for import in imports {
                             budget.visit()?;
-                            if import.binding != binding
+                            if &import.binding != binding
                                 || !call.check(
                                     import
                                         .generic
@@ -214,7 +221,7 @@ impl Validator<'_, '_> {
                 construction.valid(self.catalog, scope.parameters, scope.assumptions, cancel)?
             }
             CallRequirement::Layout(ty) => {
-                scope.types([ty], self.catalog, budget)?;
+                scope.types([ty], budget)?;
                 true
             }
             CallRequirement::Unknown(_) => true,

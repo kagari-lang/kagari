@@ -10,7 +10,7 @@ use crate::native::{
     catalog::DeclarationCatalog,
     types::Type,
 };
-use kagari_common::identity::table::DefinitionId;
+use kagari_common::identity::definition::DefinitionId;
 use kagari_types::ty::{GenericBound, GenericParam, Ty};
 use std::collections::BTreeMap;
 
@@ -42,7 +42,7 @@ impl ModuleDraft<'_> {
         reference: &DraftReference,
         configure: impl FnOnce(&[Type], &mut MethodDraft) -> NativeResult<T>,
     ) -> NativeResult<T> {
-        self.check_local(reference.id)?;
+        self.check_local(&reference.id)?;
         if !matches!(reference.kind, ReferenceKind::Type(_)) {
             return Err(conflict(
                 "generic inherent receiver requires a type reference",
@@ -68,12 +68,15 @@ impl ModuleDraft<'_> {
     ) -> NativeResult<T> {
         let owner = self.next_implementation_id()?;
         let parameters = (0..arity)
-            .map(|position| GenericParam { owner, position })
+            .map(|position| GenericParam {
+                owner: owner.clone(),
+                position,
+            })
             .collect::<Vec<_>>();
         let arguments = parameters
             .iter()
-            .map(|parameter| Type::from_semantic(parameter.as_type(), &self.definitions()))
-            .collect::<NativeResult<Vec<_>>>()?;
+            .map(|parameter| Type::from_semantic(parameter.as_type()))
+            .collect::<Vec<_>>();
         self.inherent_group(owner, receiver(&arguments)?, &parameters, |methods| {
             configure(&arguments, methods)
         })
@@ -86,11 +89,10 @@ impl ModuleDraft<'_> {
         parameters: &[GenericParam],
         configure: impl FnOnce(&mut MethodDraft) -> NativeResult<T>,
     ) -> NativeResult<T> {
-        let receiver = Type::from_semantic(receiver.adopt(self.context)?, &self.definitions())?;
+        let receiver = Type::from_semantic(receiver.abi().clone());
         let mut methods = MethodDraft {
             builder: InherentMethodsBuilder {
-                context: self.context.clone(),
-                catalog: DeclarationCatalog::in_context(self.context.clone()),
+                catalog: DeclarationCatalog::default(),
                 owner,
                 receiver,
                 receiver_codec: None,
@@ -136,8 +138,8 @@ impl MethodDraft {
     /// Add an obligation inherited by every method, including its concrete-result
     /// and selected-call proofs. A forward trait application is checked at sealing.
     pub fn bound(&mut self, ty: Type, interface: Type) -> NativeResult<()> {
-        let ty = ty.adopt(&self.builder.context)?;
-        let Ty::Trait(interface) = interface.adopt(&self.builder.context)? else {
+        let ty = ty.abi().clone();
+        let Ty::Trait(interface) = interface.abi().clone() else {
             return Err(conflict("inherent bound requires a trait application"));
         };
         self.bounds.push(GenericBound {

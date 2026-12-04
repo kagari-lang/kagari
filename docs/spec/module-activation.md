@@ -19,7 +19,8 @@ diagnostic label. `InstalledProgram` and its `Module` handles identify a live in
 `ExecutableModule` is an exact executable-version owner. Detached source preparation returns an immutable `Program` candidate; SDK
 `Runtime::replace_program` returns `Result<(), ReloadValidationError>`, advancing the installation
 rather than returning replacement handles. Runtime ownership, installation identity and
-retirement checks remain mandatory; labels confer no authority. Runtime owns the
+retirement checks remain mandatory; neither labels nor equal `DefinitionId` names
+confer installation or generation authority. Runtime owns the
 installation: dropping InstalledProgram/Module handles does not unload it, cancel tasks or
 reset statics. Independently retained callable handles remain usable while it is
 live. Runtime close/drop clears live metadata and ends execution/object-access

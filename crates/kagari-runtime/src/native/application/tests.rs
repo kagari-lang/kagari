@@ -99,8 +99,7 @@ fn active_native_application_outlives_its_original_execution_without_host_roots(
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats();
     let source = runtime.memory.enter_execution(&runtime.resources).unwrap();
-    let mut record =
-        EnvironmentRecord::new(&runtime.definition_context().snapshot(), vec![], vec![]).unwrap();
+    let mut record = EnvironmentRecord::new(&owner, vec![], vec![]).unwrap();
     record.set_constructions(ConstructionScope::new(&owner));
     let environment = runtime
         .alloc_environment(
@@ -119,8 +118,7 @@ fn active_native_application_outlives_its_original_execution_without_host_roots(
     let selected = runtime
         .alloc_environment(
             source,
-            EnvironmentRecord::new(&runtime.definition_context().snapshot(), vec![], vec![])
-                .unwrap(),
+            EnvironmentRecord::new(&owner, vec![], vec![]).unwrap(),
             &[],
         )
         .unwrap();
@@ -159,8 +157,7 @@ fn active_native_application_outlives_its_original_execution_without_host_roots(
         let environment = runtime
             .alloc_environment(
                 temporary,
-                EnvironmentRecord::new(&runtime.definition_context().snapshot(), vec![], vec![])
-                    .unwrap(),
+                EnvironmentRecord::new(&owner, vec![], vec![]).unwrap(),
                 &[],
             )
             .unwrap();

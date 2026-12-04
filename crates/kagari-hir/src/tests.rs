@@ -22,7 +22,7 @@ use crate::{
     analysis::{AnalysisDatabase, error::AnalysisError},
     tests::standard_sources::StandardSources,
 };
-use kagari_common::identity::{ModuleIdentity, PackageId, metadata::DefinitionMetadata};
+use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_core_source::include_foundation;
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
@@ -92,12 +92,10 @@ fn analyze_with(
     let cancel = Default::default();
     let inputs = assemble(SourceSnapshot::single_file(Arc::new(source.clone())));
     let snapshot = AnalysisDatabase::default().snapshot(inputs, &cancel)?;
-    snapshot
+    Ok(snapshot
         .file(source.id())
         .expect("requested source belongs to its snapshot")
-        .to_unverified(&cancel)
-        .map(DefinitionMetadata::into_records)
-        .map_err(AnalysisError::from)
+        .to_unverified())
 }
 
 mod language_contracts;

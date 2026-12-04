@@ -5,16 +5,9 @@ use crate::{
     declaration::{Param, TraitDef},
     ty::{GenericBound, GenericParam, NominalTy, Ty},
 };
-use kagari_common::identity::{
-    DefinitionKind,
-    table::{DefinitionId, DefinitionTable},
-};
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 
-pub(super) fn valid(
-    owner: DefinitionId,
-    actual: &TraitDef,
-    table: &DefinitionTable,
-) -> Option<bool> {
+pub(super) fn valid(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
     if !actual.bounds.is_empty()
         || !actual.associated_consts.is_empty()
         || !actual.supertraits.is_empty()
@@ -22,26 +15,29 @@ pub(super) fn valid(
     {
         return None;
     }
-    let this = Ty::SelfType(owner);
+    let this = Ty::SelfType(owner.clone());
     let method = actual.methods.first()?;
-    let iterable = Protocol::Iterable.definition(table)?;
-    let iterator = Protocol::Iterator.definition(table)?;
-    let item = |owner| table.lookup_child(owner, DefinitionKind::AssociatedType, "Item", 0);
+    let iterable = Protocol::Iterable.definition();
+    let iterator = Protocol::Iterator.definition();
+    let item = |owner: &DefinitionId| owner.child(DefinitionKind::AssociatedType, "Item", 0).ok();
     let bound = |owner, member, ty| NominalTy {
         declaration: owner,
         arguments: vec![],
         associated_types: [(member, ty)].into(),
     };
-    if owner != iterator && owner != iterable {
+    if owner != &iterator && owner != &iterable {
         let selector = match actual.name.as_str() {
             "FromIterator" => "from_iter",
             "Sum" => "sum",
             "Product" => "product",
             _ => return None,
         };
-        let parameter = GenericParam { owner, position: 0 };
+        let parameter = GenericParam {
+            owner: owner.clone(),
+            position: 0,
+        };
         let input = GenericParam {
-            owner: table.lookup_child(owner, DefinitionKind::Method, selector, 0)?,
+            owner: owner.child(DefinitionKind::Method, selector, 0).ok()?,
             position: 0,
         };
         return Some(
@@ -56,7 +52,11 @@ pub(super) fn valid(
                 && method.bounds
                     == [GenericBound {
                         ty: input.as_type(),
-                        constraints: vec![bound(iterable, item(iterable)?, parameter.as_type())],
+                        constraints: vec![bound(
+                            iterable.clone(),
+                            item(&iterable)?,
+                            parameter.as_type(),
+                        )],
                     }]
                 && method.params
                     == [Param {
@@ -88,14 +88,14 @@ pub(super) fn valid(
     let projection = |member| Ty::Projection {
         receiver: Box::new(this.clone()),
         interface: Box::new(NominalTy {
-            declaration: owner,
+            declaration: owner.clone(),
             arguments: vec![],
             associated_types: Default::default(),
         }),
         member,
         arguments: vec![],
     };
-    let (name, result) = if owner == iterator {
+    let (name, result) = if owner == &iterator {
         if actual.associated_types.len() != 1
             || actual.methods[1..].iter().any(|m| {
                 m.implementation != CallableImplementation::Script
@@ -105,9 +105,11 @@ pub(super) fn valid(
         {
             return None;
         }
-        ("next", binding::option(table, projection(member))?)
+        ("next", binding::option(projection(member)))
     } else {
-        let iter = table.lookup_child(owner, DefinitionKind::AssociatedType, "Iter", 0)?;
+        let iter = owner
+            .child(DefinitionKind::AssociatedType, "Iter", 0)
+            .ok()?;
         if actual.associated_types.len() != 2
             || actual.methods.len() != 1
             || actual
@@ -115,18 +117,15 @@ pub(super) fn valid(
                 .iter()
                 .find(|a| a.declaration == iter)?
                 .bounds
-                != [bound(iterator, item(iterator)?, projection(member))]
+                != [bound(
+                    iterator.clone(),
+                    item(&iterator)?,
+                    projection(member),
+                )]
         {
             return None;
         }
         ("iter", projection(iter))
     };
-    Some(required_method(
-        owner,
-        table,
-        method,
-        name,
-        &[("self", this)],
-        &result,
-    ))
+    Some(required_method(method, name, &[("self", this)], &result))
 }

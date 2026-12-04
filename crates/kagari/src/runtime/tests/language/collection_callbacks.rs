@@ -15,11 +15,10 @@ fn content_callbacks_preserve_effects_and_release_roots_on_all_exits() {
         )
         .unwrap();
     let artifact =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
+        BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap())
             .unwrap();
-    let (definitions, artifact) = artifact.into_parts();
     let program =
-        DefinitionMetadata::checked(definitions, artifact.program, &Default::default()).unwrap();
+        artifact.program;
     let mut config = RuntimeConfig::default();
     config.gc.collection_threshold = Some(1);
     let mut runtime = Runtime::new(config);
@@ -33,8 +32,8 @@ fn content_callbacks_preserve_effects_and_release_roots_on_all_exits() {
         .iter()
         .find(|contract| contract.abi.name == "Test")
         .unwrap()
-        .declaration;
-    let method = |name| ModuleDecl::method_id(declaration, name, loaded.definitions()).unwrap();
+        .declaration.clone();
+    let method = |name| ModuleDecl::method_id(&declaration, name).unwrap();
     let mut vm = runtime;
     vm.collect_garbage().unwrap();
     let baseline = vm.gc_stats();

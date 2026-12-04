@@ -46,21 +46,9 @@ fn imported_struct_initializers_and_nested_mutations_use_nominal_fields() {
     }
     for (id, _) in file.result().facts().lowered.module.nodes.expressions() {
         if let Some(init) = file.result().facts().typed.type_table().struct_init(id) {
-            assert!(
-                file.definitions()
-                    .resolve(init.structure)
-                    .unwrap()
-                    .module()
-                    .path_eq(&["models"])
-            );
+            assert!(init.structure.module().path_eq(&["models"]));
             for field in init.fields.iter().flatten() {
-                assert!(
-                    file.definitions()
-                        .resolve(*field)
-                        .unwrap()
-                        .module()
-                        .path_eq(&["models"])
-                );
+                assert!(field.module().path_eq(&["models"]));
                 assert_eq!(
                     file.result().facts().aggregates.field(field).unwrap().slot,
                     0
@@ -117,7 +105,7 @@ fn incomplete_foreign_member_access_retains_the_nominal_receiver() {
     let file = snapshot.file(root).unwrap();
     assert!(!file.result().diagnostics().is_empty());
     assert!(
-        matches!(file.queries().member_receiver_type(text.find("x.").unwrap() + 2), Some(TypeId::Struct(id)) if file.definitions().resolve(id.declaration).unwrap().module().path_eq(&["models"]))
+        matches!(file.queries().member_receiver_type(text.find("x.").unwrap() + 2), Some(TypeId::Struct(id)) if id.declaration.module().path_eq(&["models"]))
     );
     assert_eq!(
         file.queries().type_at(text.find("42").unwrap()),

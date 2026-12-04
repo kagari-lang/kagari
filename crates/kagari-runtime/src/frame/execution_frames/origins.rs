@@ -12,7 +12,7 @@ use kagari_bytecode::{
         LineTableEntry,
     },
 };
-use kagari_common::{identity::map::DefinitionContext, span::Span};
+use kagari_common::span::Span;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{lower::instances::MirLoweringOptions, program::lower_program_to_mir},
@@ -44,11 +44,7 @@ fn selected_fault_origin_survives_stripped_source_free_execution() {
     let code = lower_program_to_bytecode(&mir, &Default::default())
         .map(|program| program.into_unverified())
         .unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let mut code = code
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+    let mut code = code;
     let function = code.modules[code.root.index()]
         .functions
         .iter_mut()
@@ -74,21 +70,14 @@ fn selected_fault_origin_survives_stripped_source_free_execution() {
     );
     let entry = function.id;
     function.metadata.debug = Default::default();
-    let artifact = KbcArtifact::from_program(
-        code,
-        ArtifactBuildOptions::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
+    let artifact =
+        KbcArtifact::from_program(code, ArtifactBuildOptions::default(), &Default::default())
+            .unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let decoded = KbcArtifact::from_bytes(&bytes).unwrap();
     let mut runtime = Runtime::default();
     let verified = decoded
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records()
-        .into_verified(&Default::default(), &context, &Default::default())
+        .into_verified(&Default::default(), &Default::default())
         .unwrap();
     let loaded_program = runtime
         .load_verified_program(

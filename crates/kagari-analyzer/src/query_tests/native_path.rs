@@ -3,7 +3,7 @@ use crate::{
     query_tests::{definition_path, fixture_module, project_packages, set_fixture},
 };
 use kagari_common::{
-    identity::{DefinitionKind, definition::DefinitionId as DeclarationName, table::DefinitionId},
+    identity::{DefinitionKind, definition::DefinitionId},
     span::Span,
 };
 use kagari_hir::{
@@ -49,20 +49,18 @@ fn inputs(sources: &SourceDatabase) -> SourceSnapshot {
     }
 }
 
-fn left_method(name: &str) -> DeclarationName {
+fn left_method(name: &str) -> DefinitionId {
     definition_path(
         fixture_module("left", &[]),
         &[(DefinitionKind::Impl, ""), (DefinitionKind::Method, name)],
     )
 }
 
-fn item_id(file: &FileAnalysis, package: &str) -> DefinitionId {
-    file.definitions()
-        .lookup(&definition_path(
-            fixture_module(package, &[]),
-            &[(DefinitionKind::HostType, "Item")],
-        ))
-        .unwrap()
+fn item_id(package: &str) -> DefinitionId {
+    definition_path(
+        fixture_module(package, &[]),
+        &[(DefinitionKind::HostType, "Item")],
+    )
 }
 
 fn assert_field_at(
@@ -81,10 +79,9 @@ fn assert_field_at(
             (DefinitionKind::Field, name),
         ],
     );
-    let definitions = file.definitions();
-    assert_eq!(definitions.resolve(field).unwrap().to_name(), expected);
+    assert_eq!(field, expected);
     let actual = file.result().facts().aggregates.field(&field).unwrap();
-    assert_eq!(actual.owner, item_id(file, package));
+    assert_eq!(actual.owner, item_id(package));
     assert_eq!(actual.name, name);
     assert_eq!(actual.visibility, Visibility::Public);
     assert_eq!(actual.writeability.is_var(), writeable);
@@ -143,7 +140,7 @@ fn field_reads_keep_offline_field_identity_after_neighbor_edits() {
     assert_eq!(
         file.queries()
             .type_at(incomplete.find("left::make()").unwrap()),
-        Some(TypeId::Host(item_id(file, "left")))
+        Some(TypeId::Host(item_id("left")))
     );
     assert_eq!(
         file.queries().type_at(incomplete.rfind('7').unwrap()),
@@ -284,7 +281,7 @@ fn source_and_host_field_chains_navigate_each_declared_member() {
             assert_eq!(queries.field_at(offset - 1), None);
         }
         for (package, name, ty) in [
-            ("left", "related", TypeId::Host(item_id(file, "right"))),
+            ("left", "related", TypeId::Host(item_id("right"))),
             ("right", "count", TypeId::Builtin(BuiltinType::I32)),
         ] {
             let offset = start + chain.find(name).unwrap();

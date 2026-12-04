@@ -6,14 +6,13 @@ use crate::{
         requirement::NativeCallableRequirement,
         wire::{leaf::NominalTyRecord, path::NativePathOperationRecord, signature::FnDeclRecord},
     },
-    ty::wire::WireType,
+    ty::{identity::wire_error, wire::WireType},
 };
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
-        wire::PortableDefinitionRef,
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -36,7 +35,7 @@ impl NativeDeclarationRecord {
         value: &NativeDeclaration,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             path_operation: value
@@ -48,10 +47,10 @@ impl NativeDeclarationRecord {
                 .concrete_result
                 .as_ref()
                 .map(|value| {
-                    Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                    Ok::<_, DefinitionReferenceError>(WireType::encode(value, encoding, cancel)?)
                 })
                 .transpose()?,
-            declaration: encoding.reference(value.declaration)?,
+            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             function: FnDeclRecord::encode(&value.function, encoding, cancel)?,
             callable_requirements: value
                 .callable_requirements
@@ -67,7 +66,7 @@ impl NativeDeclarationRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<NativeDeclaration, DefinitionMappingError> {
+    ) -> Result<NativeDeclaration, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(NativeDeclaration {
             path_operation: self
@@ -76,9 +75,9 @@ impl NativeDeclarationRecord {
                 .transpose()?,
             concrete_result: self
                 .concrete_result
-                .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                 .transpose()?,
-            declaration: decoding.resolve(self.declaration)?,
+            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             function: self.function.decode(decoding, cancel)?,
             callable_requirements: self
                 .callable_requirements
@@ -106,17 +105,17 @@ impl NativeCallableRequirementRecord {
         value: &NativeCallableRequirement,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             receiver: WireType::encode(&value.receiver, encoding, cancel)?,
             interface: NominalTyRecord::encode(&value.interface, encoding, cancel)?,
-            member: encoding.reference(value.member)?,
+            member: encoding.reference(&value.member).map_err(wire_error)?,
             arguments: value
                 .arguments
                 .iter()
                 .map(|value| {
-                    Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                    Ok::<_, DefinitionReferenceError>(WireType::encode(value, encoding, cancel)?)
                 })
                 .collect::<Result<_, _>>()?,
         })
@@ -128,16 +127,16 @@ impl NativeCallableRequirementRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<NativeCallableRequirement, DefinitionMappingError> {
+    ) -> Result<NativeCallableRequirement, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(NativeCallableRequirement {
             receiver: self.receiver.decode(decoding, cancel)?,
             interface: self.interface.decode(decoding, cancel)?,
-            member: decoding.resolve(self.member)?,
+            member: decoding.resolve(self.member).map_err(wire_error)?,
             arguments: self
                 .arguments
                 .into_iter()
-                .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                 .collect::<Result<_, _>>()?,
         })
     }
@@ -158,14 +157,14 @@ impl SignatureRecord {
         value: &Signature,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             params: value
                 .params
                 .iter()
                 .map(|value| {
-                    Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                    Ok::<_, DefinitionReferenceError>(WireType::encode(value, encoding, cancel)?)
                 })
                 .collect::<Result<_, _>>()?,
             result: WireType::encode(&value.result, encoding, cancel)?,
@@ -178,13 +177,13 @@ impl SignatureRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<Signature, DefinitionMappingError> {
+    ) -> Result<Signature, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Signature {
             params: self
                 .params
                 .into_iter()
-                .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                 .collect::<Result<_, _>>()?,
             result: self.result.decode(decoding, cancel)?,
         })

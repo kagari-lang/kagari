@@ -5,7 +5,8 @@ use crate::{
     program::{BytecodeProgram, ModuleRef},
 };
 use kagari_common::identity::{
-    DefinitionKind, MAX_IDENTITY_PATH_SEGMENTS, map::DefinitionContext, table::DefinitionTableError,
+    DefinitionKind, MAX_IDENTITY_PATH_SEGMENTS,
+    definition::{DefinitionId, DefinitionIdError},
 };
 use kagari_contract::{
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
@@ -29,7 +30,6 @@ use std::collections::HashSet;
 
 #[test]
 fn char_constants_roundtrip_source_free_and_reject_noncanonical_scalar_encodings() {
-    let context = DefinitionContext::new().unwrap();
     let constants: Vec<_> = ['\0', '\u{d7ff}', '\u{e000}', '🙂', '\u{10ffff}']
         .into_iter()
         .map(ConstantOperand::Char)
@@ -45,21 +45,16 @@ fn char_constants_roundtrip_source_free_and_reject_noncanonical_scalar_encodings
             }],
         },
         Default::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let decoded = KbcArtifact::from_bytes(&bytes).unwrap();
-    let decoded = decoded
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
     assert_eq!(decoded.program.modules[0].constants, constants);
     decoded
-        .validate_for_loader(&Default::default(), &context, &Default::default())
+        .validate_for_loader(&Default::default(), &Default::default())
         .unwrap();
-    assert_eq!(decoded.to_bytes(&context.snapshot()).unwrap(), bytes);
+    assert_eq!(decoded.to_bytes().unwrap(), bytes);
 
     let needle = codec()
         .serialize(&ConstantOperand::Char('\u{10ffff}'))
@@ -115,7 +110,6 @@ fn char_pool_identity_is_distinct_from_integer_and_string_payloads() {
 
 #[test]
 fn typed_path_operands_preflight_before_decoding_registers() {
-    let context = DefinitionContext::new().unwrap();
     let instruction: BytecodeInstruction = BytecodeInstruction::ReadPath {
         dst: Slot::new(0),
         root_or_view: Slot::new(1),
@@ -130,7 +124,6 @@ fn typed_path_operands_preflight_before_decoding_registers() {
             modules: vec![BytecodeModule::default()],
         },
         Default::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
@@ -141,9 +134,7 @@ fn typed_path_operands_preflight_before_decoding_registers() {
             ..Default::default()
         });
     let bytes = codec()
-        .serialize(
-            &wire::encode_artifact(&artifact, &context.snapshot(), &Default::default()).unwrap(),
-        )
+        .serialize(&wire::encode_artifact(&artifact, &Default::default()).unwrap())
         .unwrap();
     let error = KbcArtifact::from_bytes(&bytes).unwrap_err();
     assert!(
@@ -155,8 +146,6 @@ fn typed_path_operands_preflight_before_decoding_registers() {
 
 #[test]
 fn instruction_operand_vectors_are_bounded_before_verification() {
-    let context = DefinitionContext::new().unwrap();
-
     let valid = BytecodeProgram {
         update_evidence: crate::program::updates::empty(),
         exports: Default::default(),
@@ -174,35 +163,23 @@ fn instruction_operand_vectors_are_bounded_before_verification() {
         .push(make_tuple(MAX_ARTIFACT_NESTED_RECORDS + 1));
     oversized.modules[0].functions.push(function);
     assert!(matches!(
-        KbcArtifact::from_program(
-            oversized.clone(),
-            Default::default(),
-            &context,
-            &Default::default()
-        ),
+        KbcArtifact::from_program(oversized.clone(), Default::default(), &Default::default()),
         Err(ArtifactValidationError::ResourceLimit(
             "instruction operand record limit exceeded"
         ))
     ));
-    let mut artifact = KbcArtifact::from_program(
-        valid.clone(),
-        Default::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
+    let mut artifact =
+        KbcArtifact::from_program(valid.clone(), Default::default(), &Default::default()).unwrap();
     artifact.program = oversized;
     assert!(matches!(
-        artifact.validate_for_loader(&Default::default(), &context, &Default::default()),
+        artifact.validate_for_loader(&Default::default(), &Default::default()),
         Err(ArtifactValidationError::ResourceLimit(
             "instruction operand record limit exceeded"
         ))
     ));
-    assert!(artifact.to_bytes(&context.snapshot()).is_err());
+    assert!(artifact.to_bytes().is_err());
     let crafted = codec()
-        .serialize(
-            &wire::encode_artifact(&artifact, &context.snapshot(), &Default::default()).unwrap(),
-        )
+        .serialize(&wire::encode_artifact(&artifact, &Default::default()).unwrap())
         .unwrap();
     assert!(
         KbcArtifact::from_bytes(&crafted)
@@ -221,7 +198,7 @@ fn instruction_operand_vectors_are_bounded_before_verification() {
     };
     aggregate.modules[0].functions.push(function);
     assert!(matches!(
-        KbcArtifact::from_program(aggregate, Default::default(), &context, &Default::default()),
+        KbcArtifact::from_program(aggregate, Default::default(), &Default::default()),
         Err(ArtifactValidationError::ResourceLimit(
             "instruction operand aggregate limit exceeded"
         ))
@@ -230,8 +207,6 @@ fn instruction_operand_vectors_are_bounded_before_verification() {
 
 #[test]
 fn oversized_memory_identity_paths_reject_before_fingerprinting() {
-    let context = DefinitionContext::new().unwrap();
-
     let valid = BytecodeProgram {
         update_evidence: crate::program::updates::empty(),
         exports: Default::default(),
@@ -244,54 +219,42 @@ fn oversized_memory_identity_paths_reject_before_fingerprinting() {
     )
     .unwrap();
     assert_eq!(
-        context.intern_root(&oversized_identity),
-        Err(DefinitionTableError::PathLimit)
+        DefinitionId::root(oversized_identity.clone()),
+        Err(DefinitionIdError::PathLimit)
     );
 
     let mut program = valid.clone();
     program.modules[0].identity = oversized_identity.clone();
     assert!(matches!(
-        KbcArtifact::from_program(
-            program.clone(),
-            Default::default(),
-            &context,
-            &Default::default()
-        ),
+        KbcArtifact::from_program(program.clone(), Default::default(), &Default::default()),
         Err(ArtifactValidationError::ResourceLimit(
             "identity path segment limit exceeded"
         ))
     ));
-    let mut artifact = KbcArtifact::from_program(
-        valid.clone(),
-        Default::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
+    let mut artifact =
+        KbcArtifact::from_program(valid.clone(), Default::default(), &Default::default()).unwrap();
     artifact.program = program;
     assert!(matches!(
-        artifact.validate_for_loader(&Default::default(), &context, &Default::default()),
+        artifact.validate_for_loader(&Default::default(), &Default::default()),
         Err(ArtifactValidationError::ResourceLimit(
             "identity path segment limit exceeded"
         ))
     ));
-    assert!(artifact.to_bytes(&context.snapshot()).is_err());
+    assert!(artifact.to_bytes().is_err());
     let mut artifact =
-        KbcArtifact::from_program(valid, Default::default(), &context, &Default::default())
-            .unwrap();
+        KbcArtifact::from_program(valid, Default::default(), &Default::default()).unwrap();
     artifact.header.module_identity = oversized_identity;
     assert!(matches!(
-        artifact.validate_for_loader(&Default::default(), &context, &Default::default()),
+        artifact.validate_for_loader(&Default::default(), &Default::default()),
         Err(ArtifactValidationError::ResourceLimit(
             "identity path segment limit exceeded"
         ))
     ));
-    assert!(artifact.to_bytes(&context.snapshot()).is_err());
+    assert!(artifact.to_bytes().is_err());
 }
 
 #[test]
 fn nested_function_layout_tables_are_bounded_on_memory_and_wire_routes() {
-    let context = DefinitionContext::new().unwrap();
     let valid = BytecodeProgram {
         update_evidence: crate::program::updates::empty(),
         exports: Default::default(),
@@ -322,27 +285,20 @@ fn nested_function_layout_tables_are_bounded_on_memory_and_wire_routes() {
         (debug_frame, "function metadata record limit exceeded"),
     ] {
         assert!(matches!(
-            KbcArtifact::from_program(program.clone(), Default::default(), &context, &Default::default()),
+            KbcArtifact::from_program(program.clone(), Default::default(), &Default::default()),
             Err(ArtifactValidationError::ResourceLimit(found)) if found == reason
         ));
-        let mut artifact = KbcArtifact::from_program(
-            valid.clone(),
-            Default::default(),
-            &context,
-            &Default::default(),
-        )
-        .unwrap();
+        let mut artifact =
+            KbcArtifact::from_program(valid.clone(), Default::default(), &Default::default())
+                .unwrap();
         artifact.program = program;
         assert!(matches!(
-            artifact.validate_for_loader(&Default::default(), &context, &Default::default()),
+            artifact.validate_for_loader(&Default::default(), &Default::default()),
             Err(ArtifactValidationError::ResourceLimit(found)) if found == reason
         ));
-        assert!(artifact.to_bytes(&context.snapshot()).is_err());
+        assert!(artifact.to_bytes().is_err());
         let crafted = codec()
-            .serialize(
-                &wire::encode_artifact(&artifact, &context.snapshot(), &Default::default())
-                    .unwrap(),
-            )
+            .serialize(&wire::encode_artifact(&artifact, &Default::default()).unwrap())
             .unwrap();
         assert!(
             KbcArtifact::from_bytes(&crafted)
@@ -355,7 +311,6 @@ fn nested_function_layout_tables_are_bounded_on_memory_and_wire_routes() {
 
 #[test]
 fn detached_debug_frame_layout_is_bounded_before_fingerprinting() {
-    let context = DefinitionContext::new().unwrap();
     let valid = BytecodeProgram {
         update_evidence: crate::program::updates::empty(),
         exports: Default::default(),
@@ -377,7 +332,6 @@ fn detached_debug_frame_layout_is_bounded_before_fingerprinting() {
                 debug: Some(metadata.clone()),
                 ..Default::default()
             },
-            &context,
             &Default::default()
         ),
         Err(ArtifactValidationError::ResourceLimit(
@@ -385,20 +339,17 @@ fn detached_debug_frame_layout_is_bounded_before_fingerprinting() {
         ))
     ));
     let mut artifact =
-        KbcArtifact::from_program(valid, Default::default(), &context, &Default::default())
-            .unwrap();
+        KbcArtifact::from_program(valid, Default::default(), &Default::default()).unwrap();
     artifact.debug = Some(metadata);
     assert!(matches!(
-        artifact.validate_for_loader(&Default::default(), &context, &Default::default()),
+        artifact.validate_for_loader(&Default::default(), &Default::default()),
         Err(ArtifactValidationError::ResourceLimit(
             "debug record limit exceeded"
         ))
     ));
-    assert!(artifact.to_bytes(&context.snapshot()).is_err());
+    assert!(artifact.to_bytes().is_err());
     let crafted = codec()
-        .serialize(
-            &wire::encode_artifact(&artifact, &context.snapshot(), &Default::default()).unwrap(),
-        )
+        .serialize(&wire::encode_artifact(&artifact, &Default::default()).unwrap())
         .unwrap();
     assert!(
         KbcArtifact::from_bytes(&crafted)
@@ -410,7 +361,6 @@ fn detached_debug_frame_layout_is_bounded_before_fingerprinting() {
 
 #[test]
 fn decoder_rejects_forged_header_identity_path_length() {
-    let context = DefinitionContext::new().unwrap();
     let artifact = KbcArtifact::from_program(
         BytecodeProgram {
             update_evidence: crate::program::updates::empty(),
@@ -419,11 +369,10 @@ fn decoder_rejects_forged_header_identity_path_length() {
             modules: vec![BytecodeModule::default()],
         },
         Default::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
-    let mut bytes = artifact.to_bytes(&context.snapshot()).unwrap();
+    let mut bytes = artifact.to_bytes().unwrap();
     let header = &artifact.header;
     let offset = codec()
         .serialized_size(&(
@@ -466,7 +415,6 @@ fn debug_table_length_is_rejected_before_decoding_source_names() {
 
 #[test]
 fn decoder_rejects_huge_module_count_before_reading_module_data() {
-    let context = DefinitionContext::new().unwrap();
     let artifact = KbcArtifact::from_program(
         BytecodeProgram {
             update_evidence: crate::program::updates::empty(),
@@ -475,11 +423,10 @@ fn decoder_rejects_huge_module_count_before_reading_module_data() {
             modules: vec![BytecodeModule::default()],
         },
         Default::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
-    let mut bytes = artifact.to_bytes(&context.snapshot()).unwrap();
+    let mut bytes = artifact.to_bytes().unwrap();
     let offset = (codec().serialized_size(&artifact.header).unwrap()
         + codec().serialized_size(&artifact.program.root).unwrap()) as usize;
     bytes[offset..offset + 8].copy_from_slice(&u64::MAX.to_le_bytes());
@@ -489,8 +436,6 @@ fn decoder_rejects_huge_module_count_before_reading_module_data() {
 
 #[test]
 fn deep_abi_types_are_rejected_before_artifact_fingerprinting() {
-    let context = DefinitionContext::new().unwrap();
-
     let valid = BytecodeProgram {
         update_evidence: crate::program::updates::empty(),
         exports: Default::default(),
@@ -501,10 +446,8 @@ fn deep_abi_types_are_rejected_before_artifact_fingerprinting() {
     for _ in 0..64 {
         deep = Ty::Array(Box::new(deep));
     }
-    let root = context.intern_root(&valid.modules[0].identity).unwrap();
-    let declaration = context
-        .intern_child(root, DefinitionKind::Function, "deep", 0)
-        .unwrap();
+    let root = DefinitionId::root(valid.modules[0].identity.clone()).unwrap();
+    let declaration = root.child(DefinitionKind::Function, "deep", 0).unwrap();
     let mut constant = valid.clone();
     constant.modules[0]
         .public_items
@@ -517,7 +460,7 @@ fn deep_abi_types_are_rejected_before_artifact_fingerprinting() {
         host_policy: None,
         method_policy: Default::default(),
         name: "deep".into(),
-        implementation: CallableImplementation::Native(declaration),
+        implementation: CallableImplementation::Native(declaration.clone()),
         generic_params: vec![],
         bounds: vec![],
         params: vec![],
@@ -528,28 +471,26 @@ fn deep_abi_types_are_rejected_before_artifact_fingerprinting() {
         .native_declarations
         .push(NativeDeclaration {
             path_operation: None,
-            declaration,
+            declaration: declaration.clone(),
             function,
             callable_requirements: vec![],
             concrete_result: None,
         });
-    let interface = context
-        .intern_child(root, DefinitionKind::Trait, "Bound", 0)
-        .unwrap();
-    let output = context
-        .intern_child(interface, DefinitionKind::AssociatedType, "Output", 0)
+    let interface = root.child(DefinitionKind::Trait, "Bound", 0).unwrap();
+    let output = interface
+        .child(DefinitionKind::AssociatedType, "Output", 0)
         .unwrap();
     let mut bound_programs = Vec::new();
     for associated in [false, true] {
         let required = NominalTy {
-            declaration: interface,
+            declaration: interface.clone(),
             arguments: if associated {
                 vec![]
             } else {
                 vec![deep.clone()]
             },
             associated_types: if associated {
-                [(output, deep.clone())].into_iter().collect()
+                [(output.clone(), deep.clone())].into_iter().collect()
             } else {
                 Default::default()
             },
@@ -576,7 +517,7 @@ fn deep_abi_types_are_rejected_before_artifact_fingerprinting() {
                 methods: vec![],
                 associated_consts: vec![],
                 associated_types: vec![AssociatedTypeDef {
-                    declaration: output,
+                    declaration: output.clone(),
                     generic_params: vec![],
                     parameter_bounds: vec![],
                     bounds: vec![required],
@@ -591,7 +532,7 @@ fn deep_abi_types_are_rejected_before_artifact_fingerprinting() {
         result_adapter: None,
         generic: None,
         instance: ConcreteFunctionIdentity {
-            declaration,
+            declaration: declaration.clone(),
             arguments: vec![],
         },
         binding: declaration,
@@ -604,46 +545,35 @@ fn deep_abi_types_are_rejected_before_artifact_fingerprinting() {
     });
     for program in [constant, native, import].into_iter().chain(bound_programs) {
         assert!(matches!(
-            KbcArtifact::from_program(
-                program.clone(),
-                Default::default(),
-                &context,
-                &Default::default()
-            ),
+            KbcArtifact::from_program(program.clone(), Default::default(), &Default::default()),
             Err(ArtifactValidationError::ResourceLimit(
                 "ABI type resource limit exceeded"
             ))
         ));
-        let mut artifact = KbcArtifact::from_program(
-            valid.clone(),
-            Default::default(),
-            &context,
-            &Default::default(),
-        )
-        .unwrap();
+        let mut artifact =
+            KbcArtifact::from_program(valid.clone(), Default::default(), &Default::default())
+                .unwrap();
         artifact.program = program;
         assert!(matches!(
-            artifact.validate_for_loader(&Default::default(), &context, &Default::default()),
+            artifact.validate_for_loader(&Default::default(), &Default::default()),
             Err(ArtifactValidationError::ResourceLimit(
                 "ABI type resource limit exceeded"
             ))
         ));
-        assert!(artifact.to_bytes(&context.snapshot()).is_err());
+        assert!(artifact.to_bytes().is_err());
     }
 }
 
 #[test]
 fn nested_layout_and_host_path_counts_are_bounded_on_all_artifact_routes() {
-    let context = DefinitionContext::new().unwrap();
-
     let valid = BytecodeProgram {
         update_evidence: crate::program::updates::empty(),
         exports: Default::default(),
         root: ModuleRef::new(0),
         modules: vec![BytecodeModule::default()],
     };
-    let root = context.intern_root(&valid.modules[0].identity).unwrap();
-    let id = |kind| context.intern_child(root, kind, "item", 0).unwrap();
+    let root = DefinitionId::root(valid.modules[0].identity.clone()).unwrap();
+    let id = |kind| root.child(kind, "item", 0).unwrap();
     let field_id = id(DefinitionKind::Field);
 
     let mut structure = valid.clone();
@@ -653,7 +583,7 @@ fn nested_layout_and_host_path_counts_are_bounded_on_all_artifact_routes() {
         fields: vec![
             StructFieldLayout {
                 visibility: Visibility::Public,
-                declaration: field_id,
+                declaration: field_id.clone(),
                 name: "field".into(),
                 ty: Ty::Builtin(BuiltinType::I32),
                 mutable: false,
@@ -744,36 +674,24 @@ fn nested_layout_and_host_path_counts_are_bounded_on_all_artifact_routes() {
 
     for (index, program) in cases.into_iter().enumerate() {
         assert!(matches!(
-            KbcArtifact::from_program(
-                program.clone(),
-                Default::default(),
-                &context,
-                &Default::default()
-            ),
+            KbcArtifact::from_program(program.clone(), Default::default(), &Default::default()),
             Err(ArtifactValidationError::ResourceLimit(
                 "nested module record limit exceeded"
             ))
         ));
-        let mut artifact = KbcArtifact::from_program(
-            valid.clone(),
-            Default::default(),
-            &context,
-            &Default::default(),
-        )
-        .unwrap();
+        let mut artifact =
+            KbcArtifact::from_program(valid.clone(), Default::default(), &Default::default())
+                .unwrap();
         artifact.program = program;
         assert!(matches!(
-            artifact.validate_for_loader(&Default::default(), &context, &Default::default()),
+            artifact.validate_for_loader(&Default::default(), &Default::default()),
             Err(ArtifactValidationError::ResourceLimit(
                 "nested module record limit exceeded"
             ))
         ));
-        assert!(artifact.to_bytes(&context.snapshot()).is_err());
+        assert!(artifact.to_bytes().is_err());
         let crafted = codec()
-            .serialize(
-                &wire::encode_artifact(&artifact, &context.snapshot(), &Default::default())
-                    .unwrap(),
-            )
+            .serialize(&wire::encode_artifact(&artifact, &Default::default()).unwrap())
             .unwrap();
         let error = KbcArtifact::from_bytes(&crafted).unwrap_err();
         assert!(
@@ -787,7 +705,6 @@ fn nested_layout_and_host_path_counts_are_bounded_on_all_artifact_routes() {
 
 #[test]
 fn module_count_limit_rejects_memory_and_encoded_artifacts_before_verification() {
-    let context = DefinitionContext::new().unwrap();
     let valid = BytecodeProgram {
         update_evidence: crate::program::updates::empty(),
         exports: Default::default(),
@@ -799,33 +716,25 @@ fn module_count_limit_rejects_memory_and_encoded_artifacts_before_verification()
         .modules
         .resize(MAX_ARTIFACT_MODULES + 1, BytecodeModule::default());
     assert!(matches!(
-        KbcArtifact::from_program(
-            excessive.clone(),
-            Default::default(),
-            &context,
-            &Default::default()
-        ),
+        KbcArtifact::from_program(excessive.clone(), Default::default(), &Default::default()),
         Err(ArtifactValidationError::ResourceLimit("too many modules"))
     ));
     let mut artifact =
-        KbcArtifact::from_program(valid, Default::default(), &context, &Default::default())
-            .unwrap();
+        KbcArtifact::from_program(valid, Default::default(), &Default::default()).unwrap();
     artifact.program = excessive;
     assert!(matches!(
-        artifact.validate_for_loader(&Default::default(), &context, &Default::default()),
+        artifact.validate_for_loader(&Default::default(), &Default::default()),
         Err(ArtifactValidationError::ResourceLimit("too many modules"))
     ));
     assert!(
         artifact
-            .to_bytes(&context.snapshot())
+            .to_bytes()
             .unwrap_err()
             .message()
             .contains("too many modules")
     );
     let crafted = codec()
-        .serialize(
-            &wire::encode_artifact(&artifact, &context.snapshot(), &Default::default()).unwrap(),
-        )
+        .serialize(&wire::encode_artifact(&artifact, &Default::default()).unwrap())
         .unwrap();
     assert!(
         KbcArtifact::from_bytes(&crafted)
@@ -837,7 +746,6 @@ fn module_count_limit_rejects_memory_and_encoded_artifacts_before_verification()
 
 #[test]
 fn declared_section_counts_are_bounded_independently_of_payload_size() {
-    let context = DefinitionContext::new().unwrap();
     let mut artifact = KbcArtifact::from_program(
         BytecodeProgram {
             update_evidence: crate::program::updates::empty(),
@@ -846,29 +754,25 @@ fn declared_section_counts_are_bounded_independently_of_payload_size() {
             modules: vec![BytecodeModule::default()],
         },
         Default::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
     artifact.tables.sections[0].record_count = MAX_ARTIFACT_TABLE_RECORDS + 1;
     assert!(matches!(
-        artifact.validate_for_loader(&Default::default(), &context, &Default::default()),
+        artifact.validate_for_loader(&Default::default(), &Default::default()),
         Err(ArtifactValidationError::ResourceLimit(
             "artifact metadata record limit exceeded"
         ))
     ));
-    assert!(artifact.to_bytes(&context.snapshot()).is_err());
+    assert!(artifact.to_bytes().is_err());
     let crafted = codec()
-        .serialize(
-            &wire::encode_artifact(&artifact, &context.snapshot(), &Default::default()).unwrap(),
-        )
+        .serialize(&wire::encode_artifact(&artifact, &Default::default()).unwrap())
         .unwrap();
     assert!(KbcArtifact::from_bytes(&crafted).is_err());
 }
 
 #[test]
 fn recomputed_hash_cannot_hide_inconsistent_artifact_tables() {
-    let context = DefinitionContext::new().unwrap();
     let artifact = KbcArtifact::from_program(
         BytecodeProgram {
             update_evidence: crate::program::updates::empty(),
@@ -877,13 +781,12 @@ fn recomputed_hash_cannot_hide_inconsistent_artifact_tables() {
             modules: vec![BytecodeModule::default()],
         },
         Default::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
     assert!(
         artifact
-            .validate_for_loader(&Default::default(), &context, &Default::default())
+            .validate_for_loader(&Default::default(), &Default::default())
             .is_ok()
     );
     for change in 0..5 {
@@ -897,10 +800,10 @@ fn recomputed_hash_cannot_hide_inconsistent_artifact_tables() {
             }
             _ => changed.tables.source_files.push("forged.kgr".into()),
         }
-        changed.header.content_hash = changed.compute_content_hash(&context.snapshot()).unwrap();
+        changed.header.content_hash = changed.compute_content_hash().unwrap();
         assert!(
             matches!(
-                changed.validate_for_loader(&Default::default(), &context, &Default::default()),
+                changed.validate_for_loader(&Default::default(), &Default::default()),
                 Err(ArtifactValidationError::TableMismatch)
             ),
             "change {change}"
@@ -910,7 +813,6 @@ fn recomputed_hash_cannot_hide_inconsistent_artifact_tables() {
 
 #[test]
 fn bytecode_cannot_claim_a_different_identity_from_its_header() {
-    let context = DefinitionContext::new().unwrap();
     let mut artifact = KbcArtifact::from_program(
         BytecodeProgram {
             update_evidence: crate::program::updates::empty(),
@@ -919,15 +821,14 @@ fn bytecode_cannot_claim_a_different_identity_from_its_header() {
             modules: vec![BytecodeModule::default()],
         },
         Default::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
     let forged = ModuleIdentity::single_file("forged.kgr");
     artifact.program.modules[artifact.program.root.index()].identity = forged.clone();
-    artifact.header.content_hash = artifact.compute_content_hash(&context.snapshot()).unwrap();
+    artifact.header.content_hash = artifact.compute_content_hash().unwrap();
     assert!(matches!(
-        artifact.validate_for_loader(&Default::default(), &context, &Default::default()),
+        artifact.validate_for_loader(&Default::default(), &Default::default()),
         Err(ArtifactValidationError::ModuleIdentityMismatch { expected, found })
             if expected == artifact.header.module_identity && found == forged
     ));
@@ -935,7 +836,6 @@ fn bytecode_cannot_claim_a_different_identity_from_its_header() {
 
 #[test]
 fn legacy_language_semantics_cannot_be_opted_into() {
-    let context = DefinitionContext::new().unwrap();
     let mut artifact = KbcArtifact::from_program(
         BytecodeProgram {
             update_evidence: crate::program::updates::empty(),
@@ -944,7 +844,6 @@ fn legacy_language_semantics_cannot_be_opted_into() {
             modules: vec![BytecodeModule::default()],
         },
         Default::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
@@ -954,7 +853,7 @@ fn legacy_language_semantics_cannot_be_opted_into() {
         ..Default::default()
     };
     assert!(matches!(
-        artifact.validate_for_loader(&requirements, &context, &Default::default()),
+        artifact.validate_for_loader(&requirements, &Default::default()),
         Err(ArtifactValidationError::LanguageVersionMismatch { .. })
     ));
 }
@@ -979,7 +878,6 @@ fn fingerprints_depend_on_serialized_values_not_rust_debug_names() {
 
 #[test]
 fn header_metadata_is_covered_and_old_format_cannot_be_opted_into() {
-    let context = DefinitionContext::new().unwrap();
     let mut artifact = KbcArtifact::from_program(
         BytecodeProgram {
             update_evidence: crate::program::updates::empty(),
@@ -988,17 +886,12 @@ fn header_metadata_is_covered_and_old_format_cannot_be_opted_into() {
             modules: vec![BytecodeModule::default()],
         },
         ArtifactBuildOptions::default(),
-        &context,
         &Default::default(),
     )
     .unwrap();
     artifact.header.module_identity = ModuleIdentity::root("changed");
     assert!(matches!(
-        artifact.validate_for_loader(
-            &ArtifactCompatibility::default(),
-            &context,
-            &Default::default()
-        ),
+        artifact.validate_for_loader(&ArtifactCompatibility::default(), &Default::default()),
         Err(ArtifactValidationError::ContentHashMismatch)
     ));
     for version in [
@@ -1013,7 +906,7 @@ fn header_metadata_is_covered_and_old_format_cannot_be_opted_into() {
                 ..Default::default()
             };
             assert!(matches!(
-                artifact.validate_for_loader(&requirements, &context, &Default::default()),
+                artifact.validate_for_loader(&requirements, &Default::default()),
                 Err(ArtifactValidationError::FormatVersionMismatch { .. })
             ));
         }
@@ -1022,8 +915,6 @@ fn header_metadata_is_covered_and_old_format_cannot_be_opted_into() {
 
 #[test]
 fn recomputed_checksum_cannot_hide_dependency_or_verification_metadata_changes() {
-    let context = DefinitionContext::new().unwrap();
-
     let program = BytecodeProgram {
         update_evidence: crate::program::updates::empty(),
         exports: Default::default(),
@@ -1041,16 +932,15 @@ fn recomputed_checksum_cannot_hide_dependency_or_verification_metadata_changes()
         ],
     };
     let original =
-        KbcArtifact::from_program(program, Default::default(), &context, &Default::default())
-            .unwrap();
+        KbcArtifact::from_program(program, Default::default(), &Default::default()).unwrap();
     original
-        .validate_for_loader(&Default::default(), &context, &Default::default())
+        .validate_for_loader(&Default::default(), &Default::default())
         .unwrap();
     let mut artifact = original.clone();
     artifact.program.modules[0].source_name.push_str("changed");
-    artifact.header.content_hash = artifact.compute_content_hash(&context.snapshot()).unwrap();
+    artifact.header.content_hash = artifact.compute_content_hash().unwrap();
     assert!(matches!(
-        artifact.validate_for_loader(&Default::default(), &context, &Default::default()),
+        artifact.validate_for_loader(&Default::default(), &Default::default()),
         Err(ArtifactValidationError::DependencyFingerprintMismatch)
     ));
     let mut artifact = original;
@@ -1063,29 +953,23 @@ fn recomputed_checksum_cannot_hide_dependency_or_verification_metadata_changes()
         });
     artifact.verification.loader.public_abi_fingerprints =
         artifact.verification.public_abi_fingerprints.clone();
-    artifact.header.content_hash = artifact.compute_content_hash(&context.snapshot()).unwrap();
+    artifact.header.content_hash = artifact.compute_content_hash().unwrap();
     assert!(matches!(
-        artifact.validate_for_loader(&Default::default(), &context, &Default::default()),
+        artifact.validate_for_loader(&Default::default(), &Default::default()),
         Err(ArtifactValidationError::VerificationMetadataMismatch)
     ));
 }
 
 #[test]
 fn portable_mir_is_opaque_but_integrity_and_manifest_bound() {
-    let context = DefinitionContext::new().unwrap();
     let program = BytecodeProgram {
         update_evidence: crate::program::updates::empty(),
         exports: Default::default(),
         root: ModuleRef::new(0),
         modules: vec![BytecodeModule::default()],
     };
-    let plain = KbcArtifact::from_program(
-        program.clone(),
-        Default::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
+    let plain = KbcArtifact::from_program(program.clone(), Default::default(), &Default::default())
+        .unwrap();
     let artifact = KbcArtifact::from_program(
         program,
         ArtifactBuildOptions {
@@ -1095,7 +979,6 @@ fn portable_mir_is_opaque_but_integrity_and_manifest_bound() {
             }),
             ..Default::default()
         },
-        &context,
         &Default::default(),
     )
     .unwrap();
@@ -1108,34 +991,30 @@ fn portable_mir_is_opaque_but_integrity_and_manifest_bound() {
             .iter()
             .any(|item| item.id == ArtifactSectionId::PortableMir)
     );
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
-    let decoded = KbcArtifact::from_bytes(&bytes)
-        .unwrap()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+    let bytes = artifact.to_bytes().unwrap();
+    let decoded = KbcArtifact::from_bytes(&bytes).unwrap();
     decoded
-        .validate_for_loader(&Default::default(), &context, &Default::default())
+        .validate_for_loader(&Default::default(), &Default::default())
         .unwrap();
-    assert_eq!(decoded.to_bytes(&context.snapshot()).unwrap(), bytes);
+    assert_eq!(decoded.to_bytes().unwrap(), bytes);
     assert_eq!(decoded.portable_mir.unwrap().bytes, [1, 2, 3]);
 
     let mut changed = artifact.clone();
     changed.portable_mir.as_mut().unwrap().bytes[0] = 4;
     assert!(matches!(
-        changed.validate_for_loader(&Default::default(), &context, &Default::default()),
+        changed.validate_for_loader(&Default::default(), &Default::default()),
         Err(ArtifactValidationError::ContentHashMismatch)
     ));
     // Even a refreshed outer checksum cannot hide a stale section fingerprint.
-    changed.header.content_hash = changed.compute_content_hash(&context.snapshot()).unwrap();
+    changed.header.content_hash = changed.compute_content_hash().unwrap();
     assert!(matches!(
-        changed.validate_for_loader(&Default::default(), &context, &Default::default()),
+        changed.validate_for_loader(&Default::default(), &Default::default()),
         Err(ArtifactValidationError::TableMismatch)
     ));
     changed.portable_mir = None;
-    changed.header.content_hash = changed.compute_content_hash(&context.snapshot()).unwrap();
+    changed.header.content_hash = changed.compute_content_hash().unwrap();
     assert!(matches!(
-        changed.validate_for_loader(&Default::default(), &context, &Default::default()),
+        changed.validate_for_loader(&Default::default(), &Default::default()),
         Err(ArtifactValidationError::TableMismatch)
     ));
 
@@ -1151,7 +1030,6 @@ fn portable_mir_is_opaque_but_integrity_and_manifest_bound() {
 
 #[test]
 fn portable_mir_bounds_apply_before_decoding_and_to_combined_envelope_size() {
-    let context = DefinitionContext::new().unwrap();
     let error = codec()
         .deserialize::<PortableMir>(&u64::MAX.to_le_bytes())
         .unwrap_err();
@@ -1166,25 +1044,21 @@ fn portable_mir_bounds_apply_before_decoding_and_to_combined_envelope_size() {
         root: ModuleRef::new(0),
         modules: vec![BytecodeModule::default()],
     };
-    let mut artifact = KbcArtifact::from_program(
-        program.clone(),
-        Default::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
+    let mut artifact =
+        KbcArtifact::from_program(program.clone(), Default::default(), &Default::default())
+            .unwrap();
     artifact.portable_mir = Some(PortableMir {
         bytes: vec![0; MAX_ARTIFACT_BYTES as usize + 1],
     });
     assert!(matches!(
-        artifact.validate_for_loader(&Default::default(), &context, &Default::default()),
+        artifact.validate_for_loader(&Default::default(), &Default::default()),
         Err(ArtifactValidationError::ResourceLimit(
             "portable MIR byte limit exceeded"
         ))
     ));
     assert!(
         artifact
-            .to_bytes(&context.snapshot())
+            .to_bytes()
             .unwrap_err()
             .message()
             .contains("portable MIR byte limit exceeded")
@@ -1197,7 +1071,6 @@ fn portable_mir_bounds_apply_before_decoding_and_to_combined_envelope_size() {
                 portable_mir: Some(payload.clone()),
                 ..Default::default()
             },
-            &context,
             &Default::default()
         ),
         Err(ArtifactValidationError::ResourceLimit(
@@ -1213,7 +1086,6 @@ fn portable_mir_bounds_apply_before_decoding_and_to_combined_envelope_size() {
                 portable_mir: Some(payload),
                 ..Default::default()
             },
-            &context,
             &Default::default()
         ),
         Err(ArtifactValidationError::ResourceLimit(

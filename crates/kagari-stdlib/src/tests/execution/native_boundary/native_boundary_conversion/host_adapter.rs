@@ -25,7 +25,6 @@ use kagari_runtime::{
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
 
-use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_types::{
     declaration::host::{
         HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
@@ -263,46 +262,32 @@ fn shared_root_registration_runs_native_methods_and_explicit_traits_source_free(
         .unwrap();
     let player = player.finish().unwrap();
     let identity = builder
-        .define_path(
-            DefinitionMetadata::checked(
-                player.definitions().clone(),
-                HostPathDeclaration {
-                    root: player.id(),
-                    segments: vec![HostPathSegmentDeclaration::Virtual(
-                        HostVirtualSegmentDeclaration {
-                            name: "identity".into(),
-                            result: Ty::Host(player.id()),
-                            access: PathAccess::ReadWrite,
-                        },
-                    )],
+        .define_path(HostPathDeclaration {
+            root: player.id(),
+            segments: vec![HostPathSegmentDeclaration::Virtual(
+                HostVirtualSegmentDeclaration {
+                    name: "identity".into(),
+                    result: Ty::Host(player.id()),
                     access: PathAccess::ReadWrite,
-                    schema_epoch: 3,
                 },
-                &Default::default(),
-            )
-            .unwrap(),
-        )
+            )],
+            access: PathAccess::ReadWrite,
+            schema_epoch: 3,
+        })
         .unwrap();
     let preview = builder
-        .define_path(
-            DefinitionMetadata::checked(
-                player.definitions().clone(),
-                HostPathDeclaration {
-                    root: player.id(),
-                    segments: vec![HostPathSegmentDeclaration::Virtual(
-                        HostVirtualSegmentDeclaration {
-                            name: "preview".into(),
-                            result: Ty::Host(player.id()),
-                            access: PathAccess::ReadOnly,
-                        },
-                    )],
+        .define_path(HostPathDeclaration {
+            root: player.id(),
+            segments: vec![HostPathSegmentDeclaration::Virtual(
+                HostVirtualSegmentDeclaration {
+                    name: "preview".into(),
+                    result: Ty::Host(player.id()),
                     access: PathAccess::ReadOnly,
-                    schema_epoch: 3,
                 },
-                &Default::default(),
-            )
-            .unwrap(),
-        )
+            )],
+            access: PathAccess::ReadOnly,
+            schema_epoch: 3,
+        })
         .unwrap();
     builder
         .bind_path(

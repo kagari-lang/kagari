@@ -83,12 +83,11 @@ impl References {
 
     /// Writes each referenced entry once in module/category/slot order.
     ///
-    /// The program and retained definition context must belong to the same verified
-    /// artifact used for collection. Stops on the first writer error; never flushes.
+    /// Use the same program as collection. Stops on the first writer error; never flushes.
     pub(crate) fn write(
         &self,
         writer: &mut impl Write,
-        context: &DisplayContext<'_>,
+        context: &DisplayContext,
         resolution: &Resolution<'_>,
     ) -> io::Result<()> {
         let mut current_module = None;

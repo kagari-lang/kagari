@@ -3,9 +3,7 @@ use crate::{
     closure::ClosureMode,
     error::RuntimeErrorKind,
     executor::Executor,
-    module::{
-        ExecutableModule, VerifiedProgram, admission::DefinitionAdmission, dispatch::CallRouteKind,
-    },
+    module::{ExecutableModule, VerifiedProgram, dispatch::CallRouteKind},
     native::{
         binding::{Codec, NativeBinding},
         builder::ModuleBuilder,
@@ -26,10 +24,7 @@ use kagari_bytecode::{
     program::verified::VerifiedBytecodeProgram,
     source_package::VerifiedSourcePackage,
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, map::DefinitionContext, scoped::DefinitionReferences},
-};
+use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{
@@ -105,10 +100,9 @@ fn available(query: SourceQuery) -> FunctionSource {
 }
 
 #[test]
-fn source_only_inventory_imports_without_reverification_and_honors_cancellation() {
+fn source_locators_attach_without_reverification_or_emitting_unused_bodies() {
     let text = "mod spare { struct Ghost {} fn unused<T>(x: T) -> T { x } } pub fn value() -> i32 { 1 } fn main() {}";
     let (bytecode, package) = compiled(text, None);
-    let product = bytecode.product_identity();
     let code = VerifiedProgram::from_bytecode(bytecode);
     let cancel = CancellationToken::default();
     let attached = code
@@ -121,32 +115,6 @@ fn source_only_inventory_imports_without_reverification_and_honors_cancellation(
             .iter()
             .zip(attached.modules())
             .all(|(a, b)| Arc::ptr_eq(a, b))
-    );
-    let context = DefinitionContext::new().unwrap();
-    let admission = DefinitionAdmission::prepare(&attached, &context, &cancel).unwrap();
-    let imported_package = attached.source_package().unwrap();
-    imported_package
-        .records()
-        .visit_definition_ids(
-            &mut |id| {
-                let mapped = admission.runtime_id(*id).unwrap();
-                let original = attached.definitions().resolve(*id).unwrap();
-                let local = admission.target().resolve(mapped).unwrap();
-                assert_eq!(original.to_name(), local.to_name());
-                assert_eq!(admission.product_id(mapped), Some(*id));
-                Ok(())
-            },
-            &cancel,
-        )
-        .unwrap();
-    assert!(
-        package
-            .for_product(
-                product,
-                &DefinitionContext::new().unwrap().snapshot(),
-                &cancel
-            )
-            .is_err()
     );
     let rebound = attached
         .clone()
@@ -171,22 +139,26 @@ fn source_only_inventory_imports_without_reverification_and_honors_cancellation(
             .resolve_source_declaration(&program, locator)
             .unwrap();
     }
+    let unused = declaration(&snapshot, "unused");
+    assert!(
+        available(snapshot.function(&unused))
+            .text
+            .contains("fn unused<T>")
+    );
+    let owner = runtime.select_program(&program).unwrap();
+    assert!(
+        owner
+            .members()
+            .all(|member| member.bytecode.functions.iter().all(|body| {
+                body.identity
+                    .as_ref()
+                    .is_none_or(|identity| &identity.declaration != unused.path())
+            }))
+    );
     let cancelled = CancellationToken::default();
     cancelled.cancel();
     assert_eq!(
         code.with_source_package(package.clone(), &cancelled)
-            .unwrap_err()
-            .kind(),
-        RuntimeErrorKind::Cancelled
-    );
-    assert_eq!(
-        DefinitionAdmission::prepare(&attached, &context, &cancelled)
-            .unwrap_err()
-            .kind(),
-        RuntimeErrorKind::Cancelled
-    );
-    assert_eq!(
-        DefinitionAdmission::prepare(&rebound, runtime.definition_context(), &cancelled)
             .unwrap_err()
             .kind(),
         RuntimeErrorKind::Cancelled
@@ -322,18 +294,10 @@ fn source_free_packages_stripping_mismatch_and_locator_authority(#[case] retaine
     } else {
         artifact
     };
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
-    let context = DefinitionContext::new().unwrap();
+    let bytes = artifact.to_bytes().unwrap();
     let verified = KbcArtifact::from_bytes(&bytes)
         .unwrap()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records()
-        .into_verified(
-            &ArtifactCompatibility::default(),
-            &context,
-            &Default::default(),
-        )
+        .into_verified(&ArtifactCompatibility::default(), &Default::default())
         .unwrap();
     let (bytecode, _, source) = verified.into_parts();
     let code = VerifiedProgram::from_bytecode(bytecode);

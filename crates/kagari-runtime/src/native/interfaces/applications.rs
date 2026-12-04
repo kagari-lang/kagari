@@ -106,7 +106,7 @@ impl ApplicationEvidence {
     ) -> NativeResult<ScopedSignature> {
         let signature = self
             .contract
-            .signature(&member.contract, &Default::default(), member.definitions())
+            .signature(&member.contract, &Default::default())
             .map_err(|_| missing())?;
         let params = signature.params;
         let result = signature.result;
@@ -140,8 +140,7 @@ impl ApplicationEvidence {
             &self.contract.operations,
             &mut protected,
         )?;
-        let mut environment =
-            EnvironmentRecord::new(self.owner.definitions(), parameters, arguments.clone())?;
+        let mut environment = EnvironmentRecord::new(&self.owner, parameters, arguments.clone())?;
         let constructions = conversion.runtime_mut().bind_constructions_in(
             execution,
             &self.owner,

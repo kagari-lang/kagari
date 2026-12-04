@@ -1,4 +1,5 @@
 //! File-local MIR call targets, aggregate fields and Host paths.
+use crate::codec::wire::wire_error;
 use crate::{
     ids::InstanceId,
     instruction::{
@@ -9,9 +10,8 @@ use kagari_abi::representation::ValueType;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::wire::{DefinitionDecoding, DefinitionEncoding},
-        wire::PortableDefinitionRef,
+        references::{DefinitionReferenceError, check_cancel},
+        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
 use kagari_contract::{
@@ -37,12 +37,12 @@ pub(crate) struct AggregateFieldRefRecord {
 
 impl AggregateFieldRefRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub(crate) fn encode(
         value: &AggregateFieldRef,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             owner: NominalTyRecord::encode(&value.owner, encoding, cancel)?,
@@ -52,12 +52,12 @@ impl AggregateFieldRefRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub(crate) fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<AggregateFieldRef, DefinitionMappingError> {
+    ) -> Result<AggregateFieldRef, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(AggregateFieldRef {
             owner: self.owner.decode(decoding, cancel)?,
@@ -79,12 +79,12 @@ pub(crate) struct PathRefRecord {
 
 impl PathRefRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub(crate) fn encode(
         value: &PathRef,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
             declaration: value
@@ -101,12 +101,12 @@ impl PathRefRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub(crate) fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<PathRef, DefinitionMappingError> {
+    ) -> Result<PathRef, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(PathRef {
             declaration: self
@@ -157,12 +157,12 @@ pub(crate) enum RuntimeHelperRecord {
 
 impl CallTargetRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub(crate) fn encode(
         value: &CallTarget,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match value {
             CallTarget::Shared(field0) => Self::Shared(Box::new(SharedCallRecord::encode(
@@ -200,12 +200,12 @@ impl CallTargetRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub(crate) fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<CallTarget, DefinitionMappingError> {
+    ) -> Result<CallTarget, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match self {
             Self::Shared(field0) => {
@@ -235,7 +235,7 @@ impl CallTargetRecord {
             Self::RuntimeHelper(RuntimeHelperRecord::DynamicCall) => {
                 CallTarget::RuntimeHelper(RuntimeHelper::DynamicCall)
             }
-            Self::RuntimeHelper(_) => return Err(DefinitionMappingError::InvalidContract),
+            Self::RuntimeHelper(_) => return Err(DefinitionReferenceError::InvalidContract),
         })
     }
 }
@@ -253,20 +253,20 @@ pub(crate) struct SourceFunctionContractRecord {
 
 impl SourceFunctionContractRecord {
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub(crate) fn encode(
         value: &SourceFunctionContract,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionMappingError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
-            declaration: encoding.reference(value.declaration)?,
+            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             arguments: value
                 .arguments
                 .iter()
                 .map(|value| {
-                    Ok::<_, DefinitionMappingError>(WireType::encode(value, encoding, cancel)?)
+                    Ok::<_, DefinitionReferenceError>(WireType::encode(value, encoding, cancel)?)
                 })
                 .collect::<Result<_, _>>()?,
             params: value.params.clone(),
@@ -275,19 +275,19 @@ impl SourceFunctionContractRecord {
     }
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
+    /// The caller verifies declaration membership and semantic contracts separately.
     pub(crate) fn decode(
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<SourceFunctionContract, DefinitionMappingError> {
+    ) -> Result<SourceFunctionContract, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(SourceFunctionContract {
-            declaration: decoding.resolve(self.declaration)?,
+            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             arguments: self
                 .arguments
                 .into_iter()
-                .map(|value| Ok::<_, DefinitionMappingError>(value.decode(decoding, cancel)?))
+                .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                 .collect::<Result<_, _>>()?,
             params: self.params,
             return_type: self.return_type,

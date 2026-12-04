@@ -19,8 +19,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity,
-        definition::{DefinitionId as DeclarationName, DefinitionSegment},
-        metadata::DefinitionMetadata,
+        definition::{DefinitionId, DefinitionSegment},
     },
 };
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
@@ -53,12 +52,13 @@ fn verified_provider_projection_seals_only_selected_authored_targets() {
         assert_eq!(error.kind(), RuntimeErrorKind::MetadataConflict);
         assert!(error.to_string().contains(reason), "{error}");
     }
-    assert!(
-        program
-            .definitions()
-            .lookup(&path(&foreign, &[(DefinitionKind::Function, "answer", 0)]))
-            .is_some()
-    );
+    let foreign_function = path(&foreign, &[(DefinitionKind::Function, "answer", 0)]);
+    assert!(program.program().modules.iter().any(|module| {
+        module
+            .native_declarations
+            .iter()
+            .any(|declaration| declaration.declaration == foreign_function)
+    }));
     let (catalog, targets) =
         DeclarationCatalog::from_verified_provider_modules(&program, [&owner], &cancel).unwrap();
     assert!(catalog.named_type(&foreign, "Foreign").is_err());
@@ -76,7 +76,7 @@ fn verified_provider_projection_seals_only_selected_authored_targets() {
             (DefinitionKind::Method, "read", 0),
         ],
     );
-    let placement = program.definitions().lookup(&inherited).unwrap();
+    let placement = inherited.clone();
     assert!(
         program
             .program()
@@ -145,10 +145,7 @@ fn verified_provider_projection_seals_only_selected_authored_targets() {
         let metadata = targets
             .remove(&path)
             .unwrap_or_else(|| panic!("missing {path:?}"));
-        let id = metadata.records().declaration;
-        assert_eq!(metadata.definitions().lookup(&path), Some(id));
-        assert_eq!(program.definitions().lookup(&path), Some(id));
-        assert_ne!(catalog.definitions().lookup(&path).unwrap(), id);
+        assert_eq!(metadata.declaration, path);
         (
             metadata,
             PendingBinding::implementation(NativeBinding::new(
@@ -177,11 +174,11 @@ fn verified_provider_projection_seals_only_selected_authored_targets() {
     let [provider, unrelated] = installation.executable_modules().as_ref() else {
         panic!("both selected providers should supply evidence")
     };
-    assert_eq!(provider.records().identity, owner);
-    assert_eq!(provider.records().native_storage.len(), 1);
-    assert_eq!(provider.records().native_declarations.len(), 4);
-    assert_eq!(unrelated.records().identity, foreign);
-    assert_eq!(unrelated.records().native_declarations.len(), 1);
+    assert_eq!(provider.identity, owner);
+    assert_eq!(provider.native_storage.len(), 1);
+    assert_eq!(provider.native_declarations.len(), 4);
+    assert_eq!(unrelated.identity, foreign);
+    assert_eq!(unrelated.native_declarations.len(), 1);
     let mut runtime = installation.runtime(Default::default());
     let loaded =
         load_bytecode(&mut runtime, "verified-provider", program.into_unverified()).unwrap();
@@ -216,20 +213,19 @@ fn compile(cancel: &CancellationToken) -> VerifiedBytecodeProgram {
     let evidence = providers
         .into_iter()
         .map(|module| {
-            let definitions = module.definitions;
-            let root = definitions.lookup_root(&module.identity).unwrap();
-            let records = ExecutableModule {
+            let root = DefinitionId::root(module.identity.clone()).unwrap();
+            ExecutableModule {
                 identity: module.identity,
                 native_declarations: module
                     .native_signatures
                     .into_iter()
                     .map(|function| {
-                        let CallableImplementation::Native(declaration) = function.implementation
+                        let CallableImplementation::Native(declaration) = &function.implementation
                         else {
                             panic!("expected Native signature")
                         };
                         NativeDeclaration {
-                            declaration,
+                            declaration: declaration.clone(),
                             function,
                             path_operation: None,
                             concrete_result: None,
@@ -242,38 +238,31 @@ fn compile(cancel: &CancellationToken) -> VerifiedBytecodeProgram {
                     .into_iter()
                     .filter(|ty| matches!(ty.kind, TypeDefKind::NativeStorage(_)))
                     .map(|definition| TypeDeclaration {
-                        declaration: definitions
-                            .lookup_child(
-                                root,
-                                definition.kind.definition_kind(),
-                                &definition.name,
-                                0,
-                            )
+                        declaration: root
+                            .child(definition.kind.definition_kind(), &definition.name, 0)
                             .unwrap(),
                         definition,
                     })
                     .collect(),
                 host_schemas: vec![],
                 host_paths: vec![],
-            };
-            DefinitionMetadata::checked(definitions.clone(), records, cancel).unwrap()
+            }
         })
         .collect::<Vec<_>>();
     let evidence = evidence
         .iter()
-        .map(|records| (&records.records().identity, records))
+        .map(|records| (&records.identity, records))
         .collect::<Vec<_>>();
     let admitted =
         CheckedCompilation::from_program_with_provider_evidence(&checked, &evidence, cancel)
             .unwrap();
     let mir = lower_program_to_mir(&admitted, &Default::default()).unwrap();
     let program = lower_program_to_bytecode(&mir, cancel).unwrap();
-    VerifiedBytecodeProgram::from_metadata(round_trip_bytecode(program.into_unverified()), cancel)
-        .unwrap()
+    VerifiedBytecodeProgram::new(round_trip_bytecode(program.into_unverified()), cancel).unwrap()
 }
 
-fn path(owner: &ModuleIdentity, segments: &[(DefinitionKind, &str, u32)]) -> DeclarationName {
-    DeclarationName::from_segments(
+fn path(owner: &ModuleIdentity, segments: &[(DefinitionKind, &str, u32)]) -> DefinitionId {
+    DefinitionId::from_segments(
         owner.clone(),
         segments
             .iter()

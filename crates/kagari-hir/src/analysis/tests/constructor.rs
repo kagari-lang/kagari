@@ -25,12 +25,8 @@ fn struct_update_facts_remap_rebase_and_invalidate_with_their_base_and_fields() 
         .unwrap();
     let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
-    let authoring = old
-        .file(file)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let facts = authoring.records().facts();
+    let authoring = old.file(file).unwrap().to_unverified();
+    let facts = authoring.facts();
     let DeclarationId::Definition(owner) = &facts
         .declarations
         .iter()
@@ -40,7 +36,7 @@ fn struct_update_facts_remap_rebase_and_invalidate_with_their_base_and_fields() 
     else {
         panic!("function declaration");
     };
-    let owner = *owner;
+    let owner = owner.clone();
     let body = db
         .body(
             with_standard_sources(sources.snapshot()),
@@ -81,26 +77,23 @@ fn struct_update_facts_remap_rebase_and_invalidate_with_their_base_and_fields() 
             &Default::default(),
         )
         .unwrap();
-    let path = body.definitions().resolve(owner).unwrap().to_name();
+    let path = owner.clone();
     let fresh_owner = declarations
         .file(file)
         .unwrap()
         .declarations()
-        .definitions()
-        .lookup(&path)
+        .canonical_source_name(&path)
         .unwrap();
     let fresh = fresh_db
         .body(
             with_standard_sources(sources.snapshot()),
-            &fresh_owner,
+            fresh_owner,
             &Default::default(),
         )
         .unwrap()
         .unwrap();
     current.type_table().assert_same_source_facts(
-        current.definitions(),
         fresh.type_table(),
-        fresh.definitions(),
         current.lowered().module.nodes.arena(),
         fresh.lowered().module.nodes.arena(),
     );
@@ -126,12 +119,8 @@ fn struct_update_facts_remap_rebase_and_invalidate_with_their_base_and_fields() 
         );
     }
     let rebased = analyze(&mut db, &sources);
-    let authoring = rebased
-        .file(file)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let facts = authoring.records().facts();
+    let authoring = rebased.file(file).unwrap().to_unverified();
+    let facts = authoring.facts();
     for (id, _) in facts.lowered.module.nodes.expressions() {
         if let Some(target) = facts.typed.type_table.struct_init(id) {
             let field = facts.aggregates.field(&target.base_fields[0]).unwrap();
@@ -159,12 +148,8 @@ fn independent_body_queries_rebase_constructor_targets_and_invalidate_payload_ch
         .unwrap();
     let mut db = AnalysisDatabase::default();
     let old = analyze(&mut db, &sources);
-    let authoring_old_facts = old
-        .file(file)
-        .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
-    let old_facts = authoring_old_facts.records().facts();
+    let authoring_old_facts = old.file(file).unwrap().to_unverified();
+    let old_facts = authoring_old_facts.facts();
     let DeclarationId::Definition(owner) = &old_facts
         .declarations
         .iter()
@@ -214,26 +199,23 @@ fn independent_body_queries_rebase_constructor_targets_and_invalidate_payload_ch
             &Default::default(),
         )
         .unwrap();
-    let query = body.definitions().resolve(*owner).unwrap().to_name();
+    let query = owner.clone();
     let fresh_owner = fresh_declarations
         .file(file)
         .unwrap()
         .declarations()
-        .definitions()
-        .lookup(&query)
+        .canonical_source_name(&query)
         .unwrap();
     let fresh = fresh_db
         .body(
             with_standard_sources(sources.snapshot()),
-            &fresh_owner,
+            fresh_owner,
             &Default::default(),
         )
         .unwrap()
         .unwrap();
     current.type_table().assert_same_source_facts(
-        current.definitions(),
         fresh.type_table(),
-        fresh.definitions(),
         current.lowered().module.nodes.arena(),
         fresh.lowered().module.nodes.arena(),
     );

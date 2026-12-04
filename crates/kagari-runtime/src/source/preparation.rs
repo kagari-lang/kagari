@@ -21,31 +21,26 @@ impl ProgramSourceSnapshot {
                 .records()
                 .declarations
                 .iter()
-                .map(|record| (record.declaration, Some(record.kind)))
+                .map(|record| (record.declaration.clone(), Some(record.kind)))
                 .collect(),
             None => program
                 .update_evidence()
                 .sources
                 .iter()
-                .map(|source| (source.declaration, None))
+                .map(|source| (source.declaration.clone(), None))
                 .collect(),
         };
         let mut declarations = Vec::with_capacity(records.len());
         let mut indices = HashMap::with_capacity(records.len());
         for (index, (id, _)) in records.iter().enumerate() {
             indices
-                .entry(scope.stable_declaration(*id)?)
+                .entry(scope.stable_declaration(id)?)
                 .and_modify(|index| *index = None)
                 .or_insert(Some(index));
         }
         let mut changes = Vec::with_capacity(records.len());
         for (index, (id, kind)) in records.into_iter().enumerate() {
-            let stable = scope.stable_declaration(id)?;
-            let path = scope
-                .definitions()
-                .resolve(id)
-                .map_err(|error| RuntimeError::module_validation(error.to_string()))?
-                .to_name();
+            let stable = scope.stable_declaration(&id)?;
 
             let change = previous
                 .and_then(|old| {
@@ -74,7 +69,7 @@ impl ProgramSourceSnapshot {
                     stable,
                     index,
                     ambiguous: indices[&stable].is_none(),
-                    path,
+                    path: id,
                     kind,
                 }),
             });

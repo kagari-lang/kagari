@@ -21,7 +21,6 @@ pub(super) fn lower(
 ) -> Result<(Visibility, TypeDeclaration), MirLoweringError> {
     let headers = module.headers();
     let environment = module.environment();
-    let definitions = environment.definitions();
     let catalog = environment.aggregates();
     let identity = |name| {
         environment
@@ -33,7 +32,7 @@ pub(super) fn lower(
             let item = &headers.structs[id.index()];
             let declaration = identity(ResolvedName::Struct(id));
             let signature = catalog
-                .structure(&declaration)
+                .structure(declaration)
                 .expect("admitted struct contract");
             (
                 declaration,
@@ -42,7 +41,7 @@ pub(super) fn lower(
                     name: item.name.clone(),
                     kind: TypeDefKind::Struct,
                     generic_params: abi_parameters(&signature.generic_params),
-                    bounds: checked_bounds(catalog, definitions, &signature.bounds),
+                    bounds: checked_bounds(catalog, &signature.bounds),
                     fields: signature
                         .fields
                         .iter()
@@ -62,7 +61,7 @@ pub(super) fn lower(
             let item = &headers.enums[id.index()];
             let declaration = identity(ResolvedName::Enum(id));
             let signature = catalog
-                .enumeration(&declaration)
+                .enumeration(declaration)
                 .expect("admitted enum contract");
             (
                 declaration,
@@ -71,7 +70,7 @@ pub(super) fn lower(
                     name: item.name.clone(),
                     kind: TypeDefKind::Enum,
                     generic_params: abi_parameters(&signature.generic_params),
-                    bounds: checked_bounds(catalog, definitions, &signature.bounds),
+                    bounds: checked_bounds(catalog, &signature.bounds),
                     fields: Vec::new(),
                     variants: signature
                         .variants
@@ -94,28 +93,21 @@ pub(super) fn lower(
             let item = &headers.native_types[id.index()];
             let declaration = identity(ResolvedName::NativeType(id));
             let signature = catalog
-                .native_type(&declaration)
+                .native_type(declaration)
                 .expect("admitted native type contract");
             let definition = if signature.is_host {
                 let schema = module
                     .registered_host_schemas()
                     .iter()
-                    .find(|schema| schema.declaration == declaration)
-                    .ok_or_else(|| {
-                        MirLoweringError::MissingHostDeclaration(
-                            definitions
-                                .resolve(declaration)
-                                .expect("admitted Host identity")
-                                .to_name(),
-                        )
-                    })?;
+                    .find(|schema| &schema.declaration == declaration)
+                    .ok_or_else(|| MirLoweringError::MissingHostDeclaration(declaration.clone()))?;
                 schema.definition.clone()
             } else {
                 TypeDef {
                     name: item.name.clone(),
-                    kind: native_representation(declaration, definitions),
+                    kind: native_representation(declaration),
                     generic_params: abi_parameters(&signature.generic_params),
-                    bounds: checked_bounds(catalog, definitions, &signature.bounds),
+                    bounds: checked_bounds(catalog, &signature.bounds),
                     fields: Vec::new(),
                     variants: Vec::new(),
                 }
@@ -127,7 +119,7 @@ pub(super) fn lower(
     Ok((
         visibility,
         TypeDeclaration {
-            declaration,
+            declaration: declaration.clone(),
             definition,
         },
     ))

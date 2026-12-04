@@ -6,9 +6,7 @@ use crate::native::{
     declarations::{FunctionDecl, MethodDecl, SelectedCall},
     types::Type,
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, definition::DefinitionId as DeclarationName,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::{declaration::TypeDefKind, ty::Ty};
 use std::{
     cell::Cell,
@@ -24,8 +22,8 @@ fn owner(name: &str) -> ModuleIdentity {
     ModuleIdentity::single_file(name)
 }
 
-fn contract_path() -> DeclarationName {
-    DeclarationName::root(owner("contracts"))
+fn contract_path() -> DefinitionId {
+    DefinitionId::root(owner("contracts"))
         .unwrap()
         .child(DefinitionKind::Trait, "Measure", 0)
         .unwrap()
@@ -60,14 +58,10 @@ fn configured_function_adopts_forward_facts_and_transfers_only_pending_preparati
                     .implementation_with_send(move |view| {
                         prepared.fetch_add(1, Ordering::SeqCst);
                         let declaration = view.declaration();
-                        let function = &declaration.records().function;
-                        assert_eq!(
-                            function.generic_params[0].owner,
-                            declaration.records().declaration
-                        );
+                        let function = &declaration.function;
+                        assert_eq!(function.generic_params[0].owner, declaration.declaration);
                         assert_eq!(function.params[0].ty, function.generic_params[0].as_type());
-                        let [required] = declaration.records().callable_requirements.as_slice()
-                        else {
+                        let [required] = declaration.callable_requirements.as_slice() else {
                             panic!("one selected slot")
                         };
                         assert_eq!(required.receiver, function.params[0].ty);
@@ -85,7 +79,7 @@ fn configured_function_adopts_forward_facts_and_transfers_only_pending_preparati
             let id = module.definition(DefinitionKind::Trait, "Measure")?;
             let method =
                 module.trait_method(id, MethodDecl::instance("measure").returns(Type::u64()))?;
-            module.define_trait("Measure", 0, |contract, _| {
+            module.define_trait("Measure", 0, |contract| {
                 contract.methods.push(method);
                 Ok(())
             })?;
@@ -144,7 +138,7 @@ fn failed_configuration_does_not_publish_facts_and_same_name_can_be_retried() {
     .unwrap();
     let assembly = set.finish().unwrap();
     let snapshot = assembly.declarations();
-    let module = snapshot.modules()[0].records();
+    let module = snapshot.modules()[0].clone();
     assert_eq!(module.functions.len(), 1);
     assert!(module.functions[0].generic_params.is_empty());
     assert!(module.concrete_results.is_empty());
@@ -161,13 +155,13 @@ fn free_function_concrete_results_and_selected_calls_keep_required_proofs() {
             let id = module.definition(DefinitionKind::Trait, "Measure")?;
             let method =
                 module.trait_method(id, MethodDecl::instance("measure").returns(Type::u64()))?;
-            let measure = module.define_trait("Measure", 0, |record, _| {
+            let measure = module.define_trait("Measure", 0, |record| {
                 record.methods.push(method);
                 Ok(())
             })?;
             let selected = module.reference_method(&measure, "measure", 0)?;
-            let node = module.define_type("Node", TypeDefKind::Struct, 0, |_, _| Ok(()))?;
-            let view = module.define_trait("View", 0, |_, _| Ok(()))?;
+            let node = module.define_type("Node", TypeDefKind::Struct, 0, |_| Ok(()))?;
+            let view = module.define_trait("View", 0, |_| Ok(()))?;
             module.trait_implementation_with(0, |_| {
                 Ok(TraitImplementation {
                     receiver: node.apply([])?,
@@ -195,7 +189,7 @@ fn free_function_concrete_results_and_selected_calls_keep_required_proofs() {
                     })
                     .implementation_with(|view| {
                         assert!(matches!(
-                            view.declaration().records().concrete_result,
+                            view.declaration().concrete_result,
                             Some(Ty::Struct(_))
                         ));
                         Ok(NativeBinding::new(vec![Codec::Value], Codec::Value, |_| {

@@ -45,15 +45,10 @@ impl ProofCatalog<'_> {
         else {
             return Ok(false);
         };
-        let required = required_operations(
-            &bounds,
-            &|id| self.trait_contract(id),
-            cancel,
-            &self.definitions,
-        )?
-        .iter()
-        .map(|required| normalize_requirement(required, self, cancel))
-        .collect::<Result<Vec<_>, _>>()?;
+        let required = required_operations(&bounds, &|id| self.trait_contract(id), cancel)?
+            .iter()
+            .map(|required| normalize_requirement(required, self, cancel))
+            .collect::<Result<Vec<_>, _>>()?;
         if required.len() != operations.len()
             || required.iter().any(|required| {
                 operations
@@ -123,20 +118,16 @@ impl ProofCatalog<'_> {
         {
             return Ok(None);
         }
-        let views = interface_upcast_targets(
-            &interface,
-            &requirement.receiver,
-            cancel,
-            &self.definitions,
-            &|id| self.trait_contract(id),
-        )?;
+        let views = interface_upcast_targets(&interface, &requirement.receiver, cancel, &|id| {
+            self.trait_contract(id)
+        })?;
         if !views
             .iter()
             .any(|view| satisfies(view, &requirement.interface))
         {
             return Ok(None);
         }
-        let bounds = substitution.apply_bounds(table.bounds(), &self.definitions, cancel)?;
+        let bounds = substitution.apply_bounds(table.bounds(), cancel)?;
         for bound in &bounds {
             if !self.constraints_hold(&bound.ty, &bound.constraints, assumptions, cancel)? {
                 return Ok(None);

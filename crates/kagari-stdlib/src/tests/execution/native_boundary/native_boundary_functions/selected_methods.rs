@@ -41,7 +41,7 @@ fn selected_handles_retain_generic_default_and_static_calls_across_gc_and_reload
     let provider = checked_provider::prepare(
         namespaces::module("example", "selected").unwrap(),
         include_str!("../../../../../tests/fixtures/native/selected-read-provider.kgr"),
-        |definitions, _, signature| match signature.name.as_str() {
+        |_, signature| match signature.name.as_str() {
             "tick" => {
                 let observed = effects.clone();
                 (
@@ -56,11 +56,7 @@ fn selected_handles_retain_generic_default_and_static_calls_across_gc_and_reload
                 )
             }
             "twice" => (
-                vec![checked_provider::receiver_requirement(
-                    definitions,
-                    signature,
-                    "read",
-                )],
+                vec![checked_provider::receiver_requirement(signature, "read")],
                 PendingBinding::implementation_with_send(|view| {
                     let read = SelectedCall::at_slot(view.declaration(), 0)?;
                     Ok(NativeBinding::declared(
@@ -75,7 +71,7 @@ fn selected_handles_retain_generic_default_and_static_calls_across_gc_and_reload
             "wrong" | "capture" => {
                 let is_wrong = signature.name == "wrong";
                 let receiver = signature.generic_params[0].as_type();
-                let interface = signature.bounds[0].constraints[0].declaration;
+                let interface = &signature.bounds[0].constraints[0].declaration;
                 let members = if is_wrong {
                     &["read"][..]
                 } else {
@@ -83,14 +79,7 @@ fn selected_handles_retain_generic_default_and_static_calls_across_gc_and_reload
                 };
                 let requirements = members
                     .iter()
-                    .map(|name| {
-                        checked_provider::requirement(
-                            definitions,
-                            receiver.clone(),
-                            interface,
-                            name,
-                        )
-                    })
+                    .map(|name| checked_provider::requirement(receiver.clone(), interface, name))
                     .collect();
                 let foreign = foreign_requirement.clone();
                 let saved = retained.clone();

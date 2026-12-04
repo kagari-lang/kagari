@@ -163,8 +163,9 @@ impl<'scope, 'runtime> Variant<'scope, 'runtime> {
     ) -> NativeResult<Self> {
         let layout = cx.variant_layout(expected, value)?;
         let name = layout
-            .module()
-            .definition_name(layout.variant().declaration)
+            .variant()
+            .declaration
+            .name()
             .map(str::to_owned)
             .ok_or_else(|| RuntimeError::module_validation("enum conversion variant identity"))?;
         let fields = cx.variant_fields(&layout)?;

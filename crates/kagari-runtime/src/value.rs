@@ -26,8 +26,9 @@ impl EnumTag {
     pub fn type_name(&self) -> &str {
         match self {
             Self::Declared(layout) => layout
-                .module()
-                .definition_name(layout.layout().declaration)
+                .layout()
+                .declaration
+                .name()
                 .expect("enum declaration"),
         }
     }
@@ -35,8 +36,9 @@ impl EnumTag {
     pub fn variant_name(&self) -> &str {
         match self {
             Self::Declared(layout) => layout
-                .module()
-                .definition_name(layout.variant().declaration)
+                .variant()
+                .declaration
+                .name()
                 .expect("variant declaration"),
         }
     }

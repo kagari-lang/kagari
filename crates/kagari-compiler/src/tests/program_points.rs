@@ -1,20 +1,15 @@
 use crate::tests::common;
 use crate::tests::common::lower_root;
 use kagari_bytecode::instruction::BytecodeInstruction;
-use kagari_common::identity::map::DefinitionContext;
 use kagari_mir::{ids::BlockId, instruction::Instruction};
 use std::iter;
 
 #[test]
 fn semantic_origins_survive_selection_and_nonzero_entry_order() {
-    let context = DefinitionContext::new().unwrap();
     let checked = common::program_ok("fn main() -> i32 { var x = 0; while x < 3 { x += 1; } x }");
-    let mut raw = common::adopt(
-        &context,
-        lower_root(&checked, &Default::default())
-            .unwrap()
-            .into_unverified(),
-    );
+    let mut raw = lower_root(&checked, &Default::default())
+        .unwrap()
+        .into_unverified();
     let function = &mut raw.functions[0];
     let old_entry = function.entry;
     let new_entry = BlockId::new(function.blocks.len());
@@ -22,15 +17,12 @@ fn semantic_origins_survive_selection_and_nonzero_entry_order() {
         .blocks
         .push(function.blocks[old_entry.index()].clone());
     function.entry = new_entry;
-    let verified = common::verify_edited(&context, raw).unwrap();
+    let verified = common::verify_edited(raw).unwrap();
     let function = &verified.functions[0];
     let analysis = verified.analysis(function.id).unwrap();
     assert_eq!(analysis.block(new_entry).unwrap().start_offset(), 0);
     assert!(analysis.block(old_entry).unwrap().start_offset() > 0);
-    let bytecode = common::adopt_bytecode(
-        &context,
-        common::bytecode_with_edited_root(&checked, &verified),
-    );
+    let bytecode = common::bytecode_with_edited_root(&checked, &verified);
     let executable = &bytecode.modules[bytecode.root.index()].functions[0];
     let origins = function
         .emission_order()

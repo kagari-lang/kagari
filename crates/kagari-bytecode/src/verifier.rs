@@ -14,10 +14,7 @@ use crate::{
     verifier::operation::verify_instruction,
 };
 use kagari_abi::representation::ValueType;
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, table::DefinitionTable},
-};
+use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_contract::{
     callable::adapter::SharedAdapterWitness,
     contracts,
@@ -214,16 +211,12 @@ impl BytecodeVerificationError {
     }
 }
 
-/// Check an independent module against an already registered identity prefix.
-///
-/// Dependencies require program verification. This function validates references
-/// before semantic contracts and never extends the supplied snapshot.
+/// Check an independent module with no linked dependency scope.
 pub fn verify_module(
     module: &BytecodeModule,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<(), BytecodeVerificationError> {
-    let result = verify_module_inner(module, definitions, cancel);
+    let result = verify_module_inner(module, cancel);
     cancel
         .check()
         .map_err(|_| BytecodeVerificationError::Cancelled)?;
@@ -232,7 +225,6 @@ pub fn verify_module(
 
 fn verify_module_inner(
     module: &BytecodeModule,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<(), BytecodeVerificationError> {
     cancel
@@ -241,9 +233,9 @@ fn verify_module_inner(
     if !module.dependencies.is_empty() {
         return Err(BytecodeVerificationError::InvalidProgramGraph);
     }
-    identity::validate(&[module], definitions, cancel)?;
-    verify_module_with_program(module, None, &mut FlowBudget::new(cancel), definitions)?;
-    let mut resources = VerificationResources::new(vec![module], definitions, cancel)?;
+    verify_module_with_program(module, None, &mut FlowBudget::new(cancel))?;
+    identity::validate_local(module, cancel)?;
+    let mut resources = VerificationResources::new(vec![module], cancel)?;
     let scope = resources.scope(&[0], cancel)?;
     trait_bounds::verify_trait_bounds(0, None, &resources, &scope, cancel)?;
     Ok(())
@@ -253,13 +245,12 @@ pub(super) fn verify_module_with_program(
     module: &BytecodeModule,
     program: Option<&BytecodeProgram>,
     flow_budget: &mut FlowBudget,
-    definitions: &DefinitionTable,
 ) -> Result<Vec<Vec<AwaitLiveness>>, BytecodeVerificationError> {
     let cancel = flow_budget.cancel.clone();
     cancel
         .check()
         .map_err(|_| BytecodeVerificationError::Cancelled)?;
-    statics::verify(module, program, definitions, &cancel)?;
+    statics::verify(module, program, &cancel)?;
     let mut constants = HashSet::with_capacity(module.constants.len());
     if !module
         .constants
@@ -277,27 +268,26 @@ pub(super) fn verify_module_with_program(
         return Err(BytecodeVerificationError::InvalidPathLayout);
     }
     let path_contracts = module
-        .path_contracts(definitions)
+        .path_contracts()
         .map_err(|_| BytecodeVerificationError::InvalidPathLayout)?;
     for record in &module.paths {
         cancel
             .check()
             .map_err(|_| BytecodeVerificationError::Cancelled)?;
         if !path_contracts.iter().any(|(_, contract)| {
-            contract.fingerprint(definitions).ok() == Some(record.contract_fingerprint)
+            contract.fingerprint().ok() == Some(record.contract_fingerprint)
                 && semantic_representation(&contract.result) == record.result_ty
                 && (record.read_only || contract.access == PathAccess::ReadWrite)
         }) {
             return Err(BytecodeVerificationError::InvalidPathLayout);
         }
     }
-    verify::validate(&module.public_items, &module.identity, &cancel, definitions)
+    verify::validate(&module.public_items, &module.identity, &cancel)
         .map_err(|_| BytecodeVerificationError::InvalidPublicAbi)?;
     named_verify::validate(
         &module.named_declarations,
         &module.public_items,
         &module.identity,
-        definitions,
         &cancel,
     )
     .map_err(|error| match error {
@@ -311,60 +301,42 @@ pub(super) fn verify_module_with_program(
         &module.structures,
         &module.enumerations,
         &cancel,
-        definitions,
     )
     .map_err(|error| match error {
         LayoutValidationError::Cancelled => BytecodeVerificationError::Cancelled,
         _ => BytecodeVerificationError::InvalidPublicAbi,
     })?;
-    validate_native_declarations(
-        &module.native_declarations,
-        &module.identity,
-        definitions,
-        &cancel,
-    )
-    .map_err(|_| BytecodeVerificationError::InvalidPublicAbi)?;
+    validate_native_declarations(&module.native_declarations, &module.identity, &cancel)
+        .map_err(|_| BytecodeVerificationError::InvalidPublicAbi)?;
     host::validate_path_operations(
         &module.native_declarations,
         &module.named_declarations,
         &module.external_types,
-        definitions,
         &cancel,
     )
     .map_err(|error| match error {
         LayoutValidationError::Cancelled => BytecodeVerificationError::Cancelled,
         _ => BytecodeVerificationError::InvalidPathLayout,
     })?;
-    if !native_signatures_match(
-        &module.public_items,
-        &module.native_declarations,
-        definitions,
-    ) {
+    if !native_signatures_match(&module.public_items, &module.native_declarations) {
         return Err(BytecodeVerificationError::InvalidPublicAbi);
     }
-    verify::validate_trait_references(
-        &module.trait_references,
-        &module.identity,
-        &cancel,
-        definitions,
-    )
-    .map_err(|_| BytecodeVerificationError::InvalidPublicAbi)?;
+    verify::validate_trait_references(&module.trait_references, &module.identity, &cancel)
+        .map_err(|_| BytecodeVerificationError::InvalidPublicAbi)?;
     verify::validate_trait_contracts(
         &module.trait_contracts,
         &module.public_items,
         &module.identity,
         &cancel,
-        definitions,
     )
     .map_err(|_| BytecodeVerificationError::InvalidPublicAbi)?;
-    layout::validate_layouts(&module.structures, &cancel, definitions)
+    layout::validate_layouts(&module.structures, &cancel)
         .map_err(|_| BytecodeVerificationError::InvalidStructLayout)?;
     if !layout::struct_abi_matches(
         &module.structures,
         &module.identity,
         &module.public_items,
         &cancel,
-        definitions,
     )
     .map_err(|_| BytecodeVerificationError::Cancelled)?
     {
@@ -375,26 +347,19 @@ pub(super) fn verify_module_with_program(
         &module.identity,
         &module.public_items,
         &cancel,
-        definitions,
     )
     .map_err(|_| BytecodeVerificationError::Cancelled)?
     {
         return Err(BytecodeVerificationError::InvalidEnumLayout);
     }
-    layout::validate_enum_layouts(
-        &module.enumerations,
-        &module.structures,
-        &cancel,
-        definitions,
-    )
-    .map_err(|_| BytecodeVerificationError::InvalidEnumLayout)?;
+    layout::validate_enum_layouts(&module.enumerations, &module.structures, &cancel)
+        .map_err(|_| BytecodeVerificationError::InvalidEnumLayout)?;
     host::validate(
         &module.external_types,
         &module.public_items,
         &module.structures,
         &module.enumerations,
         &cancel,
-        definitions,
     )
     .map_err(|error| BytecodeVerificationError::InvalidHostInterface(format!("{error:?}")))?;
     if !host::references_present(
@@ -467,35 +432,30 @@ pub(super) fn verify_module_with_program(
             });
         }
         if let Some(identity) = &function.identity
-            && (!definitions.resolve(identity.declaration).is_ok_and(|view| {
-                view.module() == &module.identity
-                    && view.last().is_some_and(|part| {
-                        matches!(part.kind, DefinitionKind::Function | DefinitionKind::Method)
-                    })
-            }) || identity.arguments.iter().any(|ty| {
-                !ty.within_wire_limits() || !concrete_type_valid(ty, &cancel, definitions)
-            }) || !identities.insert(identity))
+            && (identity.declaration.module() != &module.identity
+                || !matches!(
+                    identity.declaration.kind(),
+                    Some(DefinitionKind::Function | DefinitionKind::Method)
+                )
+                || identity
+                    .arguments
+                    .iter()
+                    .any(|ty| !ty.within_wire_limits() || !concrete_type_valid(ty, &cancel))
+                || !identities.insert(identity))
         {
             return Err(BytecodeVerificationError::InvalidFunctionIdentity {
                 function: function.id,
             });
         }
-        suspensions.push(verify_function(
-            module,
-            function,
-            program,
-            flow_budget,
-            definitions,
-        )?);
+        suspensions.push(verify_function(module, function, program, flow_budget)?);
     }
     tail::verify(module, program, &cancel)?;
-    verify_interface_tables(module, definitions, &cancel)?;
+    verify_interface_tables(module, &cancel)?;
     Ok(suspensions)
 }
 
 fn verify_interface_tables(
     module: &BytecodeModule,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<(), BytecodeVerificationError> {
     let declared = module
@@ -533,7 +493,7 @@ fn verify_interface_tables(
         };
         if !table.arguments.is_empty()
             && abi
-                .instantiate(&table.arguments, &abi.generic_params, definitions)
+                .instantiate(&table.arguments, &abi.generic_params)
                 .is_none()
         {
             return Err(BytecodeVerificationError::InvalidInterfaceTable);
@@ -559,25 +519,17 @@ fn verify_interface_tables(
             cancel
                 .check()
                 .map_err(|_| BytecodeVerificationError::Cancelled)?;
-            let Some(segment) = definitions
-                .resolve(slot.method)
-                .ok()
-                .and_then(|view| view.last())
-            else {
+            let Some(name) = slot.method.name() else {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             };
-            if segment.kind != DefinitionKind::Method
-                || segment.occurrence != 0
-                || definitions.parent(slot.method).ok().flatten() != Some(trait_type.declaration)
+            if slot.method.kind() != Some(DefinitionKind::Method)
+                || slot.method.occurrence() != Some(0)
+                || slot.method.parent() != Some(&trait_type.declaration)
                 || !used.insert(&slot.method)
             {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             }
-            let Some(method) = abi
-                .methods
-                .iter()
-                .find(|method| method.name == segment.name)
-            else {
+            let Some(method) = abi.methods.iter().find(|method| method.name == name) else {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             };
             let identity = match slot.target {
@@ -589,9 +541,7 @@ fn verify_interface_tables(
                     if matches!(method.implementation, CallableImplementation::Native(_)) {
                         return Err(BytecodeVerificationError::InvalidInterfaceTable);
                     }
-                    if abi.bridge.is_some()
-                        && !bridge_method_matches(abi, slot, function, module, definitions)
-                    {
+                    if abi.bridge.is_some() && !bridge_method_matches(abi, slot, function, module) {
                         return Err(BytecodeVerificationError::InvalidInterfaceTable);
                     }
                     function
@@ -615,12 +565,10 @@ fn verify_interface_tables(
                     &import.instance
                 }
             };
-            if definitions.parent(identity.declaration).ok().flatten() != Some(abi.declaration)
-                || definitions
-                    .resolve(identity.declaration)
-                    .ok()
-                    .and_then(|view| view.last())
-                    != Some(segment)
+            if identity.declaration.parent() != Some(&abi.declaration)
+                || identity.declaration.kind() != Some(DefinitionKind::Method)
+                || identity.declaration.occurrence() != Some(0)
+                || identity.declaration.name() != Some(name)
             {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             }
@@ -661,13 +609,7 @@ fn verify_interface_tables(
                     table
                         .methods
                         .iter()
-                        .filter(|slot| {
-                            definitions
-                                .resolve(slot.method)
-                                .ok()
-                                .and_then(|view| view.last())
-                                .is_some_and(|part| part.name == method.name)
-                        })
+                        .filter(|slot| slot.method.name() == Some(method.name.as_str()))
                         .count()
                         != 1
                 })
@@ -683,7 +625,6 @@ fn bridge_method_matches(
     slot: &InterfaceMethodSlot,
     function: &BytecodeFunction,
     module: &BytecodeModule,
-    definitions: &DefinitionTable,
 ) -> bool {
     let params = function.metadata.params.len();
     let [
@@ -720,7 +661,7 @@ fn bridge_method_matches(
                 return false;
             };
             let arguments: Vec<_> = body.parameters.iter().map(GenericParam::as_type).collect();
-            let Some(applied) = table.instantiate(&arguments, &body.parameters, definitions) else {
+            let Some(applied) = table.instantiate(&arguments, &body.parameters) else {
                 return false;
             };
             let Ty::Trait(interface) = applied.trait_type else {
@@ -730,12 +671,12 @@ fn bridge_method_matches(
                 requirement: NativeCallableRequirement {
                     receiver: applied.for_type,
                     interface,
-                    member: slot.method,
+                    member: slot.method.clone(),
                     arguments: Vec::new(),
                 },
                 call: (**contract).clone(),
             };
-            let Some((generic, required, _)) = witness.template(definitions) else {
+            let Some((generic, required, _)) = witness.template() else {
                 return false;
             };
             module
@@ -781,7 +722,6 @@ fn verify_function(
     function: &BytecodeFunction,
     program: Option<&BytecodeProgram>,
     flow_budget: &mut FlowBudget,
-    definitions: &DefinitionTable,
 ) -> Result<Vec<AwaitLiveness>, BytecodeVerificationError> {
     if !matches!(
         function.instructions.last(),
@@ -810,10 +750,10 @@ fn verify_function(
             .cancel
             .check()
             .map_err(|_| BytecodeVerificationError::Cancelled)?;
-        verify_instruction(module, function, instruction, program, definitions)?;
+        verify_instruction(module, function, instruction, program)?;
     }
     let flow = flow::verify(function, flow_budget)?;
-    access::verify(module, function, program, definitions, &flow, flow_budget)?;
+    access::verify(module, function, program, &flow, flow_budget)?;
     Ok(flow.awaits)
 }
 

@@ -16,10 +16,10 @@ stdlib. `Iterable` supplies `iter`; `Iterator` supplies lazy adapters and termin
 Third-party collections can support direct `for` and `collect` with their own storage.
 Native operations require a matching installed provider, not just a declaration.
 The interpreter uses compact values and prepared execution/call/layout contracts.
-Semantic processing uses scoped DefinitionId records from registration and HIR
-through specialization, portable codecs and runtime adoption. Exact paths and
-file-local references stay at their explicit boundaries; verification, retained
-snapshots and generation-pinned execution remain separate contracts. See
+Registration, HIR, specialization and runtime linking share canonical
+`DefinitionId` names. Declaration inventories and checked dependency closures
+establish membership; the binary codecs still use file-local references. Retained
+source snapshots and generation-pinned execution remain separate contracts. See
 [definition identity ownership](architecture.md#definition-identity-ownership).
 These capabilities are foundations to reuse, not migrations to replay.
 
@@ -318,7 +318,7 @@ Development caches are disposable and distinct from explicitly exported bytecode
 or platform-specific AOT deployment products; deployment loads the selected product,
 not a guessed development cache. Input paths converge on shared runtime contracts,
 while bytecode validation and trusted native-code loading retain different checks.
-Cache units, invalidation, identity remapping, disk validation, atomic/concurrent
+Cache units, invalidation, validation, atomic/concurrent
 publication and cleanup remain undecided. This is a direction to revisit, not an
 implemented capability or an approved cache design. It does not block or expand the
 [completed compilation/startup work](#fast-compilation-and-eager-startup): the
@@ -928,10 +928,9 @@ Structure, formatting, workspace/all-target Clippy, diagnostics-feature Clippy a
 diff checks passed. Full-workspace/backend/feature/platform acceptance remains CI-only;
 these results do not close BO04/IP12/CS timing gaps or establish an end-to-end speedup.
 
-R19/R14 and R13's version-marker subfinding are resolved. The measured decision is
-to retain installation-scoped identity writers for the documented lifetime, not
-promise cheap unbounded names/snapshots. Type/layout-only holders still retain retired
-code at 1/16/128 generations; [review](review.md) keeps that R13 follow-up for a
+R19/R14 and R13's version-marker subfinding are resolved. RL03's identity-writer
+retention measurements apply to that baseline, not the current shared-name model.
+Type/layout-only holders still retain retired code at 1/16/128 generations; [review](review.md) keeps that R13 follow-up for a
 separately scoped ownership split. No session/domain or type/code migration is
 activated. The Windows AOT check used an existing process-local MSVC linker override;
 no persisted toolchain changes, push or deployment were performed.
@@ -1481,7 +1480,7 @@ locally; full workspace tests and exhaustive matrices remain CI-only.
   physical parse, exact logical location and diagnostic ownership. Pair each
   `LoweredModule` with its `SourceUnit` when indexing the graph and reuse the pair
   within that graph; keep conflict sources distinct and never share local IDs
-  across lowerings or definition tables. No second HIR or identity model is needed.
+  across lowerings. No second HIR or identity model is needed.
 
 ### Prior validation and related checkpoints
 
@@ -2153,11 +2152,12 @@ skipped-base preparation, optimizing tiers and native continuations/deoptimizati
 remain separate. Whole-old-call-graph freezing and conservative draining are not
 additional reload modes.
 
-Deferred [declaration/instance identity review](review.md#shared-declaration-identity-and-runtime-local-instance-identity)
-records the 2026-11-09 direction to share immutable declaration keys while keeping
-Runtime object, installation and host-binding authority local. Evaluate preparation/
-linking correspondence and redundant local interning separately; the current
-DefinitionAdmission model remains implemented, and no identity migration is activated.
+The [declaration/instance identity review](review.md#shared-declaration-identity-and-runtime-local-instance-identity)
+records the original direction. The [current identity model](architecture.md#definition-identity-ownership)
+shares declaration names without sharing Runtime object, installation or host-binding
+authority. [FA01](frontend-and-identity-architecture-plan.md#fa01-checkpoint--complete-cutover-and-local-acceptance)
+passed local acceptance; the full test and platform/feature matrices remain in CI.
+FA02 and later frontend changes are queued separately.
 
 The 2026-11-09 post-migration repair resolves the 24 reported SDK language
 failures. Executable recipes retain product-local IDs; operation/associated-output

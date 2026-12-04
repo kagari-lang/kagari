@@ -132,7 +132,7 @@ impl<'call> NativeCall<'call> {
         self.runtime
             .native_entries
             .storage
-            .get_id(nominal.declaration)
+            .get(&nominal.declaration)
             .cloned()
             .ok_or_else(|| {
                 RuntimeError::module_validation("native result storage is not installed")

@@ -285,8 +285,6 @@ fn read_validation_and_preparation_failures_leave_the_target_and_ledger_unchange
 
 #[test]
 fn cancellation_during_a_prepared_commit_is_observed_after_the_atomic_update() {
-    let context = DefinitionContext::new().unwrap();
-
     let mut runtime = path_mutation_runtime();
     let module_program = load_bytecode(
         &mut runtime,
@@ -296,8 +294,7 @@ fn cancellation_during_a_prepared_commit_is_observed_after_the_atomic_update() {
             root: ModuleRef::new(0),
             modules: vec![Default::default()],
         }
-        .metadata(context.snapshot(), &Default::default())
-        .unwrap(),
+        .build(),
     )
     .unwrap();
     let module = runtime.select_program(&module_program).unwrap();
@@ -488,18 +485,13 @@ fn bound_whole_path_mutates_below_val_but_a_separate_view_cannot() {
         baseline: Stats,
     }
 
-    let context = DefinitionContext::new().unwrap();
-    let player = nominal(&context, "game::Player");
-    let stats = nominal(&context, "game::Stats");
-    let field = |owner, name| {
-        HostPathSegmentDeclaration::Field(
-            context
-                .intern_child(owner, DefinitionKind::Field, name, 0)
-                .unwrap(),
-        )
+    let player = nominal("game::Player");
+    let stats = nominal("game::Stats");
+    let field = |owner: &DefinitionId, name| {
+        HostPathSegmentDeclaration::Field(owner.child(DefinitionKind::Field, name, 0).unwrap())
     };
-    let baseline = field(player, "baseline");
-    let hp = field(stats, "hp");
+    let baseline = field(&player, "baseline");
+    let hp = field(&stats, "hp");
     let mut module = ModuleBuilder::new("game", &Default::default()).unwrap();
     for (owner, name, ty, mutable, access) in [
         (
@@ -526,40 +518,26 @@ fn bound_whole_path_mutates_below_val_but_a_separate_view_cannot() {
             })
             .unwrap();
         owner
-            .field(
-                DefinitionMetadata::checked(
-                    context.snapshot(),
-                    FieldDef {
-                        name: name.into(),
-                        ty,
-                        mutable,
-                        visibility: Visibility::Public,
-                        host_policy: Some(HostFieldPolicy {
-                            readable: true,
-                            path_access: access,
-                        }),
-                    },
-                    &Default::default(),
-                )
-                .unwrap(),
-            )
+            .field(FieldDef {
+                name: name.into(),
+                ty,
+                mutable,
+                visibility: Visibility::Public,
+                host_policy: Some(HostFieldPolicy {
+                    readable: true,
+                    path_access: access,
+                }),
+            })
             .unwrap();
         owner.finish().unwrap();
     }
     let path = module
-        .define_path(
-            DefinitionMetadata::checked(
-                context.snapshot(),
-                HostPathDeclaration {
-                    root: player,
-                    segments: vec![baseline.clone(), hp],
-                    access: PathAccess::ReadWrite,
-                    schema_epoch: 0,
-                },
-                &Default::default(),
-            )
-            .unwrap(),
-        )
+        .define_path(HostPathDeclaration {
+            root: player,
+            segments: vec![baseline.clone(), hp],
+            access: PathAccess::ReadWrite,
+            schema_epoch: 0,
+        })
         .unwrap();
     let state = Arc::new(Mutex::new(Player {
         baseline: Stats { hp: 10 },
@@ -598,7 +576,6 @@ fn bound_whole_path_mutates_below_val_but_a_separate_view_cannot() {
     assert_eq!(state.lock().unwrap().baseline.hp, 20);
     let prefix = runtime
         .register_host_path_descriptor(HostPathDescriptorRegistration {
-            definitions: context.snapshot(),
             root_type: player,
             result_type: stats,
             segments: vec![baseline],
@@ -886,7 +863,6 @@ fn path_execution_uses_installed_descriptor() {
         .unwrap();
     let descriptor_id = runtime
         .register_host_path_descriptor(HostPathDescriptorRegistration {
-            definitions: runtime.host().definitions(),
             root_type: player_id,
             result_type: i32_id,
             segments: vec![HostPathSegmentDeclaration::Field(host_field(

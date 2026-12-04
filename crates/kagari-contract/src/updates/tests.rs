@@ -1,3 +1,4 @@
+use kagari_common::identity::wire::PortableDefinitionTable;
 mod correspondence;
 mod initializers;
 mod native;
@@ -30,8 +31,7 @@ use bincode::{DefaultOptions, Options};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, ModuleIdentity, map::DefinitionContext, scoped::DefinitionReferences,
-        table::DefinitionId,
+        DefinitionKind, ModuleIdentity, definition::DefinitionId, references::DefinitionReferences,
     },
 };
 use kagari_types::{
@@ -40,21 +40,17 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
 };
+use std::collections::HashSet;
 
 struct Fixture {
-    context: DefinitionContext,
     root: DefinitionId,
     cancel: CancellationToken,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let context = DefinitionContext::new().unwrap();
-        let root = context
-            .intern_root(&ModuleIdentity::single_file("update.kgr"))
-            .unwrap();
+        let root = DefinitionId::root(ModuleIdentity::single_file("update.kgr")).unwrap();
         Self {
-            context,
             root,
             cancel: CancellationToken::default(),
         }
@@ -62,10 +58,7 @@ impl Fixture {
 
     fn identity(&self, name: &str) -> ConcreteFunctionIdentity {
         ConcreteFunctionIdentity {
-            declaration: self
-                .context
-                .intern_child(self.root, DefinitionKind::Function, name, 0)
-                .unwrap(),
+            declaration: self.root.child(DefinitionKind::Function, name, 0).unwrap(),
             arguments: vec![],
         }
     }
@@ -73,7 +66,7 @@ impl Fixture {
     fn body(&self, name: &str, calls: Vec<CallRequirement>) -> BodyRecord {
         let origin = self.identity(name);
         BodyRecord {
-            classification: BodyClassification::Named(origin.declaration),
+            classification: BodyClassification::Named(origin.declaration.clone()),
             requirement: BodyRequirement {
                 origin,
                 generic: None,
@@ -108,7 +101,7 @@ impl Fixture {
             vec![CallRequirement::Direct(helper.requirement.origin.clone())],
         );
         let sources = vec![SourceRecord {
-            declaration: hash.requirement.origin.declaration,
+            declaration: hash.requirement.origin.declaration.clone(),
             generic: None,
             tokens: vec![],
             inputs: vec![],
@@ -138,10 +131,10 @@ impl Fixture {
 
     fn initializer_evidence(&self) -> UpdateEvidence {
         let mut evidence = self.evidence();
-        let declaration = evidence.sources[0].declaration;
-        evidence
-            .initializers
-            .push(StaticInitializer { declaration });
+        let declaration = evidence.sources[0].declaration.clone();
+        evidence.initializers.push(StaticInitializer {
+            declaration: declaration.clone(),
+        });
         evidence.sources[0].tokens = vec![SourceToken {
             kind: 1,
             text: "helper".into(),
@@ -154,8 +147,14 @@ impl Fixture {
         evidence
     }
 
+    fn direct_declarations(&self) -> HashSet<DefinitionId> {
+        ["hash", "helper", "handler"]
+            .map(|name| self.identity(name).declaration)
+            .into()
+    }
+
     fn catalog(&self) -> ProofCatalog<'static> {
-        ProofCatalog::new(vec![], [], [], [], &self.context.snapshot(), &self.cancel).unwrap()
+        ProofCatalog::new(vec![], [], [], [], &self.cancel).unwrap()
     }
 
     fn budget(&self) -> Budget<'_> {
@@ -245,7 +244,7 @@ fn missing_unused_body_is_not_an_empty_certificate() {
     let sources: Vec<_> = old
         .sources
         .iter()
-        .map(|record| record.declaration)
+        .map(|record| record.declaration.clone())
         .collect();
     let bodies: Vec<_> = old
         .bodies
@@ -259,17 +258,12 @@ fn missing_unused_body_is_not_an_empty_certificate() {
         initializers: &old.initializers,
         selections: &old.selections,
     };
-    validate_inventory(&old, &inventory, &f.context.snapshot(), &mut f.budget()).unwrap();
+    validate_inventory(&old, &inventory, &mut f.budget()).unwrap();
     let mut candidate = old.clone();
     let missing = candidate.bodies.pop().unwrap().requirement.origin;
     candidate.targets.pop();
     assert_eq!(
-        validate_inventory(
-            &candidate,
-            &inventory,
-            &f.context.snapshot(),
-            &mut f.budget()
-        ),
+        validate_inventory(&candidate, &inventory, &mut f.budget()),
         Err(UpdateError::MissingBody(missing))
     );
 }
@@ -283,9 +277,9 @@ fn old_only_demand_requires_candidate_specialization_and_union_keeps_old_edges()
     candidate.bodies[2].requirement.calls.clear();
     let history = publication_demands(&old, &mut f.budget()).unwrap();
     let next = publication_demands(&candidate, &mut f.budget()).unwrap();
-    let union = union_demands(&history, &next, &f.context.snapshot(), &mut f.budget()).unwrap();
+    let union = union_demands(&history, &next, &mut f.budget()).unwrap();
     assert_eq!(
-        union_demands(&union, &next, &f.context.snapshot(), &mut f.budget()).unwrap(),
+        union_demands(&union, &next, &mut f.budget()).unwrap(),
         union
     );
     check_coverage(&union, &coverage(&candidate), &f.catalog(), &mut f.budget()).unwrap();
@@ -302,7 +296,7 @@ fn substitution_closes_old_shared_body_calls_without_compiling() {
     let mut candidate = f.evidence();
     let mut shared = f.body("shared", vec![]);
     let parameter = GenericParam {
-        owner: shared.requirement.origin.declaration,
+        owner: shared.requirement.origin.declaration.clone(),
         position: 0,
     };
     shared.requirement.generic = Some(GenericBody {
@@ -360,13 +354,13 @@ fn bounded_wire_roundtrip_and_correspondence_do_not_depend_on_process_ids() {
     original
         .visit_definition_ids(
             &mut |id| {
-                references.push(*id);
+                references.push(id.clone());
                 Ok(())
             },
             &f.cancel,
         )
         .unwrap();
-    let encoding = f.context.snapshot().encode(references).unwrap();
+    let encoding = PortableDefinitionTable::encode(&references).unwrap();
     let record = UpdateEvidenceRecord::encode(&original, &encoding, &mut f.budget()).unwrap();
     let codec = DefaultOptions::new()
         .with_fixint_encoding()
@@ -376,15 +370,11 @@ fn bounded_wire_roundtrip_and_correspondence_do_not_depend_on_process_ids() {
     let record: UpdateEvidenceRecord = codec.deserialize(&bytes).unwrap();
     let decoding = encoding.table.decode().unwrap();
     let decoded = record.decode(&decoding, &mut f.budget()).unwrap();
-    let mut correspondence = DeclarationCorrespondence::new().unwrap();
-    let old = correspondence
-        .import(&original, [], &f.context.snapshot(), &f.cancel)
-        .unwrap();
-    let new = correspondence
-        .import(&decoded, [], &decoding.table, &f.cancel)
-        .unwrap();
-    assert_eq!(old.records(), new.records());
-    compare_initializers(old.records(), new.records(), &mut f.budget()).unwrap();
+    let mut correspondence = DeclarationCorrespondence::new();
+    let old = correspondence.import(&original, [], &f.cancel).unwrap();
+    let new = correspondence.import(&decoded, [], &f.cancel).unwrap();
+    assert_eq!(old, new);
+    compare_initializers(&old, &new, &mut f.budget()).unwrap();
     let invalid = u64::MAX.to_le_bytes();
     assert!(codec.deserialize::<UpdateEvidenceRecord>(&invalid).is_err());
 }
@@ -394,10 +384,7 @@ fn dynamic_coverage_includes_each_candidate_receiver_and_never_uses_old_bodies()
     let f = Fixture::new();
     let mut candidate = f.evidence();
     let interface = NominalTy {
-        declaration: f
-            .context
-            .intern_child(f.root, DefinitionKind::Trait, "Read", 0)
-            .unwrap(),
+        declaration: f.root.child(DefinitionKind::Trait, "Read", 0).unwrap(),
         arguments: vec![],
         associated_types: Default::default(),
     };
@@ -467,12 +454,12 @@ fn native_callback_absence_is_not_sealed_no_reentry_evidence() {
     let declaration = NativeDeclaration {
         path_operation: None,
         concrete_result: None,
-        declaration: native.instance.declaration,
+        declaration: native.instance.declaration.clone(),
         function: FnDecl {
             name: "native".into(),
             host_policy: None,
             method_policy: MethodPolicy::default(),
-            implementation: CallableImplementation::Native(native.binding),
+            implementation: CallableImplementation::Native(native.binding.clone()),
             generic_params: vec![],
             bounds: vec![],
             params: vec![],
@@ -480,15 +467,7 @@ fn native_callback_absence_is_not_sealed_no_reentry_evidence() {
         },
         callable_requirements: vec![],
     };
-    let catalog = ProofCatalog::new(
-        vec![],
-        [],
-        [],
-        [&declaration],
-        &f.context.snapshot(),
-        &f.cancel,
-    )
-    .unwrap();
+    let catalog = ProofCatalog::new(vec![], [], [], [&declaration], &f.cancel).unwrap();
     let unproved = [NativeClosure {
         import: &native,
         callbacks: None,
@@ -542,15 +521,12 @@ fn limits_and_cancellation_fail_instead_of_truncating() {
         publication_demands(&evidence, &mut budget),
         Err(UpdateError::LimitExceeded)
     );
-    let encoding = f
-        .context
-        .snapshot()
-        .encode([
-            f.identity("hash").declaration,
-            f.identity("helper").declaration,
-            f.identity("handler").declaration,
-        ])
-        .unwrap();
+    let encoding = PortableDefinitionTable::encode(&[
+        f.identity("hash").declaration,
+        f.identity("helper").declaration,
+        f.identity("handler").declaration,
+    ])
+    .unwrap();
     let mut budget = Budget::new(
         Limits {
             bytes: 1,
@@ -573,7 +549,7 @@ fn limits_and_cancellation_fail_instead_of_truncating() {
     )
     .unwrap();
     assert_eq!(
-        union_demands(&envelope, &envelope, &f.context.snapshot(), &mut budget),
+        union_demands(&envelope, &envelope, &mut budget),
         Err(UpdateError::LimitExceeded)
     );
     let mut too_wide = evidence.clone();

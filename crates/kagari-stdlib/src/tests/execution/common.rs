@@ -9,45 +9,27 @@ use kagari_runtime::{
 };
 
 use kagari_bytecode::{artifact::KbcArtifact, program::BytecodeProgram};
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
 use kagari_compiler::source::lower::instances::MirLoweringOptions;
 
-/// Exercise the actual source-free codec and loader validation with a fresh receiving context.
-pub fn round_trip_bytecode(
-    program: DefinitionMetadata<BytecodeProgram>,
-) -> DefinitionMetadata<BytecodeProgram> {
-    let context = DefinitionContext::new().unwrap();
-    let program = program
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
+/// Exercise the actual source-free codec and loader validation on decoded records.
+pub fn round_trip_bytecode(program: BytecodeProgram) -> BytecodeProgram {
     let artifact =
-        KbcArtifact::from_program(program, Default::default(), &context, &Default::default())
-            .unwrap();
-    let encoded = artifact.to_bytes(&context.snapshot()).unwrap();
-    let decoded = KbcArtifact::from_bytes(&encoded).unwrap();
-    let receiver = DefinitionContext::new().unwrap();
-    let decoded = decoded
-        .import_into(&receiver, &Default::default())
-        .unwrap()
-        .into_records();
+        KbcArtifact::from_program(program, Default::default(), &Default::default()).unwrap();
+    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     decoded
-        .validate_for_loader(&Default::default(), &receiver, &Default::default())
+        .validate_for_loader(&Default::default(), &Default::default())
         .unwrap();
-    DefinitionMetadata::checked(receiver.snapshot(), decoded.program, &Default::default()).unwrap()
+    decoded.program
 }
 
-pub fn load_bytecode_program(
-    name: &str,
-    program: DefinitionMetadata<BytecodeProgram>,
-) -> (Runtime, InstalledProgram) {
+pub fn load_bytecode_program(name: &str, program: BytecodeProgram) -> (Runtime, InstalledProgram) {
     load_bytecode_program_with_runtime(standard_runtime(Default::default()), name, program)
 }
 
 pub fn load_bytecode_program_with_runtime(
     mut runtime: Runtime,
     name: &str,
-    program: DefinitionMetadata<BytecodeProgram>,
+    program: BytecodeProgram,
 ) -> (Runtime, InstalledProgram) {
     let loaded = load_bytecode(&mut runtime, name, program).expect("test program should load");
     (runtime, loaded)
@@ -79,11 +61,11 @@ pub fn output_runtime(
 }
 
 /// Compile against `std::io` without giving the receiving Runtime the producer's sink.
-pub fn compile_print_test_bytecode(source_text: &str) -> DefinitionMetadata<BytecodeProgram> {
+pub fn compile_print_test_bytecode(source_text: &str) -> BytecodeProgram {
     authored_standard::compile("test.kgr", source_text, true, &Default::default()).into_unverified()
 }
 
-pub fn compile_test_bytecode(source_text: &str) -> DefinitionMetadata<BytecodeProgram> {
+pub fn compile_test_bytecode(source_text: &str) -> BytecodeProgram {
     compile_test_bytecode_with_options(source_text, &Default::default())
 }
 
@@ -95,6 +77,6 @@ pub fn standard_runtime(config: RuntimeConfig) -> Runtime {
 pub fn compile_test_bytecode_with_options(
     source_text: &str,
     options: &MirLoweringOptions,
-) -> DefinitionMetadata<BytecodeProgram> {
+) -> BytecodeProgram {
     authored_standard::compile("test.kgr", source_text, false, options).into_unverified()
 }

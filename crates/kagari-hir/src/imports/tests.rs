@@ -5,10 +5,7 @@ use crate::{
     lower::lower_module,
     tests::{authored_sources, with_foundation_sources},
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{PackageId, map::DefinitionContext},
-};
+use kagari_common::{cancellation::CancellationToken, identity::PackageId};
 use kagari_core_source::packaged_modules;
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -497,14 +494,7 @@ fn package_projection_resolves_rootless_imports_and_only_links_used_packages() {
         .files()
         .map(|file| lower_module(file))
         .collect::<Vec<_>>();
-    let graph = ModuleGraph::build_with_limits(
-        &lowered,
-        &DefinitionContext::new().unwrap(),
-        source.packages(),
-        &cancel,
-        None,
-    )
-    .unwrap();
+    let graph = ModuleGraph::build_with_limits(&lowered, source.packages(), &cancel, None).unwrap();
     let catalog = &graph.catalog;
     let module =
         |package: &PackageId, name: &str| ModuleIdentity::new(package.clone(), [name]).unwrap();
@@ -630,15 +620,7 @@ fn explicit_package_alias_selects_calls_in_imports_and_qualified_paths() {
         let crate::typeck::table::CallTarget::SourceFunction(target) = call.target else {
             panic!("source function call")
         };
-        assert_eq!(
-            file.definitions()
-                .resolve(target)
-                .unwrap()
-                .module()
-                .package()
-                .as_str(),
-            "right"
-        );
+        assert_eq!(target.module().package().as_str(), "right");
     }
 }
 
@@ -661,12 +643,7 @@ fn graph_traversal_is_cancellable_and_uses_an_explicit_stack() {
         .files()
         .map(|file| lower_module(file))
         .collect::<Vec<_>>();
-    let graph = ModuleGraph::build(
-        &lowered,
-        &DefinitionContext::new().unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
+    let graph = ModuleGraph::build(&lowered, &Default::default()).unwrap();
     assert_eq!(
         graph
             .reachable_order(&identity("m0"), &Default::default())
@@ -754,10 +731,9 @@ fn cycles_are_reachable_without_invalidating_dependents() {
         .files()
         .map(|file| lower_module(file))
         .collect::<Vec<_>>();
-    let definitions = DefinitionContext::new().unwrap();
-    let forward = ModuleGraph::build(&lowered, &definitions, &Default::default()).unwrap();
-    let reverse =
-        ModuleGraph::build(lowered.iter().rev(), &definitions, &Default::default()).unwrap();
+
+    let forward = ModuleGraph::build(&lowered, &Default::default()).unwrap();
+    let reverse = ModuleGraph::build(lowered.iter().rev(), &Default::default()).unwrap();
     // Catalog-local addresses differ; compare the settled graph and canonical targets.
     let project = |graph: &ModuleGraph| {
         graph

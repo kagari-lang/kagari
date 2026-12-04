@@ -20,7 +20,7 @@ fn main() -> i32 { val relay: Relay = 0; relay.relay(0) }
                 Default::default(),
             )
             .unwrap();
-        let (context, artifact) = editable_artifact(artifact);
+        let artifact = editable_artifact(artifact);
         for mutation in 0..4 {
             let mut program = artifact.program.clone();
             let selected = program
@@ -48,17 +48,13 @@ fn main() -> i32 { val relay: Relay = 0; relay.relay(0) }
                 .unwrap();
             let identity = selected.implementation.clone();
             match mutation {
-                0 => {
-                    selected.requirement.member =
-                        renamed(&context, selected.requirement.member, "missing")
-                }
+                0 => selected.requirement.member = renamed(&selected.requirement.member, "missing"),
                 1 => {
-                    let id = selected.implementation.declaration;
-                    let table = context.snapshot();
-                    let parent = table.parent(id).unwrap().unwrap();
-                    let segment = table.resolve(id).unwrap().last().unwrap();
-                    selected.implementation.declaration = context
-                        .intern_child(parent, segment.kind, segment.name, segment.occurrence + 1)
+                    let id = &selected.implementation.declaration;
+                    let parent = id.parent().unwrap();
+                    let segment = id.segments().pop().unwrap();
+                    selected.implementation.declaration = parent
+                        .child(segment.kind, segment.name, segment.occurrence + 1)
                         .unwrap();
                 }
                 2 => selected
@@ -80,13 +76,8 @@ fn main() -> i32 { val relay: Relay = 0; relay.relay(0) }
                 }
             }
             assert!(
-                BytecodeArtifact::from_program(
-                    program,
-                    Default::default(),
-                    &context,
-                    &Default::default()
-                )
-                .is_err(),
+                BytecodeArtifact::from_program(program, Default::default(), &Default::default())
+                    .is_err(),
                 "forged shared method {mutation}"
             );
         }

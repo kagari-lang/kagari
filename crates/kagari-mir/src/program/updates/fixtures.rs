@@ -7,7 +7,6 @@ use crate::{
     },
 };
 use kagari_abi::representation::ValueType;
-use kagari_common::identity::{map::DefinitionContext, mapping::DefinitionMappingError};
 use kagari_contract::{
     types::named::{NamedContract, NamedDeclaration},
     updates::{
@@ -25,10 +24,7 @@ use kagari_types::{
 
 use std::collections::{HashMap, btree_map::Entry};
 
-pub(crate) fn evidence(
-    modules: &mut [MirModule],
-    context: &DefinitionContext,
-) -> Result<UpdateEvidence, UpdateError> {
+pub(crate) fn evidence(modules: &mut [MirModule]) -> Result<UpdateEvidence, UpdateError> {
     let mut classifications = HashMap::new();
     let mut sources = Vec::new();
     let mut initializers = Vec::new();
@@ -48,7 +44,7 @@ pub(crate) fn evidence(
                 function.semantic.result = scalar(function.return_type);
             }
             let classification = if let Some(slot) = initializer {
-                BodyClassification::StaticInitializer(slot.contract.declaration)
+                BodyClassification::StaticInitializer(slot.contract.declaration.clone())
             } else {
                 if !module
                     .abi
@@ -56,16 +52,14 @@ pub(crate) fn evidence(
                     .iter()
                     .any(|record| record.declaration == function.instance.declaration)
                 {
-                    let name = context
-                        .snapshot()
-                        .resolve(function.instance.declaration)
-                        .map_err(DefinitionMappingError::from)?
-                        .last()
+                    let name = function
+                        .instance
+                        .declaration
+                        .name()
                         .ok_or(UpdateError::InvalidEvidence)?
-                        .name
                         .to_owned();
                     module.abi.named_declarations.push(NamedDeclaration {
-                        declaration: function.instance.declaration,
+                        declaration: function.instance.declaration.clone(),
                         visibility: Visibility::Private,
                         ambiguous_local_body: None,
                         contract: NamedContract::Function(FnDecl {
@@ -102,14 +96,14 @@ pub(crate) fn evidence(
                         }),
                     });
                 }
-                BodyClassification::Named(function.instance.declaration)
+                BodyClassification::Named(function.instance.declaration.clone())
             };
             classifications.insert(function.instance.clone(), classification);
         }
         for declaration in &module.abi.named_declarations {
             if !matches!(declaration.contract, NamedContract::Alias(_)) {
                 sources.push(SourceRecord {
-                    declaration: declaration.declaration,
+                    declaration: declaration.declaration.clone(),
                     generic: None,
                     tokens: vec![],
                     inputs: vec![],
@@ -124,7 +118,7 @@ pub(crate) fn evidence(
             .filter(|slot| slot.contract.supplier == module.identity)
         {
             sources.push(SourceRecord {
-                declaration: slot.contract.declaration,
+                declaration: slot.contract.declaration.clone(),
                 generic: None,
                 tokens: vec![SourceToken {
                     kind: 0,
@@ -135,17 +129,11 @@ pub(crate) fn evidence(
                 bodies: vec![],
             });
             initializers.push(StaticInitializer {
-                declaration: slot.contract.declaration,
+                declaration: slot.contract.declaration.clone(),
             });
         }
     }
-    initializers.sort_by_key(|initializer| {
-        context
-            .snapshot()
-            .resolve(initializer.declaration)
-            .unwrap()
-            .to_name()
-    });
+    initializers.sort_by(|left, right| left.declaration.cmp(&right.declaration));
     updates::build(
         modules,
         EvidenceInputs {
@@ -154,13 +142,12 @@ pub(crate) fn evidence(
             selections: vec![],
             classifications,
         },
-        &context.snapshot(),
         &Default::default(),
     )
 }
 
-pub(crate) fn certify(mut program: MirProgram, context: &DefinitionContext) -> MirProgram {
-    program.update_evidence = evidence(&mut program.modules, context)
+pub(crate) fn certify(mut program: MirProgram) -> MirProgram {
+    program.update_evidence = evidence(&mut program.modules)
         .expect("source-free fixture supplies true executable evidence");
     program
 }

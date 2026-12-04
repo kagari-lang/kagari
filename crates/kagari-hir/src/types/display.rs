@@ -1,27 +1,22 @@
 //! Diagnostic spelling borrows names from the semantic snapshot that owns the IDs.
 use crate::types::TypeId;
-use kagari_common::identity::table::{DefinitionId, DefinitionTable};
+use kagari_common::identity::definition::DefinitionId;
 use kagari_types::{range::RangeKind, surface as standard_surface};
 
-fn name(definitions: &DefinitionTable, id: DefinitionId) -> &str {
-    definitions
-        .resolve(id)
-        .expect("scoped diagnostic identity")
-        .last()
-        .expect("named diagnostic identity")
-        .name
+fn name(id: &DefinitionId) -> &str {
+    id.name().expect("named diagnostic identity")
 }
 
 impl TypeId {
-    /// Formats a diagnostic type spelling using borrowed names from its retained definition table.
+    /// Formats a diagnostic type spelling using borrowed declaration names.
     ///
     /// This is not a unique serialized identity or guaranteed round-trippable source.
     /// Associated members appear in canonical identity order, independent of allocation order.
     ///
     /// # Panics
     ///
-    /// Panics if a named identity is absent from `definitions` or names a module root.
-    pub fn display_name(&self, definitions: &DefinitionTable) -> String {
+    /// Panics if a named type identity instead names a module root.
+    pub fn display_name(&self) -> String {
         enum Part<'a> {
             Type(&'a TypeId),
             Text(&'a str),
@@ -52,7 +47,7 @@ impl TypeId {
                     Self::Inference(_) => output.push('_'),
                     Self::Unknown => output.push_str("<unknown>"),
                     Self::Error => output.push_str("<error>"),
-                    Self::Host(id) => output.push_str(name(definitions, *id)),
+                    Self::Host(id) => output.push_str(name(id)),
                     Self::Builtin(ty) => output.push_str(
                         standard_surface::builtin_type_spec(*ty)
                             .map_or("<builtin>", |spec| spec.name),
@@ -76,16 +71,11 @@ impl TypeId {
                     | Self::Trait(nominal) => {
                         if !nominal.arguments.is_empty() || !nominal.associated_types.is_empty() {
                             pending.push(Part::Text(">"));
-                            let mut members = nominal.associated_types.iter().collect::<Vec<_>>();
-                            members.sort_by(|(left, _), (right, _)| {
-                                definitions
-                                    .compare(**left, **right)
-                                    .expect("scoped associated members")
-                            });
-                            for (index, (member, ty)) in members.into_iter().enumerate().rev() {
+                            let members = &nominal.associated_types;
+                            for (index, (member, ty)) in members.iter().enumerate().rev() {
                                 pending.push(Part::Type(ty));
                                 pending.push(Part::Text(" = "));
-                                pending.push(Part::Text(name(definitions, *member)));
+                                pending.push(Part::Text(name(member)));
                                 if index > 0 || !nominal.arguments.is_empty() {
                                     pending.push(Part::Text(", "));
                                 }
@@ -98,7 +88,7 @@ impl TypeId {
                             }
                             pending.push(Part::Text("<"));
                         }
-                        pending.push(Part::Text(name(definitions, nominal.declaration)));
+                        pending.push(Part::Text(name(&nominal.declaration)));
                     }
                     Self::Generic(parameter) => output.push_str(&parameter.name),
                     Self::SelfType(_) => output.push_str("Self"),
@@ -110,16 +100,16 @@ impl TypeId {
                     } => {
                         output.push_str(&format!(
                             "<{} as {}>::{}",
-                            receiver.display_name(definitions),
-                            name(definitions, interface.declaration),
-                            name(definitions, *member)
+                            receiver.display_name(),
+                            name(&interface.declaration),
+                            name(member)
                         ));
                         if !arguments.is_empty() {
                             output.push('<');
                             output.push_str(
                                 &arguments
                                     .iter()
-                                    .map(|ty| ty.display_name(definitions))
+                                    .map(|ty| ty.display_name())
                                     .collect::<Vec<_>>()
                                     .join(", "),
                             );

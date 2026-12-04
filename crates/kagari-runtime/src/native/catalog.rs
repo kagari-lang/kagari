@@ -3,7 +3,6 @@ mod authored;
 #[cfg(test)]
 mod authored_tests;
 mod dependencies;
-pub(crate) mod import;
 mod ownership;
 mod paths;
 mod projection;
@@ -14,11 +13,7 @@ mod validation;
 mod verified_provider;
 use crate::{error::RuntimeError, native::catalog::rust_types::RustTypes};
 use kagari_bytecode::program::verified::VerifiedProductIdentity;
-use kagari_common::identity::{
-    ModuleIdentity,
-    map::{DefinitionContext, DefinitionMap},
-    table::{DefinitionId, DefinitionTableError},
-};
+use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_contract::types::InterfaceTable;
 use kagari_types::declaration::path::HostPathDeclaration;
 use kagari_types::declaration::{NativeDeclaration, TraitDef, TypeDef, module::ImplDecl};
@@ -27,11 +22,11 @@ use std::{
     sync::Arc,
 };
 
-/// Scoped contracts for native authoring. Neither a declaration nor its origin installs a handler.
-#[derive(Debug, Clone)]
+/// Exact contracts for native authoring. Neither a declaration nor its origin installs a handler.
+#[derive(Debug, Clone, Default)]
 pub struct DeclarationCatalog {
     /// Actual module providers, including empty and re-export-only modules. Partial
-    /// dependency records and interned references do not establish module ownership.
+    /// dependency records and references do not establish module ownership.
     /// This authoring inventory is separate from executable contract requirements.
     module_owners: Arc<BTreeSet<ModuleIdentity>>,
     /// Origin of verified module contracts, including requirements in a partial view.
@@ -40,71 +35,47 @@ pub struct DeclarationCatalog {
     pub(crate) rust_types: RustTypes,
     /// Authoring-only Markdown; excluded from executable contract comparisons.
     pub(crate) documentation: Arc<BTreeMap<DefinitionId, String>>,
-    pub(crate) types: Arc<DefinitionMap<TypeDef>>,
-    pub(crate) traits: Arc<DefinitionMap<TraitDef>>,
-    pub(crate) declarations: Arc<DefinitionMap<NativeDeclaration>>,
-    pub(crate) implementations: Arc<DefinitionMap<ImplDecl>>,
+    pub(crate) types: Arc<BTreeMap<DefinitionId, TypeDef>>,
+    pub(crate) traits: Arc<BTreeMap<DefinitionId, TraitDef>>,
+    pub(crate) declarations: Arc<BTreeMap<DefinitionId, NativeDeclaration>>,
+    pub(crate) implementations: Arc<BTreeMap<DefinitionId, ImplDecl>>,
     /// Script implementation ABI only: no executable bodies, native entries or dispatch bridges.
-    pub(crate) source_impls: Arc<DefinitionMap<InterfaceTable>>,
+    pub(crate) source_impls: Arc<BTreeMap<DefinitionId, InterfaceTable>>,
     /// Path contracts belong to their external root's declaring module.
-    pub(crate) paths: Arc<DefinitionMap<Vec<HostPathDeclaration>>>,
-}
-
-impl Default for DeclarationCatalog {
-    fn default() -> Self {
-        Self::in_context(DefinitionContext::new().expect("definition context identity exhausted"))
-    }
+    pub(crate) paths: Arc<BTreeMap<DefinitionId, Vec<HostPathDeclaration>>>,
 }
 
 impl DeclarationCatalog {
-    pub(crate) fn in_context(context: DefinitionContext) -> Self {
-        Self {
-            module_owners: Arc::default(),
-            authored: Arc::default(),
-            rust_types: Arc::default(),
-            documentation: Arc::default(),
-            types: Arc::new(DefinitionMap::new(context.clone())),
-            traits: Arc::new(DefinitionMap::new(context.clone())),
-            declarations: Arc::new(DefinitionMap::new(context.clone())),
-            implementations: Arc::new(DefinitionMap::new(context.clone())),
-            source_impls: Arc::new(DefinitionMap::new(context.clone())),
-            paths: Arc::new(DefinitionMap::new(context)),
-        }
+    pub(super) fn registration_contract_key(&self) -> [usize; 5] {
+        [
+            Arc::as_ptr(&self.types) as usize,
+            Arc::as_ptr(&self.traits) as usize,
+            Arc::as_ptr(&self.declarations) as usize,
+            Arc::as_ptr(&self.implementations) as usize,
+            Arc::as_ptr(&self.authored) as usize,
+        ]
     }
-}
 
-impl DeclarationCatalog {
     pub(crate) fn overlaps_module_owners(&self, other: &Self) -> bool {
         !self.module_owners.is_disjoint(&other.module_owners)
     }
 
     pub(crate) fn foreign_to(mut self, owned: &Self) -> Result<Self, RuntimeError> {
-        let remove = || -> Result<_, _> {
-            Arc::make_mut(&mut self.types).remove_keys(&owned.types)?;
-            Arc::make_mut(&mut self.traits).remove_keys(&owned.traits)?;
-            Arc::make_mut(&mut self.declarations).remove_keys(&owned.declarations)?;
-            Arc::make_mut(&mut self.implementations).remove_keys(&owned.implementations)?;
-            if !owned.source_impls.is_empty() {
-                Arc::make_mut(&mut self.source_impls).remove_keys(&owned.source_impls)?;
-            }
-            Arc::make_mut(&mut self.paths).remove_keys(&owned.paths)?;
-            Ok(())
-        };
-        let mut remove = remove;
-        remove().map_err(|error: DefinitionTableError| {
-            RuntimeError::metadata_conflict(error.to_string())
-        })?;
+        remove_owned(&mut self.types, &owned.types);
+        remove_owned(&mut self.traits, &owned.traits);
+        remove_owned(&mut self.declarations, &owned.declarations);
+        remove_owned(&mut self.implementations, &owned.implementations);
+        remove_owned(&mut self.source_impls, &owned.source_impls);
+        remove_owned(&mut self.paths, &owned.paths);
         Arc::make_mut(&mut self.module_owners).retain(|owner| !owned.module_owners.contains(owner));
         if !owned.authored.is_empty() {
-            let definitions = self.definitions();
             let remaining = self
                 .types
-                .ids()
-                .chain(self.traits.ids())
-                .chain(self.source_impls.ids())
-                .map(|id| definitions.resolve(id).map(|view| view.module()))
-                .collect::<Result<BTreeSet<_>, _>>()
-                .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
+                .keys()
+                .chain(self.traits.keys())
+                .chain(self.source_impls.keys())
+                .map(DefinitionId::module)
+                .collect::<BTreeSet<_>>();
             Arc::make_mut(&mut self.authored).retain(|owner, _| {
                 !owned.authored.contains_key(owner)
                     || self.module_owners.contains(owner)
@@ -112,5 +83,17 @@ impl DeclarationCatalog {
             });
         }
         Ok(self)
+    }
+}
+
+fn remove_owned<T: Clone>(
+    records: &mut Arc<BTreeMap<DefinitionId, T>>,
+    owned: &BTreeMap<DefinitionId, T>,
+) {
+    if !owned.is_empty() {
+        let records = Arc::make_mut(records);
+        for id in owned.keys() {
+            records.remove(id);
+        }
     }
 }

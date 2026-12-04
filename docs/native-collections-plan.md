@@ -829,7 +829,7 @@ new speed target or the Lua parity workstream; do not repeatedly run full benchm
 The [Iterable APIs](spec/builtins.md#iteration-protocols) and
 [retained native cursors](spec/standard-declarations.md#sorting-and-lazy-iteration)
 are implemented at this baseline; NC01-NC06 remain queued and unstarted.
-Use the current [scoped identity APIs](architecture.md#definition-identity-ownership).
+Use the current [declaration identity APIs](architecture.md#definition-identity-ownership).
 Refresh NC01 against those APIs instead of rebuilding path/ID variants or treating
 the historical baseline signatures as a compatibility requirement.
 Within the joint GC/opaque/collection migration, collection work begins with NC01,

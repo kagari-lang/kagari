@@ -18,7 +18,7 @@ use std::io::{self, Write};
 
 pub(super) fn write(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     resolution: &Resolution<'_>,
     owner: usize,
     slot: usize,
@@ -33,10 +33,10 @@ pub(super) fn write(
     writeln!(
         writer,
         "  @{owner}:interface#{slot} {} arguments={}",
-        context.definition(*declaration),
+        context.definition(declaration),
         arguments(context, types)
     )?;
-    let template = resolution.interface_declaration(*declaration);
+    let template = resolution.interface_declaration(declaration.clone());
     writeln!(
         writer,
         "    template trait_type={} for_type={}",
@@ -54,7 +54,7 @@ pub(super) fn write(
         write!(
             writer,
             "    member#{index} {} target=",
-            context.definition(*method)
+            context.definition(method)
         )?;
         match target {
             CallableTarget::Script(function) => write!(writer, "@{owner}:{}", function.index())?,
@@ -89,7 +89,7 @@ pub(super) fn write(
                 writeln!(
                     writer,
                     "      result_adapter#{index} method={} target={} implementation=({})",
-                    context.definition(*method),
+                    context.definition(method),
                     table_reference(resolution, implementation),
                     instance(context, implementation)
                 )?;
@@ -102,7 +102,7 @@ pub(super) fn write(
 /// Declaration order is the dispatch method-slot order, unlike executable impl slots.
 pub(super) fn declaration(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     resolution: &Resolution<'_>,
     reference: TraitReference,
 ) -> io::Result<()> {
@@ -110,7 +110,7 @@ pub(super) fn declaration(
     writeln!(
         writer,
         "  {reference} trait {}",
-        context.definition(identity)
+        context.definition(&identity)
     )?;
     parameters(writer, context, "    ", &declaration.generic_params)?;
     bounds(writer, context, "    ", &declaration.bounds)?;
@@ -125,7 +125,7 @@ pub(super) fn declaration(
         writeln!(
             writer,
             "    method_slot={slot} member={}",
-            context.definition(resolution.trait_member(reference, slot))
+            context.definition(&resolution.trait_member(reference, slot))
         )?;
         method_signature(writer, context, method)?;
     }
@@ -134,7 +134,7 @@ pub(super) fn declaration(
 
 fn method_signature(
     writer: &mut impl Write,
-    context: &DisplayContext<'_>,
+    context: &DisplayContext,
     method: &FnDecl,
 ) -> io::Result<()> {
     writeln!(

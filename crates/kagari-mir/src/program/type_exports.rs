@@ -4,10 +4,11 @@ use crate::{
     codec::{decode_program, encode_program},
     function::MirModule,
     program::{ProgramErrorKind, records::MirProgram, verify_program},
+    verify::MirVerificationErrorKind,
 };
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext, table::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_contract::{
     exports::{ExportNamespace, ProgramExports, TypeExport},
@@ -37,12 +38,9 @@ fn empty_module(identity: ModuleIdentity) -> MirModule {
 
 #[test]
 fn type_exports_mir_codec_retains_authority_and_rejects_layout_free_forgery() {
-    let context = DefinitionContext::new().unwrap();
     let identity = ModuleIdentity::single_file("types.kgr");
-    let root = context.intern_root(&identity).unwrap();
-    let id = context
-        .intern_child(root, DefinitionKind::Struct, "Record", 0)
-        .unwrap();
+    let root = DefinitionId::root(identity.clone()).unwrap();
+    let id = root.child(DefinitionKind::Struct, "Record", 0).unwrap();
     let mut program = MirProgram {
         update_evidence: crate::program::updates::empty(),
         root: identity.clone(),
@@ -53,7 +51,7 @@ fn type_exports_mir_codec_retains_authority_and_rejects_layout_free_forgery() {
                     types: [(
                         "Alias".into(),
                         TypeExport::Closed(Ty::Struct(NominalTy {
-                            declaration: id,
+                            declaration: id.clone(),
                             arguments: vec![],
                             associated_types: Default::default(),
                         })),
@@ -67,7 +65,7 @@ fn type_exports_mir_codec_retains_authority_and_rejects_layout_free_forgery() {
         },
         modules: vec![MirModule {
             structures: vec![StructLayout {
-                declaration: id,
+                declaration: id.clone(),
                 arguments: vec![],
                 fields: vec![],
             }],
@@ -85,7 +83,7 @@ fn type_exports_mir_codec_retains_authority_and_rejects_layout_free_forgery() {
             fields: vec![],
             variants: vec![],
         }));
-    let verified = verify_program(program.clone(), &context, &Default::default()).unwrap();
+    let verified = verify_program(program.clone(), &Default::default()).unwrap();
     let bytes = encode_program(&verified, &Default::default()).unwrap();
     let decoded = decode_program(&bytes, &Default::default()).unwrap();
     assert_eq!(
@@ -95,16 +93,17 @@ fn type_exports_mir_codec_retains_authority_and_rejects_layout_free_forgery() {
     assert_eq!(decoded.exports().namespaces.len(), 1);
     assert!(decoded.modules()[0].functions.is_empty());
 
+    // A layout is not a declaration inventory. This now fails at module
+    // membership before the other mutations exercise export validation itself.
     let mut no_authority = program.clone();
     no_authority.modules[0].abi.public_items.clear();
     assert!(matches!(
-        verify_program(no_authority, &context, &Default::default())
-            .unwrap_err()
-            .kind,
-        ProgramErrorKind::InvalidExports
+        verify_program(no_authority, &Default::default()).unwrap_err().kind,
+        ProgramErrorKind::Verification(error)
+            if error.kind == MirVerificationErrorKind::InvalidInstance
     ));
     for export in [
-        TypeExport::Declaration(id),
+        TypeExport::Declaration(id.clone()),
         program.exports.namespaces.values().next().unwrap().types["Alias"].clone(),
     ] {
         let mut missing = program.clone();
@@ -118,33 +117,31 @@ fn type_exports_mir_codec_retains_authority_and_rejects_layout_free_forgery() {
             .types
             .insert("Alias".into(), export);
         assert!(matches!(
-            verify_program(missing, &context, &Default::default())
+            verify_program(missing, &Default::default())
                 .unwrap_err()
                 .kind,
             ProgramErrorKind::InvalidExports
         ));
     }
 
-    let hidden = context
-        .intern_child(root, DefinitionKind::Struct, "Hidden", 0)
-        .unwrap();
+    let hidden = root.child(DefinitionKind::Struct, "Hidden", 0).unwrap();
     let mut specialized = program;
     let PublicItem::Type(record) = &mut specialized.modules[0].abi.public_items[0] else {
         panic!("nominal fixture");
     };
     record.generic_params.push(GenericParam {
-        owner: id,
+        owner: id.clone(),
         position: 0,
     });
     specialized.modules[0].structures[0]
         .arguments
         .push(Ty::Struct(NominalTy {
-            declaration: hidden,
+            declaration: hidden.clone(),
             arguments: vec![],
             associated_types: Default::default(),
         }));
     specialized.modules[0].structures.push(StructLayout {
-        declaration: hidden,
+        declaration: hidden.clone(),
         arguments: vec![],
         fields: vec![],
     });
@@ -152,7 +149,7 @@ fn type_exports_mir_codec_retains_authority_and_rejects_layout_free_forgery() {
         .abi
         .private_types
         .push(TypeDeclaration {
-            declaration: hidden,
+            declaration: hidden.clone(),
             definition: TypeDef {
                 name: "Hidden".into(),
                 kind: TypeDefKind::Struct,
@@ -169,7 +166,7 @@ fn type_exports_mir_codec_retains_authority_and_rejects_layout_free_forgery() {
         .next()
         .unwrap()
         .types = [("Record".into(), TypeExport::Declaration(id))].into();
-    let verified = verify_program(specialized, &context, &Default::default()).unwrap();
+    let verified = verify_program(specialized, &Default::default()).unwrap();
     let bytes = encode_program(&verified, &Default::default()).unwrap();
     let decoded = decode_program(&bytes, &Default::default()).unwrap();
     assert_eq!(decoded.modules()[0].abi.private_types.len(), 1);
@@ -182,17 +179,14 @@ fn type_exports_mir_codec_retains_authority_and_rejects_layout_free_forgery() {
 
 #[test]
 fn type_exports_mir_require_exact_public_declaration_in_consumed_closure() {
-    let context = DefinitionContext::new().unwrap();
     let consumer = ModuleIdentity::single_file("consumer.kgr");
     let owner = ModuleIdentity::single_file("provider.kgr");
-    let root = context.intern_root(&consumer).unwrap();
-    let owner_root = context.intern_root(&owner).unwrap();
-    let declared = context
-        .intern_child(owner_root, DefinitionKind::Trait, "Marker", 0)
+    let root = DefinitionId::root(consumer.clone()).unwrap();
+    let owner_root = DefinitionId::root(owner.clone()).unwrap();
+    let declared = owner_root
+        .child(DefinitionKind::Trait, "Marker", 0)
         .unwrap();
-    let unbacked = context
-        .intern_child(root, DefinitionKind::Trait, "Marker", 0)
-        .unwrap();
+    let unbacked = root.child(DefinitionKind::Trait, "Marker", 0).unwrap();
     let exports = |id: DefinitionId| ProgramExports {
         namespaces: [(
             consumer.clone(),
@@ -218,7 +212,7 @@ fn type_exports_mir_require_exact_public_declaration_in_consumed_closure() {
     let mut program = MirProgram {
         update_evidence: crate::program::updates::empty(),
         root: consumer.clone(),
-        exports: exports(declared),
+        exports: exports(declared.clone()),
         modules: vec![
             MirModule {
                 dependencies: vec![owner],
@@ -228,22 +222,20 @@ fn type_exports_mir_require_exact_public_declaration_in_consumed_closure() {
         ],
     };
     let cancel = CancellationToken::default();
-    verify_program(program.clone(), &context, &cancel).unwrap();
+    verify_program(program.clone(), &cancel).unwrap();
 
     program.exports = exports(unbacked);
     assert!(matches!(
-        verify_program(program.clone(), &context, &cancel)
-            .unwrap_err()
-            .kind,
+        verify_program(program.clone(), &cancel).unwrap_err().kind,
         ProgramErrorKind::InvalidExports
     ));
 
-    // Removing the dependency does not remove its name from the input context.
+    // A structurally valid name does not stand in for a missing supplier.
     program.exports = exports(declared);
     program.modules.pop().unwrap();
     program.modules[0].dependencies.clear();
     assert!(matches!(
-        verify_program(program, &context, &cancel).unwrap_err().kind,
+        verify_program(program, &cancel).unwrap_err().kind,
         ProgramErrorKind::InvalidExports
     ));
 }

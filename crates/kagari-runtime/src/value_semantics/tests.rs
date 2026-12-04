@@ -13,11 +13,10 @@ use crate::{
     value_semantics::{builtin_order, format_value, script_equal},
 };
 use kagari_bytecode::{instruction::EnumId, module::BytecodeModule, program::ModuleRef};
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
-};
+use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::layout::{EnumLayout, EnumVariantLayout};
 use kagari_gc::{access::Scope, error::GcError};
+use kagari_types::declaration::{TypeDeclaration, TypeDef, TypeDefKind, VariantDef};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{cmp::Ordering, sync::Arc};
 
@@ -102,61 +101,76 @@ fn char_equality_order_and_formatting_preserve_scalar_semantics() {
 }
 
 #[test]
-fn declared_enum_equality_keeps_nominal_identity_across_private_layout_edits() {
-    let context = DefinitionContext::new().unwrap();
+fn declared_enum_equality_keeps_nominal_identity_across_layout_slot_changes() {
     let identity = ModuleIdentity::single_file("enum-equality.kgr");
-    let root = context.intern_root(&identity).unwrap();
-    let declaration = context
-        .intern_child(root, DefinitionKind::Enum, "Event", 0)
-        .unwrap();
-    let other_declaration = context
-        .intern_child(root, DefinitionKind::Enum, "OtherEvent", 0)
-        .unwrap();
+    let root = DefinitionId::root((identity).clone()).unwrap();
+    let declaration = (root).child(DefinitionKind::Enum, "Event", 0).unwrap();
+    let other_declaration = (root).child(DefinitionKind::Enum, "OtherEvent", 0).unwrap();
     let variant = |name: &str, payload| EnumVariantLayout {
         reports_failure: false,
         shape: Default::default(),
-        declaration: context
-            .intern_child(declaration, DefinitionKind::Variant, name, 0)
+        declaration: (declaration)
+            .child(DefinitionKind::Variant, name, 0)
             .unwrap(),
         payload,
     };
-    let program = |extra_variant: bool| {
-        let program = ProgramFixture {
+    let program = |swap_layout_order: bool| {
+        let mut enumerations = vec![
+            EnumLayout {
+                declaration: declaration.clone(),
+                arguments: vec![],
+                variants: vec![variant("Data", vec![Ty::Builtin(BuiltinType::I32)])],
+            },
+            EnumLayout {
+                declaration: other_declaration.clone(),
+                arguments: vec![],
+                variants: vec![EnumVariantLayout {
+                    declaration: other_declaration
+                        .child(DefinitionKind::Variant, "Data", 0)
+                        .unwrap(),
+                    reports_failure: false,
+                    shape: Default::default(),
+                    payload: vec![Ty::Builtin(BuiltinType::I32)],
+                }],
+            },
+        ];
+        let private_types = enumerations
+            .iter()
+            .map(|layout| TypeDeclaration {
+                declaration: layout.declaration.clone(),
+                definition: TypeDef {
+                    name: layout.declaration.name().unwrap().into(),
+                    kind: TypeDefKind::Enum,
+                    generic_params: vec![],
+                    bounds: vec![],
+                    fields: vec![],
+                    variants: layout
+                        .variants
+                        .iter()
+                        .map(|variant| VariantDef {
+                            name: variant.declaration.name().unwrap().into(),
+                            payload: variant.payload.clone(),
+                            reports_failure: false,
+                            shape: variant.shape.clone(),
+                        })
+                        .collect(),
+                },
+            })
+            .collect();
+        if swap_layout_order {
+            enumerations.swap(0, 1);
+        }
+        ProgramFixture {
             exports: Default::default(),
             root: ModuleRef::new(0),
             modules: vec![BytecodeModule {
                 identity: identity.clone(),
-                enumerations: vec![
-                    EnumLayout {
-                        declaration,
-                        arguments: Vec::new(),
-                        variants: if extra_variant {
-                            vec![
-                                variant("Added", Vec::new()),
-                                variant("Data", vec![Ty::Builtin(BuiltinType::I32)]),
-                            ]
-                        } else {
-                            vec![variant("Data", vec![Ty::Builtin(BuiltinType::I32)])]
-                        },
-                    },
-                    EnumLayout {
-                        declaration: other_declaration,
-                        arguments: Vec::new(),
-                        variants: vec![EnumVariantLayout {
-                            reports_failure: false,
-                            shape: Default::default(),
-                            declaration: context
-                                .intern_child(other_declaration, DefinitionKind::Variant, "Data", 0)
-                                .unwrap(),
-                            payload: vec![Ty::Builtin(BuiltinType::I32)],
-                        }],
-                    },
-                ],
+                private_types,
+                enumerations,
                 ..Default::default()
             }],
         }
-        .build(&context);
-        DefinitionMetadata::checked(context.snapshot(), program, &Default::default()).unwrap()
+        .build()
     };
 
     let mut runtime = Runtime::default();
@@ -174,14 +188,14 @@ fn declared_enum_equality_keeps_nominal_identity_across_private_layout_edits() {
     let new = runtime.select_program(&installation).unwrap();
     let new_value = enumeration(
         &mut runtime,
-        new.enum_variant(EnumId::new(0), 1).unwrap(),
+        new.enum_variant(EnumId::new(1), 0).unwrap(),
         &RootedValue::from(7_i32),
     );
     runtime.memory.collect(&runtime.resources).unwrap();
     assert!(script_equal(&mut runtime, &old_value, &new_value).unwrap());
     let other = enumeration(
         &mut runtime,
-        new.enum_variant(EnumId::new(1), 0).unwrap(),
+        new.enum_variant(EnumId::new(0), 0).unwrap(),
         &RootedValue::from(7_i32),
     );
     assert!(!script_equal(&mut runtime, &old_value, &other).unwrap());
@@ -189,7 +203,7 @@ fn declared_enum_equality_keeps_nominal_identity_across_private_layout_edits() {
     let independent = runtime.select_program(&independent).unwrap();
     let independent_value = enumeration(
         &mut runtime,
-        independent.enum_variant(EnumId::new(0), 1).unwrap(),
+        independent.enum_variant(EnumId::new(1), 0).unwrap(),
         &RootedValue::from(7_i32),
     );
     assert!(!script_equal(&mut runtime, &old_value, &independent_value).unwrap());

@@ -15,17 +15,15 @@ use crate::{
     instruction::{CallTarget, ConstructionTarget as MirConstruction, Instruction},
     program::{construction::UpdateCoverage, proofs::ProofResources, records::MirProgram},
     verify::{
-        MirVerificationError, ValidatedMirModule, VerificationBudget, VerifiedMirModule, ownership,
+        MirVerificationError, ValidatedMirModule, VerificationBudget, VerifiedMirModule,
+        ownership::{self, ProgramDeclarations},
         statics, verify_with_budget,
     },
 };
 use kagari_abi::representation::ValueType;
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{
-        ModuleIdentity, definition::DefinitionId as DeclarationName, map::DefinitionContext,
-        metadata::DefinitionMetadata, scoped::DefinitionReferences, table::DefinitionTable,
-    },
+    identity::{ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError},
 };
 use kagari_contract::types::materialization;
 use kagari_contract::{
@@ -44,7 +42,11 @@ use kagari_contract::{
         named::{correspondence::validate_inventory, origins},
         verify::trait_references_match,
     },
-    updates::{UpdateEvidence, demands::Coverage, limits::UpdateError},
+    updates::{
+        UpdateEvidence,
+        demands::Coverage,
+        limits::{MAX_APPLICATIONS, UpdateError},
+    },
 };
 use kagari_types::{
     declaration::TypeDefKind,
@@ -65,11 +67,11 @@ pub enum ProgramErrorKind {
     InvalidExports,
     Updates(UpdateError),
     Verification(MirVerificationError),
-    UnresolvedFunction(DeclarationName),
-    FunctionContract(DeclarationName),
-    StructContract(DeclarationName),
-    EnumContract(DeclarationName),
-    InterfaceContract(DeclarationName),
+    UnresolvedFunction(DefinitionId),
+    FunctionContract(DefinitionId),
+    StructContract(DefinitionId),
+    EnumContract(DefinitionId),
+    InterfaceContract(DefinitionId),
 }
 
 #[derive(Debug)]
@@ -83,17 +85,12 @@ pub struct VerifiedMirProgram {
     root: ModuleIdentity,
     modules: Vec<VerifiedMirModule>,
     bindings: HashMap<ConcreteFunctionIdentity, ProgramFunctionRef>,
-    definitions: DefinitionTable,
     exports: ProgramExports,
     update_evidence: UpdateEvidence,
     update_coverage: UpdateCoverage,
 }
 
 impl VerifiedMirProgram {
-    pub fn definitions(&self) -> &DefinitionTable {
-        &self.definitions
-    }
-
     pub fn root(&self) -> &ModuleIdentity {
         &self.root
     }
@@ -126,34 +123,25 @@ impl VerifiedMirProgram {
         self.bindings.get(instance).copied()
     }
 
-    /// Discard program and module seals while retaining their shared identity scope.
-    pub fn into_unverified(self) -> DefinitionMetadata<MirProgram> {
-        DefinitionMetadata::checked(
-            self.definitions,
-            MirProgram {
-                root: self.root,
-                exports: self.exports,
-                update_evidence: self.update_evidence,
-                modules: self
-                    .modules
-                    .into_iter()
-                    .map(|module| module.into_unverified().into_records())
-                    .collect(),
-            },
-            &CancellationToken::default(),
-        )
-        .expect("verified program references remain in their retained scope")
+    /// Transfer editable records while discarding program and module verification seals.
+    pub fn into_unverified(self) -> MirProgram {
+        MirProgram {
+            root: self.root,
+            exports: self.exports,
+            update_evidence: self.update_evidence,
+            modules: self
+                .modules
+                .into_iter()
+                .map(VerifiedMirModule::into_unverified)
+                .collect(),
+        }
     }
 }
 
-/// Revalidates every module and every cross-module binding after any IR edit.
-/// All input references must belong to the supplied context's current prefix;
-/// import foreign metadata explicitly before calling. ABI-owned names are then
-/// collected without granting declaration or execution authority. Success retains
-/// an immutable prefix containing the checked graph and its proof identities.
+/// Verify module records, exact declaration membership in each module's dependency
+/// closure, and cross-module executable bindings. Names alone grant no authority.
 pub fn verify_program(
     input: MirProgram,
-    context: &DefinitionContext,
     cancel: &CancellationToken,
 ) -> Result<VerifiedMirProgram, ProgramError> {
     let MirProgram {
@@ -169,30 +157,6 @@ pub fn verify_program(
     cancel
         .check()
         .map_err(|_| error(&root, ProgramErrorKind::Cancelled))?;
-    let input_definitions = context.snapshot();
-    exports
-        .visit_definition_ids(
-            &mut |id| Ok(input_definitions.resolve(*id).map(|_| ())?),
-            cancel,
-        )
-        .map_err(|cause| {
-            error(
-                &root,
-                ProgramErrorKind::Verification(ownership::mapping_error(cause)),
-            )
-        })?;
-    let definitions = ownership::collect(&inputs, context, cancel).map_err(|cause| {
-        error(
-            &root,
-            ProgramErrorKind::Verification(ownership::mapping_error(cause)),
-        )
-    })?;
-    let path = |id| {
-        definitions
-            .resolve(id)
-            .expect("reference-validated MIR input")
-            .to_name()
-    };
     let mut modules = Vec::with_capacity(inputs.len());
     let mut indices = HashMap::new();
     let mut bindings = HashMap::new();
@@ -206,7 +170,14 @@ pub fn verify_program(
             return Err(error(&module.identity, ProgramErrorKind::InvalidGraph));
         }
     }
-    if !statics::valid(&inputs, &exports, &definitions, cancel) {
+    let inventory =
+        ProgramDeclarations::collect(&inputs, &indices, cancel).map_err(|(module, cause)| {
+            error(
+                module,
+                ProgramErrorKind::Verification(ownership::reference_error(cause)),
+            )
+        })?;
+    if !statics::valid(&inputs, &exports, cancel) {
         return Err(error(&root, ProgramErrorKind::InvalidGraph));
     }
     let mut budget = VerificationBudget::default();
@@ -222,27 +193,20 @@ pub fn verify_program(
             return Err(error(&module.identity, ProgramErrorKind::InvalidGraph));
         }
         let identity = module.identity.clone();
-        let metadata =
-            DefinitionMetadata::checked(definitions.clone(), module, cancel).map_err(|cause| {
-                error(
-                    &identity,
-                    ProgramErrorKind::Verification(ownership::mapping_error(cause)),
-                )
-            })?;
-        let module = verify_with_budget(metadata, cancel, &mut budget)
+        let module = verify_with_budget(module, cancel, &mut budget)
             .map_err(|cause| error(&identity, ProgramErrorKind::Verification(cause)))?;
         for layout in &module.structures {
             cancel
                 .check()
                 .map_err(|_| error(&identity, ProgramErrorKind::Cancelled))?;
             if let Some(previous) = layouts.insert(
-                (layout.declaration, layout.arguments.clone()),
+                (layout.declaration.clone(), layout.arguments.clone()),
                 layout.clone(),
             ) && previous != *layout
             {
                 return Err(error(
                     &identity,
-                    ProgramErrorKind::StructContract(path(layout.declaration)),
+                    ProgramErrorKind::StructContract(layout.declaration.clone()),
                 ));
             }
         }
@@ -251,13 +215,13 @@ pub fn verify_program(
                 .check()
                 .map_err(|_| error(&identity, ProgramErrorKind::Cancelled))?;
             if let Some(previous) = enum_layouts.insert(
-                (layout.declaration, layout.arguments.clone()),
+                (layout.declaration.clone(), layout.arguments.clone()),
                 layout.clone(),
             ) && previous != *layout
             {
                 return Err(error(
                     &identity,
-                    ProgramErrorKind::EnumContract(path(layout.declaration)),
+                    ProgramErrorKind::EnumContract(layout.declaration.clone()),
                 ));
             }
         }
@@ -275,7 +239,7 @@ pub fn verify_program(
             {
                 return Err(error(
                     &identity,
-                    ProgramErrorKind::FunctionContract(path(instance.declaration)),
+                    ProgramErrorKind::FunctionContract(instance.declaration.clone()),
                 ));
             }
         }
@@ -285,13 +249,12 @@ pub fn verify_program(
         modules
             .iter()
             .flat_map(|module| &module.abi.named_declarations),
-        &definitions,
         cancel,
     )
     .map_err(|cause| {
         error(
             &root,
-            ProgramErrorKind::Verification(ownership::mapping_error(cause)),
+            ProgramErrorKind::Verification(ownership::reference_error(cause)),
         )
     })?;
     let Some(root_index) = indices.get(&root).copied() else {
@@ -310,7 +273,26 @@ pub fn verify_program(
     if reachable.len() != modules.len() {
         return Err(error(&root, ProgramErrorKind::InvalidGraph));
     }
-    let mut proofs = ProofResources::new(&modules, &definitions, cancel).map_err(|cause| {
+    let evidence_error = |module, cause: DefinitionReferenceError| {
+        error(
+            module,
+            if cause == DefinitionReferenceError::Cancelled {
+                ProgramErrorKind::Cancelled
+            } else {
+                ProgramErrorKind::Updates(cause.into())
+            },
+        )
+    };
+    if update_evidence.bodies.len() > MAX_APPLICATIONS
+        || update_evidence.targets.len() > MAX_APPLICATIONS
+    {
+        return Err(evidence_error(
+            &root,
+            DefinitionReferenceError::LimitExceeded,
+        ));
+    }
+    let mut evidence_scopes = Vec::with_capacity(modules.len());
+    let mut proofs = ProofResources::new(&modules, cancel).map_err(|cause| {
         error(
             &root,
             match cause {
@@ -340,6 +322,14 @@ pub fn verify_program(
                 );
             }
         }
+        inventory
+            .validate_in_closure(&**module, index, &dependencies, cancel)
+            .map_err(|cause| {
+                error(
+                    &module.identity,
+                    ProgramErrorKind::Verification(ownership::reference_error(cause)),
+                )
+            })?;
         let closure: Vec<_> = modules
             .iter()
             .enumerate()
@@ -356,7 +346,6 @@ pub fn verify_program(
                         &owner.abi.public_items,
                         &owner.abi.trait_contracts,
                         &id,
-                        &definitions,
                     )
                 })
             },
@@ -377,7 +366,7 @@ pub fn verify_program(
             &module.external_types,
             |id| {
                 closure.iter().find_map(|owner| {
-                    abi::type_contract(&owner.identity, &owner.abi.public_items, &id, &definitions)
+                    abi::type_contract(&owner.identity, &owner.abi.public_items, &id)
                 })
             },
             cancel,
@@ -396,9 +385,8 @@ pub fn verify_program(
         applications::validate(
             module,
             cancel,
-            &definitions,
             |id| {
-                let owner = *indices.get(definitions.resolve(*id).ok()?.module())?;
+                let owner = *indices.get(id.module())?;
                 if owner != index && !dependencies.contains(&owner) {
                     return None;
                 }
@@ -408,12 +396,11 @@ pub fn verify_program(
                     &owner.abi.public_items,
                     &owner.abi.trait_contracts,
                     id,
-                    &definitions,
                 )
             },
             |id| {
                 closure.iter().find_map(|owner| {
-                    abi::type_contract(&owner.identity, &owner.abi.public_items, id, &definitions)
+                    abi::type_contract(&owner.identity, &owner.abi.public_items, id)
                         .or_else(|| {
                             owner
                                 .abi
@@ -451,12 +438,7 @@ pub fn verify_program(
         })?;
         for request in &module.interface_instances {
             let valid = indices
-                .get(
-                    definitions
-                        .resolve(request.declaration)
-                        .map_err(|_| error(&module.identity, ProgramErrorKind::InvalidGraph))?
-                        .module(),
-                )
+                .get(request.declaration.module())
                 .filter(|owner| **owner == index || dependencies.contains(owner))
                 .is_some_and(|owner| {
                     modules[*owner].abi.public_items.iter().any(|item| {
@@ -465,18 +447,14 @@ pub fn verify_program(
                         };
                         table.declaration == request.declaration
                             && table
-                                .instantiate(
-                                    &request.arguments,
-                                    &table.generic_params,
-                                    &definitions,
-                                )
+                                .instantiate(&request.arguments, &table.generic_params)
                                 .is_some()
                     })
                 });
             if !valid {
                 return Err(error(
                     &module.identity,
-                    ProgramErrorKind::InterfaceContract(path(request.declaration)),
+                    ProgramErrorKind::InterfaceContract(request.declaration.clone()),
                 ));
             }
         }
@@ -504,9 +482,8 @@ pub fn verify_program(
                     source,
                     &Ty::Trait(source.clone()),
                     cancel,
-                    &definitions,
                     &|id| {
-                        let owner = *indices.get(definitions.resolve(*id).ok()?.module())?;
+                        let owner = *indices.get(id.module())?;
                         if owner != index && !dependencies.contains(&owner) {
                             return None;
                         }
@@ -516,14 +493,13 @@ pub fn verify_program(
                             &abi.public_items,
                             &abi.trait_contracts,
                             id,
-                            &definitions,
                         )
                     },
                 );
                 if !ancestry.is_ok_and(|parents| parents.contains(target)) {
                     return Err(error(
                         &module.identity,
-                        ProgramErrorKind::InterfaceContract(path(target.declaration)),
+                        ProgramErrorKind::InterfaceContract(target.declaration.clone()),
                     ));
                 }
                 continue;
@@ -535,12 +511,7 @@ pub fn verify_program(
             } = instruction
             {
                 let valid = indices
-                    .get(
-                        definitions
-                            .resolve(contract.interface.declaration)
-                            .map_err(|_| error(&module.identity, ProgramErrorKind::InvalidGraph))?
-                            .module(),
-                    )
+                    .get(contract.interface.declaration.module())
                     .filter(|target| **target == index || dependencies.contains(target))
                     .and_then(|target| {
                         let owner = &modules[*target];
@@ -550,7 +521,6 @@ pub fn verify_program(
                                 &owner.abi.public_items,
                                 &owner.abi.trait_contracts,
                                 &Default::default(),
-                                &definitions,
                             )
                             .ok()
                             .and_then(|signature| {
@@ -561,7 +531,6 @@ pub fn verify_program(
                                         .as_ref()
                                         .map_or(&[], |body| body.parameters.as_slice()),
                                     &Default::default(),
-                                    &definitions,
                                 )
                             })
                     })
@@ -574,7 +543,7 @@ pub fn verify_program(
                 if !valid {
                     return Err(error(
                         &module.identity,
-                        ProgramErrorKind::InterfaceContract(path(contract.interface.declaration)),
+                        ProgramErrorKind::InterfaceContract(contract.interface.declaration.clone()),
                     ));
                 }
                 continue;
@@ -591,12 +560,7 @@ pub fn verify_program(
             } = instruction
             {
                 let valid = indices
-                    .get(
-                        definitions
-                            .resolve(*implementation)
-                            .map_err(|_| error(&module.identity, ProgramErrorKind::InvalidGraph))?
-                            .module(),
-                    )
+                    .get(implementation.module())
                     .filter(|target| **target == index || dependencies.contains(target))
                     .and_then(|target| {
                         modules[*target].abi.public_items.iter().find_map(|item| {
@@ -610,7 +574,6 @@ pub fn verify_program(
                                         .generic
                                         .as_ref()
                                         .map_or(&[], |body| &body.parameters),
-                                    &definitions,
                                 )
                             } else {
                                 None
@@ -625,7 +588,7 @@ pub fn verify_program(
                 if !valid {
                     return Err(error(
                         &module.identity,
-                        ProgramErrorKind::InterfaceContract(path(*implementation)),
+                        ProgramErrorKind::InterfaceContract(implementation.clone()),
                     ));
                 }
                 continue;
@@ -638,19 +601,19 @@ pub fn verify_program(
                 continue;
             };
             let key = ConcreteFunctionIdentity {
-                declaration: contract.declaration,
+                declaration: contract.declaration.clone(),
                 arguments: contract.arguments.clone(),
             };
             let target = bindings.get(&key).ok_or_else(|| {
                 error(
                     &module.identity,
-                    ProgramErrorKind::UnresolvedFunction(path(contract.declaration)),
+                    ProgramErrorKind::UnresolvedFunction(contract.declaration.clone()),
                 )
             })?;
             if target.module == index || !dependencies.contains(&target.module) {
                 return Err(error(
                     &module.identity,
-                    ProgramErrorKind::UnresolvedFunction(path(contract.declaration)),
+                    ProgramErrorKind::UnresolvedFunction(contract.declaration.clone()),
                 ));
             }
             let function = &modules[target.module].functions[target.function.index()];
@@ -664,14 +627,14 @@ pub fn verify_program(
             {
                 return Err(error(
                     &module.identity,
-                    ProgramErrorKind::FunctionContract(path(contract.declaration)),
+                    ProgramErrorKind::FunctionContract(contract.declaration.clone()),
                 ));
             }
         }
         let visible = (0..modules.len())
             .filter(|owner| *owner == index || dependencies.contains(owner))
             .collect();
-        let catalog = proofs.scope(visible, cancel).map_err(|cause| {
+        let (visible, catalog) = proofs.scope(visible, cancel).map_err(|cause| {
             error(
                 &module.identity,
                 match cause {
@@ -680,11 +643,11 @@ pub fn verify_program(
                 },
             )
         })?;
+        evidence_scopes.push(visible);
         origins::validate(
             &catalog,
             &module.abi.function_origins,
             &module.identity,
-            &definitions,
             cancel,
             module
                 .functions
@@ -721,24 +684,21 @@ pub fn verify_program(
     cancel
         .check()
         .map_err(|_| error(&root, ProgramErrorKind::Cancelled))?;
-    let export_catalog = proofs
-        .scope((0..modules.len()).collect(), cancel)
-        .map_err(|cause| {
-            error(
-                &root,
-                match cause {
-                    TypeTransformError::Cancelled => ProgramErrorKind::Cancelled,
-                    _ => ProgramErrorKind::InvalidExports,
-                },
-            )
-        })?;
+    let (_, export_catalog) =
+        proofs
+            .scope((0..modules.len()).collect(), cancel)
+            .map_err(|cause| {
+                error(
+                    &root,
+                    match cause {
+                        TypeTransformError::Cancelled => ProgramErrorKind::Cancelled,
+                        _ => ProgramErrorKind::InvalidExports,
+                    },
+                )
+            })?;
     drop(proofs);
     let update_coverage = construction::verify_closed_interfaces(
-        &modules
-            .iter()
-            .map(|module| module.metadata.records())
-            .collect::<Vec<_>>(),
-        &definitions,
+        &modules.iter().map(|module| &**module).collect::<Vec<_>>(),
         cancel,
     )
     .map_err(|cause| {
@@ -775,27 +735,21 @@ pub fn verify_program(
             cancel
                 .check()
                 .map_err(|_| error(&root, ProgramErrorKind::Cancelled))?;
-            if public_generic_function_matches(
-                record,
-                &module.identity,
-                &module.abi.public_items,
-                &definitions,
-            ) {
-                generic_declarations.insert(record.declaration);
+            if public_generic_function_matches(record, &module.identity, &module.abi.public_items) {
+                generic_declarations.insert(&record.declaration);
             }
         }
     }
     exports
         .validate(
             &root,
-            &definitions,
             cancel,
             |id, entry| {
-                if !entry && generic_declarations.contains(&id) {
+                if !entry && generic_declarations.contains(id) {
                     return true;
                 }
                 let instance = ConcreteFunctionIdentity {
-                    declaration: id,
+                    declaration: id.clone(),
                     arguments: vec![],
                 };
                 let Some(binding) = bindings.get(&instance) else {
@@ -810,7 +764,6 @@ pub fn verify_program(
                             &owner.abi.public_items,
                             &owner.abi.native_declarations,
                             &function.semantic,
-                            &definitions,
                         )
                 } else {
                     public_function_matches(
@@ -818,7 +771,6 @@ pub fn verify_program(
                         &owner.identity,
                         &owner.abi.public_items,
                         &function.semantic,
-                        &definitions,
                     )
                 }
             },
@@ -836,12 +788,8 @@ pub fn verify_program(
         })?;
     drop(types);
     updates::verify(
-        &modules
-            .iter()
-            .map(|module| module.metadata.records())
-            .collect::<Vec<_>>(),
+        &modules.iter().map(|module| &**module).collect::<Vec<_>>(),
         &update_evidence,
-        &definitions,
         &export_catalog,
         cancel,
     )
@@ -855,6 +803,10 @@ pub fn verify_program(
             },
         )
     })?;
+    // Update admission has reconciled body placement and bounded the complete evidence.
+    inventory
+        .validate_evidence(&update_evidence, &evidence_scopes, &root, cancel)
+        .map_err(|(owner, cause)| evidence_error(owner, cause))?;
     materialization::script_bodies(
         modules
             .iter()
@@ -886,7 +838,6 @@ pub fn verify_program(
         root,
         modules,
         bindings,
-        definitions,
         exports,
         update_evidence,
         update_coverage,

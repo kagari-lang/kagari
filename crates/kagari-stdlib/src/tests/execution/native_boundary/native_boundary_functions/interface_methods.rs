@@ -8,7 +8,10 @@ use crate::tests::{
     },
 };
 use crate::{namespaces, test_library};
-use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_common::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+};
 use kagari_runtime::{
     RuntimeConfig,
     native::{
@@ -45,14 +48,7 @@ fn prepared_interface_members_call_inherited_and_default_methods_on_multiple_rec
         .unwrap();
     let member = player.member(&mut vm, "get").unwrap();
     let direct = player
-        .member_declaration(
-            &mut vm,
-            &member
-                .definitions()
-                .resolve(member.declaration())
-                .unwrap()
-                .to_name(),
-        )
+        .member_declaration(&mut vm, &member.declaration())
         .unwrap();
     let get = vm.bind_interface_method::<(), i32>(&direct).unwrap();
     assert!(vm.bind_interface_method::<(i32,), i32>(&direct).is_err());
@@ -96,15 +92,16 @@ fn prepared_interface_members_call_inherited_and_default_methods_on_multiple_rec
 #[test]
 fn interface_method_results_use_existing_native_and_inherited_adapters() {
     let provider = namespaces::module("example", "interface_adapter").unwrap();
+    let root = DefinitionId::root(provider.clone()).unwrap();
     let iter_calls = Arc::new(AtomicUsize::new(0));
     let (installation, program) = checked_provider::compile(
-        provider.clone(),
+        provider,
         include_str!(
             "../../../../../tests/fixtures/native/authored-interface-adapter-provider.kgr"
         ),
         include_str!("../../../../../tests/fixtures/native/authored-interface-adapter-client.kgr"),
-        |definitions, target, signature| {
-            let name = definitions.resolve(target).unwrap().last().unwrap().name;
+        |target, signature| {
+            let name = target.name().unwrap();
             let (requirements, binding) = match name {
                 "len" => (
                     vec![],
@@ -113,14 +110,12 @@ fn interface_method_results_use_existing_native_and_inherited_adapters() {
                     }),
                 ),
                 "iter" => {
-                    let root = definitions.lookup_root(&provider).unwrap();
-                    let source = definitions
-                        .lookup_child(root, DefinitionKind::Trait, "CursorSource", 0)
+                    let source = root
+                        .child(DefinitionKind::Trait, "CursorSource", 0)
                         .unwrap();
                     let requirement = checked_provider::requirement(
-                        definitions,
                         signature.params[0].ty.clone(),
-                        source,
+                        &source,
                         "cursor",
                     );
                     let observed = iter_calls.clone();
@@ -138,15 +133,10 @@ fn interface_method_results_use_existing_native_and_inherited_adapters() {
             (requirements, PendingBinding::implementation_send(binding))
         },
     );
-    let definitions = program.definitions();
-    let root = definitions.lookup_root(&provider).unwrap();
-    let view = definitions
-        .lookup_child(root, DefinitionKind::Trait, "SequenceView", 0)
+    let view = root
+        .child(DefinitionKind::Trait, "SequenceView", 0)
         .unwrap();
-    let len = definitions
-        .lookup_child(view, DefinitionKind::Method, "len", 0)
-        .unwrap();
-    let len_path = definitions.resolve(len).unwrap().to_name();
+    let len_path = view.child(DefinitionKind::Method, "len", 0).unwrap();
     let mut config = RuntimeConfig::default();
     config.gc.collection_threshold = Some(1);
     let mut vm = installation.runtime(config);

@@ -2,7 +2,6 @@ use crate::runtime::tests::language::library_namespaces::standard_session;
 use crate::test_support::bytecode::load_bytecode;
 
 use crate::{BytecodeArtifact, engine::EngineConfig};
-use kagari_common::identity::metadata::DefinitionMetadata;
 use kagari_runtime::{error::reason::ErrorReason, value::carriers::RootedValue};
 use kagari_source::source::SourceFile;
 use kagari_types::{
@@ -59,12 +58,8 @@ fn alias(state: State, kind: i32) -> bool {
             Default::default(),
         )
         .unwrap();
-    let artifact =
-        BytecodeArtifact::from_bytes(&artifact.records().to_bytes(artifact.definitions()).unwrap())
-            .unwrap();
-    let (definitions, artifact) = artifact.into_parts();
-    let program =
-        DefinitionMetadata::checked(definitions, artifact.program, &Default::default()).unwrap();
+    let artifact = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
+    let program = artifact.program;
     let mut runtime = engine
         .native_installation()
         .runtime(engine.config().default_runtime.clone());
@@ -77,8 +72,9 @@ fn alias(state: State, kind: i32) -> bool {
         .iter()
         .find(|contract| contract.abi.name == "Test")
         .unwrap()
-        .declaration;
-    let method = |name| ModuleDecl::method_id(declaration, name, loaded.definitions()).unwrap();
+        .declaration
+        .clone();
+    let method = |name| ModuleDecl::method_id(&declaration, name).unwrap();
     let mut vm = runtime;
     vm.collect_garbage().unwrap();
     let baseline = vm.gc_stats();
