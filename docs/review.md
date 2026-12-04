@@ -34,7 +34,8 @@ lifetime safety remain required.
   selecting the 3-crate Option A boundary (`kagari-base` / `kagari-types` / `kagari-exec`, unactivated).
 - [Context-free DefinitionId and DefinitionContext retirement review](#context-free-definitionid-and-definitioncontext-retirement-review):
   historical rationale for the shared declaration ID (implemented in FA01).
-  Compiler-owned `ExecutableItem` remains queued separately in FA02.
+  The [post-implementation review](#fa01-post-implementation-review) records remaining
+  correctness and duplicated-work findings. Compiler-owned `ExecutableItem` remains queued in FA02.
 - [Target frontend data model, analysis flow and API consolidation](#target-frontend-data-model-analysis-flow-and-api-consolidation):
   additional layout/flow/API findings at `d4f43d292` and the consolidated 5-wave target architecture
   (`Body`/`IdRange`, unified `Ty`, `BodyCheckResult`, `SemanticDb`/`ProjectView`, unactivated).
@@ -741,6 +742,116 @@ IDs without capturing `rustc`'s `IndexVec<LocalDefId, T>` dense-indexing payoff.
    `ModuleIdentity`), keep deduplicated tree codecs strictly at wire boundaries,
    and remove `DefinitionContext`, `DefinitionTable`, `DefinitionMetadata` and
    the 41 `mapping.rs` / 64 `RemapDefinitions` modules.
+
+### FA01 post-implementation review
+
+Reviewed `b671212cf..dd2ab011c`, including the partial cutover at `aaa097b3f`.
+Shared declaration names remain the right model. The issues below concern who
+owns a checked fact, whether a check supplies an independent guarantee, and what
+is recomputed after the old table is gone. Findings are from code-path inspection;
+no new reproductions or performance measurements were run. They do not replace
+FA01's recorded local acceptance or authorize FA02–FA06.
+
+#### Correctness and resource boundaries
+
+1. **P1 — Portable decoding no longer shares symbol text (FA01 regression).**
+   [The wire decoder](../crates/kagari-common/src/identity/wire.rs#L193) resolves a
+   dictionary symbol for each child, but [`DefinitionId::child`](../crates/kagari-common/src/identity/definition.rs#L77)
+   hashes and copies the whole name into that node. The old table shared symbol text.
+   A name used by many distinct nodes is now expanded repeatedly before semantic
+   admission, even if some nodes are unused. The file-byte limit and node count
+   do not bound that expansion in proportion to the file size. Share immutable
+   text and its precomputed hash within each decode; keep exact value equality,
+   dictionary validation, the 64/65 depth boundary, and existing wire bytes. Check
+   shared storage on a representative repeated symbol rather than asserting timing.
+2. **P1 — Invocation cancellation can poison a linked signature (FA01 regression).**
+   [`TypeArgument::parameter`](../crates/kagari-runtime/src/frame/types/arguments.rs#L113)
+   memoizes `Result`. Its derivation now reads the active execution's cancellation
+   token, while [`NativeCall::result_type_parameter`](../crates/kagari-runtime/src/native/context.rs#L408)
+   borrows the linked function's reusable signature. If first derivation observes
+   cancellation, the same error can be returned to later uncancelled invocations.
+   Preserve cancellation polling and cache only successful derivation, not
+   invocation-local errors. Exercise cancellation followed by successful retry on
+   the exact same prepared signature.
+3. **P1 — Preserved calls can use proofs outside the consuming closure (preexisting gap).**
+   [KBC](../crates/kagari-bytecode/src/program.rs#L388) and
+   [MIR](../crates/kagari-mir/src/program.rs#L789) check update semantics with a
+   publication-wide catalog, then check the explicit IDs against lexical scopes.
+   [`SharedCall::check`](../crates/kagari-contract/src/callable/shared.rs#L113) may
+   satisfy a bound by finding an implementation not named by the edge. If a
+   consumer can see the trait but only a sibling supplies its implementation, the
+   ID walk cannot detect that proof lookup escaped the consumer's closure. This
+   concerns retained evidence, not a demonstrated bypass of ordinary emitted-call
+   verification. Check semantic proofs with the body placement's catalog. Put the
+   duplicated [MIR](../crates/kagari-mir/src/verify/ownership.rs#L173) and
+   [KBC](../crates/kagari-bytecode/src/program/identity.rs#L126) field-to-scope policy
+   in Contract, leaving each backend responsible for its actual inventory and
+   diagnostics. Keep authored recipe references lexical and source-to-materialized
+   body associations separately checked; a trait default may be placed in a module
+   its source does not import.
+
+#### Redundant work and ownership
+
+4. **P2 — Physical module lookup rebuilds every candidate prefix (FA01 regression).**
+   [`NamespaceCatalog::absolute`](../crates/kagari-hir/src/imports/catalog.rs#L558)
+   constructs and hashes a `ModuleIdentity` for each successive prefix. A rootless
+   package with a long absent path keeps doing work after physical matching is
+   impossible, without polling cancellation in that loop. The previous lookup
+   traversed existing module edges and short-circuited each probe on the first
+   missing component. [Analyzer navigation](../crates/kagari-analyzer/src/navigation.rs#L179)
+   repeats absolute lookup for each written prefix. Walk the catalog's physical
+   prefix index with cancellation and stop at a missing edge. Do not apply the
+   physical module depth limit to subsequent namespace or alias traversal.
+5. **P2 — The compiler discards and recomputes the same MIR verification.**
+   [`prepare_modules`](../crates/kagari-compiler/src/source/program/candidate.rs#L98)
+   verifies a module and strips the verified result. Evidence capture only borrows
+   those modules; [`optimize`](../crates/kagari-compiler/src/source/program/update_records.rs#L31)
+   verifies them again unchanged on the optimizing path. Carry the verified local
+   result through evidence capture. Keep final linked verification, which sees the
+   resulting product and enforces cross-module contracts.
+6. **P2 — Runtime rebuilds declaration and dependency facts already established by the seal.**
+   [Linked bytecode verification](../crates/kagari-bytecode/src/program.rs#L106)
+   inventories declarations by owner and computes each module's closure.
+   [Runtime adoption](../crates/kagari-runtime/src/module.rs#L279) rebuilds those
+   declaration sets. Each fresh [`LexicalDefinitions`](../crates/kagari-runtime/src/module/inventory.rs#L109)
+   that needs an external name walks the dependency graph and searches the sets,
+   even though the name identifies its logical owner. Retain reusable facts in the
+   exact verified product; keep recipient-specific Host slot matching separate.
+   [Interface member lookup](../crates/kagari-runtime/src/native/interfaces/binding.rs#L146)
+   likewise reconstructs a program-wide trait index and name nodes for each query.
+   Reuse declaration facts from the supplying version, not the current publication
+   or a process-wide cache.
+7. **P2 — Native drafts repeatedly build and discard complete inventories.**
+   [`define_type` and `define_trait`](../crates/kagari-runtime/src/native/assembly/draft.rs#L214)
+   rebuild the module's declaration set after every insertion and discard it.
+   [Catalog construction](../crates/kagari-runtime/src/native/catalog/ownership.rs#L138)
+   repeats the collection. Before FA01 the walk populated the identity table; it
+   now rescans growing prefixes of a batch without retaining anything. Check
+   early record-local errors or limits before inserting, and leave full membership
+   validation at sealing, where the inventory is actually consumed. In the
+   preexisting [KBC](../crates/kagari-bytecode/src/verifier/statics.rs#L32) and
+   [MIR](../crates/kagari-mir/src/verify/statics.rs#L46) static checks, a local slot
+   also searches its own list for the very record being iterated. Remove only that
+   local self-lookup; imported slots must still match the exact supplier record.
+
+#### Narrow remaining admission checks
+
+- [HIR callable admission](../crates/kagari-hir/src/compile_input/program.rs#L208)
+  checks parameter and result types but omits bounds that
+  [ABI lowering consumes](../crates/kagari-compiler/src/source/lower/abi.rs#L371).
+  Inconsistent internal facts can carry an undeclared bound into lowering; this
+  is not a demonstrated source-language bypass. Cover compiler-consumed signature
+  references at the existing admission boundary, not by restoring a full analysis
+  re-walk.
+- [Preserved `Direct` edges](../crates/kagari-contract/src/updates/admission/semantic.rs#L119)
+  require an exact declared callable but do not check type-argument arity. Use
+  the callable's checked binder facts; an optimized-away application need not
+  have a materialized target.
+
+Fix transient-error caching and decode expansion first, then proof scope, then
+remove redundant preparation. Preserve `SourceUnit` and `BodyKey` ownership,
+installation and generation isolation, exact Host bindings, and the distinction
+between wire structure and declaration membership. They establish different facts.
 
 ## Target frontend data model, analysis flow and API consolidation
 
