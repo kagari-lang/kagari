@@ -234,7 +234,7 @@ fn type_leaf_validation_precedes_backend_authority() {
             arity: MAX_NESTED_RECORDS as u32 + 1,
         },
         TypeExport::Closed(Ty::Tuple(vec![Ty::Parameter {
-            owner: cell.clone(),
+            owner: (&cell).into(),
             position: 0,
         }])),
         TypeExport::Closed(Ty::SelfType(interface.clone())),

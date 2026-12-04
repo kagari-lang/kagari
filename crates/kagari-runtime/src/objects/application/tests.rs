@@ -574,10 +574,9 @@ fn retained_method_transports_binders_witnesses_and_constructions_after_impl_reo
     let body = view.selected.generic().unwrap();
     assert!(environment.types.matches(body));
     for (old_parameter, parameter) in old_body.parameters.iter().zip(&body.parameters) {
-        assert_eq!(
-            view.selected.mapping().map(&old_parameter.owner).unwrap(),
-            parameter.owner
-        );
+        let old_owner = old_parameter.owner.authored().unwrap();
+        let mapped = view.selected.mapping().map(old_owner).unwrap();
+        assert_eq!(parameter.owner.authored(), Some(&mapped));
     }
     assert!(
         old_body.parameters != body.parameters || old_target != view.target(),

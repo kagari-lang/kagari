@@ -19,7 +19,12 @@ impl ShapeBudget {
             return Err(TypeTransformError::LimitExceeded);
         }
         let children = match ty {
-            Ty::Host(_) | Ty::SelfType(_) | Ty::Parameter { .. } | Ty::Builtin(_) => 0,
+            Ty::Host(_) | Ty::SelfType(_) | Ty::Builtin(_) => 0,
+            Ty::Parameter { owner, position } => {
+                owner.validate()?;
+                owner.validate_position(*position)?;
+                0
+            }
             Ty::Range(..) | Ty::Array(_) => 1,
 
             Ty::Tuple(elements) => elements.len(),

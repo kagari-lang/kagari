@@ -1,17 +1,19 @@
 //! Initialization and resumable processing of one module's retained products.
 
-use crate::source::lower::{
-    MirLoweringError, ModuleLowering, ModuleLoweringInputs, ModuleLoweringProducts,
-    ModuleLoweringUsage, abi, function,
-    instances::{
-        InstanceBody, InstanceClassification, InstancePlanner, MirLoweringOptions,
-        bridge_identities::BridgeIdentities,
+use crate::source::{
+    admission::CheckedModule,
+    lower::{
+        MirLoweringError, ModuleLowering, ModuleLoweringInputs, ModuleLoweringProducts,
+        ModuleLoweringUsage, abi, function,
+        instances::{
+            InstanceBody, InstanceClassification, InstancePlanner, MirLoweringOptions,
+            bridge_identities::BridgeIdentities,
+        },
+        statics,
     },
-    statics,
 };
 use kagari_contract::updates::DemandRequests;
 use kagari_hir::{
-    compile_input::program::CheckedModule,
     hir::item::{Item, function::FunctionKind},
     resolver::resolved::ResolvedName,
     semantic::signatures::FunctionImplementation,
@@ -150,7 +152,7 @@ impl<'a> ModuleLowering<'a> {
             // Intrinsic recipes borrow a source context, not its authored ownership.
             let source = if matches!(
                 instance.classification,
-                InstanceClassification::IntrinsicAdapter
+                InstanceClassification::IntrinsicAdapter { .. }
             ) {
                 None
             } else {
@@ -321,7 +323,7 @@ fn seed(
                 .iter()
                 .find(|signature| signature.id == function.id)
                 .ok_or(MirLoweringError::MissingTypedFunction(function.id))?;
-            if matches!(signature.implementation, FunctionImplementation::Native(_)) {
+            if matches!(signature.implementation, FunctionImplementation::Native) {
                 continue;
             }
             planner.enqueue(

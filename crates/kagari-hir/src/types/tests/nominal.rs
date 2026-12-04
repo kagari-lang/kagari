@@ -50,12 +50,12 @@ fn nominal_identity_includes_kind_declaration_and_ordered_type_arguments() {
 fn substitution_preserves_nominal_owners_and_only_replaces_the_selected_binder_layer() {
     let owner = definition("owner.kgr", DefinitionKind::Struct);
     let parameter = GenericParameterType {
-        owner: owner.clone(),
+        owner: (&owner).into(),
         position: 0,
         name: "T".into(),
     };
     let foreign = GenericParameterType {
-        owner: definition("other.kgr", DefinitionKind::Function),
+        owner: definition("other.kgr", DefinitionKind::Function).into(),
         position: 0,
         name: "T".into(),
     };
@@ -128,7 +128,7 @@ fn self_substitution_reaches_nested_nominal_arguments_without_replacing_foreign_
 #[test]
 fn substitution_walks_deep_templates_and_copies_deep_replacements_without_recursion() {
     let parameter = GenericParameterType {
-        owner: definition("deep.kgr", DefinitionKind::Function),
+        owner: definition("deep.kgr", DefinitionKind::Function).into(),
         position: 0,
         name: "T".into(),
     };

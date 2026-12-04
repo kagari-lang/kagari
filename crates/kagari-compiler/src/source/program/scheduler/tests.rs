@@ -1,22 +1,28 @@
 //! Program closure tables do not introduce module-local layout obligations.
 
 use crate::source::{
+    admission::CheckedCompilation,
     lower::{MirLoweringError, instances::MirLoweringOptions},
     program::{lower_program_to_mir, scheduler::Scheduler, update_requests::RequestQueue},
 };
-use crate::tests::common::compilation;
-use crate::tests::standard::capture;
-use kagari_common::identity::ModuleIdentity;
-use kagari_contract::updates::DemandRequests;
+
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
+use kagari_contract::{types::PublicItem, updates::DemandRequests};
+use kagari_core_source::include_foundation;
 use kagari_hir::{analysis::AnalysisDatabase, program::CheckedProgram};
+use kagari_mir::instruction::{CallTarget, Instruction};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     identity::FileId,
     source_database::{SourceDatabase, SourceLayer},
 };
 use kagari_types::{
+    language::Protocol,
     scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+    ty::{
+        GenericParam, NominalTy, Ty,
+        binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
+    },
 };
 
 fn insert(sources: &mut SourceDatabase, name: &str, text: &str) -> FileId {
@@ -33,7 +39,7 @@ fn shared_tuple_bridge() -> CheckedProgram {
         &mut sources,
         "provider",
         r#"
-        use std::hash::Hash;
+        use core::hash::Hash;
         pub trait Erase {
             fn erase<T: Hash>(self, value: T) -> Hash { value }
         }
@@ -54,7 +60,8 @@ fn shared_tuple_bridge() -> CheckedProgram {
         "root",
         r#"
         use pkg::provider;
-        use std::hash::Hash;
+        use core::cmp::{Eq, PartialEq};
+        use core::hash::Hash;
         struct Key<T> { val value: T }
         impl<T: Eq + Hash> PartialEq for Key<T> {
             fn eq(self, other: Self) -> bool { self.value == other.value }
@@ -67,8 +74,9 @@ fn shared_tuple_bridge() -> CheckedProgram {
         "#,
     );
     let mut analysis = AnalysisDatabase::default();
+    let source = include_foundation(sources.snapshot(), &Default::default()).unwrap();
     analysis
-        .snapshot(capture(sources.snapshot()), &Default::default())
+        .snapshot(source, &Default::default())
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap()
@@ -77,10 +85,10 @@ fn shared_tuple_bridge() -> CheckedProgram {
 #[test]
 fn closed_tuple_bridge_does_not_root_caller_private_layout_in_provider() {
     let checked = shared_tuple_bridge();
-    lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
+    let input = CheckedCompilation::from_program(&checked, &Default::default()).unwrap();
+    lower_program_to_mir(&input, &Default::default()).unwrap();
 
     let root_identity = checked.root().lowered.source.module_identity();
-    let input = compilation(&checked);
     let modules = input.modules();
     let root_index = modules
         .iter()
@@ -116,14 +124,94 @@ fn closed_tuple_bridge_does_not_root_caller_private_layout_in_provider() {
         })
         .expect("the caller still owns its concrete private layout");
 
-    assert!(
-        provider.interface_instances.iter().any(|instance| {
-            instance.arguments.iter().any(|argument| {
-                matches!(argument, Ty::Struct(nominal)
+    let closed_table = provider
+        .interface_instances
+        .iter()
+        .find(|instance| {
+            matches!(&instance.arguments[..], [Ty::Struct(nominal), Ty::Builtin(BuiltinType::Bool)]
                 if nominal.declaration == key.declaration && nominal.arguments == key.arguments)
+        })
+        .expect("the provider must retain the closed tuple table");
+    let table = provider
+        .abi
+        .public_items
+        .iter()
+        .find_map(|item| match item {
+            PublicItem::InterfaceTable(table) if table.declaration == closed_table.declaration => {
+                Some(table)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let module = modules[provider_index].source().module_identity();
+    let parameters = |role| {
+        let owner = BinderOwner::Tuple(Box::new(TupleBinder {
+            module: module.clone(),
+            protocol: TupleProtocol::Hash,
+            arity: 2,
+            role,
+        }));
+        (0..2)
+            .map(|position| GenericParam {
+                owner: owner.clone(),
+                position,
             })
-        }),
-        "the provider must retain the closed tuple table"
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(table.generic_params, parameters(TupleBinderRole::Table));
+    assert_eq!(
+        table.methods[0].params[0].ty,
+        Ty::Tuple(
+            table
+                .generic_params
+                .iter()
+                .map(GenericParam::as_type)
+                .collect()
+        )
+    );
+
+    let wrapper = provider
+        .bridge_functions
+        .iter()
+        .find(|function| function.instance.declaration.parent() == Some(&closed_table.declaration))
+        .unwrap();
+    let hash_member = Protocol::Hash
+        .definition()
+        .child(DefinitionKind::Method, "hash", 0)
+        .unwrap();
+    let wrapper_parameters = parameters(TupleBinderRole::Wrapper(hash_member));
+    assert_eq!(
+        wrapper.semantic.generic.as_ref().unwrap().parameters,
+        wrapper_parameters
+    );
+    let call = wrapper
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .find_map(|instruction| match instruction {
+            Instruction::Call {
+                callee: CallTarget::Shared(call),
+                ..
+            } => Some(call),
+            _ => None,
+        })
+        .expect("tuple wrapper forwards to the shared helper");
+    assert_eq!(
+        call.arguments,
+        wrapper_parameters
+            .iter()
+            .map(GenericParam::as_type)
+            .collect::<Vec<_>>()
+    );
+    let helper = provider
+        .functions
+        .iter()
+        .find(|function| function.instance == call.instance)
+        .unwrap();
+    assert!(helper.instance.arguments.is_empty());
+    assert_eq!(
+        helper.semantic.generic.as_ref().unwrap().parameters,
+        parameters(TupleBinderRole::Helper)
     );
     assert!(
         !provider.structures.iter().any(|layout| {

@@ -173,7 +173,7 @@ fn explicit_definition_calls_the_module_helper_even_when_a_parameter_shadows_it(
     let run_id = root.child(DefinitionKind::Function, "run", 0).unwrap();
     let identity = root.child(DefinitionKind::Function, "identity", 0).unwrap();
     let generic = GenericParam {
-        owner: identity.clone(),
+        owner: (&identity).into(),
         position: 0,
     };
     let mut identity_function = function(
@@ -253,11 +253,11 @@ fn inherited_generic_native_defaults_execute_direct_and_interface_calls() {
     let owner = root.child(DefinitionKind::Trait, "Echo", 0).unwrap();
     let method = owner.child(DefinitionKind::Method, "echo", 0).unwrap();
     let trait_parameter = GenericParam {
-        owner: owner.clone(),
+        owner: (&owner).into(),
         position: 0,
     };
     let method_parameter = GenericParam {
-        owner: method.clone(),
+        owner: (&method).into(),
         position: 0,
     };
     let mut echo = function(
@@ -606,23 +606,23 @@ fn source_free_inherited_script_rejects_a_same_signature_replacement() {
     let item_method = owner.child(DefinitionKind::Method, "item", 0).unwrap();
     let identity = root.child(DefinitionKind::Function, "identity", 0).unwrap();
     let helper_item = GenericParam {
-        owner: helper.clone(),
+        owner: (&helper).into(),
         position: 0,
     };
     let helper_method = GenericParam {
-        owner: helper.clone(),
+        owner: (&helper).into(),
         position: 1,
     };
     let read_parameter = GenericParam {
-        owner: method.clone(),
+        owner: (&method).into(),
         position: 0,
     };
     let item_parameter = GenericParam {
-        owner: item_method.clone(),
+        owner: (&item_method).into(),
         position: 0,
     };
     let identity_parameter = GenericParam {
-        owner: identity.clone(),
+        owner: (&identity).into(),
         position: 0,
     };
     let projection = Ty::Projection {

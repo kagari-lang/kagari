@@ -3,6 +3,7 @@ use crate::tests::{common::compilation_with, provider, standard::capture};
 use crate::{
     bytecode::lower_program_to_bytecode,
     source::{
+        admission::{AdmissionError, CheckedCompilation},
         elaborate::{
             elaborate,
             model::{CheckedExprKind, CheckedPlaceKind},
@@ -17,11 +18,7 @@ use kagari_bytecode::{
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::types::{PublicItem, verify};
-use kagari_hir::{
-    analysis::AnalysisDatabase,
-    compile_input::program::{AdmissionError, CheckedCompilation},
-    types::TypeId,
-};
+use kagari_hir::{analysis::AnalysisDatabase, types::TypeId};
 use kagari_mir::{
     codec::{decode_program, encode_program},
     function::MirFunction,

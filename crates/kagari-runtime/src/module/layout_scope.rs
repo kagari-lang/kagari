@@ -36,12 +36,13 @@ impl LayoutScope {
         declaration: &DefinitionId,
         arguments: &[Ty],
     ) -> bool {
+        let binder = declaration.into();
         self.owner.registry_owner == owner.registry_owner
             && self.owner.installation_id() == owner.installation_id()
             && self.arguments.len() == arguments.len()
             && arguments.iter().enumerate().all(|(position, ty)| {
                 self.bindings
-                    .argument(declaration, position)
+                    .argument(&binder, position)
                     .is_some_and(|argument| {
                         argument.ty() == ty && argument.view(owner).belongs_to_installation(owner)
                     })
@@ -103,7 +104,7 @@ impl Runtime {
         diagnostics::record(Event::LayoutScopePreparation);
         let parameters = (0..arguments.len())
             .map(|position| GenericParam {
-                owner: declaration.clone(),
+                owner: (&declaration).into(),
                 position,
             })
             .collect();

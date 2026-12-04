@@ -3,7 +3,6 @@
 use super::tests::assert_clean;
 use crate::{
     analysis::{AnalysisDatabase, FileAnalysis},
-    compile_input::program::{AdmissionError, CheckedCompilation},
     resolver::resolved::ResolvedName,
     tests::{edit_source, with_standard_sources},
     types::TypeId,
@@ -55,7 +54,7 @@ fn check_forwarding_declarations(file: &FileAnalysis) {
 }
 
 #[test]
-fn authored_foundation_roles_and_forwarders_control_application_and_admission() {
+fn authored_foundation_roles_and_forwarders_control_application() {
     let source = Arc::new(SourceFile::new(
         "foundation.kgr",
         include_str!("../../../tests/fixtures/analysis/external/foundation_client.kgr"),
@@ -212,10 +211,5 @@ fn authored_foundation_roles_and_forwarders_control_application_and_admission() 
     });
     let rejected = db.snapshot(incomplete, &cancel).unwrap();
     assert!(rejected.files().flat_map(|file| file.result().diagnostics()).any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidLanguageRole { role, reason } if role == "add" && reason.contains("missing required"))));
-    let cancel = Default::default();
-    let program = snapshot.check_program(root, &cancel).unwrap();
-    assert!(matches!(
-        CheckedCompilation::from_program(&program, &cancel),
-        Err(AdmissionError::MissingNativeEvidence(_))
-    ));
+    snapshot.check_program(root, &cancel).unwrap();
 }

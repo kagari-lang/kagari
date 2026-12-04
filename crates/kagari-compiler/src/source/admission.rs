@@ -1,0 +1,266 @@
+//! Executable admission over an immutable checked source closure.
+
+mod source_paths;
+mod source_registration;
+#[cfg(test)]
+mod tests;
+
+use self::source_registration::ProviderEvidence;
+use crate::source::provenance::update::{self, SourceBudget, SourceEvidence};
+use kagari_common::{
+    cancellation::CancellationToken,
+    identity::{
+        ModuleIdentity,
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
+    },
+};
+use kagari_hir::{
+    collections::HashMap,
+    compile_input::{
+        body::BodyKey,
+        program::{CheckedSourceModule, SourceInputError},
+    },
+    imports::SourceUnit,
+    program::{CheckedProgram, exports::ProgramExports},
+};
+use kagari_types::declaration::{
+    NativeDeclaration, TypeDeclaration, executable::ExecutableModule, path::HostPathDeclaration,
+};
+use std::{mem, ops::Deref, sync::Arc};
+
+/// Failure to prepare checked source and independent provider evidence for lowering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdmissionError {
+    Cancelled,
+    InvalidModule(&'static str),
+    MissingHostSchema(DefinitionId),
+    MissingNativeStorage(DefinitionId),
+    MissingNativeEvidence(DefinitionId),
+    Provenance(DefinitionReferenceError),
+    InvalidBody { key: BodyKey, reason: &'static str },
+}
+
+impl AdmissionError {
+    fn invalid_evidence(error: DefinitionReferenceError) -> Self {
+        match error {
+            DefinitionReferenceError::Cancelled => Self::Cancelled,
+            DefinitionReferenceError::LimitExceeded => {
+                Self::InvalidModule("definition reference limit exceeded")
+            }
+            DefinitionReferenceError::InvalidContract => {
+                Self::InvalidModule("definition reference or contract missing from checked scope")
+            }
+        }
+    }
+}
+
+impl From<SourceInputError> for AdmissionError {
+    fn from(error: SourceInputError) -> Self {
+        match error {
+            SourceInputError::Cancelled => Self::Cancelled,
+            SourceInputError::InvalidModule(reason) => Self::InvalidModule(reason),
+            SourceInputError::InvalidBody { key, reason } => Self::InvalidBody { key, reason },
+        }
+    }
+}
+
+/// A checked source module paired with its admitted executable evidence.
+pub struct CheckedModule<'a> {
+    source: CheckedSourceModule<'a>,
+    provider: ProviderEvidence,
+    admitted_natives: Option<Arc<HashMap<DefinitionId, NativeDeclaration>>>,
+    provenance: SourceEvidence,
+}
+
+impl<'a> Deref for CheckedModule<'a> {
+    type Target = CheckedSourceModule<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.source
+    }
+}
+
+impl<'a> CheckedModule<'a> {
+    fn admit(
+        source: CheckedSourceModule<'a>,
+        program: &'a CheckedProgram,
+        evidence: Option<&ExecutableModule>,
+        budget: &mut SourceBudget<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, AdmissionError> {
+        let analysis = source.checked_analysis();
+        for declaration in source.headers().native_types {
+            cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+            if !declaration.fields.is_empty() && !declaration.is_host {
+                return Err(AdmissionError::InvalidModule(
+                    "Native interface fields have no executable adapters",
+                ));
+            }
+        }
+        let contains = program.definition_scope_from(analysis);
+        let provider = ProviderEvidence::admit(analysis, evidence, &contains, cancel)?;
+        let provenance = update::collect(analysis, budget)
+            .and_then(|record| {
+                record.visit_definition_ids(
+                    &mut |id| {
+                        if contains(id) {
+                            Ok(())
+                        } else {
+                            Err(DefinitionReferenceError::InvalidContract)
+                        }
+                    },
+                    cancel,
+                )?;
+                Ok(record)
+            })
+            .map_err(|error| match error {
+                DefinitionReferenceError::Cancelled => AdmissionError::Cancelled,
+                error => AdmissionError::Provenance(error),
+            })?;
+        Ok(Self {
+            source,
+            provider,
+            admitted_natives: None,
+            provenance,
+        })
+    }
+
+    /// Admitted Host schemas owned by this module.
+    pub fn registered_host_schemas(&self) -> &[TypeDeclaration] {
+        &self.provider.host_schemas
+    }
+
+    /// Admitted executable Host paths, not source member selections.
+    pub fn registered_host_paths(&self) -> &[HostPathDeclaration] {
+        &self.provider.host_paths
+    }
+
+    /// Looks up authored Native evidence, including defaults authored by another module.
+    pub fn admitted_native_declaration(
+        &self,
+        declaration: &DefinitionId,
+    ) -> Option<&NativeDeclaration> {
+        self.admitted_natives.as_ref()?.get(declaration)
+    }
+
+    pub(in crate::source) fn provenance(&self) -> &SourceEvidence {
+        &self.provenance
+    }
+}
+
+/// A checked source closure with matched executable records and reload provenance.
+/// Rust callbacks and runtime installation state are not inputs to admission.
+pub struct CheckedCompilation<'a> {
+    program: &'a CheckedProgram,
+    modules: Vec<CheckedModule<'a>>,
+    by_identity: HashMap<&'a ModuleIdentity, usize>,
+}
+
+impl<'a> CheckedCompilation<'a> {
+    /// Admits a program without independent provider records.
+    /// Missing required provider evidence still causes an error.
+    pub fn from_program(
+        program: &'a CheckedProgram,
+        cancel: &CancellationToken,
+    ) -> Result<Self, AdmissionError> {
+        Self::from_program_with_provider_evidence(program, &[], cancel)
+    }
+
+    /// Matches provider evidence to the exact checked declaration owners.
+    /// Duplicate or foreign providers, incompatible contracts, incomplete source
+    /// facts and cancellation fail without publishing a partial compilation.
+    pub fn from_program_with_provider_evidence(
+        program: &'a CheckedProgram,
+        evidence: &[(&ModuleIdentity, &ExecutableModule)],
+        cancel: &CancellationToken,
+    ) -> Result<Self, AdmissionError> {
+        cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+        let mut providers = HashMap::default();
+        for &(owner, provider) in evidence {
+            cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+            if program.dependencies(owner).is_none() {
+                return Err(AdmissionError::InvalidModule(
+                    "provider owner outside checked closure",
+                ));
+            }
+            if providers.insert(owner, provider).is_some() {
+                return Err(AdmissionError::InvalidModule("duplicate provider owner"));
+            }
+        }
+        let sources = CheckedSourceModule::for_program(program, cancel)?;
+        let mut modules = Vec::with_capacity(sources.len());
+        let mut by_identity = HashMap::default();
+        let mut budget = SourceBudget::new(cancel);
+        for source in sources {
+            let identity = source.source().module_identity();
+            if by_identity.insert(identity, modules.len()).is_some() {
+                return Err(AdmissionError::InvalidModule(
+                    "duplicate checked module identity",
+                ));
+            }
+            modules.push(CheckedModule::admit(
+                source,
+                program,
+                providers.get(identity).copied(),
+                &mut budget,
+                cancel,
+            )?);
+        }
+        source_paths::validate(&modules, cancel)?;
+        let mut admitted_natives = HashMap::default();
+        for module in &mut modules {
+            for (id, native) in mem::take(&mut module.provider.natives) {
+                cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+                if admitted_natives.insert(id, native).is_some() {
+                    return Err(AdmissionError::InvalidModule(
+                        "duplicate authored Native owner",
+                    ));
+                }
+            }
+        }
+        if !admitted_natives.is_empty() {
+            let admitted_natives = Arc::new(admitted_natives);
+            for module in &mut modules {
+                module.admitted_natives = Some(Arc::clone(&admitted_natives));
+            }
+        }
+        cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+        Ok(Self {
+            program,
+            modules,
+            by_identity,
+        })
+    }
+
+    /// Looks up a module only among the admitted members of this closure.
+    pub fn module(&self, identity: &ModuleIdentity) -> Option<&CheckedModule<'a>> {
+        self.modules.get(*self.by_identity.get(identity)?)
+    }
+
+    /// Rejects stale or foreign source units before using their local addresses.
+    pub fn source_module(&self, unit: SourceUnit) -> Option<&CheckedModule<'a>> {
+        let source = self.program.source_module(unit)?;
+        self.module(source.lowered.source.module_identity())
+    }
+
+    /// Returns the fixed root of this compilation.
+    pub fn root(&self) -> &'a ModuleIdentity {
+        self.program.root().lowered.source.module_identity()
+    }
+
+    /// Visits the admitted members in deterministic checked-program order.
+    pub fn modules(&self) -> &[CheckedModule<'a>] {
+        &self.modules
+    }
+
+    /// Returns direct edges for a member of this closure.
+    pub fn dependencies(&self, module: &ModuleIdentity) -> Option<&'a [ModuleIdentity]> {
+        self.program.dependencies(module)
+    }
+
+    /// Borrows the checked public bindings and the separately selected root entry point.
+    pub fn exports(&self) -> &'a ProgramExports {
+        self.program.exports()
+    }
+}

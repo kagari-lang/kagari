@@ -112,7 +112,7 @@ fn applied_trait_bound_rejects_a_foreign_binder_before_loading() {
     let Ty::Parameter { owner, .. } = &mut ty.arguments[0] else {
         panic!("template argument");
     };
-    *owner = ty.declaration.clone();
+    *owner = (&ty.declaration).into();
     assert!(matches!(
         verify_program(&module, &Default::default()),
         Err(BytecodeVerificationError::InvalidPublicAbi)

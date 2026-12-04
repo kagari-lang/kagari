@@ -101,7 +101,8 @@ impl<'module> TypeBuilder<'module> {
         let parameter = GenericParam {
             owner: self
                 .module
-                .definition(DefinitionKind::NativeType, &self.name)?,
+                .definition(DefinitionKind::NativeType, &self.name)?
+                .into(),
             position: self.parameters.len(),
         };
         self.parameter_names.push(name);

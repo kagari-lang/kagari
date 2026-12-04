@@ -12,7 +12,7 @@ use crate::{
         witness::OperationWitness,
     },
     native_import::NativeImport,
-    types::ConcreteFunctionIdentity,
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
 };
 use kagari_common::cancellation::CancellationToken;
 use kagari_types::ty::{
@@ -33,7 +33,7 @@ pub struct ConstructionBody {
 }
 
 pub enum ConstructionStep {
-    Interface(ConcreteFunctionIdentity),
+    Interface(InterfaceTableApplication),
     /// Capabilities explicitly selected at a call boundary, including empty traits.
     Evidence {
         operations: Vec<OperationWitness>,
@@ -88,7 +88,7 @@ pub fn closed_constructions(
     methods: &[ConstructionMethod],
     limit: usize,
     cancel: &CancellationToken,
-) -> Result<Vec<ConcreteFunctionIdentity>, TypeTransformError> {
+) -> Result<Vec<InterfaceTableApplication>, TypeTransformError> {
     let mut pending: VecDeque<_> = bodies
         .iter()
         .enumerate()
@@ -132,7 +132,7 @@ pub fn closed_constructions(
                     }
                 }
                 ConstructionStep::Interface(instance) => {
-                    let instance = ConcreteFunctionIdentity {
+                    let instance = InterfaceTableApplication {
                         declaration: instance.declaration.clone(),
                         arguments: apply(&bindings, &instance.arguments, cancel)?,
                     };
@@ -227,7 +227,7 @@ fn selected_constructions(
     bindings: &TypeSubstitution<'_>,
     limit: usize,
     cancel: &CancellationToken,
-) -> Result<Vec<ConcreteFunctionIdentity>, TypeTransformError> {
+) -> Result<Vec<InterfaceTableApplication>, TypeTransformError> {
     let mut pending: Vec<_> = operations
         .iter()
         .map(EvidenceRef::Operation)
@@ -253,7 +253,7 @@ fn selected_constructions(
             _ => None,
         };
         if let Some(selected) = selected {
-            results.push(ConcreteFunctionIdentity {
+            results.push(InterfaceTableApplication {
                 declaration: selected.declaration.clone(),
                 arguments: apply(bindings, &selected.arguments, cancel)?,
             });

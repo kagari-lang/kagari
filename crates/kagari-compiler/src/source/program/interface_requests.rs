@@ -1,11 +1,11 @@
 //! Foreign table-slot obligations independent of source call reachability.
-use crate::source::program::{SourceProgramError, update_requests::RequestQueue};
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_contract::types::ConcreteFunctionIdentity;
-use kagari_hir::{
-    compile_input::program::CheckedModule, resolver::resolved::ResolvedName,
-    semantic::signatures::FunctionImplementation,
+use crate::source::{
+    admission::CheckedModule,
+    program::{SourceProgramError, update_requests::RequestQueue},
 };
+use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_contract::types::{ConcreteFunctionIdentity, InterfaceTableApplication};
+use kagari_hir::{resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation};
 use kagari_mir::program::{ProgramError, ProgramErrorKind};
 use kagari_types::ty::GenericParam;
 
@@ -19,7 +19,7 @@ impl ForeignInterfaces<'_> {
     pub fn request(
         &self,
         caller: &ModuleIdentity,
-        instance: &ConcreteFunctionIdentity,
+        instance: &InterfaceTableApplication,
         requests: &mut RequestQueue,
     ) -> Result<(), SourceProgramError> {
         let root = self.root;
@@ -90,7 +90,7 @@ impl ForeignInterfaces<'_> {
                     _ => None,
                 })
                 .is_some_and(|function| {
-                    matches!(function.implementation, FunctionImplementation::Native(_))
+                    matches!(function.implementation, FunctionImplementation::Native)
                         && function.bounds.iter().any(|(ty, constraints)| {
                             constraints.iter().any(|constraint| {
                                 !signature
@@ -108,7 +108,7 @@ impl ForeignInterfaces<'_> {
                         .enumerate()
                         .map(|(position, _)| {
                             GenericParam {
-                                owner: method.clone(),
+                                owner: (&method).into(),
                                 position,
                             }
                             .as_type()

@@ -262,7 +262,7 @@ fn layout_scopes_preserve_provenance_across_bounded_retention_and_retirement() {
     let id = generic_structure(&loaded);
     let declaration = loaded.bytecode.structures[id.index()].declaration.clone();
     let parameter = GenericParam {
-        owner: declaration.clone(),
+        owner: (&declaration).into(),
         position: 0,
     };
     let ty = Ty::Struct(NominalTy {
@@ -376,7 +376,7 @@ fn layout_scopes_preserve_provenance_across_bounded_retention_and_retirement() {
     assert_eq!(
         old_scope
             .bindings()
-            .argument(&declaration, 0)
+            .argument(&(&declaration).into(), 0)
             .unwrap()
             .identity(&latest),
         arguments[0].identity(&latest)

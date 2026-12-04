@@ -1,15 +1,14 @@
 //! Lower nominal declarations once, independently of public export authority.
 
 use crate::source::{
+    admission::CheckedModule,
     lower::{
         MirLoweringError,
         abi::{abi_parameters, abi_type, checked_bounds},
     },
     types::native_representation,
 };
-use kagari_hir::{
-    compile_input::program::CheckedModule, hir::item::Item, resolver::resolved::ResolvedName,
-};
+use kagari_hir::{hir::item::Item, resolver::resolved::ResolvedName};
 use kagari_types::{
     declaration::{FieldDef, TypeDeclaration, TypeDef, TypeDefKind, VariantDef},
     visibility::Visibility,

@@ -173,8 +173,8 @@ impl<'a> Comparison<'a> {
         let owners = function
             .generic_params
             .iter()
-            .map(|parameter| &parameter.owner)
-            .collect::<HashSet<_>>();
+            .map(|parameter| parameter.owner.authored().ok_or_else(invalid))
+            .collect::<Result<HashSet<_>, _>>()?;
         let function = function
             .normalize_definitions(&mut DefinitionNormalization::new(
                 &mut |id| {

@@ -322,7 +322,7 @@ fn assert_shared_box_layout(program: &VerifiedMirProgram) {
     assert_eq!(
         template.arguments,
         [Ty::Parameter {
-            owner: template.declaration.clone(),
+            owner: (&template.declaration).into(),
             position: 0,
         }],
     );

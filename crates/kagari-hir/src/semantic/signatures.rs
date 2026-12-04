@@ -2,7 +2,6 @@
 
 use crate::{
     collections::HashMap,
-    hir::item::function::NativeContract,
     hir::{
         ids::{BodyOwner, FunctionId, HirOwner, ParamId, StaticId},
         writeability::Writeability,
@@ -41,12 +40,12 @@ pub struct TypedFunction {
 /// The enclosing module/function identity selects a script body; required trait
 /// methods await an implementation. Native bindings are installed input and do
 /// not acquire authority from the declaration's name or source URI.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FunctionImplementation {
     /// A source body selected through the enclosing function/module identity.
     Script,
-    /// A Native declaration and its checked static contract, without an installed entry.
-    Native(NativeContract),
+    /// An authored native declaration, without executable evidence.
+    Native,
     /// A trait requirement awaiting an implementation, with no script body.
     Required,
 }

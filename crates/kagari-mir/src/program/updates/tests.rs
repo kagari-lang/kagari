@@ -18,7 +18,7 @@ use kagari_contract::{
         witness::OperationWitness,
     },
     types::{
-        InterfaceBridge, InterfaceTable, ModuleContract, PublicItem,
+        InterfaceBridge, InterfaceTable, InterfaceTableApplication, ModuleContract, PublicItem,
         named::{ImplementationContract, NamedContract, NamedDeclaration},
         proofs::{ProofCatalog, implementation::Implementation},
     },
@@ -209,7 +209,7 @@ fn generated_parent_requires_immediate_identity_and_inherited_arguments() {
         unreachable!()
     };
     contract.generic_params.push(GenericParam {
-        owner: declaration.clone(),
+        owner: (&declaration).into(),
         position: 0,
     });
     module.functions[0].instance.arguments = vec![Ty::Builtin(BuiltinType::I32)];
@@ -307,6 +307,11 @@ fn update_evidence_default_selection_has_impl_identity_and_trait_source() {
         associated_types: Default::default(),
     });
     let module = &mut program.modules[0];
+    let table_application = InterfaceTableApplication {
+        declaration: implementation.clone(),
+        arguments: vec![],
+    };
+    module.interface_instances.push(table_application.clone());
     let mut authored = module.abi.named_declarations.remove(0);
     authored.declaration = source.clone();
     let NamedContract::Function(method) = authored.contract.clone() else {
@@ -405,6 +410,10 @@ fn update_evidence_default_selection_has_impl_identity_and_trait_source() {
     let verified = verify_program(program.clone(), &Default::default()).unwrap();
     let bytes = encode_program(&verified, &Default::default()).unwrap();
     let decoded = decode_program(&bytes, &Default::default()).unwrap();
+    assert_eq!(
+        decoded.update_coverage().constructions,
+        &[table_application]
+    );
     assert_eq!(
         encode_program(&decoded, &Default::default()).unwrap(),
         bytes
@@ -591,7 +600,7 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
         return_type: Ty::Builtin(BuiltinType::I32),
     });
     let applied = GenericParam {
-        owner: selected.clone(),
+        owner: (&selected).into(),
         position: 0,
     };
     module.abi.public_items.extend([
@@ -616,7 +625,7 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
     ]);
     let function = &mut module.functions[0];
     let parameter = GenericParam {
-        owner: function.instance.declaration.clone(),
+        owner: (&function.instance.declaration).into(),
         position: 0,
     };
     let generic = GenericBody {
@@ -630,7 +639,7 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
         receiver: Ty::Tuple(vec![parameter.as_type()]),
         interface: nominal(view.clone()),
     };
-    let application = ConcreteFunctionIdentity {
+    let application = InterfaceTableApplication {
         declaration: selected.clone(),
         arguments: vec![parameter.as_type()],
     };

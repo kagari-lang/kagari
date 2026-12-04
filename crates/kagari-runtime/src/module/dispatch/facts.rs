@@ -152,8 +152,10 @@ fn target_owners(body: Option<&GenericBody>, declaration: &DefinitionId) -> Vec<
     }
     if let Some(body) = body {
         for parameter in &body.parameters {
-            if !owners.contains(&parameter.owner) {
-                owners.push(parameter.owner.clone());
+            if let Some(owner) = parameter.owner.authored()
+                && !owners.contains(owner)
+            {
+                owners.push(owner.clone());
             }
         }
     }

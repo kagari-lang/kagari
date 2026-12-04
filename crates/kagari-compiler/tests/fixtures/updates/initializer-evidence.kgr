@@ -1,0 +1,11 @@
+const C: i32 = 2;
+
+fn helper() -> i32 {
+    C + 1
+}
+
+fn unused<T>(x: T) -> i32 {
+    1
+}
+
+static val N: i32 = ((helper() + C));

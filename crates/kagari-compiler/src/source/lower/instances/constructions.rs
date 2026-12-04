@@ -8,7 +8,7 @@ use kagari_contract::{
         },
         witness::OperationWitness,
     },
-    types::ConcreteFunctionIdentity,
+    types::InterfaceTableApplication,
 };
 use kagari_hir::{
     aggregates::implementations::ImplementationSearchLimits,
@@ -186,7 +186,7 @@ impl InstancePlanner<'_> {
             let evidence = self.implementation_evidence(&declaration, &arguments, span)?;
             self.record_interface(&declaration, &arguments, span)?;
             ConstructionSelection::Declared {
-                implementation: ConcreteFunctionIdentity {
+                implementation: InterfaceTableApplication {
                     declaration,
                     arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
                 },
@@ -199,7 +199,7 @@ impl InstancePlanner<'_> {
         {
             let declaration = self.intrinsic_interface_bridge(&receiver, &interface, span)?;
             ConstructionSelection::Declared {
-                implementation: ConcreteFunctionIdentity {
+                implementation: InterfaceTableApplication {
                     declaration,
                     arguments: vec![],
                 },

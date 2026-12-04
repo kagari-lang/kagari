@@ -1,6 +1,7 @@
 //! Delta use extraction and contract-owned construction closure over retained summaries.
 
 use crate::source::{
+    admission::CheckedModule,
     lower::{MirLoweringError, instances::MirLoweringOptions},
     program::{
         SourceProgramError,
@@ -17,9 +18,9 @@ use kagari_contract::{
         witness::OperationWitness,
     },
     native_import::NativeImport,
-    types::ConcreteFunctionIdentity,
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
 };
-use kagari_hir::compile_input::program::CheckedModule;
+
 use kagari_mir::program::construction::{
     function_construction,
     methods::{ConstructionModule, construction_methods},
@@ -64,8 +65,8 @@ enum NativeSection {
 pub(super) struct Discovery {
     cursors: Vec<ProductCursor>,
     materialized: HashSet<ConcreteFunctionIdentity>,
-    interfaces: HashSet<ConcreteFunctionIdentity>,
-    foreign: HashSet<(usize, ConcreteFunctionIdentity)>,
+    interfaces: HashSet<InterfaceTableApplication>,
+    foreign: HashSet<(usize, InterfaceTableApplication)>,
     bodies: Vec<ConstructionBody>,
     body_indices: HashMap<ConcreteFunctionIdentity, (usize, SummaryOrigin)>,
     function_count: usize,

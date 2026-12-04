@@ -124,7 +124,10 @@ fn authored_future_rejects_a_competing_owner_and_wrong_storage_contract() {
             public_items: vec![PublicItem::Type(TypeDef {
                 name: "Future".into(),
                 kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
-                generic_params: vec![GenericParam { owner, position: 0 }],
+                generic_params: vec![GenericParam {
+                    owner: owner.into(),
+                    position: 0,
+                }],
                 bounds: vec![],
                 fields: vec![],
                 variants: vec![],

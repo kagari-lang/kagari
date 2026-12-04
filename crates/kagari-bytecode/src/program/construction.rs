@@ -12,7 +12,7 @@ use kagari_contract::{
         ConstructionBody, ConstructionMethod, ConstructionStep, closed_constructions,
         native_construction,
     },
-    types::{ConcreteFunctionIdentity, PublicItem, trait_contract},
+    types::{InterfaceTableApplication, PublicItem, trait_contract},
 };
 use kagari_types::ty::{NominalTy, Ty, substitution::TypeSubstitution};
 
@@ -21,7 +21,7 @@ use std::{fmt, sync::Arc};
 #[derive(Clone)]
 pub(crate) struct UpdateCoverage {
     pub methods: Arc<Vec<ConstructionMethod>>,
-    pub constructions: Vec<ConcreteFunctionIdentity>,
+    pub constructions: Vec<InterfaceTableApplication>,
     pub layouts: Vec<Ty>,
 }
 
@@ -74,7 +74,7 @@ pub(super) fn verify(
                             operations: operations.clone(),
                             constructions: constructions.clone(),
                         });
-                        steps.push(ConstructionStep::Interface(ConcreteFunctionIdentity {
+                        steps.push(ConstructionStep::Interface(InterfaceTableApplication {
                             declaration: table.declaration.clone(),
                             arguments: arguments.clone(),
                         }));
@@ -266,7 +266,7 @@ pub(super) fn verify(
                 .check()
                 .map_err(|_| BytecodeVerificationError::Cancelled)?;
             if table.arguments.iter().all(Ty::is_concrete) {
-                constructions.push(ConcreteFunctionIdentity {
+                constructions.push(InterfaceTableApplication {
                     declaration: table.declaration.clone(),
                     arguments: table.arguments.clone(),
                 });

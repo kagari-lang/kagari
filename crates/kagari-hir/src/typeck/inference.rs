@@ -275,7 +275,7 @@ mod tests {
                     0,
                 )
                 .unwrap()
-                .clone(),
+                .into(),
             position: 0,
             name: "T".into(),
         };
@@ -367,7 +367,7 @@ fn make<T: Eq>() -> Cell<T> { loop {} }
     #[test]
     fn deep_inference_is_iterative_cancellable_and_preserves_member_order() {
         let parameter = GenericParameterType {
-            owner: definition("deep.kgr", DefinitionKind::Function, "infer"),
+            owner: definition("deep.kgr", DefinitionKind::Function, "infer").into(),
             position: 0,
             name: "T".into(),
         };
@@ -500,7 +500,7 @@ fn make<T: Eq>() -> Cell<T> { loop {} }
     fn nominal_inference_requires_matching_declaration_kind_and_arity() {
         let declaration = definition("generic.kgr", DefinitionKind::Struct, "Box");
         let parameter = GenericParameterType {
-            owner: declaration.clone(),
+            owner: (&declaration).into(),
             position: 0,
             name: "T".into(),
         };

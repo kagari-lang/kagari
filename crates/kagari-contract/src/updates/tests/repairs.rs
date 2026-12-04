@@ -6,13 +6,18 @@ use crate::{
         },
         shared::SharedCall,
     },
-    types::proofs::ProofCatalog,
+    types::{
+        InterfaceTableApplication,
+        named::{ImplementationContract, NamedContract, NamedDeclaration},
+        proofs::ProofCatalog,
+    },
     updates::admission::validate_semantics,
 };
 use kagari_types::{
     callable::{CallableImplementation, MethodPolicy},
     declaration::{FnDecl, NativeDeclaration, TraitDef},
     ty::GenericBound,
+    visibility::Visibility,
 };
 use std::slice;
 
@@ -114,7 +119,13 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
     let mut candidate = f.evidence();
     let function = f.identity("requested");
     let shared = f.identity("shared");
-    let implementation = f.identity("implementation");
+    let implementation = InterfaceTableApplication {
+        declaration: f
+            .root
+            .child(DefinitionKind::Impl, "implementation", 0)
+            .unwrap(),
+        arguments: vec![Ty::Builtin(BuiltinType::I32)],
+    };
     let interface = NominalTy {
         declaration: f.root.child(DefinitionKind::Trait, "Marker", 0).unwrap(),
         arguments: vec![],
@@ -192,11 +203,34 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
         ),
         Err(UpdateError::MissingTarget(function.clone()))
     );
+    let parameter = GenericParam {
+        owner: (&implementation.declaration).into(),
+        position: 0,
+    };
+    let header = NamedDeclaration {
+        declaration: implementation.declaration.clone(),
+        visibility: Visibility::Private,
+        ambiguous_local_body: None,
+        contract: NamedContract::Implementation(ImplementationContract {
+            bridge: None,
+            receiver: parameter.as_type(),
+            generic_params: vec![parameter],
+            bounds: vec![],
+            trait_type: Some(Ty::Trait(interface.clone())),
+        }),
+    };
     let imported = DeclarationCorrespondence::new()
-        .import(&requests, [], &f.cancel)
+        .import(&requests, [header], &f.cancel)
         .unwrap();
     assert_eq!(imported.interfaces[0].method_slot, 0);
     assert_eq!(imported.functions[0].declaration, function.declaration);
+    assert_eq!(
+        imported.constructions,
+        [InterfaceTableApplication {
+            declaration: f.root.child(DefinitionKind::Impl, "", 0).unwrap(),
+            arguments: implementation.arguments.clone(),
+        }]
+    );
     // Simulate the existing planner supplying the batch; no second demand solver.
     candidate.bodies.push(f.body("requested", vec![]));
     candidate.targets.push(CurrentTarget {
@@ -208,7 +242,7 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
     let mut body = f.body("shared", vec![]);
     body.requirement.generic = Some(GenericBody {
         parameters: vec![GenericParam {
-            owner: shared.declaration,
+            owner: shared.declaration.into(),
             position: 0,
         }],
         bounds: vec![],
@@ -306,7 +340,7 @@ fn checked_shared_native_registration_and_unknown_callbacks_are_supported() {
     let identity = f.identity("native");
     let binding = f.identity("native_binding").declaration;
     let parameter = GenericParam {
-        owner: identity.declaration.clone(),
+        owner: (&identity.declaration).into(),
         position: 0,
     };
     let signature = Signature {
@@ -471,7 +505,7 @@ fn symbolic_forwarding_uses_verified_binder_authority_not_an_empty_dependency_cl
     let mut candidate = f.evidence();
     let mut body = f.body("erase", vec![]);
     let parameter = GenericParam {
-        owner: body.requirement.origin.declaration.clone(),
+        owner: (&body.requirement.origin.declaration).into(),
         position: 0,
     };
     let interface = NominalTy {

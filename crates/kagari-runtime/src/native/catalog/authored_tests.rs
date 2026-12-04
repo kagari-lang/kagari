@@ -18,10 +18,13 @@ use kagari_bytecode::{
     program::{ModuleRef, verified::VerifiedBytecodeProgram},
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
+use kagari_compiler::{
+    bytecode::lower_program_to_bytecode,
+    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+};
 use kagari_contract::types::{PublicItem, TraitContract};
 use kagari_core_source::include_foundation;
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     callable::CallableImplementation,

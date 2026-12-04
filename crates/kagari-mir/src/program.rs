@@ -1,6 +1,6 @@
 //! Verified executable modules and concrete instance-to-module/function link bindings.
 mod applications;
-mod bridges;
+pub(crate) mod bridges;
 pub mod construction;
 mod native;
 mod proofs;

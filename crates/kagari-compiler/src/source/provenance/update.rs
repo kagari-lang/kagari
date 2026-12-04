@@ -3,14 +3,6 @@
 //! Only static expressions retain non-trivia tokens and local checked resolutions.
 //! Ordinary bodies contribute identities, never their computations or dependencies.
 
-use crate::{
-    CheckedAnalysis,
-    collections::HashMap,
-    declarations::DeclarationId,
-    hir::ids::{BodyOwner, HirOwner},
-    resolver::resolved::ResolvedName,
-    semantic::signatures::FunctionImplementation,
-};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
@@ -18,6 +10,13 @@ use kagari_common::{
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
     span::Span,
+};
+use kagari_hir::{
+    CheckedAnalysis,
+    collections::HashMap,
+    hir::ids::{BodyOwner, HirOwner},
+    resolver::resolved::ResolvedName,
+    semantic::signatures::FunctionImplementation,
 };
 use kagari_syntax::{lexer::lex_with_cancellation, token::TokenKind};
 use kagari_types::ty::Ty;
@@ -29,14 +28,14 @@ mod tests;
 
 /// An exact non-trivia lexeme. String contents, escapes and raw delimiters survive.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SourceToken {
+pub(in crate::source) struct SourceToken {
     pub kind: TokenKind,
     pub text: String,
 }
 
 /// Half-open positions in an initializer's non-trivia tokens, not source offsets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct TokenRange {
+pub(in crate::source) struct TokenRange {
     pub start: usize,
     pub end: usize,
 }
@@ -45,7 +44,7 @@ pub struct TokenRange {
 /// Calls retain target IDs and type arguments; signatures retain parameter/result
 /// types. Trait/protocol facts retain receiver/interface types when available.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum FactKind {
+pub(in crate::source) enum FactKind {
     Reference,
     Type,
     Call,
@@ -71,7 +70,7 @@ pub enum FactKind {
 /// Checked input at a static expression's token range, without executable slots.
 /// Bindings/captures use `related` ranges within the same expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SourceFact {
+pub(in crate::source) struct SourceFact {
     pub site: TokenRange,
     pub kind: FactKind,
     pub targets: Vec<DefinitionId>,
@@ -94,7 +93,7 @@ pub enum SourceBodyKind {
 /// For `static val N: i32 = ((helper()));`, tokens cover `((helper()))`, and
 /// the call fact names `helper` without retaining or traversing its body.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SourceBody {
+pub(in crate::source) struct SourceBody {
     pub declaration: DefinitionId,
     pub kind: SourceBodyKind,
     pub tokens: Vec<SourceToken>,
@@ -104,22 +103,21 @@ pub struct SourceBody {
 
 /// Static declaration whose own initializer expression is frozen across reload.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SourceInitializer {
+pub(in crate::source) struct SourceInitializer {
     pub declaration: DefinitionId,
 }
 
 /// Complete authored body inventory and static-only comparison roots.
 ///
-/// Compilation admission derives these records from each checked module.
-/// [`CheckedModule::provenance`](crate::compile_input::program::CheckedModule::provenance)
-/// exposes them to the compiler for constructing independently validated update records.
+/// Compiler admission collects these records from each checked module under a
+/// shared budget. Update lowering validates them against the emitted inventory.
 ///
 /// For `static val N: i32 = helper();`, the initializer records the call to
 /// `helper`, while the helper's own body remains outside the comparison roots.
 /// Revisions use the same canonical declaration names, while the checked program
 /// continues to own the exact source and lowering used to collect the evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SourceEvidence {
+pub(in crate::source) struct SourceEvidence {
     /// Authored declarations, with local expression evidence only for static initializers.
     pub bodies: Vec<SourceBody>,
     /// Static declarations whose initializer expressions participate in update checks.
@@ -154,14 +152,14 @@ impl DefinitionReferences for SourceEvidence {
 }
 
 /// One bounded source collection, shared across a publication's modules.
-pub(crate) struct SourceBudget<'a> {
+pub(in crate::source) struct SourceBudget<'a> {
     cancel: &'a CancellationToken,
     records: usize,
     bytes: usize,
 }
 
 impl<'a> SourceBudget<'a> {
-    pub fn new(cancel: &'a CancellationToken) -> Self {
+    pub(in crate::source) fn new(cancel: &'a CancellationToken) -> Self {
         Self {
             cancel,
             records: 1_000_000,
@@ -232,10 +230,11 @@ fn definition(
     module: &CheckedAnalysis,
     name: ResolvedName,
 ) -> Result<DefinitionId, DefinitionReferenceError> {
-    match module.declarations.target(name).map(|item| &item.id) {
-        Some(DeclarationId::Definition(id)) => Ok(id.clone()),
-        _ => Err(DefinitionReferenceError::InvalidContract),
-    }
+    module
+        .declarations
+        .definition(name)
+        .cloned()
+        .ok_or(DefinitionReferenceError::InvalidContract)
 }
 
 fn provenance(
@@ -313,7 +312,7 @@ fn builder(
 
 /// Collect authored identities and static expressions without following callees.
 /// Missing identities/ranges, cancellation and budget exhaustion fail atomically.
-pub(crate) fn collect(
+pub(in crate::source) fn collect(
     module: &CheckedAnalysis,
     budget: &mut SourceBudget<'_>,
 ) -> Result<SourceEvidence, DefinitionReferenceError> {
@@ -322,13 +321,13 @@ pub(crate) fn collect(
     for function in &hir.functions {
         let typed = module
             .typed
-            .signatures
+            .signatures()
             .functions()
             .iter()
             .find(|typed| typed.id == function.id)
             .ok_or(DefinitionReferenceError::InvalidContract)?;
         let kind = match &typed.implementation {
-            FunctionImplementation::Native(_) => SourceBodyKind::Native,
+            FunctionImplementation::Native => SourceBodyKind::Native,
             FunctionImplementation::Script if function.is_async => SourceBodyKind::AsyncFunction,
             FunctionImplementation::Script => SourceBodyKind::Function,
             FunctionImplementation::Required => SourceBodyKind::Required,

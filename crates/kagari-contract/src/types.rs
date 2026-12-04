@@ -279,6 +279,14 @@ pub struct ConcreteFunctionIdentity {
     pub arguments: Vec<Ty>,
 }
 
+/// An interface implementation or bridge table applied to its binder arguments.
+/// Arguments can refer to an enclosing shared body's parameters until substitution.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InterfaceTableApplication {
+    pub declaration: DefinitionId,
+    pub arguments: Vec<Ty>,
+}
+
 /// Resolve a trait only within its defining executable module. Standard traits
 /// follow the same carried-contract path; a well-known ID is not a declaration.
 pub fn trait_contract<'a>(

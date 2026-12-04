@@ -135,10 +135,14 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
             panic!("public trait")
         };
         match corruption {
-            0 => common::edit_definition(
-                &mut interface.methods[0].generic_params[0].owner,
-                |module, _| *module = ModuleIdentity::new("foreign", module.segments()).unwrap(),
-            ),
+            0 => {
+                let owner = &mut interface.methods[0].generic_params[0].owner;
+                let mut declaration = owner.authored().expect("authored method binder").clone();
+                common::edit_definition(&mut declaration, |module, _| {
+                    *module = ModuleIdentity::new("foreign", module.segments()).unwrap()
+                });
+                *owner = declaration.into();
+            }
             1 => {
                 if let Ty::Parameter { position, .. } = &mut interface.methods[0].params[1].ty {
                     *position = 99;
@@ -163,7 +167,7 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
                 })
             }
             5 => function.generic_params.push(GenericParam {
-                owner: owner(&identity, DefinitionKind::Function, "plain"),
+                owner: owner(&identity, DefinitionKind::Function, "plain").into(),
                 position: 0,
             }),
             6 => interface.methods[0].bounds[0].constraints.reverse(),

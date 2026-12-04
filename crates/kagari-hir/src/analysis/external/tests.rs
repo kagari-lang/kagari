@@ -1,6 +1,5 @@
 use crate::{
     analysis::{AnalysisDatabase, AnalysisSnapshot, error::AnalysisError},
-    compile_input::program::{AdmissionError, CheckedCompilation},
     hir::{item::function::FunctionImplementation, writeability::Writeability},
     semantic::signatures::FunctionImplementation as CheckedImplementation,
     tests::{authored_sources, edit_source, with_foundation_sources},
@@ -117,19 +116,13 @@ fn external_source_preserves_fields_members_and_complete_script_definitions_with
             .function(native.id)
             .unwrap()
             .implementation,
-        CheckedImplementation::Native(Default::default())
+        CheckedImplementation::Native
     );
     let span = facts.lowered.module.functions[native.id.index()]
         .origin
         .diagnostic_span();
     assert!(library_source.text()[span.start..span.end].contains("native fn new"));
-    let program = snapshot.check_program(root, &Default::default()).unwrap();
-    assert!(matches!(
-        CheckedCompilation::from_program(&program, &Default::default()),
-        Err(AdmissionError::InvalidModule(
-            "Native interface fields have no executable adapters"
-        ))
-    ));
+    snapshot.check_program(root, &Default::default()).unwrap();
 
     // Replay the actual documents with the captured import configuration.
     let captured = db.inputs();
@@ -175,10 +168,7 @@ fn ordinary_native_syntax_is_checked_without_installed_bindings() {
             .signatures()
             .functions()
             .iter()
-            .filter(|function| matches!(
-                function.implementation,
-                crate::semantic::signatures::FunctionImplementation::Native(_)
-            ))
+            .filter(|function| function.implementation == CheckedImplementation::Native)
             .count(),
         5
     );

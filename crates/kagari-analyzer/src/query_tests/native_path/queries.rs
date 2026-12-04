@@ -39,7 +39,7 @@ fn host_methods_keep_checked_receiver_targets_and_offline_documentation() {
         let target = file.queries().source_function_at(offset).unwrap();
         assert_eq!(
             target.signature.implementation,
-            FunctionImplementation::Native(Default::default())
+            FunctionImplementation::Native
         );
         let identity = method.clone();
         assert_eq!(target.declaration, identity);

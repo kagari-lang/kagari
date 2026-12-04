@@ -35,7 +35,7 @@ fn applied_named_projection_requires_the_callers_linked_proof() {
         associated_types: Default::default(),
     };
     let parameter = GenericParam {
-        owner: function.clone(),
+        owner: (&function).into(),
         position: 0,
     };
     let record = NamedDeclaration {

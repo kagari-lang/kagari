@@ -21,11 +21,11 @@ use kagari_common::{
     identity::{ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
+use kagari_compiler::source::provenance::{collect_authored_sources, update::SourceBodyKind};
 use kagari_contract::{
     exports::path::PublicPathError,
     source::{AuthoredDeclaration, AuthoredKind, MAX_SOURCE_BYTES},
 };
-use kagari_hir::{source_inspection::collect_authored_sources, update_source::SourceBodyKind};
 use kagari_runtime::error::RuntimeError;
 use kagari_runtime::module::VerifiedProgram;
 use kagari_source::{identity::FileId, source::SourceFile};

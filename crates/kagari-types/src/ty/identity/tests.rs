@@ -1,8 +1,12 @@
 use super::*;
 use crate::{
-    language::binding,
+    language::{Protocol, binding},
     scalar::BuiltinType,
-    ty::{GenericParam, NominalTy, substitution::TypeSubstitution},
+    ty::{
+        GenericParam, NominalTy,
+        binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
+        substitution::TypeSubstitution,
+    },
 };
 use bincode::{DefaultOptions, Options};
 use kagari_common::identity::{DefinitionKind, ModuleIdentity};
@@ -23,7 +27,7 @@ fn fixture(reverse: bool) -> Vec<Ty> {
         .child(DefinitionKind::AssociatedType, "Iter", 0)
         .unwrap();
     let param = GenericParam {
-        owner: owner.clone(),
+        owner: (&owner).into(),
         position: 0,
     }
     .as_type();
@@ -44,7 +48,22 @@ fn fixture(reverse: bool) -> Vec<Ty> {
         arguments: vec![param.clone()],
         associated_types: Default::default(),
     };
+    let wrapper = GenericParam {
+        owner: BinderOwner::Tuple(Box::new(TupleBinder {
+            module: ModuleIdentity::single_file("bridge.kgr"),
+            protocol: TupleProtocol::PartialEq,
+            arity: 2,
+            role: TupleBinderRole::Wrapper(
+                Protocol::PartialEq
+                    .definition()
+                    .child(DefinitionKind::Method, "eq", 0)
+                    .unwrap(),
+            ),
+        })),
+        position: 1,
+    };
     vec![
+        wrapper.as_type(),
         Ty::Trait(nominal.clone()),
         Ty::Projection {
             arguments: vec![Ty::Builtin(BuiltinType::Bool)],
@@ -60,7 +79,7 @@ fn fixture(reverse: bool) -> Vec<Ty> {
         Ty::Function {
             params: vec![
                 GenericParam {
-                    owner: path(DefinitionKind::Function, "run"),
+                    owner: path(DefinitionKind::Function, "run").into(),
                     position: 0,
                 }
                 .as_type(),
@@ -130,16 +149,17 @@ fn out_of_range_wire_references_fail_before_adoption() {
 
 #[test]
 fn substitution_matches_independently_constructed_binders_but_not_other_owners() {
-    assert_eq!(size_of::<GenericParam>(), 16);
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(size_of::<GenericParam>(), 24);
     let owner = path(DefinitionKind::Function, "run");
     let binder = GenericParam {
-        owner: path(DefinitionKind::Function, "run"),
+        owner: path(DefinitionKind::Function, "run").into(),
         position: 0,
     };
     let arguments = [Ty::Builtin(BuiltinType::I64)];
     let substitution = TypeSubstitution::for_owner(&owner, &arguments);
     let other = GenericParam {
-        owner: path(DefinitionKind::Function, "other"),
+        owner: path(DefinitionKind::Function, "other").into(),
         position: 0,
     }
     .as_type();

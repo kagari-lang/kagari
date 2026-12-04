@@ -6,18 +6,7 @@ use crate::hir::{
     origin::NodeOrigin,
 };
 use kagari_common::span::Span;
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{
-        definition::DefinitionId,
-        references::{DefinitionReferenceError, DefinitionReferences},
-    },
-};
-use kagari_types::{
-    declaration::{host::HostCallPolicy, requirement::NativeCallableRequirement},
-    ty::Ty,
-    visibility::Visibility,
-};
+use kagari_types::visibility::Visibility;
 
 /// A function declaration's signature and implementation, stored in `Module.functions`.
 ///
@@ -45,7 +34,7 @@ use kagari_types::{
 /// empty. Omitting `-> T` sets `return_type` to `None` (checked as unit), whereas
 /// `-> ()` stores `Some(unit_type)`. `async fn` sets `is_async`, while its written
 /// result type still describes the completed body. Trait requirements use `Required`;
-/// installed native entries use `Native`. An empty `{}` is `Script(empty_block)`.
+/// authored native declarations use `Native`. An empty `{}` is `Script(empty_block)`.
 /// Missing bodies in recovered syntax also use `Required`, without making them legal.
 ///
 /// Method signatures/bodies use this same collection: their `kind` is
@@ -82,7 +71,7 @@ pub struct Function {
     pub params: Vec<Param>,
     /// Explicit result type syntax, absent when omitted.
     pub return_type: Option<TypeRefId>,
-    /// Required member, authored script block or native declaration contract.
+    /// Required member, authored script block or native declaration marker.
     pub implementation: FunctionImplementation,
 }
 
@@ -90,14 +79,14 @@ pub struct Function {
 ///
 /// A native declaration alone grants no installation authority. Real forwarding
 /// defaults remain ordinary Script bodies and their calls are checked normally.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FunctionImplementation {
     /// A trait member awaiting an implementation, or a missing body during recovery.
     Required,
     /// A script block in the enclosing module's body table.
     Script(BlockId),
-    /// A native declaration with its static operation/result requirements.
-    Native(NativeContract),
+    /// An authored native declaration, without executable evidence.
+    Native,
 }
 
 impl FunctionImplementation {
@@ -105,38 +94,8 @@ impl FunctionImplementation {
     pub fn script_body(&self) -> Option<BlockId> {
         match self {
             Self::Script(body) => Some(*body),
-            Self::Required | Self::Native(_) => None,
+            Self::Required | Self::Native => None,
         }
-    }
-}
-
-/// Static Native requirements, without binding authority.
-///
-/// Written `native fn` declarations lower with no executable evidence. Independent
-/// evidence is checked against the authored signature at admission. Requirements
-/// are ordered slots; repeated operations remain distinct. Parameter and result
-/// syntax stays on `Function`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct NativeContract {
-    pub host_policy: Option<HostCallPolicy>,
-    /// Operations required by the native algorithm, including applied trait/member arguments.
-    pub callable_requirements: Vec<NativeCallableRequirement>,
-    /// Concrete result before the existing checked interface-result adaptation.
-    pub concrete_result: Option<Ty>,
-}
-
-impl DefinitionReferences for NativeContract {
-    fn visit_definition_ids(
-        &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
-        cancel: &CancellationToken,
-    ) -> Result<(), DefinitionReferenceError> {
-        self.callable_requirements
-            .visit_definition_ids(visit, cancel)?;
-        if let Some(result) = &self.concrete_result {
-            result.visit_definition_ids(visit, cancel)?;
-        }
-        Ok(())
     }
 }
 

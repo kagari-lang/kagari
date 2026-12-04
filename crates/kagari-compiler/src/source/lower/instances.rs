@@ -1,5 +1,9 @@
-use crate::source::lower::{
-    MirLoweringError, ModuleLoweringInputs, instances::state::InstanceState,
+use crate::source::{
+    admission::{CheckedCompilation, CheckedModule},
+    lower::{
+        MirLoweringError, ModuleLoweringInputs,
+        instances::{lexical_sites::LexicalSites, state::InstanceState},
+    },
 };
 use kagari_abi::representation::ValueType;
 use kagari_common::{
@@ -8,14 +12,16 @@ use kagari_common::{
     span::Span,
 };
 use kagari_contract::{
-    native_import::NativeImport, representation::semantic_representation,
-    statics::StaticDescriptor, types::ConcreteFunctionIdentity, updates::BodyClassification,
+    native_import::NativeImport,
+    representation::semantic_representation,
+    statics::StaticDescriptor,
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
+    updates::BodyClassification,
 };
 use kagari_hir::{
     aggregates::{
         AggregateCatalog, implementations::ImplementationSearchLimits, traits::MethodDefault,
     },
-    compile_input::program::{CheckedCompilation, CheckedModule},
     declarations::DeclarationId,
     hir::{
         ids::{BodyOwner, ExprId, FunctionId, StaticId},
@@ -34,7 +40,10 @@ use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
     declaration::NativeDeclaration,
     language::Protocol,
-    ty::{GenericParam, NominalTy, Ty},
+    ty::{
+        GenericParam, NominalTy, Ty,
+        binder::{BinderOwner, TupleBinder, TupleBinderRole},
+    },
 };
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -53,6 +62,7 @@ mod constants;
 mod constructions;
 mod host_paths;
 mod interface_coercions;
+mod lexical_sites;
 mod locals;
 pub(crate) mod methods;
 mod native;
@@ -64,8 +74,10 @@ pub(crate) mod selection;
 mod shared;
 pub(super) mod state;
 mod statics;
-mod tuple_bridges;
+pub(super) mod tuple_bridges;
 mod views;
+
+use tuple_bridges::{bare_tuple_protocol, tuple_protocol};
 
 #[derive(Debug, Clone)]
 pub struct MirLoweringOptions {
@@ -121,7 +133,7 @@ pub(super) enum InstanceClassification {
     Async(ConcreteFunctionIdentity),
     Resume(ConcreteFunctionIdentity),
     Adapter(ConcreteFunctionIdentity),
-    IntrinsicAdapter,
+    IntrinsicAdapter { template: Option<BinderOwner> },
     StaticInitializer(DefinitionId),
 }
 
@@ -133,7 +145,7 @@ impl InstanceClassification {
             Self::Async(owner) => BodyClassification::Async(owner.clone()),
             Self::Resume(owner) => BodyClassification::Resume(owner.clone()),
             Self::Adapter(owner) => BodyClassification::Adapter(owner.clone()),
-            Self::IntrinsicAdapter => BodyClassification::IntrinsicAdapter(identity.clone()),
+            Self::IntrinsicAdapter { .. } => BodyClassification::IntrinsicAdapter(identity.clone()),
             Self::StaticInitializer(id) => BodyClassification::StaticInitializer(id.clone()),
         }
     }
@@ -187,10 +199,7 @@ impl Instance {
             .arguments
             .iter()
             .enumerate()
-            .filter(|(_, argument)| {
-                !matches!(argument, TypeId::Generic(parameter)
-                if parameter.owner.contains(&self.key.declaration))
-            })
+            .filter(|(_, argument)| !self.is_own_template_argument(argument))
             .map(|(index, argument)| {
                 let argument = instantiate(argument, None, options, &mut remaining, 0, span)?;
                 if !argument.is_concrete() {
@@ -217,6 +226,22 @@ impl Instance {
             declaration: self.key.declaration.clone(),
             arguments,
         })
+    }
+
+    fn is_own_template_argument(&self, argument: &TypeId) -> bool {
+        let TypeId::Generic(parameter) = argument else {
+            return false;
+        };
+        if let InstanceClassification::IntrinsicAdapter {
+            template: Some(owner),
+        } = &self.classification
+        {
+            return &parameter.owner == owner;
+        }
+        parameter
+            .owner
+            .authored()
+            .is_some_and(|owner| owner.contains(&self.key.declaration))
     }
 }
 
@@ -252,15 +277,14 @@ pub(super) struct InstancePlanner<'a> {
     pub host_types: BTreeSet<DefinitionId>,
     pub interface_bridges: Vec<InterfaceBridgeRequest>,
     pub native_targets: Vec<NativeImport>,
-    pub interface_instances: Vec<ConcreteFunctionIdentity>,
+    pub interface_instances: Vec<InterfaceTableApplication>,
     // Append-only table positions introduced by program construction closure,
     // not module-local layout obligations. Their debit follows all module checks.
     pub closed_bridge_instances: HashSet<usize>,
     keys: HashMap<InstanceKey, InstanceId>,
     // One receiving identity per authored local declaration for this planner.
     local_function_placements: HashMap<DefinitionId, DefinitionId>,
-    // Shared by all generated descendants of one initializer in this planner.
-    static_lexical_tokens: HashMap<(ModuleIdentity, StaticId), Vec<Span>>,
+    lexical_sites: LexicalSites,
     generic_count: usize,
     operation_depth: usize,
     interfaces: HashSet<(DefinitionId, Vec<TypeId>)>,
@@ -349,7 +373,7 @@ impl<'a> InstancePlanner<'a> {
             native_targets: state.native_targets,
             keys: state.keys,
             local_function_placements: state.local_function_placements,
-            static_lexical_tokens: state.static_lexical_tokens,
+            lexical_sites: state.lexical_sites,
             generic_count: state.generic_count,
             closed_bridge_instances: state.closed_bridge_instances,
             operation_depth: 0,
@@ -371,7 +395,7 @@ impl<'a> InstancePlanner<'a> {
             native_targets: self.native_targets,
             keys: self.keys,
             local_function_placements: self.local_function_placements,
-            static_lexical_tokens: self.static_lexical_tokens,
+            lexical_sites: self.lexical_sites,
             generic_count: self.generic_count,
             closed_bridge_instances: self.closed_bridge_instances,
             interfaces: self.interfaces,
@@ -453,19 +477,7 @@ impl<'a> InstancePlanner<'a> {
             protocol,
             ty,
             span,
-            (protocol.iteration()
-                || matches!(
-                    protocol,
-                    Protocol::Fn
-                        | Protocol::From
-                        | Protocol::Neg
-                        | Protocol::Add
-                        | Protocol::Sub
-                        | Protocol::Mul
-                        | Protocol::Div
-                        | Protocol::Rem
-                ))
-            .then_some(interface),
+            Some(interface),
             shared_tuple,
         )
     }
@@ -481,30 +493,46 @@ impl<'a> InstancePlanner<'a> {
     ) -> Result<InstanceId, MirLoweringError> {
         self.check()?;
         let (origin, body, substitution) = context;
-        let arity = match ty {
-            TypeId::Tuple(items)
-                if (shared_tuple || !ty.is_concrete())
-                    && matches!(protocol, Protocol::PartialEq | Protocol::Hash) =>
+        let root = self.output_root();
+        let template = match (ty, protocol) {
+            (TypeId::Tuple(items), Protocol::PartialEq | Protocol::Hash)
+                if !items.is_empty() && (shared_tuple || !ty.is_concrete()) =>
             {
-                Some(items.len())
+                let tuple_protocol =
+                    tuple_protocol(protocol).expect("shared tuple helper protocol");
+                if let Some(interface) = interface
+                    && bare_tuple_protocol(interface) != Some((protocol, tuple_protocol))
+                {
+                    return Err(MirLoweringError::MissingBinding("tuple helper protocol"));
+                }
+                Some(TupleBinder {
+                    module: root.module().clone(),
+                    protocol: tuple_protocol,
+                    arity: u32::try_from(items.len())
+                        .map_err(|_| MirLoweringError::MissingBinding("tuple helper arity"))?,
+                    role: TupleBinderRole::Helper,
+                })
             }
             _ => None,
         };
-        let root = self.output_root();
         let declaration = root.child(
             DefinitionKind::Function,
             &format!(
                 "$derived_{}{}",
-                if arity.is_some() { "tuple_" } else { "" },
+                if template.is_some() { "tuple_" } else { "" },
                 protocol.name()
             ),
-            arity.unwrap_or(0) as u32,
+            template.as_ref().map_or(0, |binder| binder.arity),
         )?;
-        let shared_arguments = arity.map(|arity| {
-            (0..arity)
+        let template = template.map(|binder| BinderOwner::Tuple(Box::new(binder)));
+        let shared_arguments = template.as_ref().map(|owner| {
+            let TypeId::Tuple(items) = ty else {
+                unreachable!("a shared tuple helper has a tuple receiver");
+            };
+            (0..items.len())
                 .map(|position| {
                     TypeId::Generic(GenericParameterType {
-                        owner: declaration.clone(),
+                        owner: owner.clone(),
                         position,
                         name: format!("T{position}"),
                     })
@@ -531,13 +559,31 @@ impl<'a> InstancePlanner<'a> {
                     .collect()
             })
             .unwrap_or(substitution);
+        // Only adapters with a receiver-dependent application carry it in the executable key.
+        let identity_interface = interface.filter(|_| {
+            protocol.iteration()
+                || matches!(
+                    protocol,
+                    Protocol::Fn
+                        | Protocol::From
+                        | Protocol::Neg
+                        | Protocol::Add
+                        | Protocol::Sub
+                        | Protocol::Mul
+                        | Protocol::Div
+                        | Protocol::Rem
+                )
+        });
         let key = InstanceKey {
             declaration,
             arguments: shared_arguments.unwrap_or_else(|| {
-                [Some(ty.clone()), interface.cloned().map(TypeId::Trait)]
-                    .into_iter()
-                    .flatten()
-                    .collect()
+                [
+                    Some(ty.clone()),
+                    identity_interface.cloned().map(TypeId::Trait),
+                ]
+                .into_iter()
+                .flatten()
+                .collect()
             }),
         };
         if let Some(id) = self.keys.get(&key) {
@@ -554,7 +600,7 @@ impl<'a> InstancePlanner<'a> {
         let id = InstanceId::new(self.instances.len());
         self.keys.insert(key.clone(), id);
         self.instances.push(Instance {
-            classification: InstanceClassification::IntrinsicAdapter,
+            classification: InstanceClassification::IntrinsicAdapter { template },
             resume: false,
             callable: None,
             origin,
@@ -585,7 +631,7 @@ impl<'a> InstancePlanner<'a> {
             .iter()
             .find(|function| {
                 function.id == id
-                    && matches!(function.implementation, FunctionImplementation::Native(_))
+                    && matches!(function.implementation, FunctionImplementation::Native)
             })
     }
 
@@ -623,7 +669,7 @@ impl<'a> InstancePlanner<'a> {
         if arguments.len() != count + method_params.len()
             || arguments.iter().any(|ty| {
                 !ty.is_concrete()
-                    && !matches!(ty, TypeId::Generic(parameter) if parameter.owner == *declaration)
+                    && !matches!(ty, TypeId::Generic(parameter) if parameter.owner.authored() == Some(declaration))
             })
         {
             return Err(MirLoweringError::MissingBinding("default method arguments"));
@@ -731,14 +777,16 @@ impl<'a> InstancePlanner<'a> {
             interface: interface.clone(),
             span,
         });
-        self.interface_instances.push(ConcreteFunctionIdentity {
+        self.interface_instances.push(InterfaceTableApplication {
             declaration: id.clone(),
             arguments: vec![],
         });
         let protocol = Protocol::from_definition(&interface.declaration).ok_or(
             MirLoweringError::MissingBinding("intrinsic interface protocol"),
         )?;
-        self.enqueue_selected_protocol(protocol, receiver, interface, span, false)?;
+        if protocol != Protocol::Eq {
+            self.enqueue_selected_protocol(protocol, receiver, interface, span, false)?;
+        }
         Ok(id)
     }
 
@@ -797,7 +845,7 @@ impl<'a> InstancePlanner<'a> {
             if !arguments.is_empty() {
                 self.charge_layout_instance(span)?;
             }
-            self.interface_instances.push(ConcreteFunctionIdentity {
+            self.interface_instances.push(InterfaceTableApplication {
                 declaration: declaration.clone(),
                 arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
             });
@@ -956,7 +1004,7 @@ impl<'a> InstancePlanner<'a> {
         }
         for argument in &arguments {
             if !argument.is_concrete()
-                && !matches!(argument, TypeId::Generic(parameter) if parameter.owner == *declaration)
+                && !matches!(argument, TypeId::Generic(parameter) if parameter.owner.authored() == Some(declaration))
             {
                 return Err(unresolved_type(argument, span));
             }
@@ -1016,10 +1064,7 @@ impl<'a> InstancePlanner<'a> {
         resume: bool,
         span: Span,
     ) -> Result<InstanceId, MirLoweringError> {
-        self.check()?;
-        let position = self
-            .static_lexical_position(parent, span)?
-            .map_or(closure.index(), |position| position as usize);
+        let position = self.lexical_position(parent, span)?;
         let declaration = parent.key.declaration.child(
             DefinitionKind::Function,
             &format!("closure_{position}"),

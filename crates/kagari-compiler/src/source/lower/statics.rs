@@ -1,14 +1,16 @@
 //! Checked static contracts and ordinary expression lowering for initializer bodies.
 
-use crate::source::elaborate::elaborate;
-use crate::source::lower::{
-    MirLoweringError,
-    instances::{Instance, InstancePlanner},
-    state::{FunctionLowerer, LoweringSignature},
+use crate::source::{
+    admission::CheckedModule,
+    elaborate::elaborate,
+    lower::{
+        MirLoweringError,
+        instances::{Instance, InstancePlanner},
+        state::{FunctionLowerer, LoweringSignature},
+    },
 };
 use kagari_contract::statics::StaticContract;
 use kagari_hir::{
-    compile_input::program::CheckedModule,
     hir::{ids::StaticId, writeability::Writeability},
     resolver::resolved::ResolvedName,
     types::semantic::lower_type,

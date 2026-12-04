@@ -181,7 +181,11 @@ impl Runtime {
             .map(|position| applied.parameter(self, fallback, position))
             .collect::<Result<Vec<_>, RuntimeError>>()?;
         let generic = template.arguments.iter().enumerate().all(|(position, ty)| {
-            matches!(ty, Ty::Parameter { owner, position: slot } if *owner == template.declaration && *slot == position)
+            matches!(
+                ty,
+                Ty::Parameter { owner, position: slot }
+                    if owner.authored() == Some(&template.declaration) && *slot == position
+            )
         });
         let scope = if arguments.iter().any(TypeArgument::has_origin) && !generic {
             if !template

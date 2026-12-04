@@ -3,7 +3,7 @@
 
 use crate::{
     AnalysisResult, DiagnosticBuffer, PreparedSignatures,
-    aggregates::AggregateCatalog,
+    aggregates::{AggregateCatalog, implementations::overlap::ImplementationOverlapIndex},
     analysis::{
         AnalysisDatabase,
         declarations::{DeclarationSnapshot, FileDeclarations},
@@ -20,7 +20,7 @@ use crate::{
         types::TypeCatalog,
     },
     lower::LoweredModule,
-    resolver::collect::resolve_bodies,
+    resolver::resolve::BodyResolver,
     semantic::signatures::BodySignatures,
     typeck::{
         BodyInputs, ModuleSignatures,
@@ -106,13 +106,14 @@ impl SignatureSnapshot {
         })
     }
 
-    /// Prepares constant prerequisites once, then projects checked imports and aggregates.
-    /// Signature-only queries do not call this body-stage preparation.
+    /// Checks constant prerequisites in their owner modules before projecting imports.
+    /// Retains resolution state for the requested body file, or all files for a full snapshot.
     pub(super) fn body_environments(
         &self,
+        selected_file: Option<FileId>,
         const_limits: ConstLimits,
         cancel: &CancellationToken,
-    ) -> Result<HashMap<FileId, BodyEnvironment>, AnalysisError> {
+    ) -> Result<HashMap<FileId, BodyEnvironment<'_>>, AnalysisError> {
         cancel.check()?;
         let catalog = FunctionCatalog::new(self.files.values().map(|file| &file.prepared));
         let modules = self
@@ -120,81 +121,69 @@ impl SignatureSnapshot {
             .values()
             .map(|file| (file.source().id(), &file.prepared))
             .collect();
-        let aggregates = &self.aggregates;
+        let mut checked = HashMap::default();
         let mut result = HashMap::default();
         for (id, file) in self.files.iter() {
             cancel.check()?;
-            let aggregates = aggregates.for_module(
+            let prepared = &file.prepared;
+            let record = &prepared.record;
+            let aggregates = self.aggregates.for_module(
                 file.source().module_identity(),
                 self.module_graph(),
                 cancel,
             )?;
-            let mut imported_functions =
-                catalog.bindings(&file.prepared.record.names.facts, cancel)?;
+            let mut imported_functions = catalog.bindings(&record.names.facts, cancel)?;
             imported_functions.include_inherent_methods(&aggregates);
-            result.insert(
-                *id,
-                BodyEnvironment {
-                    signatures: prepare_body_signatures(
-                        file.prepared.record.signatures.facts(),
-                        &file.prepared.record.declarations,
-                        &aggregates,
-                        cancel,
-                    )?,
-                    imported_statics: ImportedStatics::bindings(
-                        &modules,
-                        &file.prepared.record.names.facts,
-                        cancel,
-                    )?,
-                    imported_functions,
-                    imported_constants: Default::default(),
-                    constants: None,
-                    aggregates,
-                },
-            );
-        }
-        let mut checked = HashMap::default();
-        for (id, file) in self.files.iter() {
-            cancel.check()?;
-            let prepared = &file.prepared;
-            let environment = &result[id];
-            let names = resolve_bodies(
-                &prepared.lowered,
-                &prepared.record.names.facts,
-                BodySelection::Constants,
+            let imported_statics =
+                ImportedStatics::bindings(&modules, &record.names.facts, cancel)?;
+            let signatures = prepare_body_signatures(
+                record.signatures.facts(),
+                &record.declarations,
+                &aggregates,
                 cancel,
-            );
-            let declarations = prepared.record.declarations.clone().with_bindings(
-                &prepared.lowered,
-                &names,
-                cancel,
-            );
+            )?;
+            let resolver =
+                BodyResolver::constants(&prepared.lowered.module, &record.names.facts, cancel)?;
+            // Type checking uses lexical handles from resolution, not navigation records.
+            // Materialize binding declarations only when emitting the final body result.
             let constants = check_bodies_controlled(
                 &prepared.lowered,
-                &names,
-                &declarations,
+                resolver.constant_names(),
+                &record.declarations,
                 BodyInputs {
                     const_limits,
                     selection: BodySelection::Constants,
-                    signatures: &prepared.record.signatures,
-                    body_signatures: &environment.signatures,
-                    imported_functions: &environment.imported_functions,
-                    imported_statics: &environment.imported_statics,
-                    imported_constants: &environment.imported_constants,
+                    signatures: &record.signatures,
+                    body_signatures: &signatures,
+                    imported_functions: &imported_functions,
+                    imported_statics: &imported_statics,
+                    imported_constants: &ImportedConstants::default(),
                     constants: None,
-                    aggregates: &environment.aggregates,
+                    aggregates: &aggregates,
                 },
                 cancel,
             )?;
-            checked.insert(
-                *id,
-                Arc::new(CheckedConstants {
-                    types: constants.facts.consts,
-                    values: constants.facts.const_values,
-                    table: constants.facts.type_table,
-                    diagnostics: constants.diagnostics,
-                }),
-            );
+            let constants = Arc::new(CheckedConstants {
+                types: constants.facts.consts,
+                values: constants.facts.const_values,
+                table: constants.facts.type_table,
+                diagnostics: constants.diagnostics,
+            });
+            checked.insert(*id, constants.clone());
+            if selected_file.is_none_or(|selected| selected == *id) {
+                result.insert(
+                    *id,
+                    BodyEnvironment {
+                        resolver,
+                        signatures,
+                        imported_functions,
+                        imported_statics,
+                        imported_constants: Default::default(),
+                        constants: Some(constants),
+                        aggregates,
+                    },
+                );
+            }
         }
         for (id, environment) in &mut result {
             environment.imported_constants = ImportedConstants::bindings(
@@ -204,8 +193,8 @@ impl SignatureSnapshot {
                 &environment.aggregates,
                 cancel,
             )?;
-            environment.constants = Some(checked[id].clone());
         }
+        cancel.check()?;
         Ok(result)
     }
 
@@ -235,8 +224,9 @@ impl SignatureSnapshot {
 }
 
 /// Semantic dependencies required to check one file's bodies.
-#[derive(Debug)]
-pub(crate) struct BodyEnvironment {
+pub(crate) struct BodyEnvironment<'a> {
+    /// Name facts and lexical state already visited for constant checking.
+    pub resolver: BodyResolver<'a>,
     /// Normalized local callable/static contracts shared with every body result.
     pub signatures: Arc<BodySignatures>,
     /// Callable signatures selected by the file's imports, including inherent methods.
@@ -314,6 +304,10 @@ impl AnalysisDatabase {
                 cancel,
             )?;
         }
+        let mut overlaps = ImplementationOverlapIndex::default();
+        for file in files.values() {
+            overlaps.add_module(file.lowered(), file.declarations(), &aggregates, cancel)?;
+        }
         for file in files.values_mut() {
             let visible = aggregates.for_module(
                 file.source().module_identity(),
@@ -321,7 +315,9 @@ impl AnalysisDatabase {
                 cancel,
             )?;
             let prepared = &file.prepared;
-            if let Some(signatures) = prepared.completed_signatures(&visible, cancel)? {
+            if let Some(signatures) =
+                prepared.completed_signatures(&visible, &mut overlaps, cancel)?
+            {
                 let file = Arc::make_mut(file);
                 let record = Arc::make_mut(&mut file.prepared.record);
                 record.signatures = signatures;

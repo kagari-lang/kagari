@@ -5,6 +5,7 @@ use crate::{
     scalar::BuiltinType,
     ty::{
         NominalTy, Ty,
+        binder::wire::BinderOwnerRecord,
         identity::IdentityTransformError,
         shape::{self, ShapeBudget},
         substitution::{
@@ -24,11 +25,11 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, vec::IntoIter};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-enum Node<I> {
-    Host(I),
-    SelfType(I),
+enum Node {
+    Host(PortableDefinitionRef),
+    SelfType(PortableDefinitionRef),
     Parameter {
-        owner: I,
+        owner: BinderOwnerRecord,
         position: usize,
     },
     Builtin(BuiltinType),
@@ -38,21 +39,21 @@ enum Node<I> {
     Range(RangeKind),
     Array,
 
-    Struct(I, u32),
-    NativeObject(I, u32),
-    Enum(I, u32),
+    Struct(PortableDefinitionRef, u32),
+    NativeObject(PortableDefinitionRef, u32),
+    Enum(PortableDefinitionRef, u32),
     Trait(
-        I,
+        PortableDefinitionRef,
         u32,
-        #[serde(deserialize_with = "crate::decode_limits::nested")] Vec<I>,
+        #[serde(deserialize_with = "crate::decode_limits::nested")] Vec<PortableDefinitionRef>,
     ),
     Projection {
         member_arguments: u32,
-        member: I,
-        owner: I,
+        member: PortableDefinitionRef,
+        owner: PortableDefinitionRef,
         arguments: u32,
         #[serde(deserialize_with = "crate::decode_limits::nested")]
-        bindings: Vec<I>,
+        bindings: Vec<PortableDefinitionRef>,
     },
     // The retired reference node occupied tag 13. Leave it unassigned.
 }
@@ -64,7 +65,7 @@ enum Node<I> {
 #[serde(transparent)]
 pub struct WireType {
     #[serde(deserialize_with = "crate::decode_limits::nested")]
-    nodes: Vec<Node<PortableDefinitionRef>>,
+    nodes: Vec<Node>,
 }
 
 impl WireType {
@@ -76,10 +77,7 @@ impl WireType {
         cancel: &CancellationToken,
     ) -> Result<Self, IdentityTransformError> {
         Ok(Self {
-            nodes: ty.wire_nodes_with(
-                &mut |id| encoding.reference(id).map_err(Into::into),
-                Some(cancel),
-            )?,
+            nodes: ty.wire_nodes(encoding, cancel)?,
         })
     }
 
@@ -91,12 +89,7 @@ impl WireType {
         cancel: &CancellationToken,
     ) -> Result<Ty, IdentityTransformError> {
         let mut nodes = self.nodes.into_iter();
-        let ty = build(
-            &mut nodes,
-            1,
-            &mut |id| decoding.resolve(id).map_err(Into::into),
-            Some(cancel),
-        )?;
+        let ty = build(&mut nodes, 1, decoding, cancel)?;
         if nodes.next().is_some() {
             return Err(TypeTransformError::InvalidContract.into());
         }
@@ -130,24 +123,24 @@ impl Ty {
         shape::validate(self, None).is_ok()
     }
 
-    fn wire_nodes_with<J: Ord>(
+    fn wire_nodes(
         &self,
-        convert: &mut impl FnMut(&DefinitionId) -> Result<J, IdentityTransformError>,
-        cancel: Option<&CancellationToken>,
-    ) -> Result<Vec<Node<J>>, IdentityTransformError> {
+        encoding: &DefinitionEncoding,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Node>, IdentityTransformError> {
+        let mut convert =
+            |id: &DefinitionId| encoding.reference(id).map_err(IdentityTransformError::from);
         let mut pending = vec![(self, 1usize)];
         let mut nodes = Vec::new();
         let mut budget = ShapeBudget::new();
         while let Some((ty, depth)) = pending.pop() {
-            if let Some(cancel) = cancel {
-                cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-            }
+            cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
             budget.enter(ty, depth)?;
             let node = match ty {
                 Self::Host(id) => Node::Host(convert(id)?),
                 Self::SelfType(id) => Node::SelfType(convert(id)?),
                 Self::Parameter { owner, position } => Node::Parameter {
-                    owner: convert(owner)?,
+                    owner: BinderOwnerRecord::encode(owner, encoding, cancel)?,
                     position: *position,
                 },
                 Self::Builtin(ty) => Node::Builtin(*ty),
@@ -189,7 +182,7 @@ impl Ty {
                     Node::Enum(convert(&ty.declaration)?, ty.arguments.len() as u32)
                 }
                 Self::Trait(ty) => {
-                    let bindings = ordered_bindings(&ty.associated_types, convert)?;
+                    let bindings = ordered_bindings(&ty.associated_types, &mut convert)?;
                     pending.extend(bindings.iter().rev().map(|(_, ty)| (*ty, depth + 1)));
                     pending.extend(ty.arguments.iter().rev().map(|ty| (ty, depth + 1)));
                     Node::Trait(
@@ -205,7 +198,7 @@ impl Ty {
                     arguments,
                 } => {
                     pending.extend(arguments.iter().rev().map(|ty| (ty, depth + 1)));
-                    let bindings = ordered_bindings(&interface.associated_types, convert)?;
+                    let bindings = ordered_bindings(&interface.associated_types, &mut convert)?;
                     pending.extend(bindings.iter().rev().map(|(_, ty)| (*ty, depth + 1)));
                     pending.extend(interface.arguments.iter().rev().map(|ty| (ty, depth + 1)));
                     pending.push((receiver, depth + 1));
@@ -228,14 +221,13 @@ impl Ty {
 }
 
 fn build(
-    nodes: &mut IntoIter<Node<PortableDefinitionRef>>,
+    nodes: &mut IntoIter<Node>,
     depth: usize,
-    convert: &mut impl FnMut(PortableDefinitionRef) -> Result<DefinitionId, IdentityTransformError>,
-    cancel: Option<&CancellationToken>,
+    decoding: &DefinitionDecoding,
+    cancel: &CancellationToken,
 ) -> Result<Ty, IdentityTransformError> {
-    if let Some(cancel) = cancel {
-        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-    }
+    cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+    let convert = |id| decoding.resolve(id);
     if depth > MAX_DEPTH {
         return Err(TypeTransformError::LimitExceeded.into());
     }
@@ -243,37 +235,38 @@ fn build(
     Ok(match next {
         Node::Host(id) => Ty::Host(convert(id)?),
         Node::SelfType(id) => Ty::SelfType(convert(id)?),
-        Node::Parameter { owner, position } => Ty::Parameter {
-            owner: convert(owner)?,
-            position,
-        },
+        Node::Parameter { owner, position } => {
+            let owner = owner.decode(decoding, cancel)?;
+            owner.validate_position(position)?;
+            Ty::Parameter { owner, position }
+        }
         Node::Builtin(ty) => Ty::Builtin(ty),
-        Node::Tuple(count) => Ty::Tuple(children(nodes, count, depth, convert, cancel)?),
+        Node::Tuple(count) => Ty::Tuple(children(nodes, count, depth, decoding, cancel)?),
         Node::Function(count) => Ty::Function {
-            params: children(nodes, count, depth, convert, cancel)?,
-            result: Box::new(build(nodes, depth + 1, convert, cancel)?),
+            params: children(nodes, count, depth, decoding, cancel)?,
+            result: Box::new(build(nodes, depth + 1, decoding, cancel)?),
         },
-        Node::Range(kind) => Ty::Range(Box::new(build(nodes, depth + 1, convert, cancel)?), kind),
+        Node::Range(kind) => Ty::Range(Box::new(build(nodes, depth + 1, decoding, cancel)?), kind),
 
-        Node::Array => Ty::Array(Box::new(build(nodes, depth + 1, convert, cancel)?)),
+        Node::Array => Ty::Array(Box::new(build(nodes, depth + 1, decoding, cancel)?)),
 
         Node::Struct(id, count) => Ty::Struct(NominalTy {
             associated_types: Default::default(),
             declaration: convert(id)?,
-            arguments: children(nodes, count, depth, convert, cancel)?,
+            arguments: children(nodes, count, depth, decoding, cancel)?,
         }),
         Node::NativeObject(id, count) => Ty::NativeObject(NominalTy {
             associated_types: Default::default(),
             declaration: convert(id)?,
-            arguments: children(nodes, count, depth, convert, cancel)?,
+            arguments: children(nodes, count, depth, decoding, cancel)?,
         }),
         Node::Enum(id, count) => Ty::Enum(NominalTy {
             associated_types: Default::default(),
             declaration: convert(id)?,
-            arguments: children(nodes, count, depth, convert, cancel)?,
+            arguments: children(nodes, count, depth, decoding, cancel)?,
         }),
         Node::Trait(id, count, bindings) => {
-            let arguments = children(nodes, count, depth, convert, cancel)?;
+            let arguments = children(nodes, count, depth, decoding, cancel)?;
             let mut associated_types = BTreeMap::new();
             let mut previous = None;
             for id in bindings {
@@ -283,7 +276,7 @@ fn build(
                 previous = Some(id);
                 let id = convert(id)?;
                 if associated_types
-                    .insert(id, build(nodes, depth + 1, convert, cancel)?)
+                    .insert(id, build(nodes, depth + 1, decoding, cancel)?)
                     .is_some()
                 {
                     return Err(TypeTransformError::InvalidContract.into());
@@ -302,8 +295,8 @@ fn build(
             arguments,
             bindings,
         } => {
-            let receiver = Box::new(build(nodes, depth + 1, convert, cancel)?);
-            let arguments = children(nodes, arguments, depth, convert, cancel)?;
+            let receiver = Box::new(build(nodes, depth + 1, decoding, cancel)?);
+            let arguments = children(nodes, arguments, depth, decoding, cancel)?;
             let mut associated_types = BTreeMap::new();
             let mut previous = None;
             for id in bindings {
@@ -313,14 +306,14 @@ fn build(
                 previous = Some(id);
                 let id = convert(id)?;
                 if associated_types
-                    .insert(id, build(nodes, depth + 1, convert, cancel)?)
+                    .insert(id, build(nodes, depth + 1, decoding, cancel)?)
                     .is_some()
                 {
                     return Err(TypeTransformError::InvalidContract.into());
                 }
             }
             Ty::Projection {
-                arguments: children(nodes, member_arguments, depth, convert, cancel)?,
+                arguments: children(nodes, member_arguments, depth, decoding, cancel)?,
                 receiver,
                 interface: Box::new(NominalTy {
                     declaration: convert(owner)?,
@@ -334,17 +327,17 @@ fn build(
 }
 
 fn children(
-    nodes: &mut IntoIter<Node<PortableDefinitionRef>>,
+    nodes: &mut IntoIter<Node>,
     count: u32,
     depth: usize,
-    convert: &mut impl FnMut(PortableDefinitionRef) -> Result<DefinitionId, IdentityTransformError>,
-    cancel: Option<&CancellationToken>,
+    decoding: &DefinitionDecoding,
+    cancel: &CancellationToken,
 ) -> Result<Vec<Ty>, IdentityTransformError> {
     if count as usize > nodes.len() {
         return Err(TypeTransformError::InvalidContract.into());
     }
     (0..count)
-        .map(|_| build(nodes, depth + 1, convert, cancel))
+        .map(|_| build(nodes, depth + 1, decoding, cancel))
         .collect()
 }
 
@@ -424,7 +417,7 @@ mod tests {
             .table
             .decode()
             .unwrap();
-        let reject = |nodes: Vec<Node<PortableDefinitionRef>>| {
+        let reject = |nodes: Vec<Node>| {
             let bytes = codec().serialize(&nodes).unwrap();
             match codec().deserialize::<WireType>(&bytes) {
                 Err(_) => {}

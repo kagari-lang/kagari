@@ -1,6 +1,6 @@
 //! Candidate-scoped historical demands and routing into the ordinary module planner.
 
-use crate::source::lower::MirLoweringError;
+use crate::source::{admission::CheckedCompilation, lower::MirLoweringError};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
@@ -11,7 +11,7 @@ use kagari_common::{
 };
 use kagari_contract::{
     types::{
-        ConcreteFunctionIdentity, PublicItem,
+        ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem,
         named::{
             NamedDeclaration,
             correspondence::{
@@ -25,7 +25,6 @@ use kagari_contract::{
 };
 use kagari_hir::{
     aggregates::{AggregateCatalog, implementations::ImplementationSearchLimits},
-    compile_input::program::CheckedCompilation,
     types::{
         TypeSubstitution,
         semantic::{lower_type, raise_nominal_type, raise_type},
@@ -254,7 +253,7 @@ impl RequestQueue {
 
     pub fn construction(
         &mut self,
-        instance: ConcreteFunctionIdentity,
+        instance: InterfaceTableApplication,
     ) -> Result<bool, MirLoweringError> {
         let requests = self.declaration_requests(&instance.declaration)?;
         Ok(insert(&mut requests.constructions, instance))

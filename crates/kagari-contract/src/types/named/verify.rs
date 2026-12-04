@@ -91,10 +91,10 @@ pub fn validate(
             NamedContract::Function(function) => {
                 let mut owners = BTreeMap::<_, Vec<_>>::new();
                 for parameter in &function.generic_params {
-                    owners
-                        .entry(parameter.owner.clone())
-                        .or_default()
-                        .push(parameter.position);
+                    let Some(owner) = parameter.owner.authored() else {
+                        return Err(invalid);
+                    };
+                    owners.entry(owner).or_default().push(parameter.position);
                 }
                 let mut outer = Parameters::new();
                 let mut valid = function.params.len() <= MAX_NESTED_RECORDS
@@ -102,8 +102,8 @@ pub fn validate(
                     && function.bounds.len() <= MAX_NESTED_RECORDS;
                 for (owner, positions) in owners {
                     valid &= positions.iter().copied().eq(0..positions.len())
-                        && (owner).contains(&record.declaration);
-                    if owner != record.declaration {
+                        && owner.contains(&record.declaration);
+                    if owner != &record.declaration {
                         outer.extend(
                             positions
                                 .into_iter()
@@ -114,7 +114,7 @@ pub fn validate(
                 let mut signature = function.clone();
                 signature
                     .generic_params
-                    .retain(|param| param.owner == record.declaration);
+                    .retain(|param| param.owner.authored() == Some(&record.declaration));
                 let mut parent = (record.declaration).parent();
                 let mut self_owner = None;
                 while let Some(id) = parent {

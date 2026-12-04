@@ -10,7 +10,7 @@ use crate::{
     },
     module::CallableTarget,
 };
-use kagari_contract::{callable::witness::OperationWitness, types::ConcreteFunctionIdentity};
+use kagari_contract::{callable::witness::OperationWitness, types::InterfaceTableApplication};
 use kagari_types::ty::Ty;
 
 impl References {
@@ -137,10 +137,10 @@ impl References {
     fn interface(
         &mut self,
         resolution: &Resolution<'_>,
-        identity: &ConcreteFunctionIdentity,
+        application: &InterfaceTableApplication,
         pending: &mut Vec<Reference>,
     ) {
-        let (owner, slot) = resolution.interface(identity);
+        let (owner, slot) = resolution.interface(application);
         self.insert((owner, Category::Interface, slot), pending);
     }
 

@@ -61,7 +61,7 @@ fn native_enum_authoring_uses_nominal_types_without_storage_or_frontend() {
         panic!("three Event variants");
     };
     let item = Ty::Parameter {
-        owner: event.id(),
+        owner: event.id().into(),
         position: 0,
     };
     assert_eq!(data.payload, [item.clone(), Ty::Builtin(BuiltinType::I32)]);
@@ -110,7 +110,7 @@ fn enum_payloads_reject_foreign_binders_and_undeclared_or_malformed_applications
         ModuleBuilder::new("application::events", &DeclarationCatalog::default()).unwrap();
     let event = event(&mut module);
     let foreign_parameter = Type::from_semantic(Ty::Parameter {
-        owner: event.id(),
+        owner: event.id().into(),
         position: 0,
     });
     let mut foreign = module.define_enum("Foreign").unwrap();

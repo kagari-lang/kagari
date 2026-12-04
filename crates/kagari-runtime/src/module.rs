@@ -9,6 +9,7 @@ use crate::{
         },
         execution::ExecutionModule,
         installation::CurrentPublication,
+        inventory::LocalDefinitions,
         layout_admission::{AggregateKind, LayoutAdmissions, LayoutEndpoint},
         layout_identity::{LayoutFacts, LayoutIdentity, ProgramLayouts},
         layout_scope::LayoutScope,
@@ -194,7 +195,7 @@ pub struct VerifiedProgram {
     root: ModuleRef,
     modules: Arc<[Arc<BytecodeModule>]>,
     definition_references: Arc<[DefinitionId]>,
-    local_definitions: Arc<[HashSet<DefinitionId>]>,
+    local_definitions: Arc<[LocalDefinitions]>,
     execution: Arc<[ExecutionModule]>,
     initial_demands: Arc<OnceLock<Arc<RetainedDemands>>>,
     layout_facts: Arc<LayoutFacts>,
@@ -279,7 +280,7 @@ impl VerifiedProgram {
         let local_definitions = modules
             .iter()
             .map(|module| {
-                Self::collect_local_definitions(module, &CancellationToken::default())
+                LocalDefinitions::collect(module, &CancellationToken::default())
                     .expect("verified bytecode retains bounded declaration records")
             })
             .collect::<Vec<_>>()

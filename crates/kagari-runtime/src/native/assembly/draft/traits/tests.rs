@@ -95,7 +95,7 @@ fn contracts(fault: Fault) -> ModuleDefinition {
                 .returns(Type::u64()),
         )?;
         hash.generic_params.push(GenericParam {
-            owner: refs.hash_method.id(),
+            owner: refs.hash_method.id().into(),
             position: 0,
         });
         module.define_trait("Hash", 0, |record| {
@@ -115,7 +115,7 @@ fn contracts(fault: Fault) -> ModuleDefinition {
                 .returns(refs.view.apply([output])?),
         )?;
         project.generic_params.push(GenericParam {
-            owner: refs.project_method.id(),
+            owner: refs.project_method.id().into(),
             position: 0,
         });
         if !matches!(fault, Fault::MethodBound) {
@@ -273,14 +273,14 @@ fn same_batch_generic_override_facts_and_inherent_requirements_are_order_indepen
         let module = metadata;
         let implementation = &module.implementations[1];
         let method = &implementation.methods[0];
-        let id = method.generic_params[1].owner.clone();
+        let id = method.generic_params[1].owner.authored().unwrap();
         assert_eq!(
             method.generic_params[0].owner,
             implementation.generic_params[0].owner
         );
         let item = method.generic_params[0].as_type();
         let key = method.generic_params[1].as_type();
-        let requirements = &module.callable_requirements[&id];
+        let requirements = &module.callable_requirements[id];
         assert_eq!(
             requirements
                 .iter()
@@ -289,7 +289,7 @@ fn same_batch_generic_override_facts_and_inherent_requirements_are_order_indepen
             [item.clone(), key.clone(), item]
         );
         assert!(requirements.iter().all(|r| r.arguments == [key.clone()]));
-        assert_eq!(module.concrete_results[&id], implementation.for_type);
+        assert_eq!(module.concrete_results[id], implementation.for_type);
         let bytes = module
             .compiler_input_bytes(&CancellationToken::default())
             .unwrap();

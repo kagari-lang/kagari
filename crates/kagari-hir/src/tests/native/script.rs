@@ -59,7 +59,7 @@ fn embedded_script_definitions_keep_bodies_fields_and_native_binding_separate() 
         .module
         .functions
         .iter()
-        .filter(|function| matches!(function.implementation, FunctionImplementation::Native(_)))
+        .filter(|function| matches!(function.implementation, FunctionImplementation::Native))
         .collect::<Vec<_>>();
     assert_eq!(natives.len(), 1);
     assert_eq!(natives[0].name, "native_echo");

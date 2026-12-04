@@ -65,7 +65,11 @@ impl NativeImport {
                         .iter()
                         .enumerate()
                         .all(|(position, parameter)| {
-                            parameter.position == position && !(parameter.owner).is_root()
+                            parameter.position == position
+                                && parameter
+                                    .owner
+                                    .authored()
+                                    .is_some_and(|owner| !owner.is_root())
                         })
                     && body.bounds == self.requirements
                     && native_bounds_valid(&body.bounds, &body.parameters, &Default::default())

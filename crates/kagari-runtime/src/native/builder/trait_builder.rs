@@ -92,7 +92,7 @@ impl<'module> TraitBuilder<'module> {
             return Err(RuntimeError::metadata_conflict("duplicate trait parameter"));
         }
         let parameter = GenericParam {
-            owner: self.id.clone(),
+            owner: (&self.id).into(),
             position: self.parameter_names.len(),
         };
         self.parameter_names.push(name);

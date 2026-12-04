@@ -8,7 +8,7 @@ use crate::{
         callables::{NativeCallableApplication, NativeCallableOrigin},
         result::NativeResultAdapter,
     },
-    types::wire::module::ConcreteFunctionIdentityRecord,
+    types::wire::module::{ConcreteFunctionIdentityRecord, InterfaceTableApplicationRecord},
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -176,7 +176,7 @@ impl NativeCallableApplicationRecord {
 #[derive(Serialize, Deserialize)]
 pub struct NativeResultAdapterRecord {
     receiver: WireType,
-    implementation: ConcreteFunctionIdentityRecord,
+    implementation: InterfaceTableApplicationRecord,
 }
 
 impl NativeResultAdapterRecord {
@@ -190,7 +190,7 @@ impl NativeResultAdapterRecord {
         check_cancel(cancel)?;
         Ok(Self {
             receiver: WireType::encode(&value.receiver, encoding, cancel)?,
-            implementation: ConcreteFunctionIdentityRecord::encode(
+            implementation: InterfaceTableApplicationRecord::encode(
                 &value.implementation,
                 encoding,
                 cancel,

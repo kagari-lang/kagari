@@ -3,7 +3,7 @@ use crate::{
     callable::Signature,
     conversion::lossless_from,
     declaration::requirement::NativeCallableRequirement,
-    language::{Protocol, binding, comparison},
+    language::{Protocol, binding, comparison, requirements::HASH_METHOD},
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
@@ -158,7 +158,7 @@ pub fn adapter_contract(required: &NativeCallableRequirement) -> Option<(Protoco
             let (name, result) = comparison::operation(kind)?;
             (name, result, 2)
         }
-        Protocol::Hash => ("hash", Ty::Builtin(BuiltinType::I64), 1),
+        Protocol::Hash => (HASH_METHOD, Ty::Builtin(BuiltinType::I64), 1),
         Protocol::Debug => ("debug", Ty::Builtin(BuiltinType::String), 1),
         Protocol::Display => ("display", Ty::Builtin(BuiltinType::String), 1),
 

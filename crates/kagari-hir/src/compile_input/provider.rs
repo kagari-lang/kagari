@@ -6,7 +6,7 @@ use crate::{
     compile_input::{
         declarations::ImplementationInput,
         native::{authored_native, project_declared_signature},
-        program::AdmissionError,
+        program::SourceInputError,
     },
     hir::{
         ids::FunctionId,
@@ -76,7 +76,7 @@ pub fn project_provider_modules(
     snapshot: &SignatureSnapshot,
     files: impl IntoIterator<Item = FileId>,
     cancel: &CancellationToken,
-) -> Result<Vec<ProviderModule>, AdmissionError> {
+) -> Result<Vec<ProviderModule>, SourceInputError> {
     check_cancel(cancel)?;
     let mut owners = BTreeSet::new();
     let selected = files
@@ -120,7 +120,7 @@ pub fn project_provider_modules(
                     snapshot.module_graph(),
                     cancel,
                 )
-                .map_err(|_| AdmissionError::Cancelled)?;
+                .map_err(|_| SourceInputError::Cancelled)?;
             Projection {
                 file,
                 snapshot,
@@ -140,7 +140,7 @@ struct Projection<'a, 'p> {
 }
 
 impl<'a> Projection<'a, '_> {
-    fn module(&self) -> Result<ProviderModule, AdmissionError> {
+    fn module(&self) -> Result<ProviderModule, SourceInputError> {
         let module = &self.file.lowered().module;
         let identity = self.file.source().module_identity();
         let root = self
@@ -151,7 +151,7 @@ impl<'a> Projection<'a, '_> {
         let mut natives = BTreeMap::new();
         for function in &module.functions {
             check_cancel(self.cancel)?;
-            if matches!(function.implementation, HirImplementation::Native(_)) {
+            if matches!(function.implementation, HirImplementation::Native) {
                 let id = self.definition(ResolvedName::Function(function.id))?;
                 let (_, typed) = authored_native(
                     self.file.lowered(),
@@ -194,7 +194,7 @@ impl<'a> Projection<'a, '_> {
         })
     }
 
-    fn types(&self) -> Result<Vec<TypeDef>, AdmissionError> {
+    fn types(&self) -> Result<Vec<TypeDef>, SourceInputError> {
         let module = &self.file.lowered().module;
         let mut types = Vec::new();
         for header in &module.structs {
@@ -290,7 +290,7 @@ impl<'a> Projection<'a, '_> {
         &self,
         fields: &[FieldSignature],
         expected: usize,
-    ) -> Result<Vec<FieldDef>, AdmissionError> {
+    ) -> Result<Vec<FieldDef>, SourceInputError> {
         if fields.len() != expected {
             return Err(invalid("incomplete checked fields"));
         }
@@ -312,7 +312,7 @@ impl<'a> Projection<'a, '_> {
         &self,
         header: &HirTrait,
         natives: &BTreeMap<DefinitionId, FnDecl>,
-    ) -> Result<TraitDef, AdmissionError> {
+    ) -> Result<TraitDef, SourceInputError> {
         check_cancel(self.cancel)?;
         let id = self.definition(ResolvedName::Trait(header.id))?;
         let signature = self
@@ -378,13 +378,20 @@ impl<'a> Projection<'a, '_> {
             .methods
             .iter()
             .map(|method| {
+                let method_id = self.definition(ResolvedName::Function(method.function))?;
                 let mut function =
                     self.method(&id, method.function, FunctionKind::TraitMethod, natives)?;
                 // A nested trait method declares only its own binders and obligations.
                 // The standalone Native template still carries the entire scope.
+                for parameter in &function.generic_params {
+                    let owner = parameter.owner.authored();
+                    if owner != Some(&id) && owner != Some(&method_id) {
+                        return Err(invalid("invalid checked trait method binder owner"));
+                    }
+                }
                 function
                     .generic_params
-                    .retain(|parameter| parameter.owner != id);
+                    .retain(|parameter| parameter.owner.authored() == Some(&method_id));
                 for bound in &mut function.bounds {
                     if let Some(outer) = bounds.iter().find(|outer| outer.ty == bound.ty) {
                         bound
@@ -419,7 +426,7 @@ impl<'a> Projection<'a, '_> {
         root: &DefinitionId,
         header: &Impl,
         natives: &BTreeMap<DefinitionId, FnDecl>,
-    ) -> Result<(DefinitionId, ImplDecl), AdmissionError> {
+    ) -> Result<(DefinitionId, ImplDecl), SourceInputError> {
         check_cancel(self.cancel)?;
         if !header.associated_consts.is_empty() {
             return Err(invalid(
@@ -487,7 +494,7 @@ impl<'a> Projection<'a, '_> {
         function: FunctionId,
         kind: FunctionKind,
         natives: &BTreeMap<DefinitionId, FnDecl>,
-    ) -> Result<FnDecl, AdmissionError> {
+    ) -> Result<FnDecl, SourceInputError> {
         check_cancel(self.cancel)?;
         let id = self.definition(ResolvedName::Function(function))?;
         let header = self
@@ -503,7 +510,7 @@ impl<'a> Projection<'a, '_> {
                 "provider method identity does not belong to its owner",
             ));
         }
-        if matches!(header.implementation, HirImplementation::Native(_)) {
+        if matches!(header.implementation, HirImplementation::Native) {
             return natives
                 .get(&id)
                 .cloned()
@@ -554,7 +561,7 @@ impl<'a> Projection<'a, '_> {
         })
     }
 
-    fn definition(&self, name: ResolvedName) -> Result<DefinitionId, AdmissionError> {
+    fn definition(&self, name: ResolvedName) -> Result<DefinitionId, SourceInputError> {
         self.file
             .declarations()
             .definition(name)
@@ -562,7 +569,7 @@ impl<'a> Projection<'a, '_> {
             .ok_or(invalid("missing local provider declaration identity"))
     }
 
-    fn value(&self, ty: &TypeId, normalize: bool) -> Result<Ty, AdmissionError> {
+    fn value(&self, ty: &TypeId, normalize: bool) -> Result<Ty, SourceInputError> {
         check_cancel(self.cancel)?;
         let value = if normalize {
             self.catalog
@@ -576,7 +583,7 @@ impl<'a> Projection<'a, '_> {
         Ok(lower_type(&value))
     }
 
-    fn interface(&self, ty: &NominalType) -> Result<NominalTy, AdmissionError> {
+    fn interface(&self, ty: &NominalType) -> Result<NominalTy, SourceInputError> {
         check_cancel(self.cancel)?;
         let application = self.catalog.canonical_interface_application(ty);
         if application
@@ -590,7 +597,7 @@ impl<'a> Projection<'a, '_> {
         Ok(lower_nominal_type(&application))
     }
 
-    fn bounds(&self, bounds: &GenericBounds) -> Result<Vec<GenericBound>, AdmissionError> {
+    fn bounds(&self, bounds: &GenericBounds) -> Result<Vec<GenericBound>, SourceInputError> {
         let bounds = bounds
             .iter()
             .filter(|(_, constraints)| !constraints.is_empty())
@@ -607,7 +614,7 @@ impl<'a> Projection<'a, '_> {
         GenericBound::normalize(bounds, self.cancel).map_err(bound_error)
     }
 
-    fn check_scope(&self, record: &impl DefinitionReferences) -> Result<(), AdmissionError> {
+    fn check_scope(&self, record: &impl DefinitionReferences) -> Result<(), SourceInputError> {
         record
             .visit_definition_ids(
                 &mut |id| {
@@ -626,7 +633,7 @@ impl<'a> Projection<'a, '_> {
                 },
                 self.cancel,
             )
-            .map_err(AdmissionError::invalid_evidence)
+            .map_err(SourceInputError::invalid_evidence)
     }
 }
 
@@ -647,9 +654,9 @@ fn native_type_kind(id: &DefinitionId) -> TypeDefKind {
     TypeDefKind::NativeStorage(layout)
 }
 
-fn bound_error(error: TypeTransformError) -> AdmissionError {
+fn bound_error(error: TypeTransformError) -> SourceInputError {
     match error {
-        TypeTransformError::Cancelled => AdmissionError::Cancelled,
+        TypeTransformError::Cancelled => SourceInputError::Cancelled,
         TypeTransformError::LimitExceeded => invalid("provider bounds exceed portable type limits"),
         TypeTransformError::InvalidContract => invalid("invalid checked provider bounds"),
     }
@@ -665,12 +672,12 @@ fn parameters(parameters: &[GenericParameterType]) -> Vec<GenericParam> {
         .collect()
 }
 
-fn invalid(reason: &'static str) -> AdmissionError {
-    AdmissionError::InvalidModule(reason)
+fn invalid(reason: &'static str) -> SourceInputError {
+    SourceInputError::InvalidModule(reason)
 }
 
-fn check_cancel(cancel: &CancellationToken) -> Result<(), AdmissionError> {
-    cancel.check().map_err(|_| AdmissionError::Cancelled)
+fn check_cancel(cancel: &CancellationToken) -> Result<(), SourceInputError> {
+    cancel.check().map_err(|_| SourceInputError::Cancelled)
 }
 
 #[cfg(test)]

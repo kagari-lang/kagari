@@ -18,10 +18,7 @@ use crate::{
         item::function::FunctionKind,
     },
     lower::LoweredModule,
-    resolver::{
-        collect::resolve_bodies,
-        resolved::{ResolvedName, ResolvedNames},
-    },
+    resolver::resolved::{ResolvedName, ResolvedNames},
     semantic::body::ModuleFacts,
     typeck::{BodyInputs, check::check_bodies_controlled, table::TypeTable},
 };
@@ -182,17 +179,12 @@ impl AnalysisDatabase {
             return Ok(None);
         };
         let environment = signatures
-            .body_environments(self.const_limits, cancel)?
+            .body_environments(Some(file.source().id()), self.const_limits, cancel)?
             .remove(&file.source().id())
             .expect("function environment");
         let prepared = &file.prepared;
         let selection = BodySelection::Function(function);
-        let names = resolve_bodies(
-            &prepared.lowered,
-            &prepared.record.names.facts,
-            selection,
-            cancel,
-        );
+        let names = environment.resolver.finish(selection)?;
         let declarations =
             prepared
                 .record

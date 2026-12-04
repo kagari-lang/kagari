@@ -1,5 +1,8 @@
 //! Shared hard admission and fixed-point work limits. Requests may only tighten them.
-use crate::{types::ConcreteFunctionIdentity, updates::BodyApplication};
+use crate::{
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
+    updates::BodyApplication,
+};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{definition::DefinitionId, references::DefinitionReferenceError},
@@ -43,6 +46,8 @@ pub enum UpdateError {
     MissingNative(ConcreteFunctionIdentity),
     /// A symbolic direct target cannot be matched to a checked current shared route.
     UnresolvedSymbolicRoute(ConcreteFunctionIdentity),
+    /// A table application still has open arguments outside a shared binder scope.
+    UnresolvedSymbolicConstruction(InterfaceTableApplication),
     MissingCoverage,
     InitializerChange {
         declaration: DefinitionId,

@@ -28,9 +28,7 @@ impl InstancePlanner<'_> {
             unreachable!()
         };
         body.interface = interface;
-        let position = self
-            .static_lexical_position(parent, body.span)?
-            .unwrap_or(body.span.start as u32);
+        let position = self.lexical_position(parent, body.span)?;
         let declaration =
             parent
                 .key

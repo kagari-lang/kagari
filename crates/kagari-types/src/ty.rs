@@ -1,5 +1,6 @@
 //! Semantic type expressions and scoped generic constraints; no execution representation.
 pub mod access;
+pub mod binder;
 mod bounds;
 pub mod identity;
 pub mod inheritance;
@@ -12,7 +13,11 @@ pub mod substitution;
 #[doc(hidden)]
 pub mod wire;
 
-use crate::{range::RangeKind, scalar::BuiltinType, ty::substitution::TypeSubstitution};
+use crate::{
+    range::RangeKind,
+    scalar::BuiltinType,
+    ty::{binder::BinderOwner, substitution::TypeSubstitution},
+};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
@@ -51,9 +56,9 @@ pub enum Ty {
     Host(DefinitionId),
     /// Receiver template in a trait signature, never an executable value layout.
     SelfType(DefinitionId),
-    /// Valid only in a declaration template, never in an executable layout.
+    /// Valid only in a generic template, never in a concrete executable layout.
     Parameter {
-        owner: DefinitionId,
+        owner: BinderOwner,
         position: usize,
     },
     Builtin(BuiltinType),
@@ -140,7 +145,7 @@ impl Ty {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenericParam {
-    pub owner: DefinitionId,
+    pub owner: BinderOwner,
     pub position: usize,
 }
 

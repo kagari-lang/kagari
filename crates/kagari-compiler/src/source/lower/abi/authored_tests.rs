@@ -1,12 +1,15 @@
-use crate::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
+use crate::{
+    bytecode::lower_program_to_bytecode,
+    source::{
+        admission::{AdmissionError, CheckedCompilation},
+        program::lower_program_to_mir,
+    },
+};
 use kagari_common::identity::definition::DefinitionId;
 use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_hir::{
     analysis::AnalysisDatabase,
-    compile_input::{
-        native::checked_native_signature,
-        program::{AdmissionError, CheckedCompilation},
-    },
+    compile_input::{native::checked_native_signature, program::SourceInputError},
 };
 use kagari_mir::codec::{decode_program, encode_program};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -96,7 +99,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
     };
     assert!(matches!(
         checked_native_signature(file, &baseline, &cancel),
-        Err(AdmissionError::InvalidModule(_))
+        Err(SourceInputError::InvalidModule(_))
     ));
     let native_declarations = [&default, &overridden, &inherent, &produce, &read_hp]
         .into_iter()

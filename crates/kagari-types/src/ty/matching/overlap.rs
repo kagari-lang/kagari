@@ -1,9 +1,10 @@
 //! Bounded, two-sided structural unification for coherence, not proof selection.
 use crate::ty::{
     Ty,
+    binder::BinderOwner,
     substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES},
 };
-use kagari_common::identity::definition::DefinitionId;
+
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -12,7 +13,7 @@ enum Side {
     Right,
 }
 
-type Binder<'a> = (Side, &'a DefinitionId, usize);
+type Binder<'a> = (Side, &'a BinderOwner, usize);
 
 #[derive(Clone, Copy)]
 struct Term<'a> {

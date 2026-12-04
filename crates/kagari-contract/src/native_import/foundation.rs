@@ -78,8 +78,8 @@ impl FoundationNative {
             && function
                 .generic_params
                 .iter()
-                .map(|parameter| (&parameter.owner, parameter.position))
-                .eq((0..arity).map(|position| (id, position)))
+                .map(|parameter| (parameter.owner.authored(), parameter.position))
+                .eq((0..arity).map(|position| (Some(id), position)))
             && function.bounds.is_empty()
             && function.host_policy.is_none()
             && function.method_policy == Default::default()
@@ -106,7 +106,7 @@ impl FoundationNative {
     fn signature(self, id: &DefinitionId) -> (usize, Signature) {
         let parameter = |position| {
             GenericParam {
-                owner: id.clone(),
+                owner: id.into(),
                 position,
             }
             .as_type()

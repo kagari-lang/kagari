@@ -1,10 +1,10 @@
 //! Trait declaration order paired with canonical checked member contracts.
 
 use super::{abi_parameters, checked_bounds, const_abi_value, constraint_abi, method_abi};
+use crate::source::admission::CheckedModule;
 use kagari_contract::types::TraitContract;
 use kagari_hir::{
     aggregates::traits::{MethodDefault, MethodSignature},
-    compile_input::program::CheckedModule,
     declarations::DeclarationId,
     hir::item::behavior::TraitDef as HirTraitDef,
     resolver::resolved::ResolvedName,
@@ -28,7 +28,7 @@ pub(super) fn declared_method(module: &CheckedModule<'_>, method: &MethodSignatu
     let implementation = match &method.default {
         None => CallableImplementation::Required,
         Some(MethodDefault::Script) => CallableImplementation::Script,
-        Some(MethodDefault::Native(_)) => CallableImplementation::Native(method.id.clone()),
+        Some(MethodDefault::Native) => CallableImplementation::Native(method.id.clone()),
     };
     FnDecl {
         name: method.name.clone(),

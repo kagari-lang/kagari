@@ -1,6 +1,7 @@
 //! Checked source inputs, retained scheduling and candidate coverage orchestration.
 
 use crate::source::{
+    admission::CheckedCompilation,
     lower::{MirLoweringError, instances::MirLoweringOptions},
     program::{candidate::CandidateInputs, scheduler::Scheduler, update_requests::RequestQueue},
     source_package::build_source_manifest,
@@ -13,7 +14,7 @@ use kagari_contract::{
         limits::{Budget, UpdateError},
     },
 };
-use kagari_hir::compile_input::program::CheckedCompilation;
+
 use kagari_mir::program::{ProgramError, VerifiedMirProgram};
 
 #[cfg(test)]

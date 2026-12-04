@@ -75,7 +75,7 @@ fn contracts(
             writeln!(
                 writer,
                 "    parameter#{index}: owner={} position={}",
-                context.definition(&parameter.owner),
+                context.binder_owner(&parameter.owner),
                 parameter.position
             )?;
         }

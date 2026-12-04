@@ -1,5 +1,9 @@
 //! Reference traversal of semantic types and generic constraints.
-use crate::ty::{GenericBound, GenericParam, NominalTy};
+use crate::ty::{
+    GenericBound, GenericParam, NominalTy,
+    binder::{BinderOwner, TupleBinderRole},
+    identity::IdentityTransformError,
+};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
@@ -28,6 +32,30 @@ impl DefinitionReferences for NominalTy {
     }
 }
 
+impl DefinitionReferences for BinderOwner {
+    fn visit_definition_ids(
+        &self,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
+        check_cancel(cancel)?;
+        self.validate().map_err(IdentityTransformError::from)?;
+        match self {
+            Self::Authored(id) => visit(id),
+            Self::Tuple(tuple) => {
+                let root = DefinitionId::root(tuple.module.clone())
+                    .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+                visit(&root)?;
+                if let TupleBinderRole::Wrapper(member) = &tuple.role {
+                    check_cancel(cancel)?;
+                    visit(member)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 impl DefinitionReferences for GenericParam {
     fn visit_definition_ids(
         &self,
@@ -35,8 +63,10 @@ impl DefinitionReferences for GenericParam {
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
-        visit(&self.owner)?;
-        Ok(())
+        self.owner
+            .validate_position(self.position)
+            .map_err(IdentityTransformError::from)?;
+        self.owner.visit_definition_ids(visit, cancel)
     }
 }
 

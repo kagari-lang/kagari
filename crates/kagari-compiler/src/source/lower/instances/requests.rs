@@ -2,7 +2,10 @@
 
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
 use kagari_common::span::Span;
-use kagari_contract::updates::{DemandRequests, InterfaceRequest};
+use kagari_contract::{
+    types::InterfaceTableApplication,
+    updates::{DemandRequests, InterfaceRequest},
+};
 use kagari_hir::{
     aggregates::implementations::{ImplementationSearchContext, ImplementationSearchLimits},
     types::semantic::{raise_nominal_type, raise_type},
@@ -19,41 +22,18 @@ impl InstancePlanner<'_> {
             self.check()?;
             self.layout_roots.push((raise_type(ty), span));
         }
-        for request in requests.functions.iter().chain(&requests.constructions) {
+        for request in &requests.functions {
             self.check()?;
             if !self.owns(&request.declaration) {
                 return Err(MirLoweringError::MissingBinding("requested instance owner"));
             }
-            if let Some(bridge) = self.interface_bridges.iter().find(|bridge| {
-                bridge.declaration == request.declaration && !bridge.parameters.is_empty()
-            }) {
-                if request.arguments.len() != bridge.parameters.len()
-                    || !request.arguments.iter().all(Ty::is_concrete)
-                {
-                    return Err(MirLoweringError::MissingBinding(
-                        "closed bridge application",
-                    ));
-                }
-                // The shared wrapper already exists. As in program closure, this
-                // concrete table adds an output debit, not a local admission charge
-                // or new layout roots in the provider of the shared body.
-                if !self.interface_instances.contains(request) {
-                    self.closed_bridge_instances
-                        .insert(self.interface_instances.len());
-                    self.interface_instances.push(request.clone());
-                }
-                continue;
-            }
             let arguments = request.arguments.iter().map(raise_type).collect::<Vec<_>>();
-            if self
-                .catalog
-                .implementation_signature(&request.declaration)
-                .is_some()
-            {
-                self.record_interface(&request.declaration, &arguments, span)?;
-            } else if !self.prepare_native_target(&request.declaration, &arguments, span)? {
+            if !self.prepare_native_target(&request.declaration, &arguments, span)? {
                 self.enqueue_interface_method(&request.declaration, &arguments, span)?;
             }
+        }
+        for request in &requests.constructions {
+            self.request_construction(request, span)?;
         }
         for application in &requests.shared {
             self.check()?;
@@ -73,7 +53,7 @@ impl InstancePlanner<'_> {
                 .chain((0..application.arguments.len()).map(|position| {
                     raise_type(
                         &GenericParam {
-                            owner: body.declaration.clone(),
+                            owner: (&body.declaration).into(),
                             position,
                         }
                         .as_type(),
@@ -88,6 +68,47 @@ impl InstancePlanner<'_> {
             self.request_interface(request, span)?;
         }
         Ok(())
+    }
+
+    fn request_construction(
+        &mut self,
+        request: &InterfaceTableApplication,
+        span: Span,
+    ) -> Result<(), MirLoweringError> {
+        self.check()?;
+        let declaration = &request.declaration;
+        if !self.owns(declaration) {
+            return Err(MirLoweringError::MissingBinding("requested instance owner"));
+        }
+        if let Some(bridge) = self
+            .interface_bridges
+            .iter()
+            .find(|bridge| bridge.declaration == *declaration && !bridge.parameters.is_empty())
+        {
+            if request.arguments.len() != bridge.parameters.len()
+                || !request.arguments.iter().all(Ty::is_concrete)
+            {
+                return Err(MirLoweringError::MissingBinding(
+                    "closed bridge application",
+                ));
+            }
+            // The shared wrapper already exists. As in program closure, this
+            // concrete table adds an output debit, not a local admission charge
+            // or new layout roots in the provider of the shared body.
+            if !self.interface_instances.contains(request) {
+                self.closed_bridge_instances
+                    .insert(self.interface_instances.len());
+                self.interface_instances.push(request.clone());
+            }
+            return Ok(());
+        }
+        if self.catalog.implementation_signature(declaration).is_none() {
+            return Err(MirLoweringError::MissingBinding(
+                "requested interface table",
+            ));
+        }
+        let arguments = request.arguments.iter().map(raise_type).collect::<Vec<_>>();
+        self.record_interface(declaration, &arguments, span)
     }
 
     fn request_interface(

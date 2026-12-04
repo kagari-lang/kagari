@@ -11,7 +11,7 @@ use kagari_contract::{
         native_construction,
     },
     decode_limits::MAX_TABLE_RECORDS,
-    types::{ConcreteFunctionIdentity, PublicItem},
+    types::{InterfaceTableApplication, PublicItem},
 };
 use kagari_types::ty::{NominalTy, Ty, substitution::TypeTransformError};
 use std::{fmt, sync::Arc};
@@ -21,7 +21,7 @@ pub mod methods;
 #[derive(Clone)]
 pub(super) struct UpdateCoverage {
     pub methods: Arc<Vec<ConstructionMethod>>,
-    pub constructions: Vec<ConcreteFunctionIdentity>,
+    pub constructions: Vec<InterfaceTableApplication>,
     pub layouts: Vec<Ty>,
 }
 
@@ -62,7 +62,7 @@ pub fn function_construction(
                     operations: operations.clone(),
                     constructions: constructions.clone(),
                 });
-                steps.push(ConstructionStep::Interface(ConcreteFunctionIdentity {
+                steps.push(ConstructionStep::Interface(InterfaceTableApplication {
                     declaration: implementation.clone(),
                     arguments: arguments.clone(),
                 }));

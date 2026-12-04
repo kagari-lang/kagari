@@ -42,7 +42,7 @@ fn declaration_only_functions_do_not_acquire_script_bodies() {
     // Explicit Native syntax selects a declaration kind, not installation authority.
     assert!(matches!(
         native.implementation,
-        FunctionImplementation::Native(_)
+        FunctionImplementation::Native
     ));
     assert_eq!(required.implementation, FunctionImplementation::Required);
     assert!(matches!(

@@ -125,7 +125,11 @@ fn nominal(declaration: DefinitionId, arguments: Vec<Ty>) -> NominalTy {
 }
 
 fn parameter(owner: DefinitionId, position: usize) -> Ty {
-    GenericParam { owner, position }.as_type()
+    GenericParam {
+        owner: owner.into(),
+        position,
+    }
+    .as_type()
 }
 
 fn projection(receiver: Ty, interface: NominalTy, member: DefinitionId, arguments: Vec<Ty>) -> Ty {
@@ -192,7 +196,7 @@ fn list_hidden_cursor_preserves_requirements_and_concrete_result() {
         Ty::Trait(nominal(list.clone(), vec![item.clone()])),
     );
     method.generic_params.push(GenericParam {
-        owner: method_id,
+        owner: method_id.into(),
         position: 0,
     });
     method
@@ -335,7 +339,7 @@ fn paired_iterables_keep_distinct_receivers_items_and_cursors() {
             )),
         );
         method.generic_params.push(GenericParam {
-            owner: method_id,
+            owner: method_id.into(),
             position: 0,
         });
         method.params.push(Param {
@@ -433,7 +437,7 @@ fn destination_defaults_keep_only_the_destination_requirement() {
         let interface = nominal(destination.clone(), vec![item.clone()]);
         let mut method = method(name, receiver.clone(), result.clone());
         method.generic_params.push(GenericParam {
-            owner: method_id,
+            owner: method_id.into(),
             position: 0,
         });
         method.bounds.push(bound(result.clone(), interface.clone()));
@@ -511,14 +515,14 @@ fn ordinary_assumptions_preserve_symbolic_outputs_without_recursive_equalities()
         Ty::Tuple(vec![output_ty, extra.clone()]),
     );
     method.generic_params.push(GenericParam {
-        owner: method_id,
+        owner: method_id.into(),
         position: 0,
     });
     let trait_bound = bound(item.clone(), nominal(fixture.iterable.clone(), vec![]));
     let declaration = TraitDef {
         name: "Source".into(),
         generic_params: vec![GenericParam {
-            owner: owner.clone(),
+            owner: (&owner).into(),
             position: 0,
         }],
         bounds: vec![trait_bound.clone()],

@@ -308,7 +308,7 @@ fn installed_trait_contracts_and_defaults_lower_from_checked_source() {
             let [error] = record.associated_types.as_slice() else {
                 panic!("TryInto has one associated error");
             };
-            let owner = parameter.owner.clone();
+            let owner = parameter.owner.authored().expect("authored TryInto binder");
             assert_eq!(
                 owner
                     .child(DefinitionKind::AssociatedType, "Error", 0)
@@ -327,7 +327,7 @@ fn installed_trait_contracts_and_defaults_lower_from_checked_source() {
                         arguments: vec![],
                         receiver: Box::new(Ty::SelfType(owner.clone())),
                         interface: Box::new(NominalTy {
-                            declaration: owner,
+                            declaration: owner.clone(),
                             arguments: vec![parameter.as_type()],
                             associated_types: BTreeMap::new(),
                         }),
@@ -353,7 +353,7 @@ fn installed_trait_contracts_and_defaults_lower_from_checked_source() {
                 let expected = match &method.default {
                     None => CallableImplementation::Required,
                     Some(MethodDefault::Script) => CallableImplementation::Script,
-                    Some(MethodDefault::Native(_)) => {
+                    Some(MethodDefault::Native) => {
                         CallableImplementation::Native(method.id.clone())
                     }
                 };

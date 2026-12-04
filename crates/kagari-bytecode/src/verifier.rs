@@ -41,12 +41,17 @@ use kagari_types::{
         requirement::NativeCallableRequirement,
         verify::{concrete_type_valid, validate_native_declarations},
     },
-    ty::{GenericParam, Ty},
+    ty::{
+        GenericParam, Ty,
+        binder::{BinderOwner, TupleBinderRole},
+    },
 };
 use std::{collections::HashSet, iter};
 
 #[cfg(test)]
 mod async_tests;
+#[cfg(test)]
+mod bridge_tests;
 pub(crate) mod flow;
 mod operation;
 mod scalar;
@@ -477,6 +482,7 @@ fn verify_interface_tables(
         return Err(BytecodeVerificationError::InvalidInterfaceTable);
     }
     let mut instances = HashSet::new();
+    let mut wrappers = HashSet::new();
     for table in &module.interface_tables {
         cancel
             .check()
@@ -541,8 +547,13 @@ fn verify_interface_tables(
                     if matches!(method.implementation, CallableImplementation::Native(_)) {
                         return Err(BytecodeVerificationError::InvalidInterfaceTable);
                     }
-                    if abi.bridge.is_some() && !bridge_method_matches(abi, slot, function, module) {
-                        return Err(BytecodeVerificationError::InvalidInterfaceTable);
+                    if abi.bridge.is_some() {
+                        if !bridge_method_matches(abi, slot, function, module) {
+                            return Err(BytecodeVerificationError::InvalidInterfaceTable);
+                        }
+                        if function.metadata.semantic.generic.is_some() {
+                            wrappers.insert(target);
+                        }
                     }
                     function
                         .identity
@@ -617,6 +628,28 @@ fn verify_interface_tables(
             return Err(BytecodeVerificationError::InvalidInterfaceTable);
         }
     }
+    // Only the verified adapter or interface route can declare a tuple body binder.
+    for function in &module.functions {
+        cancel
+            .check()
+            .map_err(|_| BytecodeVerificationError::Cancelled)?;
+        let semantic = &function.metadata.semantic;
+        if let Some(BinderOwner::Tuple(tuple)) = semantic
+            .generic
+            .as_ref()
+            .and_then(|body| body.parameters.first())
+            .map(|parameter| &parameter.owner)
+        {
+            let admitted = match tuple.role {
+                TupleBinderRole::Helper => semantic.protocol_adapter.is_some(),
+                TupleBinderRole::Wrapper(_) => wrappers.contains(&function.id),
+                TupleBinderRole::Table => false,
+            };
+            if !admitted {
+                return Err(BytecodeVerificationError::InvalidInterfaceTable);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -645,21 +678,43 @@ fn bridge_method_matches(
     {
         return false;
     }
-    let target_matches = match (table.bridge, callee) {
-        (Some(InterfaceBridge::Intrinsic), CallTarget::Function(target)) => module
-            .functions
-            .get(target.index())
-            .and_then(|function| function.metadata.semantic.protocol_adapter.as_ref())
-            .is_some_and(|required| {
-                required.receiver == table.for_type
-                    && Ty::Trait(required.interface.clone()) == table.trait_type
-                    && required.member == slot.method
-                    && required.arguments.is_empty()
-            }),
-        (Some(InterfaceBridge::Intrinsic), CallTarget::Shared { contract, .. }) => {
-            let Some(body) = &function.metadata.semantic.generic else {
+    let target_matches = match (table.bridge, callee, &function.metadata.semantic.generic) {
+        (Some(InterfaceBridge::Intrinsic), CallTarget::Function(target), None)
+            if table.generic_params.is_empty() =>
+        {
+            module
+                .functions
+                .get(target.index())
+                .filter(|target| target.metadata.semantic.generic.is_none())
+                .and_then(|target| target.metadata.semantic.protocol_adapter.as_ref())
+                .is_some_and(|required| {
+                    required.receiver == table.for_type
+                        && Ty::Trait(required.interface.clone()) == table.trait_type
+                        && required.member == slot.method
+                        && required.arguments.is_empty()
+                })
+        }
+        (
+            Some(InterfaceBridge::Intrinsic),
+            CallTarget::Shared {
+                target: CallableTarget::Script(target),
+                contract,
+                ..
+            },
+            Some(body),
+        ) => {
+            let Some(owner) = table.wrapper_binder(&slot.method) else {
                 return false;
             };
+            if body.parameters.len() != table.generic_params.len()
+                || !body
+                    .parameters
+                    .iter()
+                    .enumerate()
+                    .all(|(position, param)| param.owner == owner && param.position == position)
+            {
+                return false;
+            }
             let arguments: Vec<_> = body.parameters.iter().map(GenericParam::as_type).collect();
             let Some(applied) = table.instantiate(&arguments, &body.parameters) else {
                 return false;
@@ -679,14 +734,12 @@ fn bridge_method_matches(
             let Some((generic, required, _)) = witness.template() else {
                 return false;
             };
-            module
-                .functions
-                .iter()
-                .find(|target| target.identity.as_ref() == Some(&contract.instance))
-                .is_some_and(|target| {
-                    target.metadata.semantic.generic.as_ref() == Some(&generic)
-                        && target.metadata.semantic.protocol_adapter.as_ref() == Some(&required)
-                })
+            // Call verification also checks the shared call's module and indexed entry.
+            module.functions.get(target.index()).is_some_and(|target| {
+                target.identity.as_ref() == Some(&contract.instance)
+                    && target.metadata.semantic.generic.as_ref() == Some(&generic)
+                    && target.metadata.semantic.protocol_adapter.as_ref() == Some(&required)
+            })
         }
         _ => false,
     };

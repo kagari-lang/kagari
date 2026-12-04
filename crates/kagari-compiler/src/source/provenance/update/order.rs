@@ -1,6 +1,6 @@
 //! Deterministic authored inventory order, independent of allocation order.
 
-use crate::update_source::SourceEvidence;
+use super::SourceEvidence;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::references::{DefinitionReferenceError, check_cancel},
@@ -24,7 +24,7 @@ fn sort<T>(
 
 impl SourceEvidence {
     /// Order inventory by resolved identity; local facts retain HIR traversal order.
-    pub fn canonical_order(
+    pub(in crate::source) fn canonical_order(
         &mut self,
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {

@@ -11,7 +11,7 @@ use kagari_common::{
         wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
-use kagari_contract::types::wire::module::ConcreteFunctionIdentityRecord;
+use kagari_contract::types::wire::module::InterfaceTableApplicationRecord;
 use kagari_types::{declaration::wire::leaf::NominalTyRecord, ty::wire::WireType};
 use serde::{Deserialize, Serialize};
 
@@ -105,7 +105,7 @@ impl InterfaceTableRecordWire {
 #[derive(Serialize, Deserialize)]
 pub(in crate::artifact) struct InterfaceParentRecordWire {
     interface: NominalTyRecord,
-    implementation: ConcreteFunctionIdentityRecord,
+    implementation: InterfaceTableApplicationRecord,
     view: bool,
 }
 
@@ -120,7 +120,7 @@ impl InterfaceParentRecordWire {
         check_cancel(cancel)?;
         Ok(Self {
             interface: NominalTyRecord::encode(&value.interface, encoding, cancel)?,
-            implementation: ConcreteFunctionIdentityRecord::encode(
+            implementation: InterfaceTableApplicationRecord::encode(
                 &value.implementation,
                 encoding,
                 cancel,
@@ -195,7 +195,7 @@ impl InterfaceViewRecordWire {
 #[derive(Serialize, Deserialize)]
 pub(in crate::artifact) struct InterfaceResultAdapterRecord {
     method: PortableDefinitionRef,
-    implementation: ConcreteFunctionIdentityRecord,
+    implementation: InterfaceTableApplicationRecord,
 }
 
 impl InterfaceResultAdapterRecord {
@@ -211,7 +211,7 @@ impl InterfaceResultAdapterRecord {
             method: encoding
                 .reference(&value.method)
                 .map_err(definition_error)?,
-            implementation: ConcreteFunctionIdentityRecord::encode(
+            implementation: InterfaceTableApplicationRecord::encode(
                 &value.implementation,
                 encoding,
                 cancel,

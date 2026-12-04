@@ -176,7 +176,7 @@ fn linked_proofs_discharge_generic_bounds_and_reject_ambiguity_and_cycles() {
     let marker = nominal(id(DefinitionKind::Trait, "Marker"), vec![]);
     let mut generic = table("generic", marker.clone(), scalar());
     let parameter = GenericParam {
-        owner: generic.declaration.clone(),
+        owner: (&generic.declaration).into(),
         position: 0,
     };
     generic.for_type = Ty::Array(Box::new(parameter.as_type()));
@@ -239,7 +239,10 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
             .child(DefinitionKind::AssociatedType, "Error", 0)
             .unwrap()
     });
-    let parameter = |owner, position| GenericParam { owner, position };
+    let parameter = |owner: DefinitionId, position| GenericParam {
+        owner: owner.into(),
+        position,
+    };
     let mut blanket = table("reverse", nominal(reverse.clone(), vec![]), scalar());
     blanket.declaration = root.child(DefinitionKind::Impl, "", 0).unwrap();
     let [s, d] = [0, 1].map(|pos| parameter(blanket.declaration.clone(), pos));
@@ -523,13 +526,13 @@ fn family_projection_normalization_applies_both_binders_and_rejects_cycles() {
         .unwrap();
     let mut implementation = table("family", interface.clone(), scalar());
     let parameter = GenericParam {
-        owner: implementation.declaration.clone(),
+        owner: (&implementation.declaration).into(),
         position: 0,
     };
     implementation.generic_params.push(parameter.clone());
     implementation.for_type = Ty::Array(Box::new(parameter.as_type()));
     let input = GenericParam {
-        owner: member.clone(),
+        owner: (&member).into(),
         position: 0,
     };
     implementation
@@ -603,7 +606,7 @@ fn recursive_growth_is_bounded_and_host_candidates_participate_in_uniqueness() {
     let marker = nominal(id(DefinitionKind::Trait, "Marker"), vec![]);
     let mut growing = table("growing", marker.clone(), scalar());
     let parameter = GenericParam {
-        owner: growing.declaration.clone(),
+        owner: (&growing.declaration).into(),
         position: 0,
     };
     growing.for_type = parameter.as_type();
@@ -690,7 +693,7 @@ fn carried_native_implementations_preserve_key_bounds_and_wrapper_lifting() {
         scalar(),
     );
     let item = GenericParam {
-        owner: set.declaration.clone(),
+        owner: (&set.declaration).into(),
         position: 0,
     };
     set.generic_params.push(item.clone());
@@ -711,11 +714,11 @@ fn carried_native_implementations_preserve_key_bounds_and_wrapper_lifting() {
         scalar(),
     );
     let element = GenericParam {
-        owner: lifted.declaration.clone(),
+        owner: (&lifted.declaration).into(),
         position: 0,
     };
     let output = GenericParam {
-        owner: lifted.declaration.clone(),
+        owner: (&lifted.declaration).into(),
         position: 1,
     };
     lifted.generic_params = vec![element.clone(), output.clone()];

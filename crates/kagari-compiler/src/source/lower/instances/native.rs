@@ -152,7 +152,10 @@ impl InstancePlanner<'_> {
                         .iter()
                         .any(|parameter: &GenericParam| parameter.owner == *owner)
                     {
-                        parameters.extend(self.native_parameter_scope(owner.clone())?);
+                        let declaration = owner.authored().ok_or(
+                            MirLoweringError::MissingBinding("native application binder owner"),
+                        )?;
+                        parameters.extend(self.native_parameter_scope(declaration)?);
                     }
                     if !parameters.contains(&parameter) {
                         return Err(MirLoweringError::MissingBinding(
@@ -218,7 +221,7 @@ impl InstancePlanner<'_> {
             .enumerate()
             .map(|(position, ty)| {
                 let parameter = GenericParam {
-                    owner: instance.declaration.clone(),
+                    owner: (&instance.declaration).into(),
                     position,
                 };
                 (ty == &parameter.as_type()).then_some(parameter)
@@ -228,10 +231,10 @@ impl InstancePlanner<'_> {
 
     fn native_parameter_scope(
         &self,
-        owner: DefinitionId,
+        owner: &DefinitionId,
     ) -> Result<Vec<GenericParam>, MirLoweringError> {
         let invalid = || MirLoweringError::MissingBinding("native application binder owner");
-        let count = if let Some((implementation, method)) = self.catalog.default_method(&owner) {
+        let count = if let Some((implementation, method)) = self.catalog.default_method(owner) {
             let contract = self.catalog.trait_(&method.owner).ok_or_else(invalid)?;
             // Selected defaults rebind the trait's method parameters after the
             // implementation parameters, not after the trait's applied arguments.
@@ -241,13 +244,11 @@ impl InstancePlanner<'_> {
                     .len()
                     .checked_sub(contract.generic_params.len())
                     .ok_or_else(invalid)?
-        } else if let Some(native) = self.native_declaration(&owner) {
+        } else if let Some(native) = self.native_declaration(owner) {
             native.function.generic_params.len()
-        } else if let Some(module) = self.declaration_module(&owner)
-            && let Some(ResolvedName::Function(id)) = module
-                .environment()
-                .declarations()
-                .definition_target(&owner)
+        } else if let Some(module) = self.declaration_module(owner)
+            && let Some(ResolvedName::Function(id)) =
+                module.environment().declarations().definition_target(owner)
         {
             module
                 .environment()
@@ -258,12 +259,12 @@ impl InstancePlanner<'_> {
                 .ok_or_else(invalid)?
                 .generic_params
                 .len()
-        } else if let Some(implementation) = self.catalog.implementation_signature(&owner) {
+        } else if let Some(implementation) = self.catalog.implementation_signature(owner) {
             implementation.generic_params.len()
         } else if let Some(bridge) = self
             .interface_bridges
             .iter()
-            .find(|bridge| bridge.declaration == owner)
+            .find(|bridge| &bridge.declaration == owner)
         {
             return Ok(bridge.parameters.clone());
         } else {
@@ -273,7 +274,7 @@ impl InstancePlanner<'_> {
         // source signatures can still refer to enclosing declaration owners.
         Ok((0..count)
             .map(|position| GenericParam {
-                owner: owner.clone(),
+                owner: owner.into(),
                 position,
             })
             .collect())
@@ -309,18 +310,18 @@ mod tests {
                 continue;
             };
             assert_eq!(
-                owner.name().unwrap(),
+                owner.authored().unwrap().name().unwrap(),
                 "pack"
             );
             assert_eq!(
                 import.generic.as_ref().unwrap().parameters,
                 [
                     GenericParam {
-                        owner: *owner,
+                        owner: owner.clone(),
                         position: 0
                     },
                     GenericParam {
-                        owner: *owner,
+                        owner: owner.clone(),
                         position: 1
                     }
                 ]

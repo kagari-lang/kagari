@@ -18,7 +18,13 @@ use kagari_common::{
     },
 };
 use kagari_contract::{
-    exports::ProgramExports, types::identity::AbiDeclarations, updates::UpdateEvidence,
+    exports::ProgramExports,
+    types::{PublicItem, identity::AbiDeclarations},
+    updates::UpdateEvidence,
+};
+use kagari_types::ty::{
+    GenericParam,
+    binder::{BinderOwner, TupleBinder},
 };
 use std::{collections::HashSet, sync::Arc};
 
@@ -74,11 +80,18 @@ fn identity_error(error: DefinitionReferenceError) -> RuntimeError {
     }
 }
 
-impl VerifiedProgram {
-    pub(super) fn collect_local_definitions(
+#[derive(Debug)]
+pub(super) struct LocalDefinitions {
+    declarations: HashSet<DefinitionId>,
+    tuple_binders: HashSet<TupleBinder>,
+    tuple_placements: HashSet<DefinitionId>,
+}
+
+impl LocalDefinitions {
+    pub(super) fn collect(
         module: &BytecodeModule,
         cancel: &CancellationToken,
-    ) -> Result<HashSet<DefinitionId>, DefinitionReferenceError> {
+    ) -> Result<Self, DefinitionReferenceError> {
         let mut ids = AbiDeclarations {
             public_items: &module.public_items,
             private_types: &module.private_types,
@@ -102,7 +115,39 @@ impl VerifiedProgram {
                 .filter(|slot| slot.contract.supplier == module.identity)
                 .map(|slot| slot.contract.declaration.clone()),
         );
-        Ok(ids)
+        // Only binder declarations in verified tables or bodies admit tuple slots;
+        // references to a tuple binder elsewhere do not make it available.
+        let table_parameters = module.public_items.iter().filter_map(|item| match item {
+            PublicItem::InterfaceTable(table) => Some((&table.declaration, &table.generic_params)),
+            _ => None,
+        });
+        let body_parameters = module.functions.iter().filter_map(|function| {
+            Some((
+                &function.identity.as_ref()?.declaration,
+                &function.metadata.semantic.generic.as_ref()?.parameters,
+            ))
+        });
+        let mut tuple_binders = HashSet::new();
+        let mut tuple_placements = HashSet::new();
+        for (placement, parameters) in table_parameters.chain(body_parameters) {
+            cancel
+                .check()
+                .map_err(|_| DefinitionReferenceError::Cancelled)?;
+            let Some(BinderOwner::Tuple(binder)) = parameters.first().map(|param| &param.owner)
+            else {
+                continue;
+            };
+            // Verified tuple declarations carry one exact owner and ordered slots.
+            if binder.module == module.identity {
+                tuple_placements.insert(placement.clone());
+                tuple_binders.insert(binder.as_ref().clone());
+            }
+        }
+        Ok(Self {
+            declarations: ids,
+            tuple_binders,
+            tuple_placements,
+        })
     }
 }
 
@@ -125,12 +170,33 @@ impl<'a> LexicalDefinitions<'a> {
         if id.kind() == Some(DefinitionKind::HostType) {
             return self.host_type(id).is_some();
         }
+        self.any_local(|member| member.declarations.contains(id))
+    }
+
+    pub(crate) fn contains_parameter(&mut self, parameter: &GenericParam) -> bool {
+        match &parameter.owner {
+            BinderOwner::Authored(id) if id.kind() == Some(DefinitionKind::HostType) => {
+                self.contains(id)
+            }
+            // An executable placement is still a reference target, but it is not
+            // an authored alias for the tuple binder declared by that record.
+            BinderOwner::Authored(id) => self.any_local(|member| {
+                member.declarations.contains(id) && !member.tuple_placements.contains(id)
+            }),
+            BinderOwner::Tuple(binder) => self.any_local(|member| {
+                parameter.position < binder.arity as usize
+                    && member.tuple_binders.contains(binder.as_ref())
+            }),
+        }
+    }
+
+    fn any_local(&mut self, mut matches: impl FnMut(&LocalDefinitions) -> bool) -> bool {
         let definitions = &self.owner.program.code.local_definitions;
-        definitions[self.owner.slot().index()].contains(id)
+        matches(&definitions[self.owner.slot().index()])
             || self
                 .dependencies()
                 .iter()
-                .any(|slot| definitions[slot.index()].contains(id))
+                .any(|slot| matches(&definitions[slot.index()]))
     }
 
     /// A Host declaration name alone cannot stand in for a linked external slot.

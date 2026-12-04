@@ -1,8 +1,11 @@
-use crate::source::elaborate::ElaborationError;
-use crate::source::lower::{
-    instances::{MirLoweringOptions, state::InstanceState},
-    interface_bridges::InterfaceBridges,
-    layouts::Layouts,
+use crate::source::{
+    admission::{CheckedCompilation, CheckedModule},
+    elaborate::ElaborationError,
+    lower::{
+        instances::{MirLoweringOptions, state::InstanceState},
+        interface_bridges::InterfaceBridges,
+        layouts::Layouts,
+    },
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -14,12 +17,11 @@ use kagari_common::{
 use kagari_contract::{
     layout::{EnumLayout, StructLayout},
     native_import::NativeImport,
-    types::{ConcreteFunctionIdentity, ModuleContract},
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
     updates::{BodyClassification, limits::UpdateError},
 };
 use kagari_hir::{
     aggregates::{AggregateCatalog, implementations::ImplementationSearchError},
-    compile_input::program::{CheckedCompilation, CheckedModule},
     hir::ids::{ExprId, FunctionId, LocalId, PlaceId},
 };
 use kagari_mir::{
@@ -192,7 +194,7 @@ pub(crate) struct ModuleLoweringProducts<'a> {
     pub functions: &'a [MirFunction],
     pub bridge_functions: &'a [MirFunction],
     pub native_targets: &'a [NativeImport],
-    pub interface_instances: &'a [ConcreteFunctionIdentity],
+    pub interface_instances: &'a [InterfaceTableApplication],
     pub structures: &'a [StructLayout],
     pub enumerations: &'a [EnumLayout],
     pub abi: &'a ModuleContract,

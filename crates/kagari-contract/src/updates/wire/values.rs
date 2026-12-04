@@ -15,7 +15,10 @@ use crate::{
     ids::FunctionRef,
     native_import::{NativeImport, wire::NativeImportRecord},
     source::{manifest::SourceManifest, wire::SourceManifestRecord},
-    types::{ConcreteFunctionIdentity, wire::module::ConcreteFunctionIdentityRecord},
+    types::{
+        ConcreteFunctionIdentity, InterfaceTableApplication,
+        wire::module::{ConcreteFunctionIdentityRecord, InterfaceTableApplicationRecord},
+    },
     updates::{
         UnknownReason,
         limits::{Budget, MAX_RECORDS, UpdateError},
@@ -256,6 +259,12 @@ leaf!(Signature, SignatureRecord, encode, decode);
 leaf!(
     ConcreteFunctionIdentity,
     ConcreteFunctionIdentityRecord,
+    encode,
+    decode
+);
+leaf!(
+    InterfaceTableApplication,
+    InterfaceTableApplicationRecord,
     encode,
     decode
 );

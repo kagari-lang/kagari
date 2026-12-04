@@ -9,7 +9,7 @@ use crate::{
     aggregates::{implementations::ImplementationSignature, traits::TraitSignature},
     declarations::{Declaration, DeclarationId, Declarations},
     hir::{item::adt::Field, writeability::Writeability},
-    imports::{ModuleGraph, SourceDeclRef, SourceItem},
+    imports::{ModuleGraph, SourceDeclRef, SourceItem, SourceUnit},
     language::{items::derive_failure_origin, semantics as builtin_traits},
     lower::LoweredModule,
     resolver::resolved::ResolvedName,
@@ -24,14 +24,19 @@ use kagari_types::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt,
     sync::Arc,
 };
+
 pub mod implementations;
 mod interfaces;
 mod native;
 pub mod protocols;
 mod relationships;
 pub mod traits;
+
+#[cfg(test)]
+mod tests;
 
 /// A canonical struct field contract used for local and imported member access.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,21 +192,35 @@ pub struct EnumSignature {
 
 /// Type, member and trait implementation signatures across prepared modules.
 ///
-/// Signature preparation collects declarations without walking function bodies. Body
-/// checking uses the subset reachable from the current module and checks visibility at use.
-/// Signatures may contain error types during recovery.
+/// Signature preparation collects declarations without walking function bodies. Module
+/// views share the immutable workspace indexes and query only reachable modules.
+/// Declaration visibility is checked at use; signatures may contain error types during recovery.
 ///
 /// To resolve `point.y` by name, look in `Point`'s field list. Given the field ID instead,
 /// [`Self::field`] uses a reverse index into that same list:
 /// ```text
 /// catalog.fields[y_id] = (point_id, 1)  →  catalog.structures[point_id].fields[1]
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, Default)]
 pub struct AggregateCatalog {
-    /// Exact module identities reached when preparing a per-module view.
-    reachable: BTreeSet<ModuleIdentity>,
-    /// Language role → registered definition ID.
+    indexes: Arc<CatalogIndexes>,
+    /// `None` denotes the workspace catalog, not an empty module view.
+    reachable: Option<Arc<BTreeSet<ModuleIdentity>>>,
+}
+
+#[derive(Clone, Default)]
+struct CatalogIndexes {
+    /// Language role → registered definition ID. Views still gate the declaration lookup.
     language_items: BTreeMap<LangRole, DefinitionId>,
+    modules: BTreeMap<ModuleIdentity, ModuleIndexes>,
+}
+
+/// Indexes are partitioned by defining module, including inherent members whose
+/// receiver may be declared elsewhere. Module order is also `DefinitionId` order.
+/// Reverse lookups recheck the member ID: duplicate logical modules in recovery
+/// can replace an owner and leave stale slots in its module's index.
+#[derive(Clone, PartialEq, Eq, Default)]
+struct ModuleIndexes {
     /// Trait impl ID → (trait constant ID → overriding initializer ID).
     implementation_constants: BTreeMap<DefinitionId, BTreeMap<DefinitionId, DefinitionId>>,
     /// Trait ID → trait signature, including its declared members and parent traits.
@@ -225,12 +244,49 @@ pub struct AggregateCatalog {
     variants: BTreeMap<DefinitionId, (DefinitionId, usize)>,
 }
 
+impl PartialEq for AggregateCatalog {
+    fn eq(&self, other: &Self) -> bool {
+        self.reachable == other.reachable
+            && (Arc::ptr_eq(&self.indexes, &other.indexes)
+                || (self.indexes.language_items == other.indexes.language_items
+                    && self.visible_modules().eq(other.visible_modules())))
+    }
+}
+
+impl Eq for AggregateCatalog {}
+
+impl fmt::Debug for AggregateCatalog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AggregateCatalog")
+            .field("reachable", &self.reachable)
+            .finish_non_exhaustive()
+    }
+}
+
 impl AggregateCatalog {
+    fn module_indexes(&self, module: &ModuleIdentity) -> Option<&ModuleIndexes> {
+        if self.reachable.is_some() && !self.includes_module(module) {
+            return None;
+        }
+        self.indexes.modules.get(module)
+    }
+
+    fn visible_modules(&self) -> impl Iterator<Item = (&ModuleIdentity, &ModuleIndexes)> {
+        let all = self
+            .reachable
+            .is_none()
+            .then(|| self.indexes.modules.iter());
+        all.into_iter().flatten().chain(
+            self.reachable
+                .iter()
+                .flat_map(|modules| modules.iter())
+                .filter_map(|module| self.indexes.modules.get_key_value(module)),
+        )
+    }
+
     /// Returns the installed declaration for a supported language protocol, or `None` if its role/trait is absent.
     pub fn language_trait(&self, protocol: Protocol) -> Option<NominalType> {
-        let role = LangRole::from_protocol(protocol)?;
-        let declaration = self.language_items.get(&role)?.clone();
-        self.trait_(&declaration)?;
+        let declaration = self.protocol(protocol)?.clone();
         Some(NominalType {
             declaration,
             arguments: vec![],
@@ -239,7 +295,8 @@ impl AggregateCatalog {
     }
 
     pub(crate) fn protocol(&self, protocol: Protocol) -> Option<&DefinitionId> {
-        self.language_items
+        self.indexes
+            .language_items
             .get(&LangRole::from_protocol(protocol)?)
             .filter(|id| self.trait_(id).is_some())
     }
@@ -256,11 +313,16 @@ impl AggregateCatalog {
     }
 
     pub(crate) fn includes_module(&self, module: &ModuleIdentity) -> bool {
-        self.reachable.contains(module)
+        self.reachable
+            .as_ref()
+            .is_some_and(|reachable| reachable.contains(module))
     }
 
     pub(crate) fn language_enum(&self, name: &DefinitionId) -> Option<&DefinitionId> {
-        self.enumerations.get_key_value(name).map(|(id, _)| id)
+        self.module_indexes(name.module())?
+            .enumerations
+            .get_key_value(name)
+            .map(|(id, _)| id)
     }
 
     /// Checks whether intrinsic protocol rules apply under the supplied generic bounds.
@@ -284,12 +346,73 @@ impl AggregateCatalog {
         let Some(unit) = declarations.source_unit(lowered) else {
             return Ok(());
         };
-        self.language_items.extend(
+        assert!(
+            self.reachable.is_none(),
+            "only build workspace aggregate indexes"
+        );
+        let indexes = Arc::make_mut(&mut self.indexes);
+        indexes.language_items.extend(
             declarations
                 .language_items
                 .iter()
                 .map(|(role, id)| (*role, id.clone())),
         );
+        let identity = lowered.source.module_identity();
+        let module = indexes.modules.entry(identity.clone()).or_default();
+        module.add_signatures(lowered, unit, declarations, signatures, cancel)?;
+        if module.is_empty() {
+            indexes.modules.remove(identity);
+        }
+        Ok(())
+    }
+
+    /// Shares the stored signatures and selects the root's transitive import closure.
+    pub(crate) fn for_module(
+        &self,
+        root: &ModuleIdentity,
+        graph: &ModuleGraph,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Cancelled> {
+        let mut reachable = BTreeSet::new();
+        let mut pending = vec![root];
+        while let Some(module) = pending.pop() {
+            cancel.check()?;
+            if let Some(node) = graph.node(module)
+                && reachable.insert(module.clone())
+            {
+                pending.extend(node.dependencies());
+            }
+        }
+        if let Some(parent) = &self.reachable {
+            reachable.retain(|module| parent.contains(module));
+        }
+        cancel.check()?;
+        Ok(Self {
+            indexes: self.indexes.clone(),
+            reachable: Some(Arc::new(reachable)),
+        })
+    }
+}
+
+impl ModuleIndexes {
+    fn is_empty(&self) -> bool {
+        self.native_types.is_empty()
+            && self.structures.is_empty()
+            && self.enumerations.is_empty()
+            && self.traits.is_empty()
+            && self.implementations.is_empty()
+            && self.inherent_consts.is_empty()
+            && self.inherent_methods.is_empty()
+    }
+
+    fn add_signatures(
+        &mut self,
+        lowered: &LoweredModule,
+        unit: SourceUnit,
+        declarations: &Declarations,
+        signatures: &ModuleSignatures,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
         for item in &lowered.module.native_types {
             cancel.check()?;
             let Some(declaration) = declarations.target(ResolvedName::NativeType(item.id)) else {
@@ -402,12 +525,12 @@ impl AggregateCatalog {
             self.enumerations.insert(id.clone(), Arc::new(signature));
         }
         self.add_traits(lowered, declarations, signatures, cancel)?;
-        self.add_implementations(lowered, declarations, signatures, cancel)?;
+        self.add_implementations(declarations, signatures, cancel)?;
         for implementation in &lowered.module.impls {
             let Some(owner) = declarations.impl_identity(implementation.id) else {
                 continue;
             };
-            let Some(contract) = self.implementation_signature(owner) else {
+            let Some(contract) = self.implementations.get(owner) else {
                 continue;
             };
             let constants = implementation
@@ -564,102 +687,21 @@ impl AggregateCatalog {
         }
         Ok(result)
     }
-
-    pub(crate) fn for_module(
-        &self,
-        root: &ModuleIdentity,
-        graph: &ModuleGraph,
-        cancel: &CancellationToken,
-    ) -> Result<Self, Cancelled> {
-        let mut reachable = BTreeSet::new();
-        let mut pending = vec![root];
-        while let Some(module) = pending.pop() {
-            cancel.check()?;
-            if let Some(node) = graph.node(module)
-                && reachable.insert(module.clone())
-            {
-                pending.extend(node.dependencies());
-            }
-        }
-        let mut result = Self {
-            language_items: self.language_items.clone(),
-            ..Self::default()
-        };
-        self.include_traits(&mut result, &reachable, cancel)?;
-        for (id, implementation) in &self.implementations {
-            cancel.check()?;
-            if !reachable.contains(id.module()) {
-                continue;
-            }
-            result
-                .implementations
-                .insert(id.clone(), implementation.clone());
-            if let Some(constants) = self.implementation_constants.get(id) {
-                result
-                    .implementation_constants
-                    .insert(id.clone(), constants.clone());
-            }
-        }
-        for (id, constant) in &self.inherent_consts {
-            cancel.check()?;
-            if reachable.contains(id.module()) {
-                result.inherent_consts.insert(id.clone(), constant.clone());
-            }
-        }
-        for (id, method) in &self.inherent_methods {
-            cancel.check()?;
-            if reachable.contains(id.module()) {
-                result.inherent_methods.insert(id.clone(), method.clone());
-            }
-        }
-        for (id, native_type) in &self.native_types {
-            cancel.check()?;
-            if reachable.contains(id.module()) {
-                for (slot, field) in native_type.fields.iter().enumerate() {
-                    cancel.check()?;
-                    result.fields.insert(field.id.clone(), (id.clone(), slot));
-                }
-                result.native_types.insert(id.clone(), native_type.clone());
-            }
-        }
-        for (id, structure) in &self.structures {
-            cancel.check()?;
-            if !reachable.contains(id.module()) {
-                continue;
-            }
-            for (index, field) in structure.fields.iter().enumerate() {
-                cancel.check()?;
-                result.fields.insert(field.id.clone(), (id.clone(), index));
-            }
-            result.structures.insert(id.clone(), structure.clone());
-        }
-        for (id, enumeration) in &self.enumerations {
-            cancel.check()?;
-            if !reachable.contains(id.module()) {
-                continue;
-            }
-            for (index, variant) in enumeration.variants.iter().enumerate() {
-                cancel.check()?;
-                result
-                    .variants
-                    .insert(variant.id.clone(), (id.clone(), index));
-            }
-            result.enumerations.insert(id.clone(), enumeration.clone());
-        }
-        result.reachable = reachable;
-        Ok(result)
-    }
 }
 
 impl AggregateCatalog {
     /// Visits Native type interfaces, including declaration-only inputs.
     pub fn native_types(&self) -> impl Iterator<Item = &NativeTypeSignature> {
-        self.native_types.values().map(AsRef::as_ref)
+        self.visible_modules()
+            .flat_map(|(_, module)| module.native_types.values().map(Arc::as_ref))
     }
 
     /// Borrows a Native type contract by canonical definition identity.
     pub fn native_type(&self, id: &DefinitionId) -> Option<&NativeTypeSignature> {
-        self.native_types.get(id).map(Arc::as_ref)
+        self.module_indexes(id.module())?
+            .native_types
+            .get(id)
+            .map(Arc::as_ref)
     }
 
     /// Finds an implementation constant override, falling back to the trait member's default initializer.
@@ -668,7 +710,8 @@ impl AggregateCatalog {
         implementation: &DefinitionId,
         member: &DefinitionId,
     ) -> Option<&DefinitionId> {
-        self.implementation_constants
+        self.module_indexes(implementation.module())?
+            .implementation_constants
             .get(implementation)
             .and_then(|members| members.get(member))
             .or_else(|| {
@@ -683,54 +726,73 @@ impl AggregateCatalog {
     pub(crate) fn inherent_consts(
         &self,
     ) -> impl Iterator<Item = (DefinitionId, &InherentConstSignature)> {
-        self.inherent_consts
-            .iter()
+        self.visible_modules()
+            .flat_map(|(_, module)| &module.inherent_consts)
             .map(|(id, item)| (id.clone(), item.as_ref()))
     }
 
     /// Original declaration site of a directly selected inherent constant.
     pub fn inherent_const_site(&self, id: DefinitionId) -> Option<&Declaration> {
-        Some(&self.inherent_consts.get(&id)?.site)
+        Some(
+            &self
+                .module_indexes(id.module())?
+                .inherent_consts
+                .get(&id)?
+                .site,
+        )
     }
 
     /// Visits inherent method contracts in definition-key order.
     pub fn inherent_methods(&self) -> impl Iterator<Item = &InherentMethodSignature> {
-        self.inherent_methods.values().map(AsRef::as_ref)
+        self.visible_modules()
+            .flat_map(|(_, module)| module.inherent_methods.values().map(Arc::as_ref))
     }
 
     /// Visits enum contracts in definition-key order.
     pub fn enumerations(&self) -> impl Iterator<Item = &EnumSignature> {
-        self.enumerations.values().map(AsRef::as_ref)
+        self.visible_modules()
+            .flat_map(|(_, module)| module.enumerations.values().map(Arc::as_ref))
     }
 
     /// Borrows an enum contract, or `None` if the definition is not in this catalog.
     pub fn enumeration(&self, id: &DefinitionId) -> Option<&EnumSignature> {
-        self.enumerations.get(id).map(AsRef::as_ref)
+        self.module_indexes(id.module())?
+            .enumerations
+            .get(id)
+            .map(Arc::as_ref)
     }
 
     /// Finds a canonical variant through its owner/slot reverse index.
     pub fn variant(&self, id: &DefinitionId) -> Option<&VariantSignature> {
-        let (owner, slot) = self.variants.get(id)?;
-        self.enumeration(owner)?.variants.get(*slot)
+        let (owner, slot) = self.module_indexes(id.module())?.variants.get(id)?;
+        self.enumeration(owner)?
+            .variants
+            .get(*slot)
+            .filter(|variant| &variant.id == id)
     }
 
     /// Visits struct contracts in definition-key order.
     pub fn structures(&self) -> impl Iterator<Item = &StructSignature> {
-        self.structures.values().map(AsRef::as_ref)
+        self.visible_modules()
+            .flat_map(|(_, module)| module.structures.values().map(Arc::as_ref))
     }
 
     /// Borrows a struct contract, or `None` if the definition is not in this catalog.
     pub fn structure(&self, id: &DefinitionId) -> Option<&StructSignature> {
-        self.structures.get(id).map(AsRef::as_ref)
+        self.module_indexes(id.module())?
+            .structures
+            .get(id)
+            .map(Arc::as_ref)
     }
 
     /// Finds a canonical field through its owner/slot reverse index.
     pub fn field(&self, id: &DefinitionId) -> Option<&FieldSignature> {
-        let (owner, slot) = self.fields.get(id)?;
-        if let Some(structure) = self.structure(owner) {
-            structure.fields.get(*slot)
+        let (owner, slot) = self.module_indexes(id.module())?.fields.get(id)?;
+        let fields = if let Some(structure) = self.structure(owner) {
+            &structure.fields
         } else {
-            self.native_type(owner)?.fields.get(*slot)
-        }
+            &self.native_type(owner)?.fields
+        };
+        fields.get(*slot).filter(|field| &field.id == id)
     }
 }

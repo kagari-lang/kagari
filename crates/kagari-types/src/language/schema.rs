@@ -21,7 +21,7 @@ pub fn constructor_shape_valid(owner: &DefinitionId, actual: &TypeDef) -> bool {
             .generic_params
             .iter()
             .enumerate()
-            .all(|(i, p)| &p.owner == owner && p.position == i)
+            .all(|(i, p)| p.owner.authored() == Some(owner) && p.position == i)
 }
 
 /// Validate the public declaration that may use the Runtime's core Future storage.
@@ -31,7 +31,7 @@ pub fn future_shape_valid(owner: &DefinitionId, actual: &TypeDef) -> bool {
         && actual.kind == TypeDefKind::NativeStorage(NativeStorageLayout::Future)
         && actual.generic_params
             == [GenericParam {
-                owner: owner.clone(),
+                owner: owner.into(),
                 position: 0,
             }]
         && actual.bounds.is_empty()
@@ -89,7 +89,7 @@ impl CoreEnum {
             Self::ControlFlow => (2, &[("Break", Some(0)), ("Continue", Some(1))]),
         };
         let parameter = |position| GenericParam {
-            owner: owner.clone(),
+            owner: owner.into(),
             position,
         };
         binding::matches(owner, &declaration)

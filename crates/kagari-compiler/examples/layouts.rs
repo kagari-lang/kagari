@@ -6,14 +6,14 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity},
 };
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
+use kagari_compiler::{
+    bytecode::lower_program_to_bytecode,
+    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+};
 use kagari_contract::types::PublicItem;
 use kagari_hir::{
     analysis::AnalysisDatabase,
-    compile_input::{
-        program::CheckedCompilation,
-        provider::{ProviderModule, project_provider_modules},
-    },
+    compile_input::provider::{ProviderModule, project_provider_modules},
 };
 use kagari_mir::verify::{MirVerificationErrorKind, VerifiedMirModule, verify_mir};
 use kagari_runtime::native::{

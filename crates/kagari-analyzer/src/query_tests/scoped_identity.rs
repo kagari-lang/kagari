@@ -2,14 +2,12 @@ use crate::AnalyzerQueries;
 use kagari_common::identity::ModuleIdentity;
 use kagari_hir::{
     analysis::{AnalysisDatabase, AnalysisSnapshot},
-    compile_input::{
-        body::BodyKey,
-        program::{CheckedCompilation, CheckedModule},
-    },
+    compile_input::{body::BodyKey, program::CheckedSourceModule},
     declarations::DeclarationId,
     hir::ids::BodyOwner,
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use std::ptr;
 
 fn snapshot(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
     db.snapshot(sources.snapshot(), &Default::default())
@@ -66,12 +64,32 @@ fn definitions_are_module_owned_but_bindings_are_analysis_and_body_owned() {
     let cancel = Default::default();
     let first_program = first.check_program(a, &cancel).unwrap();
     let independent_program = independent.check_program(a, &cancel).unwrap();
-    let first_input = CheckedCompilation::from_program(&first_program, &cancel).unwrap();
+    let first_input = CheckedSourceModule::for_program(&first_program, &cancel).unwrap();
     let independent_input =
-        CheckedCompilation::from_program(&independent_program, &cancel).unwrap();
-    let first_module = first_input.module(owner.module()).unwrap();
-    let independent_module = independent_input.module(owner.module()).unwrap();
-    let body_key = |module: &CheckedModule<'_>| {
+        CheckedSourceModule::for_program(&independent_program, &cancel).unwrap();
+    let first_module = first_input
+        .iter()
+        .find(|module| module.source().module_identity() == owner.module())
+        .unwrap();
+    let independent_module = independent_input
+        .iter()
+        .find(|module| module.source().module_identity() == owner.module())
+        .unwrap();
+    let first_owner = first_module.checked_analysis();
+    let first_unit = *first_owner.names.items.source_unit().unwrap();
+    assert!(ptr::eq(
+        first_program.source_module(first_unit).unwrap(),
+        first_owner,
+    ));
+    assert!(independent_program.source_module(first_unit).is_none());
+    assert!(first_program.definition_scope_from(first_owner)(owner));
+    assert!(!first_program
+        .definition_scope_from(independent_module.checked_analysis())(
+        owner
+    ));
+    let cloned_owner = (*first_owner).clone();
+    assert!(!first_program.definition_scope_from(&cloned_owner)(owner));
+    let body_key = |module: &CheckedSourceModule<'_>| {
         let function = module
             .headers()
             .functions

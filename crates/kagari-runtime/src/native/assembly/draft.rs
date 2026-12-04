@@ -227,7 +227,7 @@ impl<'a> ModuleDraft<'a> {
             kind,
             generic_params: (0..arity)
                 .map(|position| GenericParam {
-                    owner: id.clone(),
+                    owner: (&id).into(),
                     position,
                 })
                 .collect(),
@@ -283,7 +283,7 @@ impl<'a> ModuleDraft<'a> {
             conversion_adapter: None,
             generic_params: (0..arity)
                 .map(|position| GenericParam {
-                    owner: id.clone(),
+                    owner: (&id).into(),
                     position,
                 })
                 .collect(),
@@ -454,7 +454,7 @@ impl<'a> ModuleDraft<'a> {
         let owner = self.next_implementation_id()?;
         let parameters = (0..arity)
             .map(|position| GenericParam {
-                owner: owner.clone(),
+                owner: (&owner).into(),
                 position,
             })
             .collect::<Vec<_>>();

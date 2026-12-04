@@ -288,7 +288,7 @@ pub(crate) fn lower_overrides(
         let own_types = target
             .generic_params
             .iter()
-            .filter(|parameter| parameter.owner == intent.id)
+            .filter(|parameter| parameter.owner.authored() == Some(&intent.id))
             .map(|parameter| parameter.as_type())
             .collect::<Vec<_>>();
         if own_types.len() != source.generic_params.len() {

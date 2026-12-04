@@ -22,7 +22,7 @@ pub(super) fn capture_with_io(source: SourceSnapshot) -> SourceSnapshot {
         .unwrap()
 }
 
-pub(super) fn evidence() -> &'static [ProviderEvidence] {
+pub(crate) fn evidence() -> &'static [ProviderEvidence] {
     static EVIDENCE: LazyLock<Arc<[ProviderEvidence]>> = LazyLock::new(|| {
         let output = Mutex::new(String::new());
         let sink = io::bindings(move |context, message, suffix| {

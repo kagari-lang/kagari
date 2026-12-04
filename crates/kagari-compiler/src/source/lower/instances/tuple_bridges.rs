@@ -4,9 +4,34 @@ use crate::source::lower::{
     instances::{InstancePlanner, InterfaceBridgeRequest, bridge_identities::BridgeKey},
 };
 use kagari_common::span::Span;
-use kagari_contract::types::ConcreteFunctionIdentity;
+use kagari_contract::types::InterfaceTableApplication;
 use kagari_hir::types::{GenericParameterType, NominalType, TypeId};
-use kagari_types::{language::Protocol, ty::GenericParam};
+use kagari_types::{
+    language::Protocol,
+    ty::{
+        GenericParam,
+        binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
+    },
+};
+
+pub(super) fn tuple_protocol(protocol: Protocol) -> Option<TupleProtocol> {
+    Some(match protocol {
+        Protocol::PartialEq => TupleProtocol::PartialEq,
+        Protocol::Eq => TupleProtocol::Eq,
+        Protocol::Hash => TupleProtocol::Hash,
+        _ => return None,
+    })
+}
+
+pub(in crate::source::lower) fn bare_tuple_protocol(
+    interface: &NominalType,
+) -> Option<(Protocol, TupleProtocol)> {
+    if !interface.arguments.is_empty() || !interface.associated_types.is_empty() {
+        return None;
+    }
+    let protocol = Protocol::from_definition(&interface.declaration)?;
+    Some((protocol, tuple_protocol(protocol)?))
+}
 
 impl InstancePlanner<'_> {
     pub(super) fn tuple_interface_bridge(
@@ -14,28 +39,38 @@ impl InstancePlanner<'_> {
         items: &[TypeId],
         interface: &NominalType,
         span: Span,
-    ) -> Result<ConcreteFunctionIdentity, MirLoweringError> {
-        let protocol = Protocol::from_definition(&interface.declaration)
-            .filter(|protocol| {
-                matches!(
-                    protocol,
-                    Protocol::PartialEq | Protocol::Eq | Protocol::Hash
-                )
-            })
+    ) -> Result<InterfaceTableApplication, MirLoweringError> {
+        let (protocol, tuple_protocol) = bare_tuple_protocol(interface)
             .ok_or(MirLoweringError::MissingBinding("tuple interface protocol"))?;
+        if items.is_empty() {
+            let declaration =
+                self.intrinsic_interface_bridge(&TypeId::Tuple(vec![]), interface, span)?;
+            return Ok(InterfaceTableApplication {
+                declaration,
+                arguments: vec![],
+            });
+        }
+        let root = self.output_root();
+        let owner = BinderOwner::Tuple(Box::new(TupleBinder {
+            module: root.module().clone(),
+            protocol: tuple_protocol,
+            arity: u32::try_from(items.len())
+                .map_err(|_| MirLoweringError::MissingBinding("tuple table arity"))?,
+            role: TupleBinderRole::Table,
+        }));
         let existing = self
             .interface_bridges
             .iter()
             .find(|request| {
-                request.parameters.len() == items.len()
-                    && !request.parameters.is_empty()
-                    && &request.interface == interface
+                request
+                    .parameters
+                    .first()
+                    .is_some_and(|parameter| parameter.owner == owner)
             })
             .map(|request| request.declaration.clone());
         let declaration = if let Some(declaration) = existing {
             declaration
         } else {
-            let root = self.output_root();
             self.charge_layout_instance(span)?;
             let declaration = self.bridge_identities.assign(
                 root,
@@ -44,7 +79,7 @@ impl InstancePlanner<'_> {
             )?;
             let parameters: Vec<_> = (0..items.len())
                 .map(|position| GenericParam {
-                    owner: declaration.clone(),
+                    owner: owner.clone(),
                     position,
                 })
                 .collect();
@@ -63,7 +98,7 @@ impl InstancePlanner<'_> {
             if protocol != Protocol::Eq {
                 self.enqueue_selected_protocol(protocol, &receiver, interface, span, true)?;
             }
-            self.interface_instances.push(ConcreteFunctionIdentity {
+            self.interface_instances.push(InterfaceTableApplication {
                 declaration: declaration.clone(),
                 arguments: parameters.iter().map(GenericParam::as_type).collect(),
             });
@@ -77,7 +112,7 @@ impl InstancePlanner<'_> {
             });
             declaration
         };
-        Ok(ConcreteFunctionIdentity {
+        Ok(InterfaceTableApplication {
             declaration,
             arguments: items.iter().map(|item| self.encode_type(item)).collect(),
         })

@@ -75,7 +75,7 @@ fn public_generic_layouts_keep_private_argument_contracts(
         for record in [hidden, nested] {
             let parameters = &record.definition.generic_params;
             assert_eq!(parameters.len(), 1);
-            assert_eq!(parameters[0].owner, record.declaration);
+            assert_eq!(parameters[0].owner.authored(), Some(&record.declaration));
             assert_eq!(parameters[0].position, 0);
             let bounds = &record.definition.bounds;
             assert_eq!(bounds.len(), 1);

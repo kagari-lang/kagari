@@ -6,8 +6,10 @@ use crate::{
 };
 use kagari_common::cancellation::CancellationToken;
 use kagari_contract::{
-    callable::witness::OperationWitness, native_import::NativeImport,
-    types::ConcreteFunctionIdentity, updates::BodyApplication,
+    callable::witness::OperationWitness,
+    native_import::NativeImport,
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
+    updates::BodyApplication,
 };
 use kagari_types::{callable::CallableImplementation, ty::substitution::TypeTransformError};
 
@@ -17,7 +19,7 @@ use kagari_types::{callable::CallableImplementation, ty::substitution::TypeTrans
 pub struct CallableUses<'a> {
     pub functions: Vec<ConcreteFunctionIdentity>,
     pub shared: Vec<BodyApplication>,
-    pub interfaces: Vec<ConcreteFunctionIdentity>,
+    pub interfaces: Vec<InterfaceTableApplication>,
     pub natives: Vec<&'a NativeImport>,
 }
 
@@ -71,7 +73,7 @@ impl MirFunction {
                             ..
                         },
                     ..
-                } => uses.interfaces.push(ConcreteFunctionIdentity {
+                } => uses.interfaces.push(InterfaceTableApplication {
                     declaration: implementation.clone(),
                     arguments: arguments.clone(),
                 }),

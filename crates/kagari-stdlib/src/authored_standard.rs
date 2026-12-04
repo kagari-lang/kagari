@@ -5,10 +5,13 @@ use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
 use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{lower::instances::MirLoweringOptions, program::lower_program_to_mir},
+    source::{
+        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
+        program::lower_program_to_mir,
+    },
 };
 use kagari_core_source::include_foundation;
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::native::{installation::NativeInstallation, module::NativeModule};
 use kagari_source::{
     identity::FileId,

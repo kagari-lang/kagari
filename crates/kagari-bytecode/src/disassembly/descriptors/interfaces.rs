@@ -3,7 +3,7 @@
 use crate::{
     disassembly::{
         descriptors::contracts::{
-            access, arguments, bounds, instance, nominal, parameters, table_reference,
+            access, arguments, bounds, nominal, parameters, table_application, table_reference,
         },
         presentation::{DisplayContext, quoted},
         resolution::{Resolution, TraitReference},
@@ -73,7 +73,7 @@ pub(super) fn write(
             "    parent#{index} {} interface=({}) implementation=({}) view={view}",
             table_reference(resolution, implementation),
             nominal(context, interface),
-            instance(context, implementation)
+            table_application(context, implementation)
         )?;
     }
     match view {
@@ -91,7 +91,7 @@ pub(super) fn write(
                     "      result_adapter#{index} method={} target={} implementation=({})",
                     context.definition(method),
                     table_reference(resolution, implementation),
-                    instance(context, implementation)
+                    table_application(context, implementation)
                 )?;
             }
         }

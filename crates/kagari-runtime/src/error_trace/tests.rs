@@ -5,9 +5,12 @@ use kagari_bytecode::{
     program::verify_program,
     verifier::BytecodeVerificationError,
 };
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
+use kagari_compiler::{
+    bytecode::lower_program_to_bytecode,
+    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+};
 use kagari_contract::native_import::binding_id;
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::language::binding::result_declaration;
 

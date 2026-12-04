@@ -1,16 +1,16 @@
-use crate::source::elaborate::{build::Builder, elaborate};
-use crate::source::lower::{
-    MirLoweringError,
-    instances::{Instance, InstancePlanner},
-    state::{FunctionLowerer, LoweringSignature},
+use crate::source::{
+    admission::CheckedModule,
+    elaborate::{build::Builder, elaborate},
+    lower::{
+        MirLoweringError,
+        instances::{Instance, InstancePlanner},
+        state::{FunctionLowerer, LoweringSignature},
+    },
 };
 use kagari_abi::representation::ValueType;
 use kagari_contract::standard::RuntimePrimitive;
 use kagari_hir::{
-    compile_input::{
-        body::{BodyRoot, bindings::BindingId},
-        program::CheckedModule,
-    },
+    compile_input::body::{BodyRoot, bindings::BindingId},
     hir::{ids::ExprId, item::function::Function},
     language::semantics::{ProtocolSemantics, callable_signature, ordering_type},
     types::TypeId,

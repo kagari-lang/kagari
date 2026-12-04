@@ -124,7 +124,7 @@ impl SharedFixture {
     fn callee(&self, constrained: bool) -> BodyRecord {
         let mut body = self.f.body("callee", vec![]);
         let parameter = GenericParam {
-            owner: body.requirement.origin.declaration.clone(),
+            owner: (&body.requirement.origin.declaration).into(),
             position: 0,
         };
         body.requirement.generic = Some(GenericBody {
@@ -149,7 +149,7 @@ impl SharedFixture {
         let mut body = self.f.body("removed_closure", vec![]);
         body.classification = BodyClassification::Closure(self.f.identity("owner"));
         let parameter = GenericParam {
-            owner: body.requirement.origin.declaration.clone(),
+            owner: (&body.requirement.origin.declaration).into(),
             position: 0,
         };
         let argument = if forwarded {
@@ -309,7 +309,7 @@ fn verified_concrete_interface_still_requires_executable_coverage() {
     let receiver = Ty::Builtin(BuiltinType::I32);
     let mut caller = f.f.body("read_selected", vec![]);
     let parameter = GenericParam {
-        owner: caller.requirement.origin.declaration.clone(),
+        owner: (&caller.requirement.origin.declaration).into(),
         position: 0,
     };
     caller.requirement.generic = Some(GenericBody {

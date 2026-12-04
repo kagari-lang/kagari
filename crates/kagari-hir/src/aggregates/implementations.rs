@@ -5,23 +5,19 @@ use crate::tests::cancellation::{Checkpoint, checkpoint};
 
 use crate::{
     aggregates::{
-        AggregateCatalog,
+        AggregateCatalog, ModuleIndexes,
         traits::{MethodDefault, MethodSignature},
     },
     collections::HashSet,
     declarations::Declarations,
     language::{semantics as traits, semantics::ProtocolSemantics},
-    lower::LoweredModule,
     resolver::resolved::ResolvedName,
     typeck::{
         GenericBounds, ModuleSignatures, aliases, associated,
         check::possibly_overlapping_impls,
         table::{match_implementation, match_implementation_header},
     },
-    types::{
-        AssociatedTypeFamily, GenericParameterType, NominalType, TypeId, TypeSubstitution,
-        semantic::ImplHeader,
-    },
+    types::{AssociatedTypeFamily, GenericParameterType, NominalType, TypeId, TypeSubstitution},
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
@@ -207,7 +203,7 @@ impl AggregateCatalog {
             } else {
                 Protocol::Iterator
             };
-            if self.implementations.values().any(|candidate| {
+            if self.implementations().any(|candidate| {
                 Some(&candidate.trait_type.declaration) == self.protocol(other)
                     && possibly_overlapping_impls(&candidate.for_type, &implementation.for_type)
             }) {
@@ -326,7 +322,7 @@ impl AggregateCatalog {
                     | TypeId::Struct(_)
                     | TypeId::Enum(_)
             ) {
-                for implementation in self.implementations.values() {
+                for implementation in self.implementations() {
                     if let Some(interface) = &interface
                         && self
                             .implementation_matches(
@@ -344,7 +340,7 @@ impl AggregateCatalog {
                 if matches!(protocol, Protocol::Eq | Protocol::Hash)
                     && let Some(equality) = Protocol::PartialEq.nominal(self)
                 {
-                    for implementation in self.implementations.values() {
+                    for implementation in self.implementations() {
                         if self
                             .implementation_matches(
                                 implementation,
@@ -452,7 +448,7 @@ impl AggregateCatalog {
                     .get(member)
                     .cloned();
             }
-            let mut matches = self.implementations.values().filter_map(|implementation| {
+            let mut matches = self.implementations().filter_map(|implementation| {
                 let substitution = match_implementation(
                     &implementation.trait_type,
                     interface,
@@ -469,37 +465,14 @@ impl AggregateCatalog {
 
     /// Visits recorded implementation contracts in definition-key order.
     pub fn implementations(&self) -> impl Iterator<Item = &ImplementationSignature> {
-        self.implementations.values().map(AsRef::as_ref)
+        self.visible_modules()
+            .flat_map(|(_, module)| module.implementations.values().map(Arc::as_ref))
     }
+}
 
-    pub(crate) fn overlapping_implementations(
-        &self,
-    ) -> Vec<(&ImplementationSignature, &ImplementationSignature)> {
-        let mut by_trait: BTreeMap<_, Vec<(&ImplementationSignature, ImplHeader)>> =
-            BTreeMap::new();
-        let mut overlaps = Vec::new();
-        for implementation in self.implementations.values() {
-            let previous = by_trait
-                .entry(&implementation.trait_type.declaration)
-                .or_default();
-            let header = ImplHeader::lower(
-                &implementation.for_type,
-                &implementation.trait_type.arguments,
-            );
-            if let Some((conflict, _)) = previous
-                .iter()
-                .find(|(_, candidate)| candidate.overlaps(&header))
-            {
-                overlaps.push((*conflict, implementation.as_ref()));
-            }
-            previous.push((implementation, header));
-        }
-        overlaps
-    }
-
-    pub(crate) fn add_implementations(
+impl ModuleIndexes {
+    pub(super) fn add_implementations(
         &mut self,
-        _lowered: &LoweredModule,
         declarations: &Declarations,
         signatures: &ModuleSignatures,
         cancel: &CancellationToken,
@@ -554,7 +527,9 @@ impl AggregateCatalog {
         }
         Ok(())
     }
+}
 
+impl AggregateCatalog {
     /// Finds a unique matching method and implementation arguments, including ordinary defaults.
     /// Returns `None` for no matching method or ambiguity.
     ///
@@ -587,6 +562,7 @@ impl AggregateCatalog {
         implementation: &'a ImplementationSignature,
         method: &DefinitionId,
     ) -> Option<&'a DefinitionId> {
+        self.implementation_signature(&implementation.id)?;
         let signature = self.trait_method(method)?;
         if signature.owner != implementation.trait_type.declaration {
             return None;
@@ -596,7 +572,7 @@ impl AggregateCatalog {
         }
         if matches!(
             signature.default,
-            Some(MethodDefault::Script | MethodDefault::Native(_))
+            Some(MethodDefault::Script | MethodDefault::Native)
         ) {
             return implementation.default_placements.get(method);
         }
@@ -616,7 +592,7 @@ impl AggregateCatalog {
         let signature = self.trait_method(method)?;
         matches!(
             signature.default,
-            Some(MethodDefault::Script | MethodDefault::Native(_))
+            Some(MethodDefault::Script | MethodDefault::Native)
         )
         .then_some((implementation, signature))
     }
@@ -817,11 +793,11 @@ impl AggregateCatalog {
         budget: &mut SearchBudget<'_>,
     ) -> Result<Vec<(&ImplementationSignature, TypeSubstitution)>, ImplementationSearchError> {
         let mut matches = Vec::new();
-        for implementation in self.implementations.values() {
+        for implementation in self.implementations() {
             if let Some(substitution) =
                 self.implementation_matches(implementation, interface, receiver, visiting, budget)?
             {
-                matches.push((implementation.as_ref(), substitution));
+                matches.push((implementation, substitution));
                 if matches.len() == 2 {
                     break;
                 }
@@ -994,12 +970,16 @@ fn occurs_in_constructor(parameter: &TypeId, ty: &TypeId) -> bool {
 
 /// Selection only consumes identities reserved during signature preparation.
 mod forwarding;
+pub(crate) mod overlap;
 mod projections;
 
 impl AggregateCatalog {
     /// Borrows one recorded implementation by canonical identity.
     pub fn implementation_signature(&self, id: &DefinitionId) -> Option<&ImplementationSignature> {
-        self.implementations.get(id).map(AsRef::as_ref)
+        self.module_indexes(id.module())?
+            .implementations
+            .get(id)
+            .map(Arc::as_ref)
     }
 }
 

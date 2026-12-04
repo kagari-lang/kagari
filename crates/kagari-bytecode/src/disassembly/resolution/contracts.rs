@@ -1,21 +1,20 @@
 //! Shared streaming spelling for instruction- and descriptor-owned call contracts.
-use kagari_contract::callable::construction::evidence::{
-    ConstructionSelection, ConstructionWitness,
-};
 
 use crate::disassembly::{
     presentation::{DisplayContext, effects},
     resolution::Resolution,
 };
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::{
     callable::{
         adapter::SharedAdapterWitness,
+        construction::evidence::{ConstructionSelection, ConstructionWitness},
         interface::{InterfaceCallContract, TypeNormalization},
         shared::SharedCall,
         witness::{OperationWitness, SharedMethodWitness},
     },
     native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
-    types::ConcreteFunctionIdentity,
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
 };
 use kagari_types::{
     callable::{CallableImplementation, Signature},
@@ -53,10 +52,23 @@ pub(in crate::disassembly) fn instance(
     context: &DisplayContext,
     instance: &ConcreteFunctionIdentity,
 ) -> io::Result<()> {
-    let ConcreteFunctionIdentity {
-        declaration,
-        arguments,
-    } = instance;
+    application(writer, context, &instance.declaration, &instance.arguments)
+}
+
+fn table_application(
+    writer: &mut impl Write,
+    context: &DisplayContext,
+    table: &InterfaceTableApplication,
+) -> io::Result<()> {
+    application(writer, context, &table.declaration, &table.arguments)
+}
+
+fn application(
+    writer: &mut impl Write,
+    context: &DisplayContext,
+    declaration: &DefinitionId,
+    arguments: &[Ty],
+) -> io::Result<()> {
     write!(writer, "{} arguments=", context.definition(declaration))?;
     types(writer, context, arguments)
 }
@@ -266,7 +278,7 @@ pub(in crate::disassembly) fn witness(
             )?;
             requirement(writer, context, required)?;
             write!(writer, ", implementation=")?;
-            instance(writer, context, selected)?;
+            table_application(writer, context, selected)?;
             write!(writer, ", operations=")?;
             operations(writer, context, resolution, witnesses)?;
             constructions(writer, context, resolution, capabilities)?;
@@ -320,7 +332,7 @@ fn constructions(
                 operations: dependencies,
                 constructions: capabilities,
             } => {
-                instance(writer, context, selected)?;
+                table_application(writer, context, selected)?;
                 write!(writer, ", operations=")?;
                 operations(writer, context, resolution, dependencies)?;
                 constructions(writer, context, resolution, capabilities)?;

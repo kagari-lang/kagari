@@ -1,6 +1,6 @@
 //! Fixed-source contracts admitted for semantic elaboration and instance planning.
 //!
-//! [`program::CheckedCompilation`] separates declaration environments from body
+//! [`program::CheckedSourceModule`] separates declaration environments from body
 //! inputs. Tooling uses recoverable analysis instead; no constructor here accepts
 //! arbitrary analysis records or a caller-provided diagnostic list.
 //!

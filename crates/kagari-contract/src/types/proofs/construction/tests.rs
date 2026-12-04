@@ -7,7 +7,7 @@ use crate::{
         witness::{OperationWitness, SharedMethodWitness},
     },
     types::{
-        ConcreteFunctionIdentity, InterfaceTable,
+        InterfaceTable, InterfaceTableApplication,
         proofs::{ProofCatalog, implementation::Implementation},
     },
 };
@@ -72,11 +72,11 @@ impl Fixture {
         let selected_id = id(DefinitionKind::Impl, "ViewForTuple");
         let leaf_id = id(DefinitionKind::Impl, "ReadForI32");
         let parameter = GenericParam {
-            owner: id(DefinitionKind::Function, "erase"),
+            owner: id(DefinitionKind::Function, "erase").into(),
             position: 0,
         };
         let applied = GenericParam {
-            owner: selected_id.clone(),
+            owner: (&selected_id).into(),
             position: 0,
         };
         read.child(DefinitionKind::Method, "read", 0).unwrap();
@@ -171,7 +171,7 @@ impl Fixture {
         .unwrap()
     }
 
-    fn request(&self, argument: Ty) -> (ConstructionRequirement, ConcreteFunctionIdentity) {
+    fn request(&self, argument: Ty) -> (ConstructionRequirement, InterfaceTableApplication) {
         let mut interface = nominal(self.view.clone());
         interface
             .associated_types
@@ -181,7 +181,7 @@ impl Fixture {
                 receiver: Ty::Tuple(vec![argument.clone()]),
                 interface,
             },
-            ConcreteFunctionIdentity {
+            InterfaceTableApplication {
                 declaration: self.selected.declaration.clone(),
                 arguments: vec![argument],
             },
@@ -259,7 +259,7 @@ impl Fixture {
                     interface: nominal(self.read.clone()),
                 },
                 selection: ConstructionSelection::Declared {
-                    implementation: ConcreteFunctionIdentity {
+                    implementation: InterfaceTableApplication {
                         declaration: self.leaf.declaration.clone(),
                         arguments: vec![],
                     },
@@ -362,7 +362,7 @@ fn nested_shared_method_retains_forwarded_dependencies() {
         .child(DefinitionKind::Method, "read", 0)
         .unwrap();
     let parameter = GenericParam {
-        owner: declaration.clone(),
+        owner: (&declaration).into(),
         position: 0,
     };
     let mut nested = fixture.leaf.clone();
@@ -377,7 +377,7 @@ fn nested_shared_method_retains_forwarded_dependencies() {
     nested.methods[0].params[0].ty = nested.for_type.clone();
     let catalog = fixture.catalog(vec![&fixture.selected, &nested]);
     let argument = Ty::Tuple(vec![fixture.parameter.as_type()]);
-    let implementation = ConcreteFunctionIdentity {
+    let implementation = InterfaceTableApplication {
         declaration,
         arguments: vec![fixture.parameter.as_type()],
     };

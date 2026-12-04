@@ -4,7 +4,7 @@ use crate::{
         construction::requirements::required_constructions, evidence::EvidenceRef,
         interface::dynamic_interface_valid, witness::OperationWitness,
     },
-    types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
+    types::{InterfaceTableApplication, proofs::ProofCatalog},
 };
 use kagari_common::{
     cancellation::CancellationToken, identity::references::DefinitionReferenceError,
@@ -112,7 +112,7 @@ pub enum ConstructionSelection {
     /// Includes existing synthesized intrinsic tables. Dependencies belong to the
     /// selected implementation's receiver bounds, not an arbitrary trait method.
     Declared {
-        implementation: ConcreteFunctionIdentity,
+        implementation: InterfaceTableApplication,
         operations: Vec<OperationWitness>,
         constructions: Vec<ConstructionWitness>,
     },

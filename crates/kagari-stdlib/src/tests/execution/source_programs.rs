@@ -15,8 +15,11 @@ use crate::tests::execution::{
 
 use kagari_bytecode::program::BytecodeProgram;
 use kagari_common::identity::ModuleIdentity;
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
+use kagari_compiler::{
+    bytecode::lower_program_to_bytecode,
+    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+};
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 fn fixture(dependency_source: &str) -> BytecodeProgram {

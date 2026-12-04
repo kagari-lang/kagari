@@ -52,7 +52,7 @@ fn unused_trait_headers_must_be_coherent_across_the_linked_inventory() {
         }),
     };
     let t = GenericParam {
-        owner: owner.clone(),
+        owner: (&owner).into(),
         position: 0,
     };
     let blanket = header(
@@ -101,7 +101,7 @@ fn executable_bounds_cannot_add_an_unauthored_witness_requirement() {
     let function = root.child(DefinitionKind::Function, "f", 0).unwrap();
     let read = root.child(DefinitionKind::Trait, "Read", 0).unwrap();
     let parameter = GenericParam {
-        owner: function.clone(),
+        owner: (&function).into(),
         position: 0,
     };
     let mut record = NamedDeclaration {
@@ -212,13 +212,16 @@ fn signature_substitution_combines_specialized_receivers_and_shared_method_binde
     let owner = module.child(DefinitionKind::Impl, "", 0).unwrap();
     let method = owner.child(DefinitionKind::Method, "read", 0).unwrap();
     let structure = module.child(DefinitionKind::Struct, "Box", 0).unwrap();
-    let receiver_parameter = GenericParam { owner, position: 0 };
+    let receiver_parameter = GenericParam {
+        owner: owner.into(),
+        position: 0,
+    };
     let first = GenericParam {
-        owner: method.clone(),
+        owner: (&method).into(),
         position: 0,
     };
     let second = GenericParam {
-        owner: method.clone(),
+        owner: (&method).into(),
         position: 1,
     };
     let receiver = |ty| {
@@ -271,7 +274,7 @@ fn signature_substitution_combines_specialized_receivers_and_shared_method_binde
         ];
         let binders = (0..3 - specialized)
             .map(|position| GenericParam {
-                owner: method.clone(),
+                owner: (&method).into(),
                 position,
             })
             .collect::<Vec<_>>();
@@ -347,7 +350,7 @@ fn signature_substitution_combines_specialized_receivers_and_shared_method_binde
         wrong_position.params.insert(
             1,
             Ty::Parameter {
-                owner: method.clone(),
+                owner: (&method).into(),
                 position: 9,
             },
         );

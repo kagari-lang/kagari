@@ -49,7 +49,7 @@ impl SplitHeaders {
         let mut headers = Vec::new();
         for owner in owners {
             let parameter = GenericParam {
-                owner: owner.clone(),
+                owner: (&owner).into(),
                 position: 0,
             };
             let receiver = Ty::Tuple(vec![parameter.as_type()]);

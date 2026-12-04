@@ -117,12 +117,15 @@ fn checked_signatures_keep_default_override_and_inherent_targets_distinct() {
     let inherent_impl = ids[3].parent().unwrap();
     assert_ne!(override_impl, inherent_impl);
     assert_eq!(signature(2).generic_params.len(), 1);
-    assert_eq!(&signature(2).generic_params[0].owner, override_impl);
+    assert_eq!(
+        signature(2).generic_params[0].owner.authored(),
+        Some(override_impl)
+    );
     let Ty::Struct(receiver) = &signature(2).params[0].ty else {
         panic!("expected Packet<T>")
     };
     let parameter = Ty::Parameter {
-        owner: override_impl.clone(),
+        owner: override_impl.into(),
         position: 0,
     };
     assert_eq!(receiver.arguments.as_slice(), slice::from_ref(&parameter));

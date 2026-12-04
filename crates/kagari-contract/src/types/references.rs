@@ -3,7 +3,8 @@ use crate::types::named::correspondence::normalization::{
     DefinitionNormalization, NormalizeDefinitions, map_sequence,
 };
 use crate::types::{
-    ConcreteFunctionIdentity, InterfaceTable, ModuleContract, PublicItem, TraitContract,
+    ConcreteFunctionIdentity, InterfaceTable, InterfaceTableApplication, ModuleContract,
+    PublicItem, TraitContract,
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -228,6 +229,34 @@ impl DefinitionReferences for ConcreteFunctionIdentity {
         visit(&self.declaration)?;
         for value0 in &self.arguments {
             (value0).visit_definition_ids(visit, cancel)?;
+        }
+        Ok(())
+    }
+}
+
+impl NormalizeDefinitions for InterfaceTableApplication {
+    fn normalize_definitions(
+        &self,
+        mapper: &mut DefinitionNormalization<'_>,
+    ) -> Result<Self, DefinitionReferenceError> {
+        mapper.check()?;
+        Ok(Self {
+            declaration: mapper.reference(&self.declaration)?,
+            arguments: self.arguments.normalize_definitions(mapper)?,
+        })
+    }
+}
+
+impl DefinitionReferences for InterfaceTableApplication {
+    fn visit_definition_ids(
+        &self,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
+        check_cancel(cancel)?;
+        visit(&self.declaration)?;
+        for argument in &self.arguments {
+            argument.visit_definition_ids(visit, cancel)?;
         }
         Ok(())
     }

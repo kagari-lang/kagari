@@ -686,7 +686,7 @@ fn assert_private_contract_baseline(loaded: &ExecutableModule) {
     assert_eq!(
         layouts.next().unwrap().arguments,
         [Ty::Parameter {
-            owner: secret.clone(),
+            owner: (&secret).into(),
             position: 0
         }],
     );

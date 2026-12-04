@@ -1,8 +1,8 @@
-//! Declaration metadata and registered contracts without source body node storage.
+//! Source declaration metadata and checked contracts without body node storage.
 
 use crate::{
     aggregates::implementations::ImplementationSignature,
-    compile_input::program::AdmissionError,
+    compile_input::program::SourceInputError,
     declarations::Declarations,
     hir::item::{
         Item, Module,
@@ -19,7 +19,7 @@ use crate::{
 use kagari_common::identity::definition::DefinitionId;
 use std::borrow::Cow;
 
-/// Borrowed source declaration metadata in one admitted module.
+/// Borrowed source declaration metadata in one checked module.
 ///
 /// For `pub struct Point { val x: i32 }`, `items` contains its struct handle and
 /// `structs` retains the name, visibility and field order. The matching
@@ -45,7 +45,7 @@ pub struct DeclarationHeaders<'a> {
     pub modules: &'a [ModuleDecl],
     /// Struct metadata; semantic member types belong to the aggregate catalog.
     pub structs: &'a [Struct],
-    /// Native-backed type headers with separately registered representation facts.
+    /// Authored Native and Host type headers, without executable representation facts.
     pub native_types: &'a [NativeTypeDeclaration],
     /// Transparent aliases; normalized templates belong to the declaration environment.
     pub aliases: &'a [TypeAlias],
@@ -125,8 +125,9 @@ impl<'a> ImplementationInput<'a> {
         header: &Impl,
         declarations: &Declarations,
         types: &'a TypeTable,
-    ) -> Result<Self, AdmissionError> {
-        let invalid = || AdmissionError::InvalidModule("incomplete inherent implementation header");
+    ) -> Result<Self, SourceInputError> {
+        let invalid =
+            || SourceInputError::InvalidModule("incomplete inherent implementation header");
         let declaration = declarations
             .impl_identity(header.id)
             .ok_or_else(invalid)?

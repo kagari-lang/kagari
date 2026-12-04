@@ -5,7 +5,7 @@ use crate::hir::{
     origin::NodeOrigin,
 };
 use kagari_common::span::Span;
-use kagari_types::{declaration::conversion::ConversionAdapter, visibility::Visibility};
+use kagari_types::visibility::Visibility;
 
 /// A trait's inline member declarations, generic inputs and parent requirements.
 ///
@@ -43,8 +43,7 @@ pub struct TraitDef {
     pub origin: NodeOrigin,
     /// Exact written name when available.
     pub name_span: Option<Span>,
-    /// Static conversion relationship, independent of any Rust implementation.
-    pub conversion_adapter: Option<ConversionAdapter>,
+
     /// Associated constant signatures and optional defaults.
     pub associated_consts: Vec<AssociatedConst>,
     /// Slot in `Module.traits`.

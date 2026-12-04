@@ -1,9 +1,12 @@
 //! Compile intrinsic protocol evidence into ordinary verified interface call bridges.
 
-use crate::source::lower::{
-    MirLoweringError,
-    debug::capture_origin,
-    instances::{InstancePlanner, InterfaceBridgeRequest},
+use crate::source::{
+    admission::CheckedModule,
+    lower::{
+        MirLoweringError,
+        debug::capture_origin,
+        instances::{InstancePlanner, InterfaceBridgeRequest, tuple_bridges::bare_tuple_protocol},
+    },
 };
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_contract::{
@@ -15,7 +18,7 @@ use kagari_contract::{
     },
     updates::BodyClassification,
 };
-use kagari_hir::{compile_input::program::CheckedModule, types::semantic::raise_type};
+use kagari_hir::types::semantic::raise_type;
 use kagari_mir::{
     debug::{MirFunctionDebugMetadata, MirLexicalScope, MirLocalDebugInfo},
     function::{BasicBlock, MirFunction, MirLocal, MirParameter, MirTemp},
@@ -28,7 +31,8 @@ use kagari_types::{
     language::{Protocol, adapter::adapter_contract},
     ty::{
         GenericBound, GenericParam, NominalTy, Ty,
-        substitution::{TypeSubstitution, TypeTransformError},
+        binder::{BinderOwner, TupleBinder, TupleBinderRole},
+        substitution::TypeSubstitution,
     },
 };
 
@@ -87,7 +91,7 @@ impl InterfaceBridges {
             methods.push(PreparedMethod {
                 declaration: declaration.clone(),
                 name: method.name.clone(),
-                target: prepare_target(planner, &request, declaration)?,
+                target: prepare_target(planner, &request, &method.id)?,
             });
         }
         planner.span_origin = planner.owner_identity().clone();
@@ -133,9 +137,16 @@ impl InterfaceBridges {
             } = resolve_target(method.target, functions)?;
             let mut table_bindings = TypeSubstitution::default();
             let table_arguments: Vec<_> = parameters.iter().map(GenericParam::as_type).collect();
-            for (parameter, argument) in parameters.iter().zip(&table_arguments) {
-                table_bindings.bind(&method_id, parameter.position, argument);
+            if let Some(wrapper_scope) = &generic {
+                for (parameter, argument) in wrapper_scope.parameters.iter().zip(&table_arguments) {
+                    table_bindings.bind(&parameter.owner, parameter.position, argument);
+                }
             }
+            let table_type = |ty| {
+                table_bindings
+                    .apply(ty, &planner.options.cancel)
+                    .map_err(|_| MirLoweringError::MissingBinding("tuple bridge signature"))
+            };
             methods.push(FnDecl {
                 host_policy: None,
                 method_policy: Default::default(),
@@ -147,13 +158,12 @@ impl InterfaceBridges {
                     .iter()
                     .map(|param| {
                         Ok(Param {
-                            ty: table_bindings.apply(&param.ty, &planner.options.cancel)?,
+                            ty: table_type(&param.ty)?,
                             ..param.clone()
                         })
                     })
-                    .collect::<Result<_, TypeTransformError>>()
-                    .map_err(|_| MirLoweringError::MissingBinding("tuple bridge signature"))?,
-                return_type: result_type.clone(),
+                    .collect::<Result<_, MirLoweringError>>()?,
+                return_type: table_type(&result_type)?,
             });
             let mut instructions = Vec::new();
             let mut temps = Vec::new();
@@ -309,44 +319,34 @@ impl InterfaceBridges {
 fn prepare_target(
     planner: &mut InstancePlanner<'_>,
     request: &InterfaceBridgeRequest,
-    method: DefinitionId,
+    member: &DefinitionId,
 ) -> Result<PreparedTarget, MirLoweringError> {
     let receiver = &request.receiver;
     let interface = &request.interface;
-    let protocol = Protocol::from_definition(&interface.declaration).ok_or(
-        MirLoweringError::MissingBinding("intrinsic interface protocol"),
-    )?;
     if !request.parameters.is_empty() {
+        let (protocol, tuple_protocol) = bare_tuple_protocol(interface)
+            .ok_or(MirLoweringError::MissingBinding("tuple wrapper protocol"))?;
+        let owner = BinderOwner::Tuple(Box::new(TupleBinder {
+            module: planner.owner_identity().clone(),
+            protocol: tuple_protocol,
+            arity: u32::try_from(request.parameters.len())
+                .map_err(|_| MirLoweringError::MissingBinding("tuple wrapper arity"))?,
+            role: TupleBinderRole::Wrapper(member.clone()),
+        }));
         let parameters: Vec<_> = request
             .parameters
             .iter()
             .map(|parameter| GenericParam {
-                owner: method.clone(),
+                owner: owner.clone(),
                 position: parameter.position,
             })
             .collect();
         let interface = planner.encode_nominal(interface);
         let receiver = Ty::Tuple(parameters.iter().map(GenericParam::as_type).collect());
-        let member = planner
-            .catalog
-            .trait_(&interface.declaration)
-            .and_then(|signature| {
-                signature.methods.iter().find(|method| {
-                    method.name
-                        == if protocol == Protocol::Hash {
-                            "hash"
-                        } else {
-                            "eq"
-                        }
-                })
-            })
-            .ok_or(MirLoweringError::MissingBinding("tuple bridge member"))?
-            .id
-            .clone();
         let required = NativeCallableRequirement {
             receiver: receiver.clone(),
             interface: interface.clone(),
-            member,
+            member: member.clone(),
             arguments: vec![],
         };
         let (_, signature) = adapter_contract(&required)
@@ -383,6 +383,9 @@ fn prepare_target(
             }),
         })));
     }
+    let protocol = Protocol::from_definition(&interface.declaration).ok_or(
+        MirLoweringError::MissingBinding("intrinsic interface protocol"),
+    )?;
     let target =
         planner.enqueue_selected_protocol(protocol, receiver, interface, request.span, false)?;
     Ok(PreparedTarget::Function(target))

@@ -1,7 +1,7 @@
 use super::{ProviderModule, project_provider_modules};
 use crate::{
     analysis::{AnalysisDatabase, signatures::SignatureSnapshot},
-    compile_input::{native::checked_native_signature, program::AdmissionError},
+    compile_input::{native::checked_native_signature, program::SourceInputError},
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -211,13 +211,16 @@ fn native_defaults_are_local_templates_not_inherited_placements() {
         panic!("expected both authored impls")
     };
     assert!(inherited.methods.is_empty());
-    assert_eq!(inherited.generic_params[0].owner, *inherited_id);
+    assert_eq!(
+        inherited.generic_params[0].owner.authored(),
+        Some(inherited_id)
+    );
     assert_eq!(
         inherited.bounds[0].ty,
         inherited.generic_params[0].as_type()
     );
     let echo = &inherent.methods[0];
-    assert_eq!(echo.generic_params[0].owner, *inherent_id);
+    assert_eq!(echo.generic_params[0].owner.authored(), Some(inherent_id));
     assert_eq!(echo.bounds, inherent.bounds);
     assert_eq!(echo.return_type, echo.generic_params[1].as_type());
     assert_eq!(module.native_signatures.len(), 2);
@@ -261,13 +264,13 @@ fn rejects_unavailable_associated_constant_defaults_and_cancelled_requests() {
     let cancel = CancellationToken::default();
     assert_eq!(
         project_provider_modules(&snapshot, [id], &cancel).unwrap_err(),
-        AdmissionError::InvalidModule(
+        SourceInputError::InvalidModule(
             "provider signature projection does not evaluate associated constant defaults"
         )
     );
     cancel.cancel();
     assert_eq!(
         project_provider_modules(&snapshot, [id], &cancel).unwrap_err(),
-        AdmissionError::Cancelled
+        SourceInputError::Cancelled
     );
 }

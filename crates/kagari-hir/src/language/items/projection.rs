@@ -61,18 +61,15 @@ fn method(actual: &MethodSignature, enclosing: &TraitSignature, slot: usize) -> 
     let local = actual
         .generic_params
         .strip_prefix(enclosing.generic_params.as_slice())?;
-    let (implementation, host_policy) = match &actual.default {
-        None => (CallableImplementation::Required, None),
-        Some(MethodDefault::Script) => (CallableImplementation::Script, None),
-        Some(MethodDefault::Native(native)) => (
-            CallableImplementation::Native(actual.id.clone()),
-            native.host_policy.clone(),
-        ),
+    let implementation = match actual.default {
+        None => CallableImplementation::Required,
+        Some(MethodDefault::Script) => CallableImplementation::Script,
+        Some(MethodDefault::Native) => CallableImplementation::Native(actual.id.clone()),
     };
     Some(FnDecl {
         name: actual.name.clone(),
         implementation,
-        host_policy,
+        host_policy: None,
         method_policy: MethodPolicy::default(),
         generic_params: parameters(local),
         bounds: actual

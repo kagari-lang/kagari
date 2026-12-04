@@ -1,0 +1,13 @@
+const BASE: i32 = 40;
+
+const N: i32 = BASE + 1;
+
+fn broken(x: i32) -> i32 {
+    val wrong = missing;
+    true
+}
+
+fn good(value: i32) -> i32 {
+    val answer = value + N;
+    answer
+}

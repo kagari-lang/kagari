@@ -22,14 +22,14 @@ use kagari_common::{
         ModuleIdentity, PackageId, references::DefinitionReferences, wire::PortableDefinitionTable,
     },
 };
-use kagari_compiler::source::core_library;
+use kagari_compiler::source::{
+    admission::{AdmissionError, CheckedCompilation},
+    core_library,
+};
 use kagari_core_source::{include_foundation, packaged_modules};
 use kagari_hir::{
     analysis::AnalysisDatabase,
-    compile_input::{
-        program::{AdmissionError, CheckedCompilation},
-        provider::project_provider_modules,
-    },
+    compile_input::{program::SourceInputError, provider::project_provider_modules},
     program::CheckedProgram,
 };
 use kagari_package::snapshot::ProgramInputs;
@@ -203,8 +203,8 @@ impl KagariEngineBuilder {
             .files()
             .filter(|file| capture.source.file(file.source().origin_id()).is_some())
             .map(|file| file.source().id());
-        let modules =
-            project_provider_modules(&signatures, owners, cancel).map_err(admission_error)?;
+        let modules = project_provider_modules(&signatures, owners, cancel)
+            .map_err(provider_projection_error)?;
         let runtime = |error| EmbeddingError::Registration { error };
         let catalog = DeclarationCatalog::from_checked_source(
             modules.into_iter().map(|module| CheckedSourceModule {
@@ -631,9 +631,9 @@ fn binding_error(error: BindingError) -> EmbeddingError {
     }
 }
 
-fn admission_error(error: AdmissionError) -> EmbeddingError {
+fn provider_projection_error(error: SourceInputError) -> EmbeddingError {
     match error {
-        AdmissionError::Cancelled => EmbeddingError::Cancelled,
+        SourceInputError::Cancelled => EmbeddingError::Cancelled,
         error => EmbeddingError::Source {
             message: format!("cannot project checked provider signatures: {error:?}"),
         },

@@ -145,9 +145,9 @@ pub fn library_forwarding_header_valid(
     if owner.parent() != Some(&root)
         || owner.kind() != Some(DefinitionKind::Impl)
         || owner.name() != Some("")
-        || &source.owner != owner
+        || source.owner.authored() != Some(owner)
         || source.position != 0
-        || &destination.owner != owner
+        || destination.owner.authored() != Some(owner)
         || destination.position != 1
         || receiver != &source.as_type()
         || interface.arguments.as_slice() != [destination.as_type()]

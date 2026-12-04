@@ -1073,7 +1073,7 @@ impl Declarations {
             return None;
         };
         Some(GenericParameterType {
-            owner: owner.clone(),
+            owner: owner.into(),
             position: *position,
             name: declaration.name.clone(),
         })
@@ -1098,7 +1098,7 @@ impl Declarations {
                     return None;
                 };
                 (declared_owner == owner).then(|| GenericParameterType {
-                    owner: owner.clone(),
+                    owner: declared_owner.into(),
                     position: *position,
                     name: declaration.name.clone(),
                 })

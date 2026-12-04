@@ -36,7 +36,7 @@ impl InherentMethodsBuilder {
         let parameters = source_parameters
             .iter()
             .map(|parameter| GenericParam {
-                owner: self.owner.clone(),
+                owner: (&self.owner).into(),
                 position: parameter.position,
             })
             .collect::<Vec<_>>();

@@ -130,7 +130,7 @@ fn type_exports_mir_codec_retains_authority_and_rejects_layout_free_forgery() {
         panic!("nominal fixture");
     };
     record.generic_params.push(GenericParam {
-        owner: id.clone(),
+        owner: (&id).into(),
         position: 0,
     });
     specialized.modules[0].structures[0]

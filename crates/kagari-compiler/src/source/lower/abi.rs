@@ -13,14 +13,16 @@ mod named;
 mod traits;
 mod type_definitions;
 
-use crate::source::lower::{MirLoweringError, statics::static_contract};
+use crate::source::{
+    admission::CheckedModule,
+    lower::{MirLoweringError, statics::static_contract},
+};
 use kagari_contract::types::{
     InterfaceTable, ModuleContract, PublicItem, inherent::InherentTable, materialization,
     named::FunctionOrigin,
 };
 use kagari_hir::{
     aggregates::{AggregateCatalog, traits::MethodDefault},
-    compile_input::program::CheckedModule,
     hir::item::{
         Item,
         behavior::Impl,
@@ -286,7 +288,7 @@ fn implementation_methods_abi(module: &CheckedModule<'_>, item: &Impl) -> Vec<Fn
             (
                 param.clone(),
                 TypeId::Generic(GenericParameterType {
-                    owner: target.clone(),
+                    owner: (&target).into(),
                     position,
                     name: param.name.clone(),
                 }),
@@ -340,15 +342,15 @@ fn implementation_methods_abi(module: &CheckedModule<'_>, item: &Impl) -> Vec<Fn
                 .and_then(|native| native.function.host_policy.clone()),
             method_policy: MethodPolicy::default(),
             name: method.name.clone(),
-            implementation: match method.default.clone().expect("selected default method") {
+            implementation: match method.default.expect("selected default method") {
                 MethodDefault::Script => CallableImplementation::Script,
-                MethodDefault::Native(_) => CallableImplementation::Native(method.id.clone()),
+                MethodDefault::Native => CallableImplementation::Native(method.id.clone()),
             },
             generic_params: method_params
                 .iter()
                 .enumerate()
                 .map(|(position, _)| GenericParam {
-                    owner: target.clone(),
+                    owner: (&target).into(),
                     position,
                 })
                 .collect(),
@@ -385,9 +387,7 @@ fn function_abi(module: &CheckedModule<'_>, function: &Function) -> Option<FnDec
         implementation: match &typed.implementation {
             FunctionImplementation::Required => CallableImplementation::Required,
             FunctionImplementation::Script => CallableImplementation::Script,
-            FunctionImplementation::Native(_) => {
-                CallableImplementation::Native(declaration.clone())
-            }
+            FunctionImplementation::Native => CallableImplementation::Native(declaration.clone()),
         },
         generic_params: abi_parameters(&typed.generic_params),
         bounds: checked_bounds(environment.aggregates(), &typed.bounds),
@@ -410,7 +410,7 @@ fn declared_native_functions<'a>(
 ) -> impl Iterator<Item = NativeDeclaration> + 'a {
     module.headers().functions.iter().filter_map(|function| {
         let typed = module.environment().signatures().function(function.id)?;
-        let FunctionImplementation::Native(_) = &typed.implementation else {
+        let FunctionImplementation::Native = &typed.implementation else {
             return None;
         };
         let declaration = module
@@ -447,7 +447,7 @@ pub(crate) fn native_declarations<'a>(
                 .aggregates()
                 .trait_method(&origin.authored)
                 .expect("checked method");
-            let Some(MethodDefault::Native(_)) = &method.default else {
+            let Some(MethodDefault::Native) = &method.default else {
                 continue;
             };
             let source = module

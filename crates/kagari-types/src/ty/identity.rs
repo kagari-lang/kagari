@@ -1,5 +1,5 @@
 //! Reference traversal and standalone portable type encoding.
-use crate::ty::{Ty, substitution::TypeTransformError, wire::WireType};
+use crate::ty::{Ty, shape, substitution::TypeTransformError, wire::WireType};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
@@ -76,35 +76,19 @@ impl DefinitionReferences for Ty {
         visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
-        for id in self
-            .definition_references(cancel)
-            .map_err(DefinitionReferenceError::from)?
-        {
-            visit(id)?;
-        }
-        Ok(())
-    }
-}
-
-impl Ty {
-    fn definition_references(
-        &self,
-        cancel: &CancellationToken,
-    ) -> Result<Vec<&DefinitionId>, IdentityTransformError> {
-        if !self.within_wire_limits() {
-            return Err(TypeTransformError::LimitExceeded.into());
-        }
-        let mut references = Vec::new();
+        shape::validate(self, Some(cancel)).map_err(IdentityTransformError::from)?;
         let mut pending = vec![self];
         while let Some(ty) = pending.pop() {
-            cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+            check_cancel(cancel)?;
             match ty {
-                Self::Host(id) | Self::SelfType(id) | Self::Parameter { owner: id, .. } => {
-                    references.push(id)
-                }
+                Self::Host(id) | Self::SelfType(id) => visit(id)?,
+                Self::Parameter { owner, .. } => owner.visit_definition_ids(visit, cancel)?,
                 Self::Struct(ty) | Self::NativeObject(ty) | Self::Enum(ty) | Self::Trait(ty) => {
-                    references.push(&ty.declaration);
-                    references.extend(ty.associated_types.keys());
+                    visit(&ty.declaration)?;
+                    for member in ty.associated_types.keys() {
+                        check_cancel(cancel)?;
+                        visit(member)?;
+                    }
                     pending.extend(&ty.arguments);
                     pending.extend(ty.associated_types.values());
                 }
@@ -114,8 +98,12 @@ impl Ty {
                     interface,
                     member,
                 } => {
-                    references.extend([member, &interface.declaration]);
-                    references.extend(interface.associated_types.keys());
+                    visit(member)?;
+                    visit(&interface.declaration)?;
+                    for member in interface.associated_types.keys() {
+                        check_cancel(cancel)?;
+                        visit(member)?;
+                    }
                     pending.push(receiver);
                     pending.extend(arguments);
                     pending.extend(&interface.arguments);
@@ -131,7 +119,7 @@ impl Ty {
                 Self::Builtin(_) => {}
             }
         }
-        Ok(references)
+        Ok(())
     }
 }
 
@@ -156,12 +144,18 @@ impl PortableTypes {
         }
         let mut references = HashSet::new();
         for ty in types {
-            references.extend(ty.definition_references(cancel)?);
+            ty.visit_definition_ids(
+                &mut |id| {
+                    references.insert(id.clone());
+                    Ok(())
+                },
+                cancel,
+            )?;
             if references.len() > MAX_PORTABLE_IDENTITY_RECORDS {
                 return Err(PortableDefinitionError::RecordLimit.into());
             }
         }
-        let encoding = PortableDefinitionTable::encode(references)?;
+        let encoding = PortableDefinitionTable::encode(&references)?;
         let types = types
             .iter()
             .map(|ty| WireType::encode(ty, &encoding, cancel))

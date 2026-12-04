@@ -121,10 +121,7 @@ impl InstancePlanner<'_> {
             .trait_method(method)
             .ok_or(MirLoweringError::MissingBinding("operator signature"))?
             .clone();
-        let native_default = match &signature.default {
-            Some(MethodDefault::Native(binding)) => Some(binding.clone()),
-            _ => None,
-        };
+
         let contract = self
             .catalog
             .trait_(&interface.declaration)
@@ -222,7 +219,7 @@ impl InstancePlanner<'_> {
                 operation: MethodOperation::Protocol { protocol, receiver },
             });
         }
-        if native_default.is_some() && implementation.is_none() {
+        if signature.default == Some(MethodDefault::Native) && implementation.is_none() {
             return self.native_default_plan(&receiver, &interface, method, arguments, span);
         }
         if protocol == Some(Protocol::From) {

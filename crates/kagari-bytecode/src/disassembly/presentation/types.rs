@@ -42,8 +42,12 @@ impl DisplayContext {
                 write!(output, "Self<{}>", self.definition(owner)).expect("writing to a String");
             }
             Ty::Parameter { owner, position } => {
-                write!(output, "parameter<{}, {position}>", self.definition(owner))
-                    .expect("writing to a String");
+                write!(
+                    output,
+                    "parameter<{}, {position}>",
+                    self.binder_owner(owner)
+                )
+                .expect("writing to a String");
             }
             Ty::Builtin(kind) => output.push_str(builtin(*kind)),
             Ty::Tuple(items) => {

@@ -2,11 +2,14 @@
 //! Run with `cargo run -p kagari-stdlib --example host_trait_table`.
 use kagari_bytecode::artifact::KbcArtifact;
 use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
+use kagari_compiler::{
+    bytecode::lower_program_to_bytecode,
+    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+};
 use kagari_contract::types::PublicItem;
 use kagari_hir::{
     analysis::{AnalysisDatabase, signatures::SignatureSnapshot},
-    compile_input::{program::CheckedCompilation, provider::project_provider_modules},
+    compile_input::provider::project_provider_modules,
 };
 use kagari_runtime::{
     module::VerifiedProgram,

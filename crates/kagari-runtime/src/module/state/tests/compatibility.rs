@@ -58,7 +58,7 @@ fn fixture() -> BytecodeProgram {
         associated_types: Default::default(),
     });
     let parameter = GenericParam {
-        owner: layout.declaration.clone(),
+        owner: (&layout.declaration).into(),
         position: 0,
     };
     let template = boxed(&module, parameter.as_type());

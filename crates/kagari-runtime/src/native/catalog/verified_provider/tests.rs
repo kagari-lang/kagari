@@ -22,11 +22,11 @@ use kagari_common::{
         definition::{DefinitionId, DefinitionSegment},
     },
 };
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
-use kagari_hir::{
-    analysis::AnalysisDatabase,
-    compile_input::{program::CheckedCompilation, provider::project_provider_modules},
+use kagari_compiler::{
+    bytecode::lower_program_to_bytecode,
+    source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
+use kagari_hir::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     callable::CallableImplementation,

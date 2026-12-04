@@ -11,7 +11,7 @@ use crate::{
     ids::FunctionRef,
     native_import::NativeImport,
     source::manifest::SourceManifest,
-    types::ConcreteFunctionIdentity,
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     updates::{
         BodyApplication, BodyClassification, BodyRecord, BodyRequirement, CallRequirement,
         CanonicalInstruction, CanonicalOperand, CurrentTarget, DemandEnvelope, SourceRecord,
@@ -63,6 +63,19 @@ pub(crate) fn application_key(
 ) -> Result<Vec<u8>, UpdateError> {
     canonical_key(value, encoding, budget)
 }
+
+pub(super) fn account_construction_request(
+    value: &InterfaceTableApplication,
+    encoding: &DefinitionEncoding,
+    budget: &mut Budget<'_>,
+) -> Result<(), UpdateError> {
+    // Charge one request record and its discriminator, as for other request kinds.
+    budget.records(1)?;
+    budget.bytes(4)?;
+    value.encode_value(encoding, budget)?;
+    Ok(())
+}
+
 use values::WireValue;
 
 macro_rules! record {

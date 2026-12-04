@@ -328,7 +328,8 @@ fn named_generic_selection_transports_live_environment_after_old_body_reclamatio
                     generic
                         .parameters
                         .first()
-                        .is_some_and(|parameter| parameter.owner.name() == Some("relay"))
+                        .and_then(|parameter| parameter.owner.authored())
+                        .is_some_and(|owner| owner.name() == Some("relay"))
                 })
         })
         .expect("checked shared relay body");

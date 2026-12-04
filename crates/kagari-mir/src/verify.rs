@@ -3,6 +3,7 @@ use crate::{
     function::{MirFunction, MirModule},
     ids::{BlockId, InstanceId, LocalId, TempId},
     instruction::{Instruction, MirValue, Terminator},
+    program::bridges,
     verify::analysis::Budget,
 };
 use kagari_abi::representation::ValueType;
@@ -12,12 +13,16 @@ use kagari_contract::{
     contracts::ContractError,
     effects::EffectSet,
     types::{
+        InterfaceTableApplication, PublicItem,
         inherent::executable_signature_matches,
         named::verify::{SignatureScope, signature_matches},
     },
 };
-use kagari_types::ty::Ty;
-use std::{collections::HashSet, ops::Deref};
+use kagari_types::ty::{GenericParam, Ty};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Deref,
+};
 
 mod analysis;
 mod debug;
@@ -27,6 +32,9 @@ mod operation;
 pub(crate) mod ownership;
 pub(crate) mod statics;
 mod suspension;
+
+#[cfg(test)]
+mod interface_arguments_tests;
 
 /// Owns a checked module. Mutating a copy requires verifying it again.
 ///
@@ -214,15 +222,22 @@ pub(crate) fn verify_with_budget(
         4096,
         "interface instances",
     )?;
+    let bridges: HashMap<_, _> = module
+        .abi
+        .public_items
+        .iter()
+        .filter_map(|item| match item {
+            PublicItem::InterfaceTable(table) if table.bridge.is_some() => {
+                Some((&table.declaration, table.generic_params.as_slice()))
+            }
+            _ => None,
+        })
+        .collect();
     let mut interfaces = HashSet::new();
     for instance in &module.interface_instances {
         context.check_cancel()?;
         if !interfaces.insert(instance.clone())
-            || !instance.arguments.iter().enumerate().all(|(position, ty)| {
-                ty.is_concrete()
-                    || matches!(ty, Ty::Parameter { owner, position: index }
-                    if *owner == instance.declaration && *index == position)
-            })
+            || !interface_arguments_valid(instance, bridges.get(&instance.declaration).copied())
             || instance.declaration.kind() != Some(DefinitionKind::Impl)
         {
             return Err(context.error(MirVerificationErrorKind::InvalidInterfaceTable));
@@ -283,6 +298,11 @@ pub(crate) fn verify_with_budget(
             },
             &mut budget.0,
         )?);
+    }
+    let valid_bridges = bridges::valid(&module, cancel)
+        .map_err(|_| context.error(MirVerificationErrorKind::Cancelled))?;
+    if !valid_bridges {
+        return Err(context.error(MirVerificationErrorKind::InvalidInterfaceTable));
     }
     Ok(ValidatedMirModule { module, analyses })
 }
@@ -358,6 +378,31 @@ impl Context<'_> {
     }
 }
 
+fn interface_arguments_valid(
+    instance: &InterfaceTableApplication,
+    bridge_parameters: Option<&[GenericParam]>,
+) -> bool {
+    if let Some(parameters) = bridge_parameters {
+        // Generated binders belong to the validated local template, not to the
+        // authored namespace of the table's lookup key.
+        return instance.arguments.iter().all(Ty::is_concrete)
+            || (parameters.len() == instance.arguments.len()
+                && parameters
+                    .iter()
+                    .zip(&instance.arguments)
+                    .all(|(parameter, ty)| {
+                        matches!(ty, Ty::Parameter { owner, position }
+                        if owner == &parameter.owner && *position == parameter.position)
+                    }));
+    }
+
+    instance.arguments.iter().enumerate().all(|(position, ty)| {
+        ty.is_concrete()
+            || matches!(ty, Ty::Parameter { owner, position: index }
+                if owner.authored() == Some(&instance.declaration) && *index == position)
+    })
+}
+
 fn verify_function(
     module: &MirModule,
     function: &MirFunction,
@@ -376,7 +421,10 @@ fn verify_function(
         context.cancel,
     ) || !function
         .semantic
-        .types_valid(Some(&function.instance), context.cancel)
+        .protocol_adapter_valid(Some(&function.instance))
+        || !function
+            .semantic
+            .types_valid(Some(&function.instance), context.cancel)
         || !function.semantic.generic_layout_valid(
             function.params.iter().map(|param| param.ty),
             function.locals.iter().map(|local| local.ty),

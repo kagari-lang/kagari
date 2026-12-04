@@ -16,7 +16,7 @@ use crate::{
     },
     native_import::NativeImport,
     source::manifest::SourceManifest,
-    types::ConcreteFunctionIdentity,
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -65,6 +65,7 @@ delegate!(
     Ty,
     Signature,
     ConcreteFunctionIdentity,
+    InterfaceTableApplication,
     GenericBody,
     SharedCall,
     InterfaceCallContract,

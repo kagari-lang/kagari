@@ -24,7 +24,7 @@ fn declaration(kind: NativeTypeConstructor) -> (ModuleIdentity, TypeDef) {
     let owner = path.clone();
     let generic_params: Vec<_> = (0..kind.arity())
         .map(|position| GenericParam {
-            owner: owner.clone(),
+            owner: (&owner).into(),
             position,
         })
         .collect();
@@ -106,7 +106,8 @@ fn native_type_templates_validate_arity_owner_and_physical_shape() {
             wrong.generic_params[0].owner = DefinitionId::root(module.clone())
                 .unwrap()
                 .child(DefinitionKind::Struct, &ty.name, 0)
-                .unwrap();
+                .unwrap()
+                .into();
             assert!(!valid(wrong), "{kind:?}: binder owner");
             let mut wrong = ty.clone();
             wrong.generic_params.push(parameter.clone());
@@ -114,7 +115,7 @@ fn native_type_templates_validate_arity_owner_and_physical_shape() {
         } else {
             let mut wrong = ty.clone();
             wrong.generic_params.push(GenericParam {
-                owner: DefinitionId::root(module.clone()).unwrap(),
+                owner: DefinitionId::root(module.clone()).unwrap().into(),
                 position: 0,
             });
             assert!(!valid(wrong), "{kind:?}: unexpected generic argument");
@@ -133,7 +134,7 @@ fn result_layouts_validate_payloads_and_reporting_facts() {
     let module = name.module().clone();
     let owner = name.clone();
     let parameters = [0, 1].map(|position| GenericParam {
-        owner: owner.clone(),
+        owner: (&owner).into(),
         position,
     });
     let root = DefinitionId::root(module.clone()).unwrap();

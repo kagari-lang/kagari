@@ -4,7 +4,7 @@ use crate::{
     typeck::table::CallTarget,
     types::{GenericParameterType, TypeId},
 };
-use kagari_common::identity::DefinitionKind;
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use std::{slice, sync::Arc};
 
@@ -34,9 +34,9 @@ fn qualified_forwarding_call_retains_its_binders() {
     let forward = child(root, DefinitionKind::Trait, "Forward");
     let reverse = child(root, DefinitionKind::Trait, "Reverse");
     let owner = child(root, DefinitionKind::Impl, "");
-    let generic = |owner, position| {
+    let generic = |owner: DefinitionId, position| {
         TypeId::Generic(GenericParameterType {
-            owner,
+            owner: owner.into(),
             position,
             name: String::new(),
         })

@@ -9,7 +9,7 @@ use crate::{
     language::{Protocol, schema::CoreEnum},
     range::RangeKind,
     scalar::BuiltinType,
-    ty::{GenericBound, GenericParam, NominalTy, Ty},
+    ty::{GenericBound, GenericParam, NominalTy, Ty, binder::BinderOwner},
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -106,15 +106,13 @@ pub fn validate_native_declarations(
         let mut owners = BTreeMap::<_, Vec<_>>::new();
         let mut params = HashSet::new();
         for parameter in &function.generic_params {
-            if !parameter.owner.contains(id)
-                || !params.insert((parameter.owner.clone(), parameter.position))
-            {
+            let Some(owner) = parameter.owner.authored() else {
+                return Err(DeclarationValidationError::Invalid);
+            };
+            if !owner.contains(id) || !params.insert((owner.clone(), parameter.position)) {
                 return Err(DeclarationValidationError::Invalid);
             }
-            owners
-                .entry(&parameter.owner)
-                .or_default()
-                .push(parameter.position);
+            owners.entry(owner).or_default().push(parameter.position);
         }
         if owners
             .values()
@@ -323,7 +321,7 @@ pub fn parameters(
 ) -> Option<Parameters> {
     let mut params = outer.clone();
     for (position, param) in declared.iter().enumerate() {
-        if &param.owner != owner
+        if param.owner.authored() != Some(owner)
             || param.position != position
             || !params.insert((owner.clone(), position))
         {
@@ -362,21 +360,33 @@ pub fn native_bounds_valid(
     parameters: &[GenericParam],
     cancel: &CancellationToken,
 ) -> bool {
-    let params: Parameters = parameters
-        .iter()
-        .map(|param| (param.owner.clone(), param.position))
-        .collect();
-    bounds.len() <= 4096
-        && parameters.len() <= 4096
-        && bounds.iter().all(|bound| bound.constraints.len() <= 4096)
-        && bounds_with(
-            bounds,
-            &|ty| type_valid(ty, &params, None, cancel),
-            &|left, right| {
-                left.canonical_cmp(right, cancel)
-                    .is_ok_and(|order| order.is_lt())
-            },
-        )
+    if bounds.len() > MAX_NESTED_RECORDS
+        || parameters.len() > MAX_NESTED_RECORDS
+        || bounds
+            .iter()
+            .any(|bound| bound.constraints.len() > MAX_NESTED_RECORDS)
+    {
+        return false;
+    }
+    let Some(params) = scoped_parameters(parameters, cancel) else {
+        return false;
+    };
+    bounds_with(
+        bounds,
+        &|ty| {
+            type_valid_with(
+                ty,
+                params.is_empty(),
+                |owner, position| params.contains(&(owner, position)),
+                None,
+                cancel,
+            )
+        },
+        &|left, right| {
+            left.canonical_cmp(right, cancel)
+                .is_ok_and(|order| order.is_lt())
+        },
+    )
 }
 
 fn constraints_valid(
@@ -464,19 +474,43 @@ fn receiver_access_valid(function: &FnDecl, parent: Option<DefinitionKind>) -> b
             })
 }
 
-/// Check scoped type expressions without materializing owned paths.
+/// Check type expressions against explicit authored or generated generic binders.
 pub fn types_in_scope<'a>(
     types: impl IntoIterator<Item = &'a Ty>,
     parameters: &[GenericParam],
     cancel: &CancellationToken,
 ) -> bool {
-    let parameters: Parameters = parameters
+    let Some(params) = scoped_parameters(parameters, cancel) else {
+        return false;
+    };
+    types.into_iter().all(|ty| {
+        ty.within_wire_limits()
+            && type_valid_with(
+                ty,
+                params.is_empty(),
+                |owner, position| params.contains(&(owner, position)),
+                None,
+                cancel,
+            )
+    })
+}
+
+fn scoped_parameters<'a>(
+    parameters: &'a [GenericParam],
+    cancel: &CancellationToken,
+) -> Option<HashSet<(&'a BinderOwner, usize)>> {
+    parameters
         .iter()
-        .map(|parameter| (parameter.owner.clone(), parameter.position))
-        .collect();
-    types
-        .into_iter()
-        .all(|ty| ty.within_wire_limits() && type_valid(ty, &parameters, None, cancel))
+        .map(|parameter| {
+            (cancel.check().is_ok()
+                && parameter.owner.within_limits()
+                && parameter
+                    .owner
+                    .validate_position(parameter.position)
+                    .is_ok())
+            .then_some((&parameter.owner, parameter.position))
+        })
+        .collect()
 }
 
 /// Check the kind of a nominal reference without granting declaration membership.
@@ -493,9 +527,30 @@ fn is_member(id: &DefinitionId, owner: &DefinitionId, kind: DefinitionKind) -> b
         && id.name().is_some_and(|name| !name.is_empty())
 }
 
+/// Check a type in an authored declaration scope. Generated binders are not visible.
 pub fn type_valid<S: BuildHasher>(
     ty: &Ty,
     params: &HashSet<(DefinitionId, usize), S>,
+    self_owner: Option<&DefinitionId>,
+    cancel: &CancellationToken,
+) -> bool {
+    type_valid_with(
+        ty,
+        params.is_empty(),
+        |owner, position| {
+            owner
+                .authored()
+                .is_some_and(|id| params.contains(&(id.clone(), position)))
+        },
+        self_owner,
+        cancel,
+    )
+}
+
+fn type_valid_with<'a>(
+    ty: &'a Ty,
+    params_empty: bool,
+    parameter_in_scope: impl Fn(&'a BinderOwner, usize) -> bool,
     self_owner: Option<&DefinitionId>,
     cancel: &CancellationToken,
 ) -> bool {
@@ -527,7 +582,7 @@ pub fn type_valid<S: BuildHasher>(
                 member,
                 arguments,
             } => {
-                if params.is_empty() && self_owner.is_none() {
+                if params_empty && self_owner.is_none() {
                     return false;
                 }
                 if !associated(member, &interface.declaration)
@@ -546,7 +601,7 @@ pub fn type_valid<S: BuildHasher>(
                 pending.extend(&interface.arguments);
             }
             Ty::Parameter { owner, position } => {
-                if !params.contains(&(owner.clone(), *position)) {
+                if !parameter_in_scope(owner, *position) {
                     return false;
                 }
             }

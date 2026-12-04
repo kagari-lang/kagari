@@ -3,7 +3,7 @@ use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
 use kagari_common::span::Span;
 use kagari_contract::{
     native_import::{NativeImport, result::NativeResultAdapter},
-    types::ConcreteFunctionIdentity,
+    types::InterfaceTableApplication,
 };
 use kagari_hir::{
     aggregates::implementations::ImplementationSearchLimits,
@@ -78,7 +78,7 @@ impl InstancePlanner<'_> {
         self.record_layout_root(&receiver, &Default::default(), span)?;
         Ok(Some(NativeResultAdapter {
             receiver: self.encode_type(&receiver),
-            implementation: ConcreteFunctionIdentity {
+            implementation: InterfaceTableApplication {
                 declaration: implementation,
                 arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
             },

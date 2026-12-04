@@ -133,7 +133,7 @@ fn prepare(
                 || {
                     (0..identity.arguments.len())
                         .map(|position| GenericParam {
-                            owner: identity.declaration.clone(),
+                            owner: (&identity.declaration).into(),
                             position,
                         })
                         .collect()

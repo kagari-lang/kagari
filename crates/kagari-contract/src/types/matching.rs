@@ -49,13 +49,14 @@ mod tests {
         let implementation = id(DefinitionKind::Impl, "");
         let interface_id = id(DefinitionKind::Trait, "Read");
         let parameter = GenericParam {
-            owner: implementation.clone(),
+            owner: (&implementation).into(),
             position: 0,
         };
         let family_parameter = GenericParam {
             owner: implementation
                 .child(DefinitionKind::AssociatedType, "Item", 0)
-                .unwrap(),
+                .unwrap()
+                .into(),
             position: 0,
         };
         let member = interface_id

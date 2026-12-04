@@ -1,5 +1,5 @@
 //! A preselected conversion from a native body's concrete result to its interface.
-use crate::types::ConcreteFunctionIdentity;
+use crate::types::InterfaceTableApplication;
 use kagari_types::{
     declaration::verify::types_in_scope,
     ty::{GenericParam, Ty},
@@ -8,7 +8,7 @@ use kagari_types::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeResultAdapter {
     pub receiver: Ty,
-    pub implementation: ConcreteFunctionIdentity,
+    pub implementation: InterfaceTableApplication,
 }
 
 impl NativeResultAdapter {

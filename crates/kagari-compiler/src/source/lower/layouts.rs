@@ -1,13 +1,13 @@
 //! Reachable concrete layouts and declaration-scoped aggregate templates share the function instantiation budget.
-use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
+use crate::source::{
+    admission::CheckedModule,
+    lower::{MirLoweringError, instances::InstancePlanner},
+};
 use kagari_contract::{
     callable::witness::OperationWitness,
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
 };
-use kagari_hir::{
-    compile_input::program::CheckedModule,
-    types::{NominalType, TypeId, TypeSubstitution, semantic::raise_type},
-};
+use kagari_hir::types::{NominalType, TypeId, TypeSubstitution, semantic::raise_type};
 use kagari_mir::function::MirFunction;
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{declaration::verify::types_in_scope, ty::GenericParam};

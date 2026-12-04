@@ -7,7 +7,7 @@ use crate::{
         shared::SharedCall,
         witness::{OperationWitness, SharedMethodWitness},
     },
-    types::wire::module::ConcreteFunctionIdentityRecord,
+    types::wire::module::{ConcreteFunctionIdentityRecord, InterfaceTableApplicationRecord},
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -86,7 +86,7 @@ impl GenericBodyRecord {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct SharedMethodWitnessRecord {
     requirement: NativeCallableRequirementRecord,
-    implementation: ConcreteFunctionIdentityRecord,
+    implementation: InterfaceTableApplicationRecord,
 }
 
 impl SharedMethodWitnessRecord {
@@ -104,7 +104,7 @@ impl SharedMethodWitnessRecord {
                 encoding,
                 cancel,
             )?,
-            implementation: ConcreteFunctionIdentityRecord::encode(
+            implementation: InterfaceTableApplicationRecord::encode(
                 &value.implementation,
                 encoding,
                 cancel,

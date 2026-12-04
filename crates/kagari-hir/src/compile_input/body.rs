@@ -2,7 +2,7 @@
 
 use crate::{
     CheckedAnalysis,
-    compile_input::{environment::CheckedEnvironment, program::AdmissionError},
+    compile_input::{environment::CheckedEnvironment, program::SourceInputError},
     declarations::AnalysisId,
     hir::{
         expr::{ClosureParam, ExprData, ExprKind},
@@ -97,7 +97,7 @@ impl<'a> CheckedBodyInput<'a> {
         module: &'a CheckedAnalysis,
         owner: BodyOwner,
         root: BodyRoot,
-    ) -> Result<Self, AdmissionError> {
+    ) -> Result<Self, SourceInputError> {
         let body = Self {
             key: BodyKey::for_owner(module, owner),
             root,
@@ -125,7 +125,7 @@ impl<'a> CheckedBodyInput<'a> {
             BodyRoot::Expression(id) => body.expression(id).is_some(),
         };
         if !exists {
-            return Err(AdmissionError::InvalidBody {
+            return Err(SourceInputError::InvalidBody {
                 key: body.key,
                 reason: "root does not belong to the admitted body",
             });

@@ -509,7 +509,7 @@ struct Variant {
 Struct/enum/trait/impl records retain binder IDs, inline members and ordinary default links.
 Authored binder records live in `Module.generic_params`. HIR checks field type,
 visibility and `val`/`var`. The Host marker preserves handle identity in source;
-it grants neither a Script constructor nor a loan. [Executable admission](../crates/kagari-hir/src/compile_input/program/source_registration.rs)
+it grants neither a Script constructor nor a loan. [Executable admission](../crates/kagari-compiler/src/source/admission/source_registration.rs)
 matches independent Host schemas, path evidence and callable policies to checked owners.
 
 **Identity and origins.** Shared `DefinitionId` names are distinct from declaration
@@ -1234,8 +1234,9 @@ analysis scope rather than registration status.
 ### B. Remove duplicate registration contracts from the compiler handoff
 
 **Implemented ownership.** The authored signature determines ordinary call selection.
-[CheckedModule](../crates/kagari-hir/src/compile_input/program.rs) exposes checked environments
-and body views. Its [provider admission](../crates/kagari-hir/src/compile_input/program/source_registration.rs)
+[CheckedSourceModule](../crates/kagari-hir/src/compile_input/program.rs) exposes checked
+environments and body views. The compiler's
+[provider admission](../crates/kagari-compiler/src/source/admission/source_registration.rs)
 checks provider evidence against declarations in the checked dependency closure and verifies
 schemas, storage, paths, callable
 signatures, ordered operation requirements and concrete results. Receiver policies are executable

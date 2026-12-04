@@ -30,7 +30,7 @@ fn contract(owner: &DefinitionId, arity: usize, parents: Vec<NominalTy>) -> Trai
         name: owner.name().unwrap().to_owned(),
         generic_params: (0..arity)
             .map(|position| GenericParam {
-                owner: owner.clone(),
+                owner: owner.into(),
                 position,
             })
             .collect(),
@@ -52,7 +52,7 @@ fn applied_ancestry_substitutes_outputs_parameters_and_receiver_before_deduplica
         .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
     let parameter = Ty::Parameter {
-        owner: derived.clone(),
+        owner: (&derived).into(),
         position: 0,
     };
     let mut root = applied(&derived, vec![Ty::Builtin(BuiltinType::I32)]);
@@ -86,7 +86,7 @@ fn applied_ancestry_substitutes_outputs_parameters_and_receiver_before_deduplica
                 vec![applied(
                     &base,
                     vec![Ty::Parameter {
-                        owner: left.clone(),
+                        owner: (&left).into(),
                         position: 0,
                     }],
                 )],
@@ -100,7 +100,7 @@ fn applied_ancestry_substitutes_outputs_parameters_and_receiver_before_deduplica
                 vec![applied(
                     &base,
                     vec![Ty::Parameter {
-                        owner: right.clone(),
+                        owner: (&right).into(),
                         position: 0,
                     }],
                 )],
@@ -137,7 +137,7 @@ fn ancestry_rejects_expanding_cycles_missing_contracts_and_wrong_arity() {
         vec![applied(
             &recursive,
             vec![Ty::Array(Box::new(Ty::Parameter {
-                owner: recursive.clone(),
+                owner: (&recursive).into(),
                 position: 0,
             }))],
         )],

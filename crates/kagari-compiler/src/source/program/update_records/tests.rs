@@ -10,6 +10,7 @@ use crate::{
     },
 };
 use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
+use kagari_common::span::Span;
 use kagari_contract::{
     types::named::correspondence::DeclarationCorrespondence,
     updates::{
@@ -23,6 +24,7 @@ use kagari_hir::analysis::AnalysisDatabase;
 use kagari_mir::{
     codec::{decode_program, encode_program},
     instruction::Instruction,
+    program::VerifiedMirProgram,
     verify::verify_mir,
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -146,7 +148,7 @@ static val CALLBACK: fn() -> i32 = || helper();
     );
 }
 
-fn initializer_program(text: &str) -> VerifiedBytecodeProgram {
+fn lexical_program(text: &str) -> VerifiedMirProgram {
     let mut sources = SourceDatabase::default();
     let root = sources
         .set("lexical.kgr", text.into(), SourceLayer::Base)
@@ -158,9 +160,12 @@ fn initializer_program(text: &str) -> VerifiedBytecodeProgram {
         .check_program(root, &Default::default())
         .unwrap();
 
-    let mir =
-        crate::source::program::lower_program_to_mir(&compilation(&checked), &Default::default())
-            .unwrap();
+    crate::source::program::lower_program_to_mir(&compilation(&checked), &Default::default())
+        .unwrap()
+}
+
+fn initializer_program(text: &str) -> VerifiedBytecodeProgram {
+    let mir = lexical_program(text);
     // Source-free projection carries the preserved MIR and independently checked
     // bytecode recipes, so comparison exercises both executable vocabularies.
     let bytes = encode_program(&mir, &Default::default()).unwrap();
@@ -265,18 +270,71 @@ static val SIBLINGS: fn(i32) -> i32 = {
 }
 
 #[test]
-fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodies() {
-    let checked = crate::tests::common::program_ok(
-        r#"
-fn named(x: i32) -> i32 { x }
-fn folded() -> i32 { 1 + 2 }
-fn local() -> fn(i32) -> i32 { fn inner(x: i32) -> i32 { x } inner }
-fn closure() -> fn(i32) -> i32 { |x: i32| x }
-async fn asynchronous(x: i32) -> i32 { x }
-fn cold() { val future = async { 1 }; }
-static val VALUE: i32 = 7;
-"#,
+fn function_lexical_sites_keep_identities_and_track_exact_debug_spans() {
+    let source = include_str!("../../../../tests/fixtures/updates/lexical-sites.kgr");
+    let snippets = [
+        "Number { value: 2 }",
+        "Number { value: 3 }",
+        "|| Number { value: 4 }",
+        "Number { value: 4 }",
+    ];
+    let sites = |program: &VerifiedMirProgram, text: &str, snippets: [&str; 4]| {
+        let module = program
+            .modules()
+            .iter()
+            .find(|module| &module.identity == program.root())
+            .unwrap();
+        snippets.map(|snippet| {
+            let start = text.find(snippet).unwrap();
+            let span = Span {
+                start,
+                end: start + snippet.len(),
+            };
+            let function = module
+                .functions
+                .iter()
+                .find(|function| function.debug.source_span == span)
+                .unwrap_or_else(|| panic!("no generated body at {snippet:?}"));
+            let evidence = program
+                .update_evidence()
+                .bodies
+                .iter()
+                .find(|body| body.requirement.origin == function.instance)
+                .unwrap();
+            (function.instance.clone(), evidence.classification.clone())
+        })
+    };
+    let expected = sites(&lexical_program(source), source, snippets);
+    let [first, second, closure, nested] = &expected;
+    assert!(matches!(&first.1, BodyClassification::Adapter(parent)
+        if parent.declaration.name().unwrap() == "convert"));
+    assert_eq!(first.1, second.1);
+    assert_ne!(first.0, second.0);
+    assert!(matches!(&closure.1, BodyClassification::Closure(parent)
+        if parent.declaration.name().unwrap() == "factory"));
+    assert_eq!(nested.1, BodyClassification::Adapter(closure.0.clone()));
+
+    let trivia =
+        format!("\n/* leading trivia */\n{source}").replace("value: 3", "value: /* π */ 3");
+    let mut edited_snippets = snippets;
+    edited_snippets[1] = "Number { value: /* π */ 3 }";
+    assert_eq!(
+        sites(&lexical_program(&trivia), &trivia, edited_snippets),
+        expected
     );
+
+    let earlier_code = source.replace("    1\n", "    1 + 1\n");
+    assert_eq!(
+        sites(&lexical_program(&earlier_code), &earlier_code, snippets),
+        expected
+    );
+}
+
+#[test]
+fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodies() {
+    let checked = crate::tests::common::program_ok(include_str!(
+        "../../../../tests/fixtures/updates/body-classification.kgr"
+    ));
     let input = compilation(&checked);
     let module = input.module(input.root()).unwrap();
     let options = MirLoweringOptions {
@@ -305,18 +363,66 @@ static val VALUE: i32 = 7;
             .iter()
             .any(|(_, kind)| matches!(kind, BodyClassification::Closure(_)))
     );
-    assert!(
-        lowered
+    let outer_factory = lowered
+        .classifications
+        .iter()
+        .find_map(|(identity, kind)| {
+            matches!(kind, BodyClassification::Named(id) if id.name() == Some("asynchronous"))
+                .then_some(identity)
+        })
+        .unwrap();
+    let resume_of = |factory: &ConcreteFunctionIdentity| {
+        let mut resumes = lowered
             .classifications
             .iter()
-            .any(|(_, kind)| matches!(kind, BodyClassification::Async(_)))
-    );
-    assert!(
+            .filter_map(|(identity, kind)| {
+                matches!(kind, BodyClassification::Resume(parent) if parent == factory)
+                    .then_some(identity)
+            });
+        let resume = resumes.next();
+        assert!(
+            resumes.next().is_none(),
+            "at most one resume body for {factory:?}"
+        );
+        resume
+    };
+    let outer_resume = resume_of(outer_factory).unwrap();
+    let children = lowered
+        .classifications
+        .iter()
+        .filter_map(|(identity, kind)| {
+            matches!(kind, BodyClassification::Async(parent) if parent == outer_resume)
+                .then_some(identity)
+        })
+        .collect::<Vec<_>>();
+    let [_, _] = children.as_slice() else {
+        panic!("expected an async closure and an async block")
+    };
+    let needs_resume = |id: &ConcreteFunctionIdentity| {
         lowered
-            .classifications
+            .module
+            .functions
             .iter()
-            .any(|(_, kind)| matches!(kind, BodyClassification::Resume(_)))
-    );
+            .find(|body| &body.instance == id)
+            .unwrap()
+            .effects
+            .may_suspend
+    };
+    let closure_factory = children
+        .iter()
+        .copied()
+        .find(|id| !needs_resume(id))
+        .unwrap();
+    let async_block = children
+        .iter()
+        .copied()
+        .find(|id| needs_resume(id))
+        .unwrap();
+    let closure_resume = resume_of(closure_factory).unwrap();
+    assert_ne!(outer_resume, closure_resume);
+    assert!(needs_resume(outer_resume));
+    assert!(needs_resume(closure_resume));
+    assert!(resume_of(async_block).is_none());
     assert!(lowered.classifications.iter().any(
         |(_, kind)| matches!(kind, BodyClassification::StaticInitializer(id)
         if id.name().unwrap() == "VALUE")

@@ -212,7 +212,7 @@ fn private_types_codec_checks_enum_payloads_without_exporting_the_declaration() 
     let choice = root.child(DefinitionKind::Enum, "Choice", 0).unwrap();
     let variant = choice.child(DefinitionKind::Variant, "Value", 0).unwrap();
     let parameter = GenericParam {
-        owner: choice.clone(),
+        owner: (&choice).into(),
         position: 0,
     };
     module.abi.private_types.push(TypeDeclaration {
@@ -249,8 +249,8 @@ fn private_types_codec_checks_enum_payloads_without_exporting_the_declaration() 
     assert_eq!(owner.abi.private_types.len(), 1);
     let definition = &owner.abi.private_types[0];
     assert_eq!(
-        definition.definition.generic_params[0].owner,
-        definition.declaration
+        definition.definition.generic_params[0].owner.authored(),
+        Some(&definition.declaration)
     );
     assert_eq!(
         definition.definition.variants[0].payload[0],
@@ -271,7 +271,7 @@ fn private_types_codec_checks_enum_payloads_without_exporting_the_declaration() 
             2 => invalid.abi.private_types[0].definition.variants[0].name = "Other".into(),
             3 => {
                 invalid.enumerations[0].arguments[0] = Ty::Parameter {
-                    owner: root.clone(),
+                    owner: (&root).into(),
                     position: 0,
                 }
             }

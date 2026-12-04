@@ -2,6 +2,7 @@
 
 use crate::types::identity::last_segment;
 pub mod private_types;
+mod tuple_bridge;
 use crate::{
     layout::LayoutValidationError,
     types::{InterfaceTable, PublicItem, TraitContract},
@@ -22,7 +23,6 @@ use kagari_types::{
         ownership::{ReceiverOwners, owns_inherent_methods},
     },
     decode_limits,
-    language::Protocol,
     scalar::BuiltinType,
     ty::{
         GenericParam, NominalTy, Ty,
@@ -134,42 +134,14 @@ pub fn validate(
             }
             PublicItem::InterfaceTable(table) => {
                 let owner = &table.declaration;
-                let params = (interface_identities.insert(owner) && {
-                    let view = &owner;
-                    view.module() == module
-                        && view.depth() == 1
-                        && last_segment(view).is_some_and(|part| {
-                            part.kind == DefinitionKind::Impl && part.name.is_empty()
-                        })
-                })
-                .then(|| parameters(&table.generic_params, owner, &Parameters::new()))
-                .flatten();
-                params.is_some_and(|params| {
-                    let mut methods = HashSet::new();
-                    ({
-                        let mut names = HashSet::new();
-                        table.associated_consts.iter().all(|member| {
-                            !member.name.is_empty()
-                                && names.insert(&member.name)
-                                && scalar_const_valid(&member.ty, &member.value)
-                        })
-                    }) && table.method_origins.len() <= table.methods.len()
-                        && bounds_valid(&table.bounds, &params, cancel)
-                        && families_valid(table, &params, cancel)
-                        && (table.bridge.is_none() || bridge_shape_valid(table))
-                        && matches!(table.trait_type, Ty::Trait(_))
-                        && type_valid(&table.trait_type, &params, None, cancel)
-                        && type_valid(&table.for_type, &params, None, cancel)
-                        && table.methods.iter().all(|method| {
-                            methods.insert(&method.name)
-                                && (owner)
-                                    .child(DefinitionKind::Method, &method.name, 0)
-                                    .ok()
-                                    .is_some_and(|id| {
-                                        function_valid(method, &id, &params, None, cancel)
-                                    })
-                        })
-                })
+                interface_identities.insert(owner)
+                    && owner.module() == module
+                    && interface_placement_valid(owner)
+                    && if table.bridge.is_some() && !table.generic_params.is_empty() {
+                        tuple_bridge::valid(table, cancel)
+                    } else {
+                        authored_interface_valid(table, cancel)
+                    }
             }
         };
         if !valid {
@@ -219,39 +191,40 @@ pub fn validate(
     Ok(())
 }
 
-// Intrinsic bridges are either closed receivers or canonical tuple templates.
-// A tuple template requires an exact element capability for each binder; it
-// cannot introduce arbitrary implementations or infer conformance at runtime.
-fn bridge_shape_valid(table: &InterfaceTable) -> bool {
-    if table.generic_params.is_empty() {
-        return table.bounds.is_empty()
-            && table.for_type.is_concrete()
-            && table.trait_type.is_concrete();
-    }
-    let Ty::Trait(interface) = &table.trait_type else {
+fn interface_placement_valid(owner: &DefinitionId) -> bool {
+    owner.depth() == 1
+        && last_segment(owner)
+            .is_some_and(|part| part.kind == DefinitionKind::Impl && part.name.is_empty())
+}
+
+fn authored_interface_valid(table: &InterfaceTable, cancel: &CancellationToken) -> bool {
+    let owner = &table.declaration;
+    let Some(params) = parameters(&table.generic_params, owner, &Parameters::new()) else {
         return false;
     };
-    matches!(
-        Protocol::from_definition(&interface.declaration),
-        Some(Protocol::PartialEq | Protocol::Eq | Protocol::Hash)
-    ) && table.trait_type.is_concrete()
-        && table.for_type
-            == Ty::Tuple(
-                table
-                    .generic_params
-                    .iter()
-                    .map(GenericParam::as_type)
-                    .collect(),
-            )
-        && table.bounds.len() == table.generic_params.len()
-        && table
-            .bounds
-            .iter()
-            .zip(&table.generic_params)
-            .all(|(bound, parameter)| {
-                bound.ty == parameter.as_type()
-                    && bound.constraints.as_slice() == [interface.clone()]
-            })
+    let mut consts = HashSet::new();
+    let mut methods = HashSet::new();
+    table.associated_consts.iter().all(|member| {
+        !member.name.is_empty()
+            && consts.insert(&member.name)
+            && scalar_const_valid(&member.ty, &member.value)
+    }) && table.method_origins.len() <= table.methods.len()
+        && bounds_valid(&table.bounds, &params, cancel)
+        && families_valid(table, &params, cancel)
+        && (table.bridge.is_none()
+            || table.bounds.is_empty()
+                && table.for_type.is_concrete()
+                && table.trait_type.is_concrete())
+        && matches!(table.trait_type, Ty::Trait(_))
+        && type_valid(&table.trait_type, &params, None, cancel)
+        && type_valid(&table.for_type, &params, None, cancel)
+        && table.methods.iter().all(|method| {
+            methods.insert(&method.name)
+                && owner
+                    .child(DefinitionKind::Method, &method.name, 0)
+                    .ok()
+                    .is_some_and(|id| function_valid(method, &id, &params, None, cancel))
+        })
 }
 
 /// Validate exact foreign source requirements without granting native trait authority.

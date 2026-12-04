@@ -16,7 +16,7 @@ fn bare(declaration: DefinitionId) -> NominalTy {
 }
 
 /// Required binary operation, shared with implicit callable verification.
-pub(super) fn operation(kind: Protocol) -> Option<(&'static str, Ty)> {
+pub(crate) fn operation(kind: Protocol) -> Option<(&'static str, Ty)> {
     let ordering = || Ty::Enum(bare(binding::ordering_declaration()));
     match kind {
         Protocol::PartialEq => Some(("eq", Ty::Builtin(BuiltinType::Bool))),

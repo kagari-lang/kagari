@@ -107,7 +107,7 @@ impl<'module> ImplementationBuilder<'module> {
                 }
                 let parameters: Vec<_> = (0..reference.parameter_names.len())
                     .map(|position| GenericParam {
-                        owner: owner.clone(),
+                        owner: (&owner).into(),
                         position,
                     })
                     .collect();
@@ -176,7 +176,7 @@ impl<'module> ImplementationBuilder<'module> {
             .parameters
             .iter()
             .map(|parameter| GenericParam {
-                owner: id.clone(),
+                owner: (&id).into(),
                 position: parameter.position,
             })
             .collect();

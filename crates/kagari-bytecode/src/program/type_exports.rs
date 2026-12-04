@@ -55,7 +55,7 @@ fn fixture() -> (BytecodeProgram, DefinitionId) {
     let id = root.child(DefinitionKind::Struct, "Cell", 0).unwrap();
     let field = id.child(DefinitionKind::Field, "value", 0).unwrap();
     let parameter = GenericParam {
-        owner: id.clone(),
+        owner: (&id).into(),
         position: 0,
     };
     let int = Ty::Builtin(BuiltinType::I32);
@@ -213,7 +213,7 @@ fn type_exports_reject_nonpublic_wrong_kind_arity_and_nonconcrete_targets() {
         ))),
         TypeExport::Closed(Ty::Struct(associated)),
         TypeExport::Closed(Ty::Tuple(vec![Ty::Parameter {
-            owner: id,
+            owner: id.into(),
             position: 0,
         }])),
         TypeExport::Closed(Ty::Array(Box::new(Ty::SelfType(trait_id.clone())))),
@@ -254,7 +254,7 @@ fn type_exports_require_exact_closed_layout_and_declaration_owned_templates() {
     let mut template = program.clone();
     replace(&mut template, TypeExport::Declaration(id.clone()));
     let parameter = GenericParam {
-        owner: id.clone(),
+        owner: (&id).into(),
         position: 0,
     }
     .as_type();
@@ -266,7 +266,7 @@ fn type_exports_require_exact_closed_layout_and_declaration_owned_templates() {
         .child(DefinitionKind::Function, "unrelated", 0)
         .unwrap();
     template.modules[1].structures[0].arguments[0] = GenericParam {
-        owner: other,
+        owner: other.into(),
         position: 0,
     }
     .as_type();
@@ -318,7 +318,7 @@ fn type_exports_cannot_borrow_function_assumptions_for_nominal_bounds() {
     if let PublicItem::Type(record) = &mut program.modules[1].public_items[0] {
         record.bounds.push(GenericBound {
             ty: GenericParam {
-                owner: id.clone(),
+                owner: (&id).into(),
                 position: 0,
             }
             .as_type(),
@@ -440,7 +440,7 @@ fn type_exports_check_nested_bounds_in_open_declaration_layouts() {
     let required = root.child(DefinitionKind::Trait, "Required", 0).unwrap();
     let restricted = root.child(DefinitionKind::Struct, "Restricted", 0).unwrap();
     let parameter = GenericParam {
-        owner: restricted.clone(),
+        owner: (&restricted).into(),
         position: 0,
     };
     program.modules[1].public_items.extend([

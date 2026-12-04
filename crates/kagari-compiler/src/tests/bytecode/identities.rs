@@ -136,7 +136,8 @@ fn executable_function_identities_survive_lowering_and_reject_mismatched_records
             .as_ref()
             .unwrap()
             .declaration
-            .clone(),
+            .clone()
+            .into(),
         position: 0,
     };
     unresolved.modules[unresolved.root.index()].function_table[generic].identity =
@@ -229,7 +230,7 @@ fn executable_struct_fields_require_concrete_resolved_types() {
         .clone();
     for ty in [
         Ty::Parameter {
-            owner: declaration.clone(),
+            owner: declaration.into(),
             position: 0,
         },
         Ty::Struct(NominalTy {

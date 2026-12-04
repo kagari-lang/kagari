@@ -59,7 +59,10 @@ fn configured_function_adopts_forward_facts_and_transfers_only_pending_preparati
                         prepared.fetch_add(1, Ordering::SeqCst);
                         let declaration = view.declaration();
                         let function = &declaration.function;
-                        assert_eq!(function.generic_params[0].owner, declaration.declaration);
+                        assert_eq!(
+                            function.generic_params[0].owner.authored(),
+                            Some(&declaration.declaration)
+                        );
                         assert_eq!(function.params[0].ty, function.generic_params[0].as_type());
                         let [required] = declaration.callable_requirements.as_slice() else {
                             panic!("one selected slot")

@@ -40,7 +40,7 @@ impl DraftReference {
             return Err(conflict("forward reference parameter index"));
         }
         Ok(Type::from_semantic(Ty::Parameter {
-            owner: self.id.clone(),
+            owner: (&self.id).into(),
             position,
         }))
     }
@@ -124,7 +124,7 @@ impl DraftMember {
             return Err(conflict("forward member parameter index"));
         }
         Ok(Type::from_semantic(Ty::Parameter {
-            owner: self.id.clone(),
+            owner: (&self.id).into(),
             position,
         }))
     }

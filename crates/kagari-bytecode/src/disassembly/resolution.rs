@@ -4,7 +4,7 @@ use crate::program::BytecodeProgram;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::{
     native_import::callables::NativeCallableApplication,
-    types::{ConcreteFunctionIdentity, InterfaceTable, PublicItem},
+    types::{ConcreteFunctionIdentity, InterfaceTable, InterfaceTableApplication, PublicItem},
 };
 use kagari_types::{
     callable::{CallableImplementation, Signature},
@@ -19,7 +19,8 @@ pub(super) mod contracts;
 mod tests;
 
 type Slot = (usize, usize);
-type InstanceKey<'a> = (DefinitionId, &'a [Ty]);
+type InterfaceKey<'a> = (DefinitionId, &'a [Ty]);
+type LayoutKey<'a> = (DefinitionId, &'a [Ty]);
 type NativeKey<'a> = (&'a ConcreteFunctionIdentity, DefinitionId, &'a Signature);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -49,7 +50,7 @@ impl fmt::Display for TraitReference {
 #[derive(Default)]
 struct LayoutIndex<'a> {
     local: HashMap<(usize, DefinitionId, &'a [Ty]), usize>,
-    first: HashMap<InstanceKey<'a>, Slot>,
+    first: HashMap<LayoutKey<'a>, Slot>,
 }
 
 impl<'a> LayoutIndex<'a> {
@@ -90,7 +91,7 @@ pub(crate) struct Resolution<'a> {
     scripts: HashMap<&'a ConcreteFunctionIdentity, Slot>,
     natives: HashMap<NativeKey<'a>, Slot>,
     native_declarations: HashMap<DefinitionId, (usize, &'a NativeDeclaration)>,
-    interfaces: HashMap<InstanceKey<'a>, Slot>,
+    interfaces: HashMap<InterfaceKey<'a>, Slot>,
     symbolic_interfaces: HashMap<DefinitionId, Slot>,
     interface_declarations: HashMap<DefinitionId, &'a InterfaceTable>,
     traits: HashMap<(usize, DefinitionId), TraitReference>,
@@ -244,12 +245,16 @@ impl<'a> Resolution<'a> {
         self.native_declarations[&declaration].1
     }
 
-    pub(super) fn interface(&self, identity: &ConcreteFunctionIdentity) -> Slot {
-        if identity.arguments.iter().all(Ty::is_concrete) {
+    pub(super) fn interface(&self, application: &InterfaceTableApplication) -> Slot {
+        let InterfaceTableApplication {
+            declaration,
+            arguments,
+        } = application;
+        if arguments.iter().all(Ty::is_concrete) {
             self.interfaces
-                .get(&(identity.declaration.clone(), identity.arguments.as_slice()))
+                .get(&(declaration.clone(), arguments.as_slice()))
         } else {
-            self.symbolic_interfaces.get(&identity.declaration)
+            self.symbolic_interfaces.get(declaration)
         }
         .copied()
         .expect("verified preselected interface table")

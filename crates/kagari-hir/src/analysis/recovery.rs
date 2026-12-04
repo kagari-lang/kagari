@@ -7,6 +7,7 @@ use crate::{
     },
     analyze_parsed, declare_analysis,
     lower::{lower_module_controlled, supplied_module_syntax},
+    resolver::resolve::BodyResolver,
     typeck::check::prepare_body_signatures,
 };
 use kagari_common::cancellation::CancellationToken;
@@ -46,14 +47,20 @@ pub(crate) fn recover_invalid_identity(
         &aggregates,
         &cancel,
     )?;
+    let resolver = BodyResolver::constants(
+        &prepared.lowered.module,
+        &prepared.record.names.facts,
+        &cancel,
+    )?;
     Ok(analyze_parsed(
-        prepared,
+        &prepared,
         &ParsedModule::with_all_diagnostics(parsed, syntax.location()),
         AnalysisPolicy {
             const_limits: Default::default(),
             max_semantic_diagnostics: super::DEFAULT_MAX_SEMANTIC_DIAGNOSTICS,
         },
         BodyEnvironment {
+            resolver,
             signatures: body_signatures,
             imported_functions: Default::default(),
             imported_statics: Default::default(),

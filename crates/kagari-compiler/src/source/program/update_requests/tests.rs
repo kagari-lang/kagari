@@ -90,7 +90,7 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
         declaration: shared_id.clone(),
         arguments: vec![],
     };
-    let construction = ConcreteFunctionIdentity {
+    let construction = InterfaceTableApplication {
         declaration: implementation,
         arguments: vec![i32_ty.clone()],
     };
@@ -214,7 +214,16 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
             .len(),
         1
     );
-    assert!(result.module.interface_instances.contains(&construction));
+    assert_eq!(
+        result
+            .module
+            .interface_instances
+            .iter()
+            .filter(|instance| *instance == &construction)
+            .count(),
+        1,
+        "both construction and interface method demands select the same table",
+    );
     let read = result
         .module
         .functions

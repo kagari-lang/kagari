@@ -1,16 +1,17 @@
-use crate::source::elaborate::model::CheckedBody;
-use crate::source::lower::{
-    MirLoweringError,
-    debug::capture_origin,
-    instances::{Instance, InstancePlanner},
+use crate::source::{
+    admission::CheckedModule,
+    elaborate::model::CheckedBody,
+    lower::{
+        MirLoweringError,
+        debug::capture_origin,
+        instances::{Instance, InstancePlanner},
+    },
 };
 use kagari_abi::representation::ValueType;
 use kagari_common::span::Span;
 use kagari_contract::effects::EffectSet;
 use kagari_hir::{
-    compile_input::{
-        body::bindings::BindingId, environment::CheckedEnvironment, program::CheckedModule,
-    },
+    compile_input::{body::bindings::BindingId, environment::CheckedEnvironment},
     hir::ids::{LocalId as HirLocalId, ParamId},
     semantic::signatures::{TypedFunction, TypedParameter},
     typeck::GenericBounds,

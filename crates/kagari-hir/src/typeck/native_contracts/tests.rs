@@ -1,9 +1,16 @@
-use super::{NativeContractCheck, trait_self_owner};
+use super::NativeProofError;
 use crate::{
-    analysis::{AnalysisDatabase, FileAnalysis},
-    resolver::resolved::ResolvedName,
+    CheckedAnalysis,
+    analysis::{AnalysisDatabase, signatures::FileSignatures},
+    compile_input::{native::checked_native_signature, program::SourceInputError},
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_common::{
+    cancellation::CancellationToken,
+    identity::{
+        DefinitionKind, ModuleIdentity, definition::DefinitionId,
+        references::DefinitionReferenceError,
+    },
+};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -22,7 +29,8 @@ struct Requirements {
 }
 
 struct Fixture {
-    file: Arc<FileAnalysis>,
+    signatures: Arc<FileSignatures>,
+    checked: CheckedAnalysis,
     root: DefinitionId,
     absent: DefinitionId,
     box_id: DefinitionId,
@@ -83,7 +91,8 @@ impl Fixture {
             .member(read, DefinitionKind::Method, "read", 0)
             .unwrap();
         Self {
-            file: file.clone(),
+            signatures: snapshot.signature_snapshot().file(source).unwrap().clone(),
+            checked: file.result().clone().into_codegen().unwrap(),
             root: root.clone(),
             absent,
             box_id: box_id.clone(),
@@ -99,7 +108,7 @@ impl Fixture {
     }
 
     fn member(&self, owner: DefinitionId, kind: DefinitionKind, name: &str) -> DefinitionId {
-        self.file
+        self.signatures
             .declarations()
             .member(&owner, kind, name, 0)
             .unwrap()
@@ -133,62 +142,120 @@ impl Fixture {
         }
     }
 
-    fn diagnostics(&self, contract: Requirements) -> Vec<DiagnosticKind> {
-        self.diagnostics_for("check", contract)
+    fn prove(&self, contract: Requirements) -> Result<(), NativeProofError> {
+        self.prove_for("check", contract)
     }
 
-    fn diagnostics_for(&self, function: &str, contract: Requirements) -> Vec<DiagnosticKind> {
-        self.diagnostics_at(self.id(DefinitionKind::Function, function), contract)
+    fn prove_for(&self, function: &str, contract: Requirements) -> Result<(), NativeProofError> {
+        self.prove_at(self.id(DefinitionKind::Function, function), contract)
     }
 
-    fn diagnostics_at(&self, target: DefinitionId, contract: Requirements) -> Vec<DiagnosticKind> {
-        let facts = self.file.result().facts();
-        let function = facts
-            .lowered
-            .module
-            .functions
-            .iter()
-            .find(|f| facts.declarations.definition(ResolvedName::Function(f.id)) == Some(&target))
-            .unwrap();
-        let signatures = self.file.signatures().facts();
-        let signature = signatures
-            .functions()
-            .iter()
-            .find(|sig| sig.id == function.id)
-            .unwrap();
-        let cancel = Default::default();
-        let check = NativeContractCheck {
-            declarations: &facts.declarations,
-            catalog: &facts.aggregates,
-            cancel: &cancel,
-        };
-        let mut diagnostics = Default::default();
-        check.validate(
-            signature,
-            trait_self_owner(check.declarations, function.id, check.catalog),
-            &contract.callable_requirements,
-            contract.concrete_result.as_ref(),
-            function.origin.diagnostic_span(),
-            &mut diagnostics,
-        );
-        diagnostics.into_iter().map(|d| d.kind).collect()
+    fn prove_at(
+        &self,
+        target: DefinitionId,
+        contract: Requirements,
+    ) -> Result<(), NativeProofError> {
+        let cancel = CancellationToken::default();
+        let authored = self.checked.authored_native(&target, &cancel).unwrap();
+        let proofs = authored.proofs(&cancel)?;
+        for operation in contract.callable_requirements {
+            proofs.prove_operation(
+                &operation.receiver,
+                &Ty::Trait(operation.interface),
+                &operation.member,
+                &operation.arguments,
+            )?;
+        }
+        if let Some(result) = contract.concrete_result {
+            proofs.prove_concrete_result(&result)?;
+        }
+        Ok(())
     }
+}
+
+fn diagnostic_kinds(proof: &Result<(), NativeProofError>) -> Vec<&DiagnosticKind> {
+    match proof {
+        Err(
+            NativeProofError::InvalidApplication(diagnostics)
+            | NativeProofError::Unsatisfied(diagnostics),
+        ) => diagnostics
+            .iter()
+            .map(|diagnostic| &diagnostic.kind)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn authored_native_projects_only_the_exact_checked_declaration() {
+    let fixture = Fixture::new();
+    let cancel = CancellationToken::default();
+    let owner = fixture.id(DefinitionKind::Trait, "NativeRead");
+    let declaration = fixture.member(owner.clone(), DefinitionKind::Method, "defaulted");
+    let authored = fixture
+        .checked
+        .authored_native(&declaration, &cancel)
+        .unwrap();
+    assert_eq!(authored.header().id, authored.signature().id);
+    let declared = authored.declared_signature(&cancel).unwrap();
+    assert_eq!(
+        declared,
+        checked_native_signature(&fixture.signatures, &declaration, &cancel).unwrap()
+    );
+    let abi = authored.normalized_signature(&cancel).unwrap();
+    assert_eq!(abi.implementation, declared.implementation);
+    assert!(abi.host_policy.is_none());
+    let required = fixture.member(owner, DefinitionKind::Method, "read");
+    assert!(matches!(
+        fixture.checked.authored_native(&required, &cancel),
+        Err(SourceInputError::InvalidModule(_))
+    ));
+    let other_occurrence = declaration
+        .parent()
+        .unwrap()
+        .child(DefinitionKind::Method, "defaulted", 1)
+        .unwrap();
+    assert!(matches!(
+        fixture.checked.authored_native(&other_occurrence, &cancel),
+        Err(SourceInputError::InvalidModule(_))
+    ));
+}
+
+#[test]
+fn closed_provider_types_use_the_checked_nominal_environment() {
+    let fixture = Fixture::new();
+    let cancel = CancellationToken::default();
+    assert_eq!(
+        fixture
+            .checked
+            .validate_provider_type(&fixture.receiver(), &cancel),
+        Ok(())
+    );
+    let bounded = fixture.id(DefinitionKind::Struct, "Bounded");
+    let invalid = Ty::Struct(fixture.nominal(bounded, vec![Ty::Builtin(BuiltinType::Bool)]));
+    assert_eq!(
+        fixture.checked.validate_provider_type(&invalid, &cancel),
+        Err(DefinitionReferenceError::InvalidContract)
+    );
+    cancel.cancel();
+    assert_eq!(
+        fixture
+            .checked
+            .validate_provider_type(&fixture.receiver(), &cancel),
+        Err(DefinitionReferenceError::Cancelled)
+    );
 }
 
 #[test]
 fn nominal_contracts_require_exact_arity_category_and_recursive_applications() {
     let fixture = Fixture::new();
-    assert!(
-        fixture
-            .diagnostics(fixture.contract(fixture.receiver()))
-            .is_empty()
-    );
+    assert!(fixture.prove(fixture.contract(fixture.receiver())).is_ok());
     let native_receiver = Ty::NativeObject(fixture.nominal(
         fixture.native.clone(),
         vec![Ty::Struct(fixture.nominal(fixture.good.clone(), vec![]))],
     ));
-    let diagnostics = fixture.diagnostics(fixture.contract(native_receiver));
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let proof = fixture.prove(fixture.contract(native_receiver));
+    assert!(proof.is_ok(), "{proof:?}");
     let missing = Ty::Struct(fixture.nominal(fixture.box_id.clone(), vec![]));
     let nested = Ty::Struct(fixture.nominal(
         fixture.box_id.clone(),
@@ -218,12 +285,10 @@ fn nominal_contracts_require_exact_arity_category_and_recursive_applications() {
         ),
         ("malformed nested application", nested),
     ] {
-        let diagnostics = fixture.diagnostics(fixture.contract(receiver));
+        let proof = fixture.prove(fixture.contract(receiver));
         assert!(
-            diagnostics
-                .iter()
-                .any(|kind| matches!(kind, DiagnosticKind::InvalidNativeSignature { .. })),
-            "{name}: {diagnostics:?}"
+            matches!(proof, Err(NativeProofError::InvalidApplication(_))),
+            "{name}: {proof:?}"
         );
     }
 }
@@ -233,53 +298,54 @@ fn supplied_contract_types_retain_binder_scope_and_declared_bounds() {
     let fixture = Fixture::new();
     let check = fixture.id(DefinitionKind::Function, "check");
     let parameter = Ty::Parameter {
-        owner: check.clone(),
+        owner: (&check).into(),
         position: 0,
     };
     let generic_receiver =
         Ty::Struct(fixture.nominal(fixture.box_id.clone(), vec![parameter.clone()]));
-    assert!(
-        fixture
-            .diagnostics(fixture.contract(generic_receiver))
-            .is_empty()
-    );
+    assert!(fixture.prove(fixture.contract(generic_receiver)).is_ok());
     let bounded_method = fixture.member(fixture.read.clone(), DefinitionKind::Method, "bounded");
     let good = Ty::Struct(fixture.nominal(fixture.good.clone(), vec![]));
     let mut method_contract = fixture.contract(fixture.receiver());
     method_contract.callable_requirements[0].member = bounded_method.clone();
     for arguments in [vec![good.clone()], vec![parameter], vec![]] {
         method_contract.callable_requirements[0].arguments = arguments;
-        let diagnostics = fixture.diagnostics(method_contract.clone());
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let proof = fixture.prove(method_contract.clone());
+        assert!(proof.is_ok(), "{proof:?}");
     }
+    method_contract.callable_requirements[0].arguments = vec![good.clone(), good.clone()];
+    assert!(matches!(
+        fixture.prove(method_contract.clone()),
+        Err(NativeProofError::InvalidApplication(_))
+    ));
     method_contract.callable_requirements[0].arguments = vec![Ty::Builtin(BuiltinType::Bool)];
-    let diagnostics = fixture.diagnostics(method_contract);
+    let proof = fixture.prove(method_contract);
     assert!(
-        diagnostics
-            .iter()
+        diagnostic_kinds(&proof)
+            .into_iter()
             .any(|kind| matches!(kind, DiagnosticKind::GenericBoundNotSatisfied { .. })),
-        "{diagnostics:?}"
+        "{proof:?}"
     );
 
-    let diagnostics = fixture.diagnostics(fixture.contract(good.clone()));
+    let proof = fixture.prove(fixture.contract(good.clone()));
     assert!(
-        diagnostics
-            .iter()
+        diagnostic_kinds(&proof)
+            .into_iter()
             .any(|kind| matches!(kind, DiagnosticKind::GenericBoundNotSatisfied { .. })),
-        "{diagnostics:?}"
+        "{proof:?}"
     );
     for (name, receiver) in [
         (
             "out of range binder",
             Ty::Parameter {
-                owner: check,
+                owner: check.into(),
                 position: 1,
             },
         ),
         (
             "foreign method binder",
             Ty::Parameter {
-                owner: bounded_method,
+                owner: bounded_method.into(),
                 position: 0,
             },
         ),
@@ -295,12 +361,10 @@ fn supplied_contract_types_retain_binder_scope_and_declared_bounds() {
             )),
         ),
     ] {
-        let diagnostics = fixture.diagnostics(fixture.contract(receiver));
+        let proof = fixture.prove(fixture.contract(receiver));
         assert!(
-            diagnostics
-                .iter()
-                .any(|kind| matches!(kind, DiagnosticKind::InvalidNativeSignature { .. })),
-            "{name}: {diagnostics:?}"
+            matches!(proof, Err(NativeProofError::InvalidApplication(_))),
+            "{name}: {proof:?}"
         );
     }
 }
@@ -313,7 +377,7 @@ fn projections_check_interface_and_member_applications_without_reinterpreting_ou
     let good = Ty::Struct(fixture.nominal(fixture.good.clone(), vec![]));
     let projection = Ty::Projection {
         receiver: Box::new(Ty::Parameter {
-            owner: fixture.id(DefinitionKind::Function, "check"),
+            owner: fixture.id(DefinitionKind::Function, "check").into(),
             position: 0,
         }),
         interface: Box::new(fixture.nominal(family.clone(), vec![good.clone()])),
@@ -321,8 +385,8 @@ fn projections_check_interface_and_member_applications_without_reinterpreting_ou
         arguments: vec![good.clone()],
     };
     let receiver = |ty| Ty::Struct(fixture.nominal(fixture.box_id.clone(), vec![ty]));
-    let diagnostics = fixture.diagnostics(fixture.contract(receiver(projection.clone())));
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let proof = fixture.prove(fixture.contract(receiver(projection.clone())));
+    assert!(proof.is_ok(), "{proof:?}");
     let mut output_binding = fixture.contract(fixture.receiver());
     output_binding.callable_requirements[0]
         .interface
@@ -331,8 +395,8 @@ fn projections_check_interface_and_member_applications_without_reinterpreting_ou
             fixture.member(fixture.read.clone(), DefinitionKind::AssociatedType, "Item"),
             good,
         );
-    let diagnostics = fixture.diagnostics(output_binding.clone());
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let proof = fixture.prove(output_binding.clone());
+    assert!(proof.is_ok(), "{proof:?}");
     for (name, interface_count, member_count, wrong_member) in [
         ("missing trait argument", 0, 1, false),
         ("extra trait argument", 2, 1, false),
@@ -357,12 +421,10 @@ fn projections_check_interface_and_member_applications_without_reinterpreting_ou
         if wrong_member {
             *member = fixture.member(family.clone(), DefinitionKind::Method, "read");
         }
-        let diagnostics = fixture.diagnostics(fixture.contract(receiver(malformed)));
+        let proof = fixture.prove(fixture.contract(receiver(malformed)));
         assert!(
-            diagnostics
-                .iter()
-                .any(|kind| matches!(kind, DiagnosticKind::InvalidNativeSignature { .. })),
-            "{name}: {diagnostics:?}"
+            matches!(proof, Err(NativeProofError::InvalidApplication(_))),
+            "{name}: {proof:?}"
         );
     }
     let mut invalid_trait_bound = projection.clone();
@@ -370,24 +432,24 @@ fn projections_check_interface_and_member_applications_without_reinterpreting_ou
         unreachable!()
     };
     interface.arguments[0] = Ty::Builtin(BuiltinType::Bool);
-    let diagnostics = fixture.diagnostics(fixture.contract(receiver(invalid_trait_bound)));
+    let proof = fixture.prove(fixture.contract(receiver(invalid_trait_bound)));
     assert!(
-        diagnostics
-            .iter()
+        diagnostic_kinds(&proof)
+            .into_iter()
             .any(|kind| matches!(kind, DiagnosticKind::GenericBoundNotSatisfied { .. })),
-        "{diagnostics:?}"
+        "{proof:?}"
     );
     let mut invalid_family_bound = projection;
     let Ty::Projection { arguments, .. } = &mut invalid_family_bound else {
         unreachable!()
     };
     arguments[0] = Ty::Builtin(BuiltinType::Bool);
-    let diagnostics = fixture.diagnostics(fixture.contract(receiver(invalid_family_bound)));
+    let proof = fixture.prove(fixture.contract(receiver(invalid_family_bound)));
     assert!(
-        diagnostics
-            .iter()
+        diagnostic_kinds(&proof)
+            .into_iter()
             .any(|kind| matches!(kind, DiagnosticKind::InvalidAssociatedType { .. })),
-        "{diagnostics:?}"
+        "{proof:?}"
     );
     let malformed_output = Ty::Struct(fixture.nominal(fixture.box_id.clone(), vec![]));
     *output_binding.callable_requirements[0]
@@ -396,12 +458,10 @@ fn projections_check_interface_and_member_applications_without_reinterpreting_ou
         .values_mut()
         .next()
         .unwrap() = malformed_output;
-    let diagnostics = fixture.diagnostics(output_binding);
+    let proof = fixture.prove(output_binding);
     assert!(
-        diagnostics
-            .iter()
-            .any(|kind| matches!(kind, DiagnosticKind::InvalidNativeSignature { .. })),
-        "{diagnostics:?}"
+        matches!(proof, Err(NativeProofError::InvalidApplication(_))),
+        "{proof:?}"
     );
 }
 
@@ -413,7 +473,7 @@ fn projected_receivers_use_declared_output_bounds_with_exact_substitutions() {
     let value = fixture.member(producer.clone(), DefinitionKind::AssociatedType, "Value");
     let mut contract = fixture.contract(Ty::Projection {
         receiver: Box::new(Ty::Parameter {
-            owner: fixture.id(DefinitionKind::Function, "projected"),
+            owner: fixture.id(DefinitionKind::Function, "projected").into(),
             position: 0,
         }),
         interface: Box::new(fixture.nominal(producer.clone(), vec![good.clone()])),
@@ -427,35 +487,33 @@ fn projected_receivers_use_declared_output_bounds_with_exact_substitutions() {
             fixture.member(fixture.read.clone(), DefinitionKind::AssociatedType, "Item"),
             Ty::Tuple(vec![good.clone(), good]),
         );
-    let diagnostics = fixture.diagnostics_for("projected", contract.clone());
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let proof = fixture.prove_for("projected", contract.clone());
+    assert!(proof.is_ok(), "{proof:?}");
     for name in ["Unbounded", "Wrong"] {
         let mut invalid = contract.clone();
         let Ty::Projection { member, .. } = &mut invalid.callable_requirements[0].receiver else {
             unreachable!()
         };
         *member = fixture.member(producer.clone(), DefinitionKind::AssociatedType, name);
-        let diagnostics = fixture.diagnostics_for("projected", invalid);
+        let proof = fixture.prove_for("projected", invalid);
         assert!(
-            diagnostics
-                .iter()
+            diagnostic_kinds(&proof)
+                .into_iter()
                 .any(|kind| matches!(kind, DiagnosticKind::GenericBoundNotSatisfied { .. })),
-            "{name}: {diagnostics:?}"
+            "{name}: {proof:?}"
         );
     }
     let Ty::Projection { receiver, .. } = &mut contract.callable_requirements[0].receiver else {
         unreachable!()
     };
     **receiver = Ty::Parameter {
-        owner: fixture.id(DefinitionKind::Function, "check"),
+        owner: fixture.id(DefinitionKind::Function, "check").into(),
         position: 0,
     };
-    let diagnostics = fixture.diagnostics(contract);
+    let proof = fixture.prove(contract);
     assert!(
-        diagnostics
-            .iter()
-            .any(|kind| matches!(kind, DiagnosticKind::InvalidNativeSignature { .. })),
-        "{diagnostics:?}"
+        matches!(proof, Err(NativeProofError::InvalidApplication(_))),
+        "{proof:?}"
     );
 }
 
@@ -469,7 +527,7 @@ fn native_trait_contracts_require_written_self_bounds() {
             interface: fixture.nominal(
                 owner.clone(),
                 vec![Ty::Parameter {
-                    owner: owner.clone(),
+                    owner: (&owner).into(),
                     position: 0,
                 }],
             ),
@@ -479,79 +537,90 @@ fn native_trait_contracts_require_written_self_bounds() {
         concrete_result: None,
     };
     let target = fixture.member(owner.clone(), DefinitionKind::Method, "defaulted");
-    let diagnostics = fixture.diagnostics_at(target.clone(), contract.clone());
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let proof = fixture.prove_at(target.clone(), contract.clone());
+    assert!(proof.is_ok(), "{proof:?}");
+
+    // The opaque proof-local Self binder is not an authored parameter.
+    let mut forged_self = contract.clone();
+    forged_self.callable_requirements[0].receiver = Ty::Parameter {
+        owner: (&owner).into(),
+        position: 1,
+    };
+    assert!(matches!(
+        fixture.prove_at(target.clone(), forged_self),
+        Err(NativeProofError::InvalidApplication(_))
+    ));
 
     let unbounded = fixture.member(owner.clone(), DefinitionKind::Method, "unbounded");
-    let diagnostics = fixture.diagnostics_at(unbounded, contract.clone());
+    let proof = fixture.prove_at(unbounded, contract.clone());
     assert!(
-        matches!(diagnostics.as_slice(), [DiagnosticKind::GenericBoundNotSatisfied { trait_name, .. }] if trait_name.starts_with("NativeRead")),
-        "{diagnostics:?}"
+        matches!(diagnostic_kinds(&proof).as_slice(), [DiagnosticKind::GenericBoundNotSatisfied { trait_name, .. }] if trait_name.starts_with("NativeRead")),
+        "{proof:?}"
     );
 
     let other = fixture.id(DefinitionKind::Trait, "Other");
     let mut unrelated = contract;
     unrelated.callable_requirements[0].interface = fixture.nominal(other.clone(), vec![]);
     unrelated.callable_requirements[0].member = fixture.member(other, DefinitionKind::Method, "op");
-    let diagnostics = fixture.diagnostics_at(target.clone(), unrelated.clone());
+    let proof = fixture.prove_at(target.clone(), unrelated.clone());
     assert!(
-        matches!(diagnostics.as_slice(), [DiagnosticKind::GenericBoundNotSatisfied { trait_name, .. }] if trait_name == "Other"),
-        "{diagnostics:?}"
+        matches!(diagnostic_kinds(&proof).as_slice(), [DiagnosticKind::GenericBoundNotSatisfied { trait_name, .. }] if trait_name == "Other"),
+        "{proof:?}"
     );
 
     let result = Requirements {
         callable_requirements: vec![],
         concrete_result: Some(Ty::SelfType(owner.clone())),
     };
-    let diagnostics = fixture.diagnostics_at(
+    let proof = fixture.prove_at(
         fixture.member(owner.clone(), DefinitionKind::Method, "produce"),
         result,
     );
     assert!(
-        matches!(diagnostics.as_slice(), [DiagnosticKind::GenericBoundNotSatisfied { trait_name, .. }] if trait_name == "Other"),
-        "{diagnostics:?}"
+        matches!(diagnostic_kinds(&proof).as_slice(), [DiagnosticKind::GenericBoundNotSatisfied { trait_name, .. }] if trait_name == "Other"),
+        "{proof:?}"
     );
 
     let mut method_bound = fixture.contract(fixture.receiver());
     method_bound.callable_requirements[0].member =
         fixture.member(fixture.read.clone(), DefinitionKind::Method, "bounded");
     method_bound.callable_requirements[0].arguments = vec![Ty::SelfType(owner)];
-    let diagnostics = fixture.diagnostics_at(target, method_bound);
+    let proof = fixture.prove_at(target, method_bound);
     assert!(
-        matches!(diagnostics.as_slice(), [DiagnosticKind::GenericBoundNotSatisfied { trait_name, .. }] if trait_name == "Marker"),
-        "{diagnostics:?}"
+        matches!(diagnostic_kinds(&proof).as_slice(), [DiagnosticKind::GenericBoundNotSatisfied { trait_name, .. }] if trait_name == "Marker"),
+        "{proof:?}"
     );
 
     let derived = fixture.id(DefinitionKind::Trait, "DerivedRead");
     unrelated.callable_requirements[0].receiver = Ty::SelfType(derived.clone());
-    let diagnostics = fixture.diagnostics_at(
+    let proof = fixture.prove_at(
         fixture.member(derived.clone(), DefinitionKind::Method, "defaulted"),
         unrelated,
     );
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let diagnostics = fixture.diagnostics_at(
+    assert!(proof.is_ok(), "{proof:?}");
+    let proof = fixture.prove_at(
         fixture.member(derived.clone(), DefinitionKind::Method, "produce"),
         Requirements {
             callable_requirements: vec![],
             concrete_result: Some(Ty::SelfType(derived)),
         },
     );
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(proof.is_ok(), "{proof:?}");
 }
 
 #[test]
 fn concrete_results_use_the_same_recursive_nominal_validation() {
     let fixture = Fixture::new();
-    let diagnostics = fixture.diagnostics_for(
+    let proof = fixture.prove_for(
         "produce",
         Requirements {
             callable_requirements: vec![],
             concrete_result: Some(fixture.receiver()),
         },
     );
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(proof.is_ok(), "{proof:?}");
     let malformed = Ty::Struct(fixture.nominal(fixture.box_id.clone(), vec![]));
-    let diagnostics = fixture.diagnostics_for(
+    let proof = fixture.prove_for(
         "produce",
         Requirements {
             callable_requirements: vec![],
@@ -559,9 +628,7 @@ fn concrete_results_use_the_same_recursive_nominal_validation() {
         },
     );
     assert!(
-        diagnostics
-            .iter()
-            .any(|kind| matches!(kind, DiagnosticKind::InvalidNativeSignature { .. })),
-        "{diagnostics:?}"
+        matches!(proof, Err(NativeProofError::InvalidApplication(_))),
+        "{proof:?}"
     );
 }

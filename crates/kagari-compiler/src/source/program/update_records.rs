@@ -1,8 +1,10 @@
 //! Static expression evidence and explicit authored ownership before optimization.
 
 use crate::source::{
+    admission::CheckedCompilation,
     lower::{MirLoweringError, instances::MirLoweringOptions, module_contract, optimize_module},
     program::update_source,
+    provenance::update::{FactKind, SourceBodyKind, SourceEvidence, SourceFact, TokenRange},
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -20,10 +22,6 @@ use kagari_contract::{
         CanonicalOperand, SourceRecord, SourceToken, StaticInitializer, UpdateEvidence,
         limits::MAX_NESTED,
     },
-};
-use kagari_hir::{
-    compile_input::program::CheckedCompilation,
-    update_source::{FactKind, SourceBodyKind, SourceEvidence, SourceFact, TokenRange},
 };
 use kagari_mir::{function::MirModule, program::updates, verify::verify_mir};
 use std::collections::HashMap;

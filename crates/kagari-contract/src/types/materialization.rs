@@ -49,16 +49,16 @@ pub fn native(
     {
         return Err(invalid);
     }
-    let own = source
-        .function
-        .generic_params
-        .iter()
-        .filter(|parameter| parameter.owner == source.declaration)
-        .map(|parameter| GenericParam {
-            owner: origin.placement.clone(),
-            position: parameter.position,
-        })
-        .collect::<Vec<_>>();
+    let mut own = Vec::new();
+    for parameter in &source.function.generic_params {
+        let owner = parameter.owner.authored().ok_or(invalid)?;
+        if owner == &source.declaration {
+            own.push(GenericParam {
+                owner: (&origin.placement).into(),
+                position: parameter.position,
+            });
+        }
+    }
     let arguments = own.iter().map(GenericParam::as_type).collect::<Vec<_>>();
     let mut substitution =
         TypeSubstitution::for_owner(&interface.declaration, &interface.arguments);

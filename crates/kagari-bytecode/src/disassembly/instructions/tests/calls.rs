@@ -16,7 +16,7 @@ use kagari_contract::{
     ids::FunctionRef,
     native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
     standard::RuntimePrimitive,
-    types::ConcreteFunctionIdentity,
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
 };
 use kagari_types::{
     callable::{CallableImplementation, Signature},
@@ -227,7 +227,7 @@ fn shared_witness_tree_prints_every_nested_contract_fact_and_propagates_io_error
     let method = OperationWitness::SharedMethod(Box::new(SharedMethodWitness {
         constructions: vec![],
         requirement: fixture.requirement(),
-        implementation: ConcreteFunctionIdentity {
+        implementation: InterfaceTableApplication {
             declaration: fixture.table.clone(),
             arguments: vec![t()],
         },

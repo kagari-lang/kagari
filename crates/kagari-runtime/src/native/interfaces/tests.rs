@@ -322,7 +322,7 @@ fn shared_native_interfaces_keep_nested_script_trait_provenance() {
     );
     assert!(left_nested.validate_for(&runtime, &right).is_err());
     let parameter = GenericParam {
-        owner: shared.clone(),
+        owner: (&shared).into(),
         position: 0,
     };
     let script_argument = runtime

@@ -24,7 +24,7 @@ use kagari_runtime::{
 };
 
 use kagari_bytecode::{program::verify_program, verifier::BytecodeVerificationError};
-use kagari_contract::types::ConcreteFunctionIdentity;
+use kagari_contract::types::InterfaceTableApplication;
 
 use std::sync::{
     Arc,
@@ -210,14 +210,14 @@ fn dynamic_iterator_adapters_round_trip_and_reject_forged_tables() {
     for corruption in 0..5 {
         let mut forged = program.clone();
         let table = &mut forged.modules[owner].interface_tables[table];
-        let identity = ConcreteFunctionIdentity {
+        let application = InterfaceTableApplication {
             declaration: table.declaration.clone(),
             arguments: table.arguments.clone(),
         };
         let view = table.view.as_mut().unwrap();
         match corruption {
             0 => view.results.clear(),
-            1 => view.results[0].implementation = identity,
+            1 => view.results[0].implementation = application,
             2 => view.results.push(view.results[0].clone()),
             3 => view.interface.associated_types.clear(),
             _ => table.view = None,

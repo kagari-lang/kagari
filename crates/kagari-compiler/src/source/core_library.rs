@@ -1,8 +1,11 @@
 //! Verified authoring input for the immutable core sources bundled with this frontend.
-use crate::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
+use crate::{
+    bytecode::lower_program_to_bytecode,
+    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+};
 use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
 use kagari_core_source::{include_foundation, packaged_modules};
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
+use kagari_hir::analysis::AnalysisDatabase;
 use std::sync::LazyLock;
 
 /// Compile the packaged core in isolation, with no application inputs or Native providers.

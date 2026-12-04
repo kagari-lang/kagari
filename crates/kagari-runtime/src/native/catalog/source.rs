@@ -146,7 +146,7 @@ impl DeclarationCatalog {
                     .iter()
                     .enumerate()
                     .all(|(position, parameter)| {
-                        parameter.owner == id && parameter.position == position
+                        parameter.owner.authored() == Some(&id) && parameter.position == position
                     })
                 || !native_bounds_valid(
                     &implementation.bounds,

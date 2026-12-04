@@ -1,18 +1,7 @@
 //! Match executable provider evidence to authored, checked declarations.
 
 use super::AdmissionError;
-use crate::{
-    CheckedAnalysis, DiagnosticBuffer,
-    collections::{HashMap, HashSet},
-    compile_input::native::{authored_native, project_declared_signature, project_signature},
-    hir::item::{adt::NativeTypeDeclaration, function::FunctionImplementation},
-    resolver::resolved::ResolvedName,
-    typeck::{
-        GenericBounds,
-        native_contracts::{NativeContractCheck, trait_self_owner},
-    },
-    types::semantic::{lower_nominal_type, lower_type},
-};
+
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
@@ -21,6 +10,16 @@ use kagari_common::{
     },
 };
 use kagari_contract::native_import::foundation::FoundationNative;
+
+use kagari_hir::{
+    CheckedAnalysis,
+    collections::{HashMap, HashSet},
+    compile_input::native::AuthoredNative,
+    hir::item::{adt::NativeTypeDeclaration, function::FunctionImplementation},
+    resolver::resolved::ResolvedName,
+    typeck::{GenericBounds, native_contracts::NativeProofError},
+    types::semantic::{lower_nominal_type, lower_type},
+};
 use kagari_types::{
     declaration::{
         FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
@@ -30,7 +29,7 @@ use kagari_types::{
         verify::{DeclarationValidationError, type_definition_valid, validate_native_declarations},
     },
     language::binding::future_declaration,
-    ty::{GenericBound, substitution::TypeTransformError},
+    ty::{GenericBound, Ty, substitution::TypeTransformError},
     visibility::Visibility,
 };
 
@@ -385,11 +384,6 @@ fn match_callables(
     callables: Vec<NativeDeclaration>,
     cancel: &CancellationToken,
 ) -> Result<HashMap<DefinitionId, NativeDeclaration>, AdmissionError> {
-    let check = NativeContractCheck {
-        declarations: &module.declarations,
-        catalog: &module.aggregates,
-        cancel,
-    };
     let mut result = HashMap::default();
     for mut native in callables {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
@@ -399,13 +393,8 @@ fn match_callables(
                 "reserved Native binding cannot take provider evidence",
             ));
         }
-        let (header, typed) = authored_native(
-            &module.lowered,
-            &module.declarations,
-            module.signatures.facts(),
-            id,
-        )?;
-        let expected = project_declared_signature(id, typed, cancel)?;
+        let authored = module.authored_native(id, cancel)?;
+        let expected = authored.declared_signature(cancel)?;
         if native.function
             != (FnDecl {
                 host_policy: native.function.host_policy.clone(),
@@ -417,34 +406,11 @@ fn match_callables(
                 "Native declaration and provider signature disagree",
             ));
         }
-        let mut diagnostics = DiagnosticBuffer::default();
-        check.validate(
-            typed,
-            trait_self_owner(check.declarations, header.id, check.catalog),
-            &native.callable_requirements,
-            native.concrete_result.as_ref(),
-            header.origin.diagnostic_span(),
-            &mut diagnostics,
-        );
-        cancel.check().map_err(|_| AdmissionError::Cancelled)?;
-        if !diagnostics.is_empty() {
-            return Err(AdmissionError::InvalidModule(
-                "Native callable requirements or concrete result are not proven",
-            ));
-        }
-        let checked_body =
-            module
-                .typed
-                .signatures()
-                .function(header.id)
-                .ok_or(AdmissionError::InvalidModule(
-                    "missing normalized Native signature",
-                ))?;
-        let abi = project_signature(module, id, header, checked_body, cancel)?;
+        validate_callable_proofs(&authored, &native, cancel)?;
         let abi = FnDecl {
             host_policy: native.function.host_policy.clone(),
             method_policy: native.function.method_policy,
-            ..abi
+            ..authored.normalized_signature(cancel)?
         };
         if abi != native.function {
             native.function = abi;
@@ -454,7 +420,7 @@ fn match_callables(
     }
     for function in &module.lowered.module.functions {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
-        if !matches!(function.implementation, FunctionImplementation::Native(_)) {
+        if !matches!(function.implementation, FunctionImplementation::Native) {
             continue;
         }
         let id = module
@@ -463,29 +429,76 @@ fn match_callables(
             .ok_or(AdmissionError::InvalidModule(
                 "missing authored Native identity",
             ))?;
-        // These owner-local operations have an independent Runtime contract, not
-        // provider evidence or a source-bundle exemption.
         if let Some(reserved) = FoundationNative::for_id(id) {
-            let typed = module.typed.signatures().function(function.id).ok_or(
-                AdmissionError::InvalidModule("missing normalized Native signature"),
-            )?;
-            let declaration = NativeDeclaration {
-                declaration: id.clone(),
-                function: project_signature(module, id, function, typed, cancel)?,
-                path_operation: None,
-                concrete_result: None,
-                callable_requirements: Vec::new(),
-            };
-            if function.visibility != Visibility::Private
-                || !reserved.declaration_matches(&declaration)
-            {
-                return Err(AdmissionError::InvalidModule(
-                    "reserved Native declaration and runtime ABI disagree",
-                ));
-            }
+            validate_foundation_native(module, id, reserved, cancel)?;
         } else if !result.contains_key(id) {
             return Err(AdmissionError::MissingNativeEvidence(id.clone()));
         }
     }
     Ok(result)
+}
+
+fn validate_callable_proofs(
+    authored: &AuthoredNative<'_>,
+    native: &NativeDeclaration,
+    cancel: &CancellationToken,
+) -> Result<(), AdmissionError> {
+    cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+    if native.callable_requirements.is_empty() && native.concrete_result.is_none() {
+        return Ok(());
+    }
+    let proofs = authored.proofs(cancel).map_err(invalid_proof)?;
+    for required in &native.callable_requirements {
+        proofs
+            .prove_operation(
+                &required.receiver,
+                &Ty::Trait(required.interface.clone()),
+                &required.member,
+                &required.arguments,
+            )
+            .map_err(invalid_proof)?;
+    }
+    if let Some(result) = &native.concrete_result {
+        proofs
+            .prove_concrete_result(result)
+            .map_err(invalid_proof)?;
+    }
+    cancel.check().map_err(|_| AdmissionError::Cancelled)
+}
+
+fn invalid_proof(error: NativeProofError) -> AdmissionError {
+    match error {
+        NativeProofError::Cancelled => AdmissionError::Cancelled,
+        NativeProofError::LimitExceeded
+        | NativeProofError::InvalidApplication(_)
+        | NativeProofError::Unsatisfied(_) => AdmissionError::InvalidModule(
+            "Native callable requirements or concrete result are not proven",
+        ),
+    }
+}
+
+fn validate_foundation_native(
+    module: &CheckedAnalysis,
+    id: &DefinitionId,
+    reserved: FoundationNative,
+    cancel: &CancellationToken,
+) -> Result<(), AdmissionError> {
+    // A reserved name alone grants nothing. Compare the actual checked source
+    // signature with the independent runtime contract, even for packaged source.
+    let authored = module.authored_native(id, cancel)?;
+    let declaration = NativeDeclaration {
+        declaration: id.clone(),
+        function: authored.normalized_signature(cancel)?,
+        path_operation: None,
+        concrete_result: None,
+        callable_requirements: Vec::new(),
+    };
+    if authored.header().visibility != Visibility::Private
+        || !reserved.declaration_matches(&declaration)
+    {
+        return Err(AdmissionError::InvalidModule(
+            "reserved Native declaration and runtime ABI disagree",
+        ));
+    }
+    Ok(())
 }

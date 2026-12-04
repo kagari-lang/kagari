@@ -242,28 +242,15 @@ impl AnalysisDatabase {
         cancel: &CancellationToken,
     ) -> Result<HashMap<FileId, Arc<FileAnalysis>>, AnalysisError> {
         let shared_valid = signature_snapshot.shared_inputs_valid();
-        let signatures = signature_snapshot
-            .files
-            .iter()
-            .map(|(id, file)| {
-                (
-                    *id,
-                    (
-                        file.prepared.lowered.source.clone(),
-                        file.declaration.parsed.clone(),
-                        file.prepared.clone(),
-                    ),
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-        let mut environments = signature_snapshot.body_environments(self.const_limits, cancel)?;
+        let mut environments =
+            signature_snapshot.body_environments(None, self.const_limits, cancel)?;
         let mut files = HashMap::default();
-        for (id, (file, parsed, prepared)) in signatures {
+        for (id, file) in signature_snapshot.files.iter() {
             cancel.check()?;
-            let environment = environments.remove(&id).expect("prepared body environment");
+            let environment = environments.remove(id).expect("prepared body environment");
             let result = analyze_parsed(
-                prepared,
-                &parsed,
+                &file.prepared,
+                &file.declaration.parsed,
                 AnalysisPolicy {
                     const_limits: self.const_limits,
                     max_semantic_diagnostics: self.max_semantic_diagnostics,
@@ -273,11 +260,11 @@ impl AnalysisDatabase {
             )?;
             let analysis = Arc::new(FileAnalysis {
                 shared_valid,
-                source: file,
-                parsed,
+                source: file.prepared.lowered.source.clone(),
+                parsed: file.declaration.parsed.clone(),
                 result,
             });
-            files.insert(id, analysis);
+            files.insert(*id, analysis);
         }
         Ok(files)
     }

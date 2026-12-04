@@ -13,7 +13,7 @@ use kagari_contract::{
     native_import::{NativeImport, callables::NativeCallableApplication},
     slots::SemanticSlots,
     statics::StaticDescriptor,
-    types::{ConcreteFunctionIdentity, ModuleContract},
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
 };
 use kagari_types::{declaration::TypeDeclaration, ty::NominalTy};
 use serde::{Deserialize, Serialize};
@@ -32,7 +32,7 @@ pub struct MirModule {
     pub native_targets: Vec<NativeImport>,
     /// Concrete interface demands, including inherited views that need no
     /// source allocation instruction of their own.
-    pub interface_instances: Vec<ConcreteFunctionIdentity>,
+    pub interface_instances: Vec<InterfaceTableApplication>,
     pub external_types: Vec<TypeDeclaration>,
     pub dependencies: Vec<ModuleIdentity>,
     pub structures: Vec<StructLayout>,

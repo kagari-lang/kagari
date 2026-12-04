@@ -9,6 +9,8 @@ use crate::{
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 
+pub(crate) const HASH_METHOD: &str = "hash";
+
 pub(super) fn required_method(
     method: &FnDecl,
     name: &str,
@@ -72,7 +74,7 @@ fn check(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
         "Try" | "Neg" | "Not" | "Default" | "Debug" | "Display" | "Hash" | "FromStr"
     );
     let param = GenericParam {
-        owner: owner.clone(),
+        owner: owner.into(),
         position: 0,
     };
     let argument = param.as_type();
@@ -167,7 +169,11 @@ fn check(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
         );
     }
     let (selector, params, result) = match name {
-        "Hash" => ("hash", vec![("self", this)], Ty::Builtin(BuiltinType::I64)),
+        "Hash" => (
+            HASH_METHOD,
+            vec![("self", this)],
+            Ty::Builtin(BuiltinType::I64),
+        ),
         "Debug" => (
             "debug",
             vec![("self", this)],

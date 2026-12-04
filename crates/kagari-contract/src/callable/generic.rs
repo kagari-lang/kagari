@@ -4,7 +4,10 @@ use crate::types::identity::last_segment;
 use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_types::{
     declaration::verify::{native_bounds_valid, types_in_scope},
-    ty::{GenericBound, GenericParam, Ty},
+    ty::{
+        GenericBound, GenericParam, Ty,
+        binder::{BinderOwner, TupleBinderRole},
+    },
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,20 +17,33 @@ pub struct GenericBody {
 }
 
 impl GenericBody {
+    /// Check binder scope, not generated-body authority. Adapter and wrapper
+    /// verification must independently establish the exact tuple owner.
     pub fn valid(&self, identity: &ConcreteFunctionIdentity, cancel: &CancellationToken) -> bool {
-        !self.parameters.is_empty()
-            && self
-                .parameters
-                .iter()
-                .enumerate()
-                .all(|(position, parameter)| {
-                    (parameter.owner).contains(&identity.declaration)
-                        && last_segment(&parameter.owner).is_some_and(|part| {
-                            matches!(part.kind, DefinitionKind::Function | DefinitionKind::Method)
-                        })
-                        && parameter.position == position
-                })
-            && native_bounds_valid(&self.bounds, &self.parameters, cancel)
+        let Some(first) = self.parameters.first() else {
+            return false;
+        };
+        let owners_valid = match &first.owner {
+            BinderOwner::Authored(_) => self.parameters.iter().enumerate().all(|(index, param)| {
+                param.position == index
+                    && param.owner.authored().is_some_and(|owner| {
+                        owner.contains(&identity.declaration)
+                            && last_segment(owner).is_some_and(|part| {
+                                matches!(
+                                    part.kind,
+                                    DefinitionKind::Function | DefinitionKind::Method
+                                )
+                            })
+                    })
+            }),
+            BinderOwner::Tuple(tuple) => {
+                tuple.module == *identity.declaration.module()
+                    && !matches!(tuple.role, TupleBinderRole::Table)
+                    && identity.arguments.is_empty()
+                    && tuple_parameters_match(&self.parameters, &first.owner)
+            }
+        };
+        owners_valid && native_bounds_valid(&self.bounds, &self.parameters, cancel)
     }
 
     pub fn types_valid<'a>(
@@ -37,6 +53,15 @@ impl GenericBody {
     ) -> bool {
         types_in_scope(types, &self.parameters, cancel)
     }
+}
+
+pub(crate) fn tuple_parameters_match(parameters: &[GenericParam], owner: &BinderOwner) -> bool {
+    matches!(owner, BinderOwner::Tuple(tuple) if tuple.arity as usize == parameters.len())
+        && owner.within_limits()
+        && parameters
+            .iter()
+            .enumerate()
+            .all(|(position, param)| param.owner == *owner && param.position == position)
 }
 
 mod references;

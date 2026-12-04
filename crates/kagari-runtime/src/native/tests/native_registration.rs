@@ -270,8 +270,12 @@ fn generic_receiver_groups_emit_independent_impl_binders() {
         second.generic_params[0].as_type()
     );
     let write_method = &second.methods[0];
-    let method_id = ModuleDecl::method_id(&second.generic_params[0].owner, "write").unwrap();
-    assert_eq!(write_method.generic_params[1].owner, method_id);
+    let implementation = second.generic_params[0].owner.authored().unwrap();
+    let method_id = ModuleDecl::method_id(implementation, "write").unwrap();
+    assert_eq!(
+        write_method.generic_params[1].owner.authored(),
+        Some(&method_id)
+    );
     assert_eq!(
         write_method.params[2].ty,
         write_method.generic_params[1].as_type()

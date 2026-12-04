@@ -9,7 +9,7 @@ use crate::{
         witness::OperationWitness,
     },
     native_import::NativeImport,
-    types::ConcreteFunctionIdentity,
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     updates::{
         admission::nested,
         limits::{Budget, UpdateError},
@@ -118,6 +118,12 @@ impl LeafShape for Signature {
 }
 
 impl LeafShape for ConcreteFunctionIdentity {
+    fn check_leaf(&self, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
+        types(&self.arguments, budget)
+    }
+}
+
+impl LeafShape for InterfaceTableApplication {
     fn check_leaf(&self, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
         types(&self.arguments, budget)
     }

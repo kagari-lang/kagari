@@ -1,4 +1,8 @@
 //! Pair checked physical source with immutable compiler-captured declaration anchors.
+use crate::source::{
+    admission::CheckedCompilation,
+    provenance::{collect_authored_sources, update::SourceBodyKind},
+};
 use kagari_bytecode::{
     artifact::ArtifactFingerprint,
     program::verified::VerifiedBytecodeProgram,
@@ -11,10 +15,6 @@ use kagari_common::{
 use kagari_contract::source::{
     AuthoredDeclaration, AuthoredKind, SourceDocument, SourcePackage, checked_text_fingerprint,
     manifest::{SourceDocumentAnchor, SourceManifest},
-};
-use kagari_hir::{
-    compile_input::program::CheckedCompilation, source_inspection::collect_authored_sources,
-    update_source::SourceBodyKind,
 };
 
 mod correspondence;

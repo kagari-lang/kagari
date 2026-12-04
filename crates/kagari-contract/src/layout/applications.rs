@@ -17,7 +17,7 @@ fn parameters(owner: &DefinitionId, arguments: &[Ty]) -> Option<Vec<GenericParam
         .enumerate()
         .map(|(position, ty)| {
             let parameter = GenericParam {
-                owner: owner.clone(),
+                owner: owner.into(),
                 position,
             };
             (parameter.as_type() == *ty).then_some(parameter)

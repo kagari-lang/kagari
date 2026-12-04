@@ -9,7 +9,7 @@ use crate::{
     },
     native_import::callables::normalize_requirement,
     types::{
-        ConcreteFunctionIdentity,
+        InterfaceTableApplication,
         proofs::{ProofCatalog, satisfies},
     },
 };
@@ -78,7 +78,7 @@ impl ProofCatalog<'_> {
     pub(super) fn selected_construction_bounds(
         &self,
         requirement: &ConstructionRequirement,
-        implementation: &ConcreteFunctionIdentity,
+        implementation: &InterfaceTableApplication,
         assumptions: &[GenericBound],
         cancel: &CancellationToken,
     ) -> Result<Option<Vec<GenericBound>>, TypeTransformError> {

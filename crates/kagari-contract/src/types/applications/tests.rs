@@ -22,7 +22,7 @@ fn declaration() -> (DefinitionId, TraitDef) {
         conversion_adapter: None,
         name: "Read".into(),
         generic_params: vec![GenericParam {
-            owner: id.clone(),
+            owner: (&id).into(),
             position: 0,
         }],
         associated_types: vec![AssociatedTypeDef {
@@ -90,7 +90,7 @@ fn projections_check_trait_arguments_member_identity_and_family_arity() {
     record.associated_types[0]
         .generic_params
         .push(GenericParam {
-            owner: member.clone(),
+            owner: (&member).into(),
             position: 0,
         });
     let cancel = CancellationToken::default();
@@ -213,7 +213,7 @@ fn native_storage_applications_require_the_actual_owner_and_declared_arity() {
         name: "Buffer".into(),
         kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
         generic_params: vec![GenericParam {
-            owner: id.clone(),
+            owner: (&id).into(),
             position: 0,
         }],
         bounds: vec![],

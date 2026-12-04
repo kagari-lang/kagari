@@ -1,6 +1,7 @@
 use super::*;
 use crate::test_support::{bytecode::load_bytecode, native::program::ProgramFixture};
 use crate::{
+    error::RuntimeErrorKind,
     execution::roots::ExecutionRoots,
     execution_metadata::managed::sources::MetadataSource,
     frame::types::{EnvironmentRecord, TypeEnvironment, operations::OperationBindings},
@@ -16,12 +17,18 @@ use kagari_contract::{callable::generic::GenericBody, types::PublicItem};
 use kagari_types::declaration::{TypeDef, TypeDefKind};
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{GenericParam, NominalTy},
+    ty::{
+        GenericParam, NominalTy,
+        binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
+    },
 };
 use std::thread;
 
 fn binder(owner: DefinitionId) -> GenericParam {
-    GenericParam { owner, position: 0 }
+    GenericParam {
+        owner: owner.into(),
+        position: 0,
+    }
 }
 
 fn binder_fixture(runtime: &mut Runtime) -> (ExecutableModule, [GenericParam; 2]) {
@@ -33,7 +40,7 @@ fn binder_fixture(runtime: &mut Runtime) -> (ExecutableModule, [GenericParam; 2]
         .iter()
         .map(|parameter| {
             PublicItem::Type(TypeDef {
-                name: parameter.owner.name().unwrap().into(),
+                name: parameter.owner.authored().unwrap().name().unwrap().into(),
                 kind: TypeDefKind::Struct,
                 generic_params: vec![parameter.clone()],
                 bounds: vec![],
@@ -100,7 +107,7 @@ fn scoped_frame_binders_preserve_parent_scope_after_runtime_drop() {
     drop((child, parent, owner, runtime));
     assert_eq!(retained.resolve(&expression).unwrap(), expected);
     let unbound = DefinitionId::root(ModuleIdentity::single_file("foreign.kgr")).unwrap();
-    assert!(retained.argument(&unbound, 0).is_none());
+    assert!(retained.argument(&unbound.into(), 0).is_none());
 }
 
 #[test]
@@ -130,6 +137,25 @@ fn environments_reject_duplicate_binders_and_foreign_publication_parents() {
     )
     .unwrap();
     assert!(child.include(Some(parent)).is_err());
+
+    let tuple = GenericParam {
+        owner: BinderOwner::Tuple(Box::new(TupleBinder {
+            module: owner.bytecode.identity.clone(),
+            protocol: TupleProtocol::PartialEq,
+            arity: 1,
+            role: TupleBinderRole::Helper,
+        })),
+        position: 0,
+    };
+    assert!(tuple.as_type().within_wire_limits());
+    let error = TypeBindings::new(
+        &owner,
+        vec![tuple],
+        vec![argument(&runtime, &owner, BuiltinType::I32)],
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
+    assert!(error.to_string().contains("unadmitted generic binder"));
 }
 
 #[test]

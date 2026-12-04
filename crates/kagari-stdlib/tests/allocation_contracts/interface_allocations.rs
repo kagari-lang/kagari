@@ -7,9 +7,12 @@ use kagari_bytecode::{
     module::CallableTarget,
 };
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
+use kagari_compiler::{
+    bytecode::lower_program_to_bytecode,
+    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+};
 use kagari_contract::callable::witness::OperationWitness;
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::{
     Runtime, RuntimeConfig,
     module::{ExecutableModule, InstalledProgram},

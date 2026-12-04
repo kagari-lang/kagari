@@ -87,7 +87,7 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
         let position = method.declaration.source_location().unwrap();
         assert_eq!(position.file, provider);
         if method.name == "native_read" {
-            assert!(matches!(method.default, Some(MethodDefault::Native(_))));
+            assert!(matches!(method.default, Some(MethodDefault::Native)));
         } else {
             assert!(matches!(method.default, Some(MethodDefault::Script)));
         }

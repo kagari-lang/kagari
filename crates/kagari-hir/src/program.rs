@@ -23,6 +23,7 @@ use {
         imports::{ModuleOrderError, SourceDeclRef, SourceUnit},
     },
     kagari_common::cancellation::CancellationToken,
+    std::ptr,
 };
 
 /// An error diagnostic paired with the source file revision that produced it.
@@ -115,7 +116,22 @@ impl CheckedProgram {
         Some((module, function))
     }
 
-    pub(crate) fn declares(&self, id: &DefinitionId) -> bool {
+    /// Returns a read-only declaration membership check for an exact program member.
+    ///
+    /// A separately owned analysis, even a clone for the same source unit, is not a
+    /// member. The definition must belong to the member's reachable module scope.
+    pub fn definition_scope_from<'a>(
+        &'a self,
+        owner: &'a CheckedAnalysis,
+    ) -> impl Fn(&DefinitionId) -> bool + 'a {
+        let member = self
+            .by_file
+            .get(&owner.lowered.source.id())
+            .is_some_and(|&index| ptr::eq(&self.modules[index], owner));
+        move |id| member && owner.aggregates.includes_module(id.module()) && self.declares(id)
+    }
+
+    fn declares(&self, id: &DefinitionId) -> bool {
         self.root()
             .names
             .catalog
@@ -124,7 +140,10 @@ impl CheckedProgram {
             .is_some_and(|module| module.declarations.owns_definition(id))
     }
 
-    fn source_module(&self, unit: SourceUnit) -> Option<&CheckedAnalysis> {
+    /// Borrows a member only when its complete source unit matches this program.
+    ///
+    /// Returns `None` for a stale revision, foreign file, lowering or namespace catalog.
+    pub fn source_module(&self, unit: SourceUnit) -> Option<&CheckedAnalysis> {
         let module = self.modules.get(*self.by_file.get(&unit.file)?)?;
         unit.matches(&module.lowered, &self.root().names.catalog)
             .then_some(module)

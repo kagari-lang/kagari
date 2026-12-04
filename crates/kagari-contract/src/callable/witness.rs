@@ -9,7 +9,7 @@ use {
         },
         effects::EffectSet,
         native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
-        types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
+        types::{InterfaceTableApplication, proofs::ProofCatalog},
     },
     kagari_types::{
         callable::{CallableImplementation, Signature},
@@ -46,7 +46,7 @@ pub struct SharedMethodWitness {
     /// Construction capabilities supplied independently of member operations.
     pub constructions: Vec<ConstructionWitness>,
     pub requirement: NativeCallableRequirement,
-    pub implementation: ConcreteFunctionIdentity,
+    pub implementation: InterfaceTableApplication,
     /// Operations promised by the selected implementation's receiver bounds.
     pub operations: Vec<OperationWitness>,
 }

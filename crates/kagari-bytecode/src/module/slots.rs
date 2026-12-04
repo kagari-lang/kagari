@@ -9,6 +9,7 @@ use kagari_common::{
 };
 use kagari_types::ty::{
     NominalTy, Ty,
+    binder::{BinderOwner, TupleBinder},
     substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES},
 };
 use std::mem;
@@ -70,6 +71,10 @@ impl TypeShape {
                     nominal = Some(interface.as_ref());
                     overhead += mem::size_of::<NominalTy>();
                 }
+                Ty::Parameter {
+                    owner: BinderOwner::Tuple(_),
+                    ..
+                } => overhead += mem::size_of::<TupleBinder>(),
                 Ty::Host(_) | Ty::SelfType(_) | Ty::Parameter { .. } | Ty::Builtin(_) => {}
             }
             if let Some(nominal) = nominal {

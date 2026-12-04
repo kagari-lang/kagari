@@ -15,7 +15,7 @@ use kagari_contract::{
     callable::interface::InterfaceCallContract,
     native_import::{NativeImport, result::NativeResultAdapter},
     types::{
-        ConcreteFunctionIdentity, InterfaceBridge, InterfaceTable, PublicItem,
+        InterfaceBridge, InterfaceTable, InterfaceTableApplication, PublicItem,
         matching::match_implementation,
     },
 };
@@ -145,7 +145,7 @@ pub fn links(
             parents.push(InterfaceParentRecord {
                 interface: view.clone(),
                 view: true,
-                implementation: ConcreteFunctionIdentity {
+                implementation: InterfaceTableApplication {
                     declaration: linked.declaration.clone(),
                     arguments: linked.arguments.clone(),
                 },
@@ -240,7 +240,7 @@ fn select(
             selected = Some(InterfaceParentRecord {
                 interface: interface.clone(),
                 view,
-                implementation: ConcreteFunctionIdentity {
+                implementation: InterfaceTableApplication {
                     declaration: linked.declaration.clone(),
                     arguments,
                 },

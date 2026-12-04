@@ -9,7 +9,7 @@ use crate::native::{
     catalog::DeclarationCatalog,
     declarations::MethodDecl,
 };
-use kagari_common::identity::DefinitionKind;
+use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_types::{
     callable::CallableImplementation,
     declaration::{AssociatedTypeDef, module::ModuleDecl, script::ScriptExpr},
@@ -38,7 +38,7 @@ fn contract(
             .returns(result),
     )?;
     signature.generic_params.push(GenericParam {
-        owner: member.id(),
+        owner: member.id().into(),
         position: 0,
     });
     module.define_trait(name, 1, |record| {
@@ -90,7 +90,10 @@ fn script_override_forwards_with_distinct_impl_and_method_binders() {
     let implementation = &module.implementations[0];
     let impl_id = module.implementation_id(0).unwrap();
     let method_id = ModuleDecl::method_id(&impl_id, "convert").unwrap();
-    let parameter = |owner, position| Ty::Parameter { owner, position };
+    let parameter = |owner: DefinitionId, position| Ty::Parameter {
+        owner: owner.into(),
+        position,
+    };
     let source = parameter(impl_id.clone(), 0);
     let destination = parameter(impl_id, 1);
     let tag = parameter(method_id.clone(), 0);

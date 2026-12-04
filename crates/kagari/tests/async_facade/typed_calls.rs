@@ -21,7 +21,10 @@ use kagari_bytecode::{
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{program::lower_program_to_mir, source_package::build_source_package},
+    source::{
+        admission::CheckedCompilation, program::lower_program_to_mir,
+        source_package::build_source_package,
+    },
 };
 use kagari_contract::{
     callable::{generic::GenericBody, shared::SharedCall},
@@ -34,7 +37,7 @@ use kagari_contract::{
     updates::{BodyClassification, SourceRecord},
 };
 use kagari_core_source::include_foundation;
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::{
     Runtime,
     error::{RuntimeError, RuntimeErrorKind},
@@ -260,7 +263,7 @@ fn shared_entry_program(answer: i32) -> (Program, DefinitionId, Ty) {
         associated_types: Default::default(),
     });
     let parameter = GenericParam {
-        owner: declaration.clone(),
+        owner: (&declaration).into(),
         position: 0,
     };
     let scalar = Ty::Builtin(BuiltinType::I32);

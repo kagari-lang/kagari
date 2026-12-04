@@ -33,11 +33,14 @@ pub(super) fn valid(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
             _ => return None,
         };
         let parameter = GenericParam {
-            owner: owner.clone(),
+            owner: owner.into(),
             position: 0,
         };
         let input = GenericParam {
-            owner: owner.child(DefinitionKind::Method, selector, 0).ok()?,
+            owner: owner
+                .child(DefinitionKind::Method, selector, 0)
+                .ok()?
+                .into(),
             position: 0,
         };
         return Some(

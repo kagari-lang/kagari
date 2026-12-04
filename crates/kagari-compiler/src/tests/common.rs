@@ -2,6 +2,7 @@ use crate::tests::standard::{self, ProviderEvidence};
 use crate::{
     bytecode::lower_program_to_bytecode,
     source::{
+        admission::CheckedCompilation,
         lower::{MirLoweringError, instances::MirLoweringOptions},
         program::{SourceProgramError, lower_program_to_mir},
     },
@@ -11,9 +12,7 @@ use kagari_common::identity::{
     ModuleIdentity,
     definition::{DefinitionId, DefinitionSegment},
 };
-use kagari_hir::{
-    analysis::AnalysisDatabase, compile_input::program::CheckedCompilation, program::CheckedProgram,
-};
+use kagari_hir::{analysis::AnalysisDatabase, program::CheckedProgram};
 use kagari_mir::{
     function::MirModule,
     program::{VerifiedMirProgram, updates as mir_updates, verify_program},

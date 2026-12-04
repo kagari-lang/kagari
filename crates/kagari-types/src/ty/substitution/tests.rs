@@ -1,6 +1,11 @@
 use super::*;
-use crate::scalar::BuiltinType;
+use crate::{
+    language::Protocol,
+    scalar::BuiltinType,
+    ty::binder::{TupleBinder, TupleBinderRole, TupleProtocol},
+};
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use std::slice;
 
 fn owner(name: &str) -> DefinitionId {
     let root = DefinitionId::root(ModuleIdentity::single_file("substitution.kgr")).unwrap();
@@ -15,7 +20,7 @@ fn associated(owner: &DefinitionId, name: &str) -> DefinitionId {
 
 fn parameter(owner: &DefinitionId, position: usize) -> Ty {
     Ty::Parameter {
-        owner: owner.clone(),
+        owner: owner.into(),
         position,
     }
 }
@@ -39,6 +44,50 @@ fn substitutes_one_binder_layer_without_capturing_caller_or_family_parameters() 
             )
             .unwrap(),
         Ty::Tuple(vec![second, value, local]),
+    );
+}
+
+#[test]
+fn tuple_substitution_selects_one_role_and_keeps_the_callers_binder() {
+    let make = |role| GenericParam {
+        owner: BinderOwner::Tuple(Box::new(TupleBinder {
+            module: ModuleIdentity::single_file("bridge.kgr"),
+            protocol: TupleProtocol::Hash,
+            arity: 1,
+            role,
+        })),
+        position: 0,
+    };
+    let helper = make(TupleBinderRole::Helper);
+    let table = make(TupleBinderRole::Table);
+    let wrapper = make(TupleBinderRole::Wrapper(
+        Protocol::Hash
+            .definition()
+            .child(DefinitionKind::Method, "hash", 0)
+            .unwrap(),
+    ));
+    let table_ty = table.as_type();
+    let wrapper_ty = wrapper.as_type();
+    let concrete = Ty::Builtin(BuiltinType::I32);
+    let mut substitution = TypeSubstitution::for_owner(&helper.owner, slice::from_ref(&table_ty));
+    substitution.bind(&table.owner, 0, &concrete);
+    let input = Ty::Tuple(vec![
+        make(TupleBinderRole::Helper).as_type(),
+        table_ty.clone(),
+        wrapper_ty.clone(),
+    ]);
+    assert_eq!(
+        substitution.apply(&input, &CancellationToken::default()),
+        Ok(Ty::Tuple(vec![
+            table_ty.clone(),
+            concrete.clone(),
+            wrapper_ty.clone()
+        ]))
+    );
+    let contextual = |owner: &BinderOwner, position| substitution.parameter(owner, position);
+    assert_eq!(
+        substitute_parameters(&input, &contextual, &CancellationToken::default()),
+        Ok(Ty::Tuple(vec![table_ty, concrete.clone(), wrapper_ty]))
     );
 }
 
@@ -137,7 +186,7 @@ fn associated_outputs_expand_nested_projections_but_preserve_unrelated_owners() 
         unreachable!()
     };
     **receiver = Ty::Parameter {
-        owner: owner("source"),
+        owner: owner("source").into(),
         position: 0,
     };
     let input = Ty::Tuple(vec![projected, unrelated.clone(), other_receiver.clone()]);

@@ -229,8 +229,11 @@ impl ModuleDecl {
                 let params = inherited
                     .iter()
                     .chain(&function.generic_params)
-                    .map(|p| (p.owner.clone(), p.position))
-                    .collect();
+                    .map(|p| p.owner.authored().map(|owner| (owner.clone(), p.position)))
+                    .collect::<Option<_>>()
+                    .ok_or_else(|| {
+                        DeclarationError("generated binder in Script declaration".into())
+                    })?;
                 body.validate_types(&params, self_owner, cancel)
                     .map_err(|error| {
                         DeclarationError(format!(
@@ -455,7 +458,7 @@ impl ModuleDecl {
                 .iter()
                 .enumerate()
                 .any(|(position, parameter)| {
-                    parameter.owner != owner || parameter.position != position
+                    parameter.owner.authored() != Some(&owner) || parameter.position != position
                 })
             {
                 return Err(fail());
@@ -508,7 +511,7 @@ impl ModuleDecl {
                         .iter()
                         .enumerate()
                         .any(|(position, parameter)| {
-                            method_id != parameter.owner || parameter.position != position
+                            parameter.owner.authored() != Some(&method_id) || parameter.position != position
                         })
                     || !native_bounds_valid(&method.bounds, &method.generic_params, &cancel)
                 {

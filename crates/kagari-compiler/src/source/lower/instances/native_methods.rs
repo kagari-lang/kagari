@@ -101,7 +101,7 @@ impl InstancePlanner<'_> {
                 "selected native entry default",
             ))?
             .clone();
-        let Some(MethodDefault::Native(_)) = &signature.default else {
+        let Some(MethodDefault::Native) = &signature.default else {
             return Err(MirLoweringError::MissingBinding(
                 "native entry default implementation",
             ));

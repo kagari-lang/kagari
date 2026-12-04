@@ -64,7 +64,7 @@ impl Fixture {
         let owner = identity(DefinitionKind::Trait, "Echo");
         let declaration = identity(DefinitionKind::Function, "default_echo");
         let parameter = GenericParam {
-            owner: declaration.clone(),
+            owner: (&declaration).into(),
             position: 0,
         };
         let mut body = function(

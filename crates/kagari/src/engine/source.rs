@@ -22,14 +22,16 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId, definition::DefinitionId},
 };
-use kagari_compiler::source::lower::instances::MirLoweringOptions;
+use kagari_compiler::source::{
+    admission::{AdmissionError, CheckedCompilation},
+    lower::instances::MirLoweringOptions,
+};
 use kagari_core_source::{add_foundation, foundation_fingerprint, packaged_modules};
 use kagari_hir::{
     analysis::{
         AnalysisSnapshot, body::FunctionAnalysis, declarations::DeclarationSnapshot,
         error::AnalysisError, signatures::SignatureSnapshot,
     },
-    compile_input::program::{AdmissionError, CheckedCompilation},
     program::CheckedProgram,
     typeck::const_budget::ConstLimits,
 };

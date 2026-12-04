@@ -19,10 +19,13 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
+use kagari_compiler::{
+    bytecode::lower_program_to_bytecode,
+    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+};
 use kagari_hir::{
     analysis::{AnalysisDatabase, signatures::FileSignatures},
-    compile_input::{native::checked_native_signature, program::CheckedCompilation},
+    compile_input::native::checked_native_signature,
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{

@@ -374,7 +374,10 @@ fn main() -> i32 {
                         panic!("bound receiver lost binder");
                     };
                     assert_eq!(parameter.position, 0);
-                    assert_eq!(parameter.owner.clone(), caller.instance.declaration.clone());
+                    assert_eq!(
+                        parameter.owner.authored(),
+                        Some(&caller.instance.declaration)
+                    );
                     assert_eq!(&call.signature.params[0], receiver);
                     assert_eq!(call.signature.params[1], TypeId::Builtin(BuiltinType::I32));
                     // Only the old instance planner substitutes Number and selects its implementation.

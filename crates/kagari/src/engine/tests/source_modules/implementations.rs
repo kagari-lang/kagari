@@ -358,16 +358,10 @@ fn sibling_dependency_implementations_reject_even_when_unused_and_recover_after_
         "api",
         include_str!("../../../../../../examples/imported-traits/api.kgr"),
     );
-    insert(
-        &engine,
-        "a",
-        include_str!("../../../../tests/fixtures/embedding/blanket-echo.kgr"),
-    );
-    insert(
-        &engine,
-        "b",
-        "use pkg::api::Echo; impl Echo<i32> for i32 { fn get(self) -> i32 { 1 } }",
-    );
+    let a = include_str!("../../../../tests/fixtures/embedding/blanket-echo.kgr");
+    let b = "use pkg::api::Echo; impl Echo<i32> for i32 { fn get(self) -> i32 { 1 } }";
+    insert(&engine, "a", a);
+    insert(&engine, "b", b);
     let root = insert(
         &engine,
         "root",
@@ -380,13 +374,20 @@ fn sibling_dependency_implementations_reject_even_when_unused_and_recover_after_
     let EmbeddingError::Diagnostics { diagnostics } = error else {
         panic!("expected source diagnostics");
     };
+    let defining_range = |module, text: &str| {
+        format!(
+            "pkg::{module} (bytes {}..{})",
+            text.find("impl").unwrap(),
+            text.trim_end().len()
+        )
+    };
     assert!(
         diagnostics.iter().any(|diagnostic| {
             diagnostic.code == "KG_TYPE_INVALID_TRAIT_IMPL"
                 && diagnostic.message.contains("overlapping implementations")
-                && diagnostic
-                    .span
-                    .is_some_and(|location| location.file == root)
+                && diagnostic.message.contains(&defining_range("a", a))
+                && diagnostic.message.contains(&defining_range("b", b))
+                && diagnostic.span.is_none()
         }),
         "{diagnostics:?}"
     );

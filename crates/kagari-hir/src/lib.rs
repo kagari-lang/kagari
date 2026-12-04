@@ -12,7 +12,7 @@
 //! source snapshot + installed declarations
 //!   -> analysis preparation: parse/lower, namespaces, declarations, signatures
 //!   -> body resolution + type checking -> facts and diagnostics
-//!   -> CheckedProgram -> CheckedCompilation -> compiler elaboration and instance planning
+//!   -> CheckedProgram -> CheckedSourceModule views -> compiler elaboration and instance planning
 //! ```
 //!
 //! This is a dependency outline, not a claim that every query scans or checks every
@@ -20,8 +20,9 @@
 //! APIs distinguish declaration, signature and body work.
 //! HIR does not execute scripts. [`CheckedAnalysis`] validates a single module;
 //! [`program::CheckedProgram`] fixes a complete dependency closure.
-//! [`compile_input::program::CheckedCompilation`] admits that closure for compiler
-//! elaboration; MIR verification and runtime execution have other owners.
+//! [`compile_input::program::CheckedSourceModule::for_program`] validates the source
+//! inputs for compiler elaboration; executable admission, MIR verification and
+//! runtime execution have other owners.
 //!
 //! Start with [`lower::lower_module`] for a runnable node/storage example and
 //! [`analyze_source`] for semantic analysis of a single, self-contained source.
@@ -44,10 +45,7 @@ use crate::{
         functions::ImportedFunctions, statics::ImportedStatics, types::ImportedTypes,
     },
     language::{items as language_items, types::validate_constructors},
-    resolver::{
-        collect::{collect_declarations, resolve_bodies},
-        resolved::ResolvedNames,
-    },
+    resolver::{collect::collect_declarations, resolved::ResolvedNames},
     semantic::body::ModuleFacts,
     typeck::{
         applications::validate_signatures,
@@ -86,10 +84,8 @@ pub mod lower;
 pub mod program;
 pub mod resolver;
 pub mod semantic;
-pub mod source_inspection;
 pub mod typeck;
 pub mod types;
-pub mod update_source;
 
 /// Analysis diagnostics with four inline slots; additional diagnostics spill to the heap.
 pub type DiagnosticBuffer = SmallVec<[Diagnostic; 4]>;
@@ -184,8 +180,8 @@ impl<T> AnalysisResult<T> {
 /// An immutable single-module analysis whose source and semantic checks succeeded.
 ///
 /// This is analysis evidence, not a complete compiler input. Program checking fixes
-/// the dependency closure; [`compile_input::program::CheckedCompilation`] then admits
-/// its declarations, sources and body facts together. External callers cannot mutate
+/// the dependency closure; [`compile_input::program::CheckedSourceModule`] then
+/// presents its source declarations and body facts together. External callers cannot mutate
 /// this checked envelope or construct it from an arbitrary diagnostic-free payload.
 #[derive(Debug, Clone)]
 pub struct CheckedAnalysis(AnalyzedModule);
@@ -219,12 +215,14 @@ pub(crate) struct PreparedSignatures {
     record: Arc<SignatureRecord>,
 }
 
+use aggregates::implementations::overlap::ImplementationOverlapIndex;
+
 impl PreparedSignatures {
     /// Validates signature contracts that require all modules' aggregate declarations to exist.
     fn completed_signatures(
         &self,
-
         aggregates: &aggregates::AggregateCatalog,
+        overlaps: &mut ImplementationOverlapIndex<'_>,
         cancel: &CancellationToken,
     ) -> Result<Option<Arc<AnalysisResult<typeck::ModuleSignatures>>>, Cancelled> {
         cancel.check()?;
@@ -263,26 +261,8 @@ impl PreparedSignatures {
             &mut diagnostics,
             cancel,
         );
-        for (first, second) in aggregates.overlapping_implementations() {
-            cancel.check()?;
-            diagnostics.push(
-                Diagnostic::error(DiagnosticKind::InvalidTraitImpl {
-                    trait_name: first
-                        .trait_type
-                        .declaration
-                        .name()
-                        .map(str::to_owned)
-                        .unwrap_or_default(),
-                    type_name: first.for_type.display_name(),
-                    reason: format!(
-                        "overlapping implementations in {} and {}",
-                        first.id.module(),
-                        second.id.module()
-                    ),
-                })
-                .with_span(Span::default()),
-            );
-        }
+        let source_span = |span: Span| self.lowered.source.span(span);
+        overlaps.diagnose(aggregates, source_span, &mut diagnostics, cancel)?;
         cancel.check()?;
         if diagnostics.is_empty() {
             return Ok(None);
@@ -383,12 +363,13 @@ fn declare_analysis(
 }
 
 fn analyze_prepared(
-    prepared: PreparedSignatures,
+    prepared: &PreparedSignatures,
     const_limits: ConstLimits,
-    environment: BodyEnvironment,
+    environment: BodyEnvironment<'_>,
     cancel: &CancellationToken,
 ) -> Result<AnalysisResult<AnalyzedModule>, Cancelled> {
     let BodyEnvironment {
+        resolver,
         signatures: body_signatures,
         imported_functions,
         imported_statics,
@@ -397,18 +378,15 @@ fn analyze_prepared(
         aggregates,
     } = environment;
     let PreparedSignatures { lowered, record } = prepared;
-    let names = AnalysisResult {
-        facts: resolve_bodies(&lowered, &record.names.facts, BodySelection::All, cancel),
-        diagnostics: record.names.diagnostics.clone(),
-    };
+    let names = resolver.finish(BodySelection::All)?;
     let declarations = record
         .declarations
         .clone()
-        .with_bindings(&lowered, &names.facts, cancel);
+        .with_bindings(lowered, &names, cancel);
     let signatures = record.signatures.clone();
     let typed = check_bodies_controlled(
-        &lowered,
-        &names.facts,
+        lowered,
+        &names,
         &declarations,
         typeck::BodyInputs {
             const_limits,
@@ -423,15 +401,15 @@ fn analyze_prepared(
         },
         cancel,
     )?;
-    let mut diagnostics = names.diagnostics.clone();
+    let mut diagnostics = record.names.diagnostics.clone();
     diagnostics.extend(typed.diagnostics);
     cancel.check()?;
     Ok(AnalysisResult {
         facts: AnalyzedModule {
             source_diagnostics: Arc::default(),
             aggregates,
-            lowered,
-            names: names.facts,
+            lowered: lowered.clone(),
+            names,
             declarations,
             signatures,
             imported_functions,
@@ -492,10 +470,10 @@ pub(crate) struct AnalysisPolicy {
 
 /// Resolves selected lexical bodies, checks their facts and merges staged diagnostics.
 pub(crate) fn analyze_parsed(
-    prepared: PreparedSignatures,
+    prepared: &PreparedSignatures,
     parsed: &ParsedModule,
     policy: AnalysisPolicy,
-    environment: BodyEnvironment,
+    environment: BodyEnvironment<'_>,
     cancel: &CancellationToken,
 ) -> Result<AnalysisResult<AnalyzedModule>, Cancelled> {
     let mut analyzed = analyze_prepared(prepared, policy.const_limits, environment, cancel)?;

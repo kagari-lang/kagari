@@ -1,6 +1,7 @@
 //! Compilation-owned module states, deterministic delivery and prefix accounting.
 
 use crate::source::{
+    admission::{CheckedCompilation, CheckedModule},
     lower::{
         MirLoweringError, ModuleLowering, ModuleLoweringInputs, ModuleLoweringUsage,
         ModuleSnapshot,
@@ -13,10 +14,7 @@ use kagari_contract::{
     types::ConcreteFunctionIdentity,
     updates::{BodyClassification, DemandRequests},
 };
-use kagari_hir::{
-    aggregates::AggregateCatalog,
-    compile_input::program::{CheckedCompilation, CheckedModule},
-};
+use kagari_hir::aggregates::AggregateCatalog;
 use kagari_mir::{
     function::MirModule,
     program::{ProgramError, ProgramErrorKind},

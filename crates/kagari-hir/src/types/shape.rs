@@ -1,4 +1,4 @@
-//! Bounds at the checked HIR-to-portable type boundary.
+//! Bounds and declaration references at the authored HIR boundary.
 use crate::types::{NominalType, TypeId};
 use kagari_common::{
     cancellation::CancellationToken,
@@ -72,7 +72,12 @@ fn visit_types(
             }
             TypeId::Inference(_) | TypeId::Unknown | TypeId::Error | TypeId::Builtin(_) => {}
             TypeId::Host(id) | TypeId::SelfType(id) => visit(id)?,
-            TypeId::Generic(parameter) => visit(&parameter.owner)?,
+            TypeId::Generic(parameter) => visit(
+                parameter
+                    .owner
+                    .authored()
+                    .ok_or(DefinitionReferenceError::InvalidContract)?,
+            )?,
         }
         if pending.len() > 4096 {
             return Err(DefinitionReferenceError::LimitExceeded);

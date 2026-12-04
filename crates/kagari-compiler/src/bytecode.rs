@@ -31,7 +31,7 @@ use kagari_contract::{
     operations::{BinaryOp as MirBinaryOp, UnaryOp as MirUnaryOp},
     representation::semantic_representation,
     statics::StaticDescriptor,
-    types::ConcreteFunctionIdentity,
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     updates::limits::UpdateError,
 };
 use kagari_mir::instruction::ConstructionTarget as MirConstruction;
@@ -190,7 +190,7 @@ struct BytecodeLoweringContext<'a> {
     enumerations: &'a [EnumLayout],
     identity: Option<&'a ModuleIdentity>,
     ir: Option<&'a VerifiedMirModule>,
-    interface_tables: HashMap<ModuleIdentity, Vec<ConcreteFunctionIdentity>>,
+    interface_tables: HashMap<ModuleIdentity, Vec<InterfaceTableApplication>>,
     path_declarations: Vec<HostPathDeclaration>,
     native_imports: Vec<NativeImport>,
     paths: Vec<PathRecord>,

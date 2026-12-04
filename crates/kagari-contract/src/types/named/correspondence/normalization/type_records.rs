@@ -1,6 +1,6 @@
 //! Rebuild the shared semantic records used in reload comparisons.
 use super::{DefinitionNormalization, NormalizeDefinitions, map_entries, map_sequence};
-use kagari_common::identity::references::DefinitionReferenceError;
+use kagari_common::identity::{definition::DefinitionId, references::DefinitionReferenceError};
 use kagari_types::{
     callable::{CallableImplementation, Signature},
     declaration::path::{
@@ -15,6 +15,7 @@ use kagari_types::{
     declaration::{conversion::ConversionAdapter, script::ScriptExpr},
     ty::{
         GenericBound, GenericParam, NominalTy, Ty,
+        binder::{BinderOwner, TupleBinder, TupleBinderRole},
         substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES},
     },
 };
@@ -413,14 +414,57 @@ impl NormalizeDefinitions for NominalTy {
     }
 }
 
+impl NormalizeDefinitions for BinderOwner {
+    fn normalize_definitions(
+        &self,
+        mapper: &mut DefinitionNormalization<'_>,
+    ) -> Result<Self, DefinitionReferenceError> {
+        match self {
+            Self::Authored(id) => Ok(mapper.reference(id)?.into()),
+            Self::Tuple(tuple) => {
+                if !self.within_limits() {
+                    return Err(DefinitionReferenceError::InvalidContract);
+                }
+                let root = DefinitionId::root(tuple.module.clone())
+                    .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+                let placement = mapper.reference(&root)?;
+                if !placement.is_root() {
+                    return Err(DefinitionReferenceError::InvalidContract);
+                }
+                let role = match &tuple.role {
+                    TupleBinderRole::Helper => TupleBinderRole::Helper,
+                    TupleBinderRole::Table => TupleBinderRole::Table,
+                    TupleBinderRole::Wrapper(member) => {
+                        TupleBinderRole::Wrapper(mapper.reference(member)?)
+                    }
+                };
+                let owner = Self::Tuple(Box::new(TupleBinder {
+                    module: placement.module().clone(),
+                    protocol: tuple.protocol,
+                    arity: tuple.arity,
+                    role,
+                }));
+                owner
+                    .within_limits()
+                    .then_some(owner)
+                    .ok_or(DefinitionReferenceError::InvalidContract)
+            }
+        }
+    }
+}
+
 impl NormalizeDefinitions for GenericParam {
     fn normalize_definitions(
         &self,
         mapper: &mut DefinitionNormalization<'_>,
     ) -> Result<Self, DefinitionReferenceError> {
         mapper.check()?;
+        if matches!(&self.owner, BinderOwner::Tuple(tuple) if self.position >= tuple.arity as usize)
+        {
+            return Err(DefinitionReferenceError::InvalidContract);
+        }
         Ok(GenericParam {
-            owner: mapper.reference(&self.owner)?,
+            owner: self.owner.normalize_definitions(mapper)?,
             position: self.position,
         })
     }
@@ -519,7 +563,7 @@ impl Types<'_, '_> {
             Ty::Host(id) => Ty::Host(self.normalization.reference(id)?),
             Ty::SelfType(id) => Ty::SelfType(self.normalization.reference(id)?),
             Ty::Parameter { owner, position } => Ty::Parameter {
-                owner: self.normalization.reference(owner)?,
+                owner: owner.normalize_definitions(self.normalization)?,
                 position: *position,
             },
             Ty::Builtin(value) => Ty::Builtin(*value),

@@ -19,7 +19,7 @@ use kagari_hir::{
         error::AnalysisError,
         signatures::{FileSignatures, SignatureSnapshot},
     },
-    compile_input::program::AdmissionError,
+    compile_input::program::SourceInputError,
 };
 use kagari_runtime::{
     error::RuntimeError,
@@ -237,7 +237,7 @@ pub enum BindingError {
     CheckedSignature {
         module: ModuleIdentity,
         target: String,
-        error: Box<AdmissionError>,
+        error: Box<SourceInputError>,
     },
     #[error("source binding preparation cancelled")]
     Cancelled,

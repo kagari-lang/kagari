@@ -7,7 +7,7 @@ use super::{
 use kagari_common::cancellation::CancellationToken;
 use kagari_hir::{
     analysis::signatures::FileSignatures,
-    compile_input::{native::checked_native_signature, program::AdmissionError},
+    compile_input::{native::checked_native_signature, program::SourceInputError},
     hir::item::function::FunctionImplementation,
     resolver::resolved::ResolvedName,
 };
@@ -35,14 +35,14 @@ pub(super) fn project(
     if id.parent() != Some(&selected.parent) {
         return Err(invalid());
     }
-    if !matches!(header.implementation, FunctionImplementation::Native(_)) {
+    if !matches!(header.implementation, FunctionImplementation::Native) {
         return Err(BindingError::NotNative {
             module: owner.clone(),
             target: target.to_string(),
         });
     }
     checked_native_signature(file, id, cancel).map_err(|error| match error {
-        AdmissionError::Cancelled => BindingError::Cancelled,
+        SourceInputError::Cancelled => BindingError::Cancelled,
         error => BindingError::CheckedSignature {
             module: owner.clone(),
             target: target.to_string(),

@@ -287,7 +287,7 @@ impl InstancePlanner<'_> {
             .map(|(position, argument)| {
                 if shared_receiver {
                     TypeId::Generic(GenericParameterType {
-                        owner: declaration.clone(),
+                        owner: declaration.into(),
                         position,
                         name: format!("T{position}"),
                     })
@@ -383,7 +383,7 @@ impl InstancePlanner<'_> {
         let offset = if shared_receiver { arguments.len() } else { 0 };
         applied.extend(parameters.iter().enumerate().map(|(position, parameter)| {
             TypeId::Generic(GenericParameterType {
-                owner: declaration.clone(),
+                owner: declaration.into(),
                 position: position + offset,
                 name: parameter.name.clone(),
             })

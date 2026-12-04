@@ -1,10 +1,9 @@
 //! Trait method/associated-item contracts and bounded applied supertrait expansion.
 
 use crate::{
-    aggregates::{AggregateCatalog, implementations::ImplementationSearchError},
+    aggregates::{AggregateCatalog, ModuleIndexes, implementations::ImplementationSearchError},
     collections::{HashMap, HashSet},
     declarations::{Declaration, DeclarationId, Declarations},
-    hir::item::function::NativeContract,
     hir::writeability::Writeability,
     language::items::conversion,
     lower::LoweredModule,
@@ -15,13 +14,10 @@ use crate::{
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{ModuleIdentity, definition::DefinitionId},
+    identity::definition::DefinitionId,
 };
 use kagari_types::declaration::conversion::ConversionAdapter;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 /// A named semantic method parameter without a source-local parameter ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,16 +55,14 @@ pub struct MethodSignature {
     pub declaration: Declaration,
 }
 
-/// The method declaration owns a default's identity and checked signature.
-/// A native default owns a checked forwarding body in its generated trait source.
-/// Lowering that proof selects a native entry; implementing types need no script
-/// body instance or extra script call frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Default implementation kind for a checked trait method declaration.
+/// Native evidence is admitted separately from this source classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MethodDefault {
     /// Default body belongs to the method's source function.
     Script,
-    /// Default implementation comes from an installed native binding.
-    Native(NativeContract),
+    /// The method declares a native default instead of a script body.
+    Native,
 }
 
 /// An applied-trait declaration surface, including parents and associated members.
@@ -150,7 +144,9 @@ impl AggregateCatalog {
         }
         Ok(result)
     }
+}
 
+impl ModuleIndexes {
     pub(super) fn add_traits(
         &mut self,
         lowered: &LoweredModule,
@@ -200,10 +196,8 @@ impl AggregateCatalog {
                 self.methods
                     .insert(method_id.clone(), (id.clone(), methods.len()));
                 methods.push(MethodSignature {
-                    default: match function.implementation.clone() {
-                        FunctionImplementation::Native(binding) => {
-                            Some(MethodDefault::Native(binding))
-                        }
+                    default: match function.implementation {
+                        FunctionImplementation::Native => Some(MethodDefault::Native),
                         FunctionImplementation::Script => Some(MethodDefault::Script),
                         FunctionImplementation::Required => None,
                     },
@@ -221,11 +215,9 @@ impl AggregateCatalog {
             self.traits.insert(
                 id.clone(),
                 Arc::new(TraitSignature {
-                    conversion_adapter: if conversion::is_try_from(id) {
-                        conversion::relationship(id, &methods)
-                    } else {
-                        item.conversion_adapter.clone()
-                    },
+                    conversion_adapter: conversion::is_try_from(id)
+                        .then(|| conversion::relationship(id, &methods))
+                        .flatten(),
                     associated_type_parameters: item
                         .associated_types
                         .iter()
@@ -303,29 +295,6 @@ impl AggregateCatalog {
         }
         Ok(())
     }
-
-    pub(super) fn include_traits(
-        &self,
-        result: &mut Self,
-        reachable: &BTreeSet<ModuleIdentity>,
-
-        cancel: &CancellationToken,
-    ) -> Result<(), Cancelled> {
-        for (id, item) in &self.traits {
-            cancel.check()?;
-            if !reachable.contains(id.module()) {
-                continue;
-            }
-            for (index, method) in item.methods.iter().enumerate() {
-                cancel.check()?;
-                result
-                    .methods
-                    .insert(method.id.clone(), (id.clone(), index));
-            }
-            result.traits.insert(id.clone(), item.clone());
-        }
-        Ok(())
-    }
 }
 
 /// Collects applied trait parents using caller-supplied declaration lookup and receiver substitution.
@@ -384,17 +353,24 @@ pub fn trait_inheritance_closure(
 impl AggregateCatalog {
     /// Visits trait contracts in definition-key order.
     pub fn traits(&self) -> impl Iterator<Item = &TraitSignature> {
-        self.traits.values().map(AsRef::as_ref)
+        self.visible_modules()
+            .flat_map(|(_, module)| module.traits.values().map(Arc::as_ref))
     }
 
     /// Borrows a trait contract by canonical identity, or `None` if absent.
     pub fn trait_(&self, id: &DefinitionId) -> Option<&TraitSignature> {
-        self.traits.get(id).map(AsRef::as_ref)
+        self.module_indexes(id.module())?
+            .traits
+            .get(id)
+            .map(Arc::as_ref)
     }
 
     /// Finds a method through the trait-owner/slot reverse index.
     pub fn trait_method(&self, id: &DefinitionId) -> Option<&MethodSignature> {
-        let (owner, slot) = self.methods.get(id)?;
-        self.trait_(owner)?.methods.get(*slot)
+        let (owner, slot) = self.module_indexes(id.module())?.methods.get(id)?;
+        self.trait_(owner)?
+            .methods
+            .get(*slot)
+            .filter(|method| &method.id == id)
     }
 }

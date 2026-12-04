@@ -1,22 +1,20 @@
-use kagari_common::identity::wire::PortableDefinitionTable;
-
 use super::{EvidenceRecord, Node, Selection};
-use crate::callable::construction::{
-    evidence::ConstructionRequirement, wire::ConstructionRequirementRecord,
-};
-use crate::types::wire::module::ConcreteFunctionIdentityRecord;
 use crate::{
     callable::{
+        construction::{evidence::ConstructionRequirement, wire::ConstructionRequirementRecord},
         shared::SharedCall,
         wire::{SharedCallEntryRecord, SharedMethodWitnessRecord},
         witness::SharedMethodWitness,
     },
-    types::ConcreteFunctionIdentity,
+    types::{
+        ConcreteFunctionIdentity, InterfaceTableApplication,
+        wire::module::InterfaceTableApplicationRecord,
+    },
 };
 use bincode::{DefaultOptions, Options};
-use kagari_common::identity::definition::DefinitionId;
 use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, references::DefinitionReferenceError,
+    DefinitionKind, ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError,
+    wire::PortableDefinitionTable,
 };
 use kagari_types::{
     callable::{CallableImplementation, Signature},
@@ -33,9 +31,19 @@ fn flat_operation_records_reject_invalid_tree_shapes_and_depth() {
     let declaration = root.child(DefinitionKind::Trait, "Protocol", 0).unwrap();
     let member = declaration.child(DefinitionKind::Method, "eq", 0).unwrap();
     let function = root.child(DefinitionKind::Function, "adapter", 0).unwrap();
-    let encoding =
-        PortableDefinitionTable::encode(&[declaration.clone(), member.clone(), function.clone()])
-            .unwrap();
+    let table = InterfaceTableApplication {
+        declaration: root
+            .child(DefinitionKind::Impl, "ProtocolForI32", 0)
+            .unwrap(),
+        arguments: vec![],
+    };
+    let encoding = PortableDefinitionTable::encode(&[
+        declaration.clone(),
+        member.clone(),
+        function.clone(),
+        table.declaration.clone(),
+    ])
+    .unwrap();
     let decoding = encoding.table.decode().unwrap();
     // Codec shape is independent of the later semantic adapter proof.
     let requirement = NativeCallableRequirement {
@@ -88,7 +96,7 @@ fn flat_operation_records_reject_invalid_tree_shapes_and_depth() {
                 &SharedMethodWitness {
                     constructions: vec![],
                     requirement: requirement.clone(),
-                    implementation: call.instance.clone(),
+                    implementation: table.clone(),
                     operations: vec![],
                 },
                 &encoding,
@@ -144,8 +152,8 @@ fn flat_operation_records_reject_invalid_tree_shapes_and_depth() {
         )
         .unwrap(),
         selection: Selection::Declared {
-            implementation: ConcreteFunctionIdentityRecord::encode(
-                &call.instance,
+            implementation: InterfaceTableApplicationRecord::encode(
+                &table,
                 &encoding,
                 &Default::default(),
             )

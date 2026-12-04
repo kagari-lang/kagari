@@ -7,13 +7,16 @@ use crate::{
         wire::leaf::{CallableImplementationRecord, NominalTyRecord},
     },
     decode_limits,
-    ty::{GenericBound, GenericParam, identity::wire_error, wire::WireType},
+    ty::{
+        GenericBound, GenericParam, binder::wire::BinderOwnerRecord,
+        identity::IdentityTransformError, wire::WireType,
+    },
 };
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         references::{DefinitionReferenceError, check_cancel},
-        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
+        wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -21,7 +24,7 @@ use serde::{Deserialize, Serialize};
 /// Codec record for the scoped GenericParam declaration; identity fields are file-local references.
 #[derive(Serialize, Deserialize)]
 pub struct GenericParamRecord {
-    owner: PortableDefinitionRef,
+    owner: BinderOwnerRecord,
     position: usize,
 }
 
@@ -33,9 +36,13 @@ impl GenericParamRecord {
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
     ) -> Result<Self, DefinitionReferenceError> {
-        check_cancel(cancel)?;
+        let owner = BinderOwnerRecord::encode(&value.owner, encoding, cancel)?;
+        value
+            .owner
+            .validate_position(value.position)
+            .map_err(IdentityTransformError::from)?;
         Ok(Self {
-            owner: encoding.reference(&value.owner).map_err(wire_error)?,
+            owner,
             position: value.position,
         })
     }
@@ -47,9 +54,12 @@ impl GenericParamRecord {
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
     ) -> Result<GenericParam, DefinitionReferenceError> {
-        check_cancel(cancel)?;
+        let owner = self.owner.decode(decoding, cancel)?;
+        owner
+            .validate_position(self.position)
+            .map_err(IdentityTransformError::from)?;
         Ok(GenericParam {
-            owner: decoding.resolve(self.owner).map_err(wire_error)?,
+            owner,
             position: self.position,
         })
     }

@@ -67,7 +67,7 @@ fn native_generic_scalar_calls_keep_their_exact_declared_types() {
             assert_eq!(*imported.declaration.module(), bindings_module());
             assert_eq!(
                 imported.signature.implementation,
-                FunctionImplementation::Native(Default::default())
+                FunctionImplementation::Native
             );
             assert_eq!(imported.site.source_location().unwrap().file, provider);
             assert_eq!(
@@ -138,7 +138,7 @@ fn native_generic_calls_use_source_signatures_and_ordinary_inference() {
         };
         let expected = match name {
             "identity" => FunctionImplementation::Script,
-            "bound" | "echo" => FunctionImplementation::Native(Default::default()),
+            "bound" | "echo" => FunctionImplementation::Native,
             _ => continue,
         };
         let call = facts.typed.type_table().call_resolution(id).unwrap();

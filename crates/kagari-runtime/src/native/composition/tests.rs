@@ -89,7 +89,7 @@ fn fixture(runtime: &mut Runtime) -> (ExecutableModule, Vec<TypeArgument>, Varia
         })
         .collect();
     let params = [0, 1].map(|position| GenericParam {
-        owner: declared.clone(),
+        owner: (&declared).into(),
         position,
     });
     let result = TypeDef {
@@ -131,7 +131,7 @@ fn fixture(runtime: &mut Runtime) -> (ExecutableModule, Vec<TypeArgument>, Varia
                         generic_params: [0, 1]
                             .into_iter()
                             .map(|position| GenericParam {
-                                owner: foreign.clone(),
+                                owner: (&foreign).into(),
                                 position,
                             })
                             .collect(),
@@ -141,7 +141,7 @@ fn fixture(runtime: &mut Runtime) -> (ExecutableModule, Vec<TypeArgument>, Varia
                             name: "Err".into(),
                             payload: vec![
                                 GenericParam {
-                                    owner: foreign,
+                                    owner: foreign.into(),
                                     position: 1,
                                 }
                                 .as_type(),

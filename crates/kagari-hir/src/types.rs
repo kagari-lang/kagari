@@ -14,7 +14,9 @@ use kagari_common::{
         references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
-use kagari_types::{range::RangeKind, scalar::BuiltinType, surface as standard_surface};
+use kagari_types::{
+    range::RangeKind, scalar::BuiltinType, surface as standard_surface, ty::binder::BinderOwner,
+};
 use std::{
     collections::BTreeMap,
     hash::{Hash, Hasher},
@@ -61,8 +63,8 @@ impl FromIterator<(GenericParameterType, TypeId)> for TypeSubstitution {
 /// Names are diagnostic metadata; owner and position determine equality.
 #[derive(Debug, Clone)]
 pub struct GenericParameterType {
-    /// Definition that declares the binder; part of equality and hashing.
-    pub owner: DefinitionId,
+    /// Authored declaration or generated template that owns the binder.
+    pub owner: BinderOwner,
     /// Zero-based binder position within its owner; part of equality and hashing.
     pub position: usize,
     /// Diagnostic spelling only; renaming does not determine binder equality.
@@ -170,7 +172,7 @@ pub enum TypeId {
     Trait(NominalType),
     /// An installed host type definition identity.
     Host(DefinitionId),
-    /// A generic binder identified by declaring owner and position.
+    /// A generic binder identified by its owner and position.
     Generic(GenericParameterType),
     /// An applied associated type that may still depend on a receiver/trait implementation.
     Projection {

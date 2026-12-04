@@ -142,7 +142,7 @@ pub fn lower_default(
         .ok_or_else(|| invalid("template identity must name a function"))?;
     let parameters: Vec<_> = (0..spec.arguments.len())
         .map(|position| GenericParam {
-            owner: spec.template.clone(),
+            owner: (&spec.template).into(),
             position,
         })
         .collect();

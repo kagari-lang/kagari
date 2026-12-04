@@ -21,7 +21,7 @@ use crate::{
                 AssociatedConst, AssociatedType, GenericParam, Impl, ImplMethod, TraitBound,
                 TraitDef, TraitMethod, TraitRef,
             },
-            function::{Function, FunctionImplementation, FunctionKind, NativeContract, Param},
+            function::{Function, FunctionImplementation, FunctionKind, Param},
             module::{Import, ImportLeaf, ModuleDecl, UseDecl as HirUseDecl},
             storage::{ConstItem, ConstOwner, StaticItem},
         },
@@ -270,7 +270,6 @@ impl Lowerer {
         TraitDef {
             origin: NodeOrigin::Source(syntax_span(trait_def)),
             name_span: trait_def.name().as_ref().map(token_span),
-            conversion_adapter: None,
             associated_consts: trait_def
                 .associated_consts()
                 .enumerate()
@@ -458,7 +457,7 @@ impl Lowerer {
             params,
             return_type: method.return_type().map(|ty| self.lower_type(&ty)),
             implementation: if method.is_native() {
-                FunctionImplementation::Native(NativeContract::default())
+                FunctionImplementation::Native
             } else {
                 method
                     .body()
@@ -557,7 +556,7 @@ impl Lowerer {
             params,
             return_type: function.return_type().map(|ty| self.lower_type(&ty)),
             implementation: if function.is_native() {
-                FunctionImplementation::Native(NativeContract::default())
+                FunctionImplementation::Native
             } else {
                 function
                     .body()

@@ -10,7 +10,7 @@ use crate::{
         shared::SharedCall,
     },
     native_import::NativeImport,
-    types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication, proofs::ProofCatalog},
     updates::{
         BodyApplication, BodyClassification, BodyRecord, CallRequirement, DemandEnvelope,
         DemandRequests, InterfaceRequest, UpdateEvidence,
@@ -45,7 +45,7 @@ pub struct NativeClosure<'a> {
 pub struct Coverage<'a> {
     pub evidence: &'a UpdateEvidence,
     pub methods: &'a [ConstructionMethod],
-    pub constructions: &'a [ConcreteFunctionIdentity],
+    pub constructions: &'a [InterfaceTableApplication],
     pub layouts: &'a [Ty],
     pub natives: &'a [NativeClosure<'a>],
 }
@@ -703,17 +703,20 @@ impl Walker<'_> {
 
     fn construction(
         &mut self,
-        instance: &ConcreteFunctionIdentity,
+        application: &InterfaceTableApplication,
         bindings: &TypeSubstitution<'_>,
         symbolic_scope: Option<&GenericBody>,
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
-        let applied = apply_instance(instance, bindings, budget)?;
+        let applied = InterfaceTableApplication {
+            declaration: application.declaration.clone(),
+            arguments: apply(&application.arguments, bindings, budget)?,
+        };
         if !applied.arguments.iter().all(Ty::is_concrete) {
             return if symbolic_scope.is_some() {
                 Ok(())
             } else {
-                Err(UpdateError::UnresolvedSymbolicRoute(applied))
+                Err(UpdateError::UnresolvedSymbolicConstruction(applied))
             };
         }
         for available in self.coverage.constructions {

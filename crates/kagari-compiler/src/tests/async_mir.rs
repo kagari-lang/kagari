@@ -34,9 +34,12 @@ fn program() -> (Vec<MirModule>, usize, UpdateEvidence) {
         if let PublicItem::Type(ty) = item {
             assert_eq!(ty.name, "Future");
             ty.kind = TypeDefKind::NativeStorage(NativeStorageLayout::Future);
-            common::edit_definition(&mut ty.generic_params[0].owner, |_, segments| {
+            let owner = &mut ty.generic_params[0].owner;
+            let mut declaration = owner.authored().expect("authored Future binder").clone();
+            common::edit_definition(&mut declaration, |_, segments| {
                 segments.last_mut().unwrap().kind = DefinitionKind::NativeType
             });
+            *owner = declaration.into();
         }
     }
     module.structures.clear();

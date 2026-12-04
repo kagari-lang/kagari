@@ -1,0 +1,27 @@
+use core::ops::Fn;
+
+struct Number {
+    val value: i32
+}
+
+impl Fn<(i32,)> for Number {
+    type Output = i32;
+
+    fn call(self, args: (i32,)) -> i32 {
+        self.value + args[0]
+    }
+}
+
+fn earlier() -> i32 {
+    1
+}
+
+fn convert() -> i32 {
+    val first: fn(i32) -> i32 = Number { value: 2 };
+    val second: fn(i32) -> i32 = Number { value: 3 };
+    first(1) + second(2)
+}
+
+fn factory() -> fn() -> fn(i32) -> i32 {
+    || Number { value: 4 }
+}

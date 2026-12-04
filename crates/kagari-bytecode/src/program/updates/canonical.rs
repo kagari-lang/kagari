@@ -23,7 +23,7 @@ use kagari_contract::{
         ConstructionRequirement, ConstructionSelection, ConstructionWitness,
     },
     ids::FunctionRef,
-    types::ConcreteFunctionIdentity,
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     updates::{
         BodyApplication, BodyClassification, BodyRecord, BodyRequirement, CallRequirement,
         CanonicalInstruction, CanonicalOperand, UnknownReason,
@@ -393,7 +393,7 @@ pub(super) fn extract(
                             interface: interface.clone(),
                         },
                         selection: ConstructionSelection::Declared {
-                            implementation: ConcreteFunctionIdentity {
+                            implementation: InterfaceTableApplication {
                                 declaration,
                                 arguments: arguments.clone(),
                             },

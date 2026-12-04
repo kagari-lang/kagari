@@ -274,8 +274,8 @@ pub(crate) fn check_signatures(
 
     for function in &lowered.module.functions {
         cancel.check()?;
-        let implementation = match &function.implementation {
-            HirImplementation::Native(contract) => FunctionImplementation::Native(contract.clone()),
+        let implementation = match function.implementation {
+            HirImplementation::Native => FunctionImplementation::Native,
             HirImplementation::Script(_) => FunctionImplementation::Script,
             HirImplementation::Required => FunctionImplementation::Required,
         };

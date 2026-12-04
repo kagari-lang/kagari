@@ -79,12 +79,12 @@ fn items(reverse: bool) -> Vec<PublicItem> {
         ]),
     };
     let parameter = GenericParam {
-        owner: method.clone(),
+        owner: (&method).into(),
         position: 0,
     };
     let bound = GenericBound {
         ty: Ty::Parameter {
-            owner: method.clone(),
+            owner: (&method).into(),
             position: 0,
         },
         constraints: vec![
@@ -136,7 +136,7 @@ fn items(reverse: bool) -> Vec<PublicItem> {
         }),
     };
     let parameters = [0, 1].map(|position| GenericParam {
-        owner: result.clone(),
+        owner: (&result).into(),
         position,
     });
     let value = ConstDef {

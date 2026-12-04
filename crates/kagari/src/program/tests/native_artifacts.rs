@@ -9,10 +9,11 @@ use kagari_bytecode::{
     native_input::PortableMir,
 };
 use kagari_compiler::{
-    bytecode::lower_program_to_bytecode, native_input::verify_native_input,
-    source::program::lower_program_to_mir,
+    bytecode::lower_program_to_bytecode,
+    native_input::verify_native_input,
+    source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_source::{

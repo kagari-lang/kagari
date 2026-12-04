@@ -73,11 +73,15 @@ fn unused_public_enum_templates_validate_parameter_ownership_and_position() {
     let PublicItem::Type(template) = &module.public_items[0] else {
         unreachable!()
     };
-    let declaration = &template.generic_params[0].owner.clone();
+    let declaration = template.generic_params[0]
+        .owner
+        .authored()
+        .expect("authored Packet binder")
+        .clone();
     // Rule out layout matching as the reason for rejecting a bad binder.
     module
         .enumerations
-        .retain(|layout| &layout.declaration != declaration);
+        .retain(|layout| layout.declaration != declaration);
     verify_program(&original, &Default::default()).unwrap();
     for foreign_owner in [false, true] {
         let mut bytecode = original.clone();
@@ -90,9 +94,11 @@ fn unused_public_enum_templates_validate_parameter_ownership_and_position() {
             unreachable!()
         };
         if foreign_owner {
-            common::edit_definition(owner, |module, _| {
+            let mut declaration = owner.authored().expect("authored payload binder").clone();
+            common::edit_definition(&mut declaration, |module, _| {
                 *module = module.child("foreign").unwrap()
             });
+            *owner = declaration.into();
         } else {
             *position = 1;
         }
@@ -115,7 +121,7 @@ fn layout_templates_require_scoped_instruction_arguments() {
             .first_mut()
         {
             layout.arguments[0] = kagari_types::ty::Ty::Parameter {
-                owner: layout.declaration.clone(),
+                owner: (&layout.declaration).into(),
                 position: 0,
             };
         } else {
@@ -126,7 +132,7 @@ fn layout_templates_require_scoped_instruction_arguments() {
                 .find(|layout| *layout.declaration.module() == member.identity)
                 .unwrap();
             layout.arguments[0] = kagari_types::ty::Ty::Parameter {
-                owner: layout.declaration.clone(),
+                owner: (&layout.declaration).into(),
                 position: 0,
             };
         }
@@ -762,22 +768,26 @@ fn unused_public_aggregate_templates_reject_malformed_member_shapes() {
         let PublicItem::Type(template) = &original.abi.public_items[0] else {
             unreachable!()
         };
-        let declaration = &template.generic_params[0].owner.clone();
+        let declaration = template.generic_params[0]
+            .owner
+            .authored()
+            .expect("authored Box binder")
+            .clone();
         assert!(
             original
                 .structures
                 .iter()
-                .all(|layout| &layout.declaration != declaration)
+                .all(|layout| layout.declaration != declaration)
         );
         // A declaration-only product must validate the shape independently of layouts.
         original
             .enumerations
-            .retain(|layout| &layout.declaration != declaration);
+            .retain(|layout| layout.declaration != declaration);
         common::verify_edited(original.clone()).unwrap();
         let mut bytecode = common::bytecode_ok(source);
         bytecode.modules[bytecode.root.index()]
             .enumerations
-            .retain(|layout| &layout.declaration != declaration);
+            .retain(|layout| layout.declaration != declaration);
         verify_program(&bytecode, &Default::default()).unwrap();
         for mutation in 0..5 {
             let mut invalid = original.clone();

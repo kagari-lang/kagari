@@ -23,14 +23,17 @@ use kagari_abi::{
 use kagari_bytecode::program::BytecodeProgram;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{lower::instances::MirLoweringOptions, program::lower_program_to_mir},
+    source::{
+        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
+        program::lower_program_to_mir,
+    },
 };
 use kagari_contract::{
     ids::FunctionRef,
     native::{ExecutableFunctionArtifact, NativeCompilationProduct},
 };
 
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
+use kagari_hir::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use rstest::rstest;
 use std::sync::Arc;

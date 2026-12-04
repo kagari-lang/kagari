@@ -13,7 +13,7 @@ fn optimized_from_requires_the_proven_conversion_not_just_a_scalar_result() {
     let owner = root.child(DefinitionKind::Trait, "From", 0).unwrap();
     let member = owner.child(DefinitionKind::Method, "from", 0).unwrap();
     let parameter = GenericParam {
-        owner: owner.clone(),
+        owner: (&owner).into(),
         position: 0,
     };
     let contract = TraitDef {
@@ -99,7 +99,7 @@ fn checked_generic_slot_still_has_to_use_the_installed_receiver_and_method_argum
     let caller = root.child(DefinitionKind::Function, "forward", 0).unwrap();
     let parameters = |owner: DefinitionId| {
         [0, 1].map(|position| GenericParam {
-            owner: owner.clone(),
+            owner: (&owner).into(),
             position,
         })
     };

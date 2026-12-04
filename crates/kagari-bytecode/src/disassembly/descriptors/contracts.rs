@@ -4,7 +4,11 @@ use crate::disassembly::{
     presentation::DisplayContext,
     resolution::{Resolution, contracts},
 };
-use kagari_contract::{callable::witness::OperationWitness, types::ConcreteFunctionIdentity};
+use kagari_common::identity::definition::DefinitionId;
+use kagari_contract::{
+    callable::witness::OperationWitness,
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
+};
 use kagari_types::{
     callable::{CallableImplementation, Signature},
     declaration::requirement::NativeCallableRequirement,
@@ -25,10 +29,17 @@ pub(super) fn arguments(context: &DisplayContext, types: &[Ty]) -> String {
 }
 
 pub(super) fn instance(context: &DisplayContext, identity: &ConcreteFunctionIdentity) -> String {
-    let ConcreteFunctionIdentity {
-        declaration,
-        arguments: types,
-    } = identity;
+    application(context, &identity.declaration, &identity.arguments)
+}
+
+pub(super) fn table_application(
+    context: &DisplayContext,
+    table: &InterfaceTableApplication,
+) -> String {
+    application(context, &table.declaration, &table.arguments)
+}
+
+fn application(context: &DisplayContext, declaration: &DefinitionId, types: &[Ty]) -> String {
     format!(
         "{} arguments={}",
         context.definition(declaration),
@@ -112,7 +123,7 @@ pub(super) fn parameters(
         writeln!(
             writer,
             "{prefix}parameter#{index} owner={} position={position}",
-            context.definition(owner)
+            context.binder_owner(owner)
         )?;
     }
     Ok(())
@@ -144,9 +155,9 @@ pub(super) fn bounds(
 
 pub(super) fn table_reference(
     resolution: &Resolution<'_>,
-    identity: &ConcreteFunctionIdentity,
+    application: &InterfaceTableApplication,
 ) -> String {
-    let (owner, slot) = resolution.interface(identity);
+    let (owner, slot) = resolution.interface(application);
     format!("@{owner}:interface#{slot}")
 }
 

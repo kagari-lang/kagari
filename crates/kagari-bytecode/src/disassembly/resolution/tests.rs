@@ -26,7 +26,10 @@ use kagari_contract::{
         NativeImport,
         callables::{NativeCallableApplication, NativeCallableOrigin},
     },
-    types::{ConcreteFunctionIdentity, InterfaceTable, PublicItem, TraitContract},
+    types::{
+        ConcreteFunctionIdentity, InterfaceTable, InterfaceTableApplication, PublicItem,
+        TraitContract,
+    },
 };
 use kagari_types::{
     callable::{CallableImplementation, Signature},
@@ -287,7 +290,7 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
         },
     });
     let parameter = GenericParam {
-        owner: table.clone(),
+        owner: (&table).into(),
         position: 0,
     };
     owner
@@ -349,17 +352,17 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
     assert_eq!(resolution.native(&call), Some((1, 1)));
     assert_eq!(resolution.script(&instance), (1, 0));
     assert_eq!(
-        resolution.interface(&ConcreteFunctionIdentity {
+        resolution.interface(&InterfaceTableApplication {
             declaration: table.clone(),
             arguments: vec![integer()]
         }),
         (1, 1)
     );
     assert_eq!(
-        resolution.interface(&ConcreteFunctionIdentity {
+        resolution.interface(&InterfaceTableApplication {
             declaration: table,
             arguments: vec![Ty::Parameter {
-                owner: entry,
+                owner: entry.into(),
                 position: 0
             }]
         }),

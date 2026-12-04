@@ -16,11 +16,14 @@ fn id(module: &str, kind: DefinitionKind, name: &str) -> DefinitionId {
 fn fixture() -> (InterfaceCallContract, TraitDef) {
     let owner = id("generic-interface.kgr", DefinitionKind::Trait, "Map");
     let item = GenericParam {
-        owner: owner.clone(),
+        owner: (&owner).into(),
         position: 0,
     };
     let key = GenericParam {
-        owner: owner.child(DefinitionKind::Method, "map", 0).unwrap(),
+        owner: owner
+            .child(DefinitionKind::Method, "map", 0)
+            .unwrap()
+            .into(),
         position: 0,
     };
     let contract = TraitDef {
@@ -114,7 +117,7 @@ fn forwarded_parameters_require_the_callers_scope_and_bound_evidence() {
         constraints: vec![marker.clone()],
     });
     let parameter = GenericParam {
-        owner: id("caller.kgr", DefinitionKind::Function, "forward"),
+        owner: id("caller.kgr", DefinitionKind::Function, "forward").into(),
         position: 0,
     };
     call.arguments = vec![parameter.as_type()];
@@ -244,7 +247,7 @@ fn partial_associated_outputs_require_scoped_receiver_evidence() {
     };
     assert!(call.signature(&contract, &cancel).is_err());
     let parameter = GenericParam {
-        owner: id("caller.kgr", DefinitionKind::Function, "forward"),
+        owner: id("caller.kgr", DefinitionKind::Function, "forward").into(),
         position: 0,
     };
     call.receiver = Some(parameter.as_type());
@@ -317,7 +320,7 @@ fn static_constraint_calls_do_not_invent_a_receiver_argument() {
     contract.methods[0].return_type = Ty::SelfType(call.interface.declaration.clone());
     assert!(call.signature(&contract, &cancel).is_err());
     let parameter = GenericParam {
-        owner: id("caller.kgr", DefinitionKind::Function, "forward"),
+        owner: id("caller.kgr", DefinitionKind::Function, "forward").into(),
         position: 0,
     };
     call.receiver = Some(parameter.as_type());

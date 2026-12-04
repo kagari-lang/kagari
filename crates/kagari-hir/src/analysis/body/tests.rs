@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    declarations::DeclarationId, tests::with_foundation_sources, typeck::table::CallTarget,
-    types::TypeId,
+    declarations::DeclarationId, hir::expr::ExprKind, tests::with_foundation_sources,
+    typeck::table::CallTarget, types::TypeId,
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_source::{
@@ -97,6 +97,7 @@ fn selected_body_eligibility_uses_the_current_shared_signatures() {
     for (text, eligibility) in [
         ("fn helper() -> Missing { 2 }", BodyEligibility::Unavailable),
         (valid_other, BodyEligibility::Complete),
+        ("const BAD: i32 = 1 / 0;", BodyEligibility::Complete),
     ] {
         sources
             .set("mem://other", text.into(), SourceLayer::Overlay)
@@ -170,7 +171,7 @@ fn selected_body_eligibility_uses_the_current_shared_signatures() {
 #[test]
 fn single_function_query_does_not_check_or_bind_its_neighbors() {
     let mut sources = SourceDatabase::default();
-    let text = "const N: i32 = 41; fn broken(x: i32) -> i32 { val wrong = missing; true } fn good(value: i32) -> i32 { val answer = value + N; answer }";
+    let text = include_str!("../../../tests/fixtures/analysis/body-constant-bindings.kgr");
     let id = sources
         .set("single.kgr", text.into(), SourceLayer::Base)
         .unwrap();
@@ -201,6 +202,21 @@ fn single_function_query_does_not_check_or_bind_its_neighbors() {
         .unwrap();
     let complete = complete.file(id).unwrap().result();
     assert!(complete.diagnostics().iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::UnknownName { name } if name == "missing")));
+    let check_constant_binding = |lowered: &LoweredModule, names: &ResolvedNames| {
+        let module = &lowered.module;
+        let [base, derived] = module.consts.as_slice() else {
+            panic!("expected base and derived constants");
+        };
+        let ExprKind::Binary { lhs, .. } = module.expr(derived.initializer).kind else {
+            panic!("expected a constant reference in the sum");
+        };
+        assert_eq!(
+            names.expr_resolution(lhs),
+            Some(ResolvedName::Const(base.id))
+        );
+    };
+    check_constant_binding(result.lowered(), result.names());
+    check_constant_binding(&complete.facts().lowered, &complete.facts().names);
     let selected_nodes = &result.lowered().module.nodes;
     let full_nodes = &complete.facts().lowered.module.nodes;
     assert_ne!(selected_nodes.arena(), full_nodes.arena());

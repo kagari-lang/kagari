@@ -91,7 +91,7 @@ fn private_types_round_trip_preserves_bounds_and_rejects_forged_authority() {
         .child(DefinitionKind::Struct, "Hidden", 0)
         .unwrap();
     let parameter = GenericParam {
-        owner: hidden.clone(),
+        owner: (&hidden).into(),
         position: 0,
     };
     let mut module = BytecodeModule {
@@ -190,7 +190,7 @@ fn private_types_round_trip_preserves_bounds_and_rejects_forged_authority() {
         let module = &mut forged.program.modules[0];
         match corruption {
             0 => module.private_types[0].declaration = foreign.clone(),
-            1 => module.private_types[0].definition.generic_params[0].owner = leaf.clone(),
+            1 => module.private_types[0].definition.generic_params[0].owner = (&leaf).into(),
             2 => module.private_types[0].definition.generic_params[0].position = 1,
             3 => module.private_types[0].definition.name = "Wrong".into(),
             4 => module.private_types[0].definition.kind = TypeDefKind::Enum,

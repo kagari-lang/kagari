@@ -314,26 +314,21 @@ by [hir-model-review.md](hir-model-review.md#crate-wide-ownership-and-sharing-re
 
 ### Crate boundary and dependency findings
 
-1. **Executable provider admission leaks into `kagari-hir`.**
-   [source_registration.rs](../crates/kagari-hir/src/compile_input/program/source_registration.rs)
-   admits `ExecutableModule` host schemas, host paths, native storage and native
-   callable declarations inside `compile_input` (~3.1k lines) and introduces the
-   crate's single `kagari-contract` dependency (`FoundationNative`). Validating
-   executable/provider contracts belongs to compiler admission/pre-linking
-   (`kagari-compiler`), not source semantic analysis.
-2. **Reload and packaging consumers live inside `kagari-hir`.**
-   [update_source.rs](../crates/kagari-hir/src/update_source.rs) (~855 lines)
-   re-lexes static initializers via `kagari_syntax::lexer::lex_with_cancellation`
-   to build reload-equivalence evidence (`SourceToken`, `TokenRange`, 20
-   `FactKind` variants), and
-   [source_inspection.rs](../crates/kagari-hir/src/source_inspection.rs) (~271
-   lines) collects full declaration source slices from `CheckedCompilation`. Both
-   are downstream consumers of checked HIR rather than HIR producers.
+1. **Executable provider admission leaked into `kagari-hir` (ownership fixed in FA02).**
+   The compiler's [admission](../crates/kagari-compiler/src/source/admission.rs)
+   now owns `ExecutableModule` matching, reserved runtime binding checks, and
+   Host path/schema and Native callable evidence. HIR retains checked source
+   views and semantic proofs, not provider records. Its normal dependency tree
+   no longer contains `kagari-contract` or `kagari-abi`.
+2. **Reload and packaging consumers lived inside `kagari-hir` (ownership fixed in FA02).**
+   The compiler now owns [initializer evidence](../crates/kagari-compiler/src/source/provenance/update.rs)
+   and [the exact authored-source index](../crates/kagari-compiler/src/source/provenance.rs).
+   Both borrow checked source facts rather than producing HIR. Elimination of
+   duplicate initializer token preparation remains a separate measurement question.
 3. **Manifest dependency drift.**
-   In [kagari-hir/Cargo.toml](../crates/kagari-hir/Cargo.toml), `bincode` is an
-   unused production dependency, `serde` is only used under `benches/` yet listed
-   in `[dependencies]`, `blake3` serves only one limit-fingerprint helper, and
-   `kagari-contract` serves only the single `FoundationNative` import above.
+   FA02 removed unused `bincode` and moved bench-only `serde` to
+   `[dev-dependencies]` in [kagari-hir/Cargo.toml](../crates/kagari-hir/Cargo.toml).
+   `blake3` still serves one limit-fingerprint helper.
 4. **Writable identity allocator handoff (already tracked).**
    `CheckedAnalysis::definition_context` and
    `CheckedCompilation::definition_context` still expose the shared
@@ -614,7 +609,7 @@ polluting lowered HIR:
   `kagari-types::declaration::{executable, host, native, path, verify, requirement}`
   imports, `typeck/native_contracts.rs`, and the crate's single
   `kagari-contract` import (`FoundationNative` in
-  [source_registration.rs](../crates/kagari-hir/src/compile_input/program/source_registration.rs))
+  [source_registration.rs](../crates/kagari-compiler/src/source/admission/source_registration.rs))
   belong to `kagari-compiler`'s admission stage (`kagari-exec`), leaving the
   entire Source → `CheckedProgram` pipeline strictly free of `kagari-exec`.
 
@@ -1169,7 +1164,7 @@ not arbitrary rewritten source maps or edit history.
 The read side is wired into
 [declaration source lookup](../crates/kagari-hir/src/analysis/declarations.rs),
 [documentation queries](../crates/kagari-analyzer/src/documentation.rs)
-and [source collection](../crates/kagari-hir/src/source_inspection.rs).
+and [source collection](../crates/kagari-compiler/src/source/provenance.rs).
 However, the inspected production paths do not populate the mapping. Ordinary
 sources start with an empty vector; inline modules clone it while independently
 preserving their physical `origin`, original byte coordinates and shared content.

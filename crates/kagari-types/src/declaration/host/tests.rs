@@ -371,9 +371,10 @@ fn host_policy_checks_unused_inherited_binders_on_the_executable_template() {
         )
     };
     check(&module).unwrap();
-    module.traits[0]
-        .generic_params
-        .push(GenericParam { owner, position: 0 });
+    module.traits[0].generic_params.push(GenericParam {
+        owner: owner.into(),
+        position: 0,
+    });
     assert_eq!(check(&module), Err(DeclarationValidationError::Invalid));
 }
 

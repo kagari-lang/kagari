@@ -14,16 +14,16 @@ use crate::{
 };
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
 use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
-use kagari_contract::types::PublicItem;
-use kagari_core_source::include_foundation;
-use kagari_hir::{
-    analysis::AnalysisDatabase,
-    compile_input::{
-        program::{AdmissionError, CheckedCompilation},
-        provider::project_provider_modules,
+use kagari_compiler::{
+    bytecode::lower_program_to_bytecode,
+    source::{
+        admission::{AdmissionError, CheckedCompilation},
+        program::lower_program_to_mir,
     },
 };
+use kagari_contract::types::PublicItem;
+use kagari_core_source::include_foundation;
+use kagari_hir::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase},

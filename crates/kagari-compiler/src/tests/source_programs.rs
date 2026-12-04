@@ -488,7 +488,7 @@ fn generic_layouts_keep_arguments_across_facades_and_share_program_limits() {
     let mut layouts = owner
         .enumerations
         .iter_mut()
-        .filter(|layout| layout.declaration == parameter.owner);
+        .filter(|layout| parameter.owner.authored() == Some(&layout.declaration));
     let layout = layouts.next().expect("owner retains the Packet template");
     assert!(
         layouts.next().is_none(),

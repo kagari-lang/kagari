@@ -19,7 +19,7 @@ the documentation conventions.
 | Where is the field record for `point.y`? | [AggregateCatalog](../../crates/kagari-hir/src/aggregates.rs) traces lookup from a receiver type and field name, then from a resolved field ID. |
 | How does a source expression acquire a type and a selected call? | [One function through the tables](#one-function-through-the-tables), then `ModuleFacts` and `TypeTable`. |
 | What does a new analysis request compute, and what can a retained result answer? | [Analysis requests and retained results](#query-work-reuse-and-publication), then [editor query views and indexes](#editor-query-views-and-indexes). |
-| What does the compiler receive? | [Checked handoff](#checked-handoff-and-registered-inputs), then the runnable `CheckedCompilation` rustdoc example. |
+| What does the compiler receive? | [Checked handoff](#checked-handoff-and-registered-inputs), then the runnable `CheckedSourceModule` rustdoc example. |
 | Why do definition references need visitors? | [Storage and IDs](#storage-and-ids): validation of scoped references and explicit import of reusable facts are different capabilities. |
 
 Build the navigable API guide with
@@ -176,8 +176,9 @@ tracks the naming and ownership questions separately from the current pipeline.
 | `analysis`, `program` | Request-local analysis, immutable snapshots, diagnostics, cancellation and complete checked dependency closures. |
 | Analyzer library | Demand-built position/navigation indexes, calls, documentation and completion over matching semantic results. |
 | Lint | Usage summaries and attribute-policy scopes over semantic identities and positive eligibility. |
-| `compile_input` | Admits matching declaration environments, body roots/facts and provenance for the compiler. |
-| `update_source`, `source_inspection` | Authored identities, static-initializer comparison evidence and exact source packaging. |
+| `compile_input` | Borrows matching declaration environments and verified source body facts for the compiler. |
+| Compiler `source::admission` | Matches executable provider records to checked declarations and validates provenance. |
+| Compiler `source::provenance` | Exact authored-source locations for packaging and initializer comparison evidence for reload. |
 | Compiler `source::elaborate` | Expands an admitted source body into temporary semantic operations. |
 | Compiler `source::lower::instances` | Applies generic arguments and selects implementation/ABI recipes. |
 | Compiler `source::lower` emission | Evaluates operands and commits effects in order, building MIR from those operations and recipes. |
@@ -576,8 +577,8 @@ destruction and a concurrent request after the final check still follow
 cooperative cancellation semantics.
 
 [compile_input](../../crates/kagari-hir/src/compile_input.rs) owns the
-HIR-to-compiler handoff. `CheckedCompilation` borrows an already checked complete dependency
-closure and admits each module's environment and body directory. `CheckedEnvironment`
+HIR side of the handoff. `CheckedSourceModule` checks and borrows each module's
+source environment and body directory from the already checked closure. `CheckedEnvironment`
 exposes declaration contracts, not the imported function, static or constant tables.
 For a resolved binding, `static_declaration` returns the static's identity and
 `constant_value` returns the evaluated scalar. `CheckedBodyInput` ties source nodes, selected
@@ -1252,12 +1253,12 @@ category tables, owner-checked local IDs, GC and explicit execution/binding chec
 single-module boundary. [CheckedProgram](../../crates/kagari-hir/src/program.rs)
 captures the root's reachable import closure from one snapshot, rejects error
 diagnostics and retains each module once, including cycles/diamonds. Its order is
-deterministic, not a topological execution order. Compilation admission borrows this
-closure to produce `CheckedCompilation`; a checked single module alone is not a
-compiler input. HIR does not generate bytecode, verify MIR or run functions/static
-initializers. `CheckedCompilation` borrows immutable facts, validates declaration
-membership and provider evidence against the checked inputs, and exposes the
-result to the compiler. No writable identity allocator crosses the handoff.
+deterministic, not a topological execution order. The compiler's
+[`CheckedCompilation`](../../crates/kagari-compiler/src/source/admission.rs) borrows
+this closure through checked source views, matches independent provider evidence,
+and checks initializer provenance. A checked single module alone is not a complete
+compiler input. HIR does not admit provider records, emit code or execute initializers.
+No writable identity allocator crosses the handoff.
 
 SDK-authored Native providers supply callback-free evidence to admission separately
 from source analysis. HIR checks the [packaged core modules](../../library/core/src/lib.rs)

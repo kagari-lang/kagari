@@ -11,7 +11,7 @@ use kagari_contract::{
         NativeImport,
         callables::{NativeCallableApplication, NativeCallableOrigin},
     },
-    types::ConcreteFunctionIdentity,
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
 };
 use kagari_hir::{
     aggregates::implementations::ImplementationSearchLimits,
@@ -157,7 +157,7 @@ impl InstancePlanner<'_> {
                         constructions: dependencies.constructions,
                         operations: dependencies.operations,
                         requirement: required,
-                        implementation: ConcreteFunctionIdentity {
+                        implementation: InterfaceTableApplication {
                             declaration,
                             arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
                         },

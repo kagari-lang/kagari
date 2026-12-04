@@ -130,7 +130,7 @@ fn linked_family_bounds_use_declared_input_assumptions_and_check_unused_projecti
         .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
     let parameter = GenericParam {
-        owner: member.clone(),
+        owner: (&member).into(),
         position: 0,
     };
     let hash = primitive::applied(Protocol::Hash, vec![]).unwrap();
@@ -149,7 +149,8 @@ fn linked_family_bounds_use_declared_input_assumptions_and_check_unused_projecti
         owner: implementation
             .declaration
             .child(DefinitionKind::AssociatedType, "Item", 0)
-            .unwrap(),
+            .unwrap()
+            .into(),
         position: 0,
     };
     implementation

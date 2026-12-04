@@ -19,7 +19,7 @@ use kagari_contract::{
     slots::{self as semantic_slots, FunctionTypeFacts},
     statics::StaticDescriptor,
     types::{
-        ConcreteFunctionIdentity, PublicItem, TraitContract,
+        ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, TraitContract,
         named::{FunctionOrigin, NamedDeclaration},
     },
 };
@@ -223,7 +223,7 @@ pub struct InterfaceTableRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceParentRecord {
     pub interface: NominalTy,
-    pub implementation: ConcreteFunctionIdentity,
+    pub implementation: InterfaceTableApplication,
     pub view: bool,
 }
 
@@ -237,7 +237,7 @@ pub struct InterfaceViewRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceResultAdapter {
     pub method: DefinitionId,
-    pub implementation: ConcreteFunctionIdentity,
+    pub implementation: InterfaceTableApplication,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -239,11 +239,11 @@ mod tests {
         let choice = root.child(DefinitionKind::Enum, "Choice", 0).unwrap();
         let variant = choice.child(DefinitionKind::Variant, "Some", 0).unwrap();
         let holder_param = GenericParam {
-            owner: holder.clone(),
+            owner: (&holder).into(),
             position: 0,
         };
         let choice_param = GenericParam {
-            owner: choice.clone(),
+            owner: (&choice).into(),
             position: 0,
         };
         let variant_type = VariantDef {
@@ -380,7 +380,7 @@ mod tests {
         );
 
         let parameter = GenericParam {
-            owner: holder,
+            owner: holder.into(),
             position: 0,
         };
         let bindings =

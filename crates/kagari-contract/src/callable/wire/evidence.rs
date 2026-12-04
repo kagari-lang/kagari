@@ -11,7 +11,7 @@ use crate::{
         witness::OperationWitness,
     },
     native_import::wire::NativeCallableApplicationRecord,
-    types::wire::module::ConcreteFunctionIdentityRecord,
+    types::wire::module::InterfaceTableApplicationRecord,
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -55,7 +55,7 @@ enum Node {
 #[derive(Serialize, Deserialize)]
 enum Selection {
     Declared {
-        implementation: ConcreteFunctionIdentityRecord,
+        implementation: InterfaceTableApplicationRecord,
         operations: u32,
         constructions: u32,
     },
@@ -143,7 +143,7 @@ impl EvidenceRecord {
                     selection: match &value.selection {
                         ConstructionSelection::Declared { implementation, .. } => {
                             Selection::Declared {
-                                implementation: ConcreteFunctionIdentityRecord::encode(
+                                implementation: InterfaceTableApplicationRecord::encode(
                                     implementation,
                                     encoding,
                                     cancel,

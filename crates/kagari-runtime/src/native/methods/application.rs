@@ -37,7 +37,7 @@ impl InherentMember {
                 position,
             } = template
                 && let Some(index) = self.parameters.iter().position(|parameter| {
-                    parameter.owner == *binder && parameter.position == *position
+                    &parameter.owner == binder && parameter.position == *position
                 })
             {
                 if let Some(previous) = &arguments[index] {

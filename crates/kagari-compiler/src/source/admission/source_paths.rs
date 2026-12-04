@@ -1,14 +1,12 @@
 //! Validate authored providers' paths once all checked Host schemas are available.
 
 use super::{AdmissionError, CheckedModule};
-use crate::{
-    collections::{HashMap, HashSet},
-    typeck::native_contracts::NativeContractCheck,
-};
+
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId, references::DefinitionReferences},
 };
+use kagari_hir::collections::{HashMap, HashSet};
 use kagari_types::declaration::{
     TypeDeclaration,
     path::{HostPathDeclaration, HostPathSegmentDeclaration},
@@ -60,12 +58,7 @@ fn validate_explicit_types(
     path: &HostPathDeclaration,
     cancel: &CancellationToken,
 ) -> Result<(), AdmissionError> {
-    let environment = module.environment();
-    let check = NativeContractCheck {
-        declarations: environment.declarations(),
-        catalog: environment.aggregates(),
-        cancel,
-    };
+    let analysis = module.checked_analysis();
     for segment in &path.segments {
         let types = match segment {
             HostPathSegmentDeclaration::Field(_) => continue,
@@ -77,8 +70,8 @@ fn validate_explicit_types(
             HostPathSegmentDeclaration::Virtual(step) => [Some(&step.result), None, None],
         };
         for ty in types.into_iter().flatten() {
-            check
-                .validate_concrete_type(ty)
+            analysis
+                .validate_provider_type(ty, cancel)
                 .map_err(AdmissionError::invalid_evidence)?;
         }
     }

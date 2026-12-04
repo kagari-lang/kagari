@@ -47,7 +47,7 @@ fn unused_family_metadata_is_verified_before_loading() {
             match mutation {
                 0 => {
                     let owner = &mut record.associated_types[0].generic_params[0].owner;
-                    *owner = owner.parent().unwrap().clone();
+                    *owner = owner.authored().unwrap().parent().unwrap().into();
                 }
                 1 => record.associated_types[0].generic_params[0].position = 1,
                 _ => {
@@ -72,7 +72,7 @@ fn unused_family_metadata_is_verified_before_loading() {
                 .unwrap();
             let family = &mut table.associated_type_families[0];
             match mutation {
-                3 => family.generic_params[0].owner = table.declaration.clone(),
+                3 => family.generic_params[0].owner = (&table.declaration).into(),
                 4 => family.generic_params[0].position = 1,
                 5 => family.generic_params.clear(),
                 6 => family.value = Ty::Builtin(BuiltinType::Unit),
@@ -146,7 +146,7 @@ fn complete_family_metadata_cannot_make_a_dynamic_interface() {
             PublicItem::Trait(record) => record.associated_types.push(AssociatedTypeDef {
                 declaration: member.clone(),
                 generic_params: vec![GenericParam {
-                    owner: member.clone(),
+                    owner: (&member).into(),
                     position: 0,
                 }],
                 parameter_bounds: Vec::new(),
@@ -156,12 +156,12 @@ fn complete_family_metadata_cannot_make_a_dynamic_interface() {
                 table.associated_type_families.push(AssociatedTypeFamily {
                     declaration: member.clone(),
                     generic_params: vec![GenericParam {
-                        owner: binder.clone(),
+                        owner: (&binder).into(),
                         position: 0,
                     }],
                     bounds: Vec::new(),
                     value: Ty::Parameter {
-                        owner: binder.clone(),
+                        owner: (&binder).into(),
                         position: 0,
                     },
                 })

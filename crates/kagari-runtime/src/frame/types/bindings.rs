@@ -16,6 +16,7 @@ use kagari_types::{
     declaration::requirement::NativeCallableRequirement,
     ty::{
         GenericParam, NominalTy, Ty,
+        binder::BinderOwner,
         substitution::{normalize_projections, substitute_parameters},
     },
 };
@@ -148,7 +149,7 @@ impl TypeBindings {
         let mut definitions = LexicalDefinitions::new(owner);
         if parameters
             .iter()
-            .any(|parameter| !definitions.contains(&parameter.owner))
+            .any(|parameter| !definitions.contains_parameter(parameter))
         {
             return Err(RuntimeError::module_validation(
                 "unadmitted generic binder in supplying generation",
@@ -193,7 +194,7 @@ impl TypeBindings {
     pub(crate) fn argument_for(
         &self,
         lexical: &ExecutableModule,
-        owner: &DefinitionId,
+        owner: &BinderOwner,
         position: usize,
     ) -> Option<&TypeArgument> {
         self.belongs_to(lexical)
@@ -201,7 +202,7 @@ impl TypeBindings {
             .flatten()
     }
 
-    pub(crate) fn argument(&self, owner: &DefinitionId, position: usize) -> Option<&TypeArgument> {
+    pub(crate) fn argument(&self, owner: &BinderOwner, position: usize) -> Option<&TypeArgument> {
         self.parameters
             .iter()
             .position(|parameter| &parameter.owner == owner && parameter.position == position)

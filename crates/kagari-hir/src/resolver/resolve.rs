@@ -5,25 +5,27 @@ use crate::{
     hir::{
         expr::{ClosureParam, Condition, ExprKind},
         ids::{
-            BlockId, BodyOwner, ExprId, FunctionId, HirOwner, ParamId, PatternId, PlaceId, StmtId,
+            BlockId, BodyOwner, BodySelection, ExprId, FunctionId, HirOwner, ParamId, PatternId,
+            PlaceId, StmtId,
         },
-        item::Module,
+        item::{Module, function::FunctionKind},
         pattern::{PatternKind, PositionalPatterns},
         place::PlaceKind,
         stmt::StmtKind,
         ty::TypeKind,
         writeability::Writeability,
     },
-    imports::{ModuleImportFacts, catalog::NamespaceCatalog},
     resolver::{
-        resolved::{Binding, QualifiedMember, ResolvedName, ResolvedNames, lookup_named_fields},
+        resolved::{
+            Binding, DeclarationNames, QualifiedMember, ResolvedName, ResolvedNames,
+            lookup_named_fields,
+        },
         table::{NameResolution, NameTable},
     },
 };
 use kagari_types::declaration::names::NameNamespace;
 
-use kagari_common::cancellation::CancellationToken;
-use std::sync::Arc;
+use kagari_common::cancellation::{CancellationToken, Cancelled};
 
 /// Disposable semantic frame; snapshots freeze named-local-function environments.
 #[derive(Clone)]
@@ -48,30 +50,93 @@ pub(crate) struct BodyResolver<'a> {
 }
 
 impl<'a> BodyResolver<'a> {
-    pub(crate) fn new(
-        names: &'a Arc<NameTable>,
+    /// Resolves only constant roots; keeps their facts and pending local scopes for resumption.
+    pub(crate) fn constants(
         module: &'a Module,
-        imports: Arc<ModuleImportFacts>,
-        catalog: Arc<NamespaceCatalog>,
-        cancel: CancellationToken,
-    ) -> Self {
-        Self {
-            cancel,
-            names,
+        names: &'a DeclarationNames,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Cancelled> {
+        let mut resolver = Self {
+            cancel: cancel.clone(),
+            names: &names.items,
             module,
-            resolved: ResolvedNames::new(names.clone(), imports, catalog),
+            resolved: ResolvedNames::new(
+                names.items.clone(),
+                names.imports.clone(),
+                names.catalog.clone(),
+            ),
             scopes: Vec::new(),
             closures: Vec::new(),
             local_scopes: HashMap::default(),
+        };
+        for item in &module.consts {
+            cancel.check()?;
+            resolver.resolve_top_level_expr(BodyOwner::Const(item.id), item.initializer);
         }
+        cancel.check()?;
+        Ok(resolver)
     }
 
-    pub(crate) fn finish(self) -> ResolvedNames {
-        self.resolved
+    /// Borrows constant name facts before resolving any static or function bodies.
+    pub(crate) fn constant_names(&self) -> &ResolvedNames {
+        &self.resolved
+    }
+
+    /// Extends constant facts with static initializers and selected functions in this lowering.
+    pub(crate) fn finish(mut self, selection: BodySelection) -> Result<ResolvedNames, Cancelled> {
+        debug_assert!(!matches!(selection, BodySelection::Constants));
+        let module = self.module;
+        for item in &module.statics {
+            self.cancel.check()?;
+            self.resolve_top_level_expr(BodyOwner::Static(item.id), item.initializer);
+        }
+        // Lexical ancestors supply declaration-time scopes, but their bodies are
+        // not checked unless independently selected.
+        let mut required = HashSet::default();
+        for function in &module.functions {
+            self.cancel.check()?;
+            if !selection.includes(function.id)
+                && module
+                    .static_initializer_for_function(function.id)
+                    .is_none()
+            {
+                continue;
+            }
+            let mut id = function.id;
+            while required.insert(id) {
+                self.cancel.check()?;
+                let FunctionKind::Local { block } = module.functions[id.index()].kind else {
+                    break;
+                };
+                let HirOwner::Body(BodyOwner::Function(parent)) = block.owner() else {
+                    break;
+                };
+                id = parent;
+            }
+        }
+        for function in &module.functions {
+            self.cancel.check()?;
+            if !required.contains(&function.id) {
+                continue;
+            }
+            let Some(body) = function.implementation.script_body() else {
+                continue;
+            };
+            self.resolve_function(
+                function.id,
+                function
+                    .params
+                    .iter()
+                    .map(|param| (param.name.as_str(), param.id)),
+                body,
+            );
+        }
+        self.cancel.check()?;
+        Ok(self.resolved)
     }
 
     /// Checks the body owner, binds parameters, visits its nested block scopes and restores the outer scope.
-    pub(crate) fn resolve_function(
+    fn resolve_function(
         &mut self,
         function: FunctionId,
         params: impl Iterator<Item = (&'a str, ParamId)>,
@@ -93,7 +158,7 @@ impl<'a> BodyResolver<'a> {
     }
 
     /// Resolves an initializer under its asserted constant or runtime static owner.
-    pub(crate) fn resolve_top_level_expr(&mut self, owner: BodyOwner, expr: ExprId) {
+    fn resolve_top_level_expr(&mut self, owner: BodyOwner, expr: ExprId) {
         assert_eq!(
             expr.owner(),
             HirOwner::Body(owner),

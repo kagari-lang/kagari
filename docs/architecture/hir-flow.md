@@ -407,12 +407,14 @@ flowchart TD
 | [Request result](../../crates/kagari-hir/src/analysis.rs) | A source typing error can leave recoverable facts plus diagnostics. Cancellation is different: it returns an error, not a completed partial snapshot. The retained result owns the corresponding sources, signature results and declaration records. A new query does not reuse an old source parse or arena just because the old result is still held. |
 | [Analyzer and lint](hir.md#editor-query-views-and-indexes) | They use semantic results for navigation/types and derive their own tool-specific views. HIR does not prebuild UI hit-testing, protocol buffers or workspace overlays. |
 | [`check_program`](../../crates/kagari-hir/src/program.rs) | Picks the root's **reachable** module set, checks its import/parse/semantic errors and prepares exports and checked declaration facts. Physical parser diagnostics are checked once per origin/revision. This selects from a full analysis; it is not another parse or type-check and need not admit an unrelated supplied module. |
-| [`CheckedCompilation`](../../crates/kagari-hir/src/compile_input/program.rs) | Checks body roots, signatures, identities, executable evidence and source provenance. For authored providers the SDK supplies callback-free evidence to `from_program_with_provider_evidence`. The compiler receives an admitted view keyed to the original lowering, not another lookup of `height` from text. Rust entries still belong to the execution/linking boundary. |
+| [`CheckedSourceModule`](../../crates/kagari-hir/src/compile_input/program.rs) | Borrows the checked closure's declaration environments, verifies source identities and body completion, and retains the exact original lowering and checked facts. |
+| [`CheckedCompilation`](../../crates/kagari-compiler/src/source/admission.rs) | Matches callback-free provider evidence to those source views and validates reload provenance. It borrows the original lowering rather than looking up `height` again from text. Rust entries still belong to execution/linking. |
 
 The [HIR guide](hir.md#query-work-reuse-and-publication) details request retention and
-cancellation. [`source_inspection`](../../crates/kagari-hir/src/source_inspection.rs) and
-[`update_source`](../../crates/kagari-hir/src/update_source.rs) provide authored-source and
-initializer provenance for packaging and updates, not a second type checker.
+cancellation. The compiler's [source provenance index](../../crates/kagari-compiler/src/source/provenance.rs)
+borrows the admitted view for exact authored-source packaging and SDK update
+locations. The compiler's [initializer evidence collector](../../crates/kagari-compiler/src/source/provenance/update.rs)
+collects reload comparison evidence during admission. Neither repeats source type checking.
 
 ## 11. How Native declaration export fits
 

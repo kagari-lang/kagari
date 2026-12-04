@@ -163,8 +163,11 @@ fn generic_receiver_bounds_selected_calls_and_concrete_results_seal_without_prep
         .unwrap();
     assert_ne!(project_owner, index_owner);
     let project = &project_group.methods[0];
-    assert_eq!(project.generic_params[0].owner, project_owner);
-    assert_eq!(project.generic_params[1].owner, method_id);
+    assert_eq!(
+        project.generic_params[0].owner.authored(),
+        Some(&project_owner)
+    );
+    assert_eq!(project.generic_params[1].owner.authored(), Some(&method_id));
     assert_eq!(project.params[1].ty, project.generic_params[0].as_type());
     assert_eq!(project.params[2].ty, project.generic_params[1].as_type());
     assert_eq!(module.concrete_results[&method_id], project_group.for_type);
@@ -289,7 +292,7 @@ fn ordinary_builder_rebinds_reused_receiver_parameters_through_the_same_lowerer(
             .iter()
             .any(|bound| bound.ty == group.generic_params[0].as_type())
     );
-    assert_eq!(project.generic_params[1].owner, method);
+    assert_eq!(project.generic_params[1].owner.authored(), Some(&method));
 }
 
 #[test]

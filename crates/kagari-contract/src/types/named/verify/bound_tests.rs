@@ -1,11 +1,12 @@
 use crate::{
     callable::generic::GenericBody,
+    layout::LayoutValidationError,
     slots::SemanticSlots,
     types::{
         ConcreteFunctionIdentity,
         named::{
             FunctionOrigin, ImplementationContract, NamedContract, NamedDeclaration, origins,
-            verify::{SignatureScope, signature_matches},
+            verify::{SignatureScope, signature_matches, validate},
         },
         proofs::ProofCatalog,
     },
@@ -15,9 +16,13 @@ use kagari_types::{
     callable::CallableImplementation,
     declaration::{FnDecl, Param},
     scalar::BuiltinType,
-    ty::{GenericBound, GenericParam, NominalTy, Ty},
+    ty::{
+        GenericBound, GenericParam, NominalTy, Ty,
+        binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
+    },
     visibility::Visibility,
 };
+use std::slice;
 
 fn bound(ty: Ty, declaration: DefinitionId) -> GenericBound {
     GenericBound {
@@ -57,6 +62,42 @@ fn function(
     }
 }
 
+#[test]
+fn authored_function_rejects_even_an_unused_tuple_binder() {
+    let module = ModuleIdentity::single_file("authored-bound-scopes");
+    let declaration = DefinitionId::root(module.clone())
+        .unwrap()
+        .child(DefinitionKind::Function, "run", 0)
+        .unwrap();
+    let parameter = GenericParam {
+        owner: (&declaration).into(),
+        position: 0,
+    };
+    let mut record = function(declaration, "run", vec![parameter], vec![]);
+    let NamedContract::Function(signature) = &mut record.contract else {
+        unreachable!()
+    };
+    signature.params.clear();
+    let cancel = Default::default();
+    validate(slice::from_ref(&record), &[], &module, &cancel).unwrap();
+
+    let NamedContract::Function(signature) = &mut record.contract else {
+        unreachable!()
+    };
+    let owner = BinderOwner::Tuple(Box::new(TupleBinder {
+        module: module.clone(),
+        protocol: TupleProtocol::PartialEq,
+        arity: 1,
+        role: TupleBinderRole::Helper,
+    }));
+    assert!(owner.within_limits());
+    signature.generic_params[0].owner = owner;
+    assert_eq!(
+        validate(&[record], &[], &module, &cancel),
+        Err(LayoutValidationError::Invalid)
+    );
+}
+
 struct Fixture {
     records: Vec<NamedDeclaration>,
     identity: ConcreteFunctionIdentity,
@@ -73,15 +114,15 @@ fn fixture(nested: bool) -> Fixture {
     let read = root.child(DefinitionKind::Trait, "Read", 0).unwrap();
     let write = root.child(DefinitionKind::Trait, "Write", 0).unwrap();
     let receiver_parameter = GenericParam {
-        owner: implementation.clone(),
+        owner: (&implementation).into(),
         position: 0,
     };
     let method_parameter = GenericParam {
-        owner: method.clone(),
+        owner: (&method).into(),
         position: 0,
     };
     let local_parameter = GenericParam {
-        owner: local.clone(),
+        owner: (&local).into(),
         position: 0,
     };
     let mut records = vec![
@@ -204,7 +245,7 @@ fn executable_bounds_use_exact_ancestor_contracts_and_specialized_binders() {
             })
             .unwrap()
             .ty = Ty::Parameter {
-            owner: fixture.identity.declaration.clone(),
+            owner: (&fixture.identity.declaration).into(),
             position: 1,
         };
         assert!(!matches(&fixture.records, &forged));
@@ -213,7 +254,7 @@ fn executable_bounds_use_exact_ancestor_contracts_and_specialized_binders() {
         let NamedContract::Implementation(header) = &mut unrelated[0].contract else {
             unreachable!()
         };
-        header.generic_params[0].owner = unrelated_impl;
+        header.generic_params[0].owner = unrelated_impl.into();
         header.receiver = Ty::Tuple(vec![header.generic_params[0].as_type()]);
         header.bounds[0].ty = Ty::Builtin(BuiltinType::I64);
         assert!(!matches(&unrelated, &fixture.semantic));
@@ -236,7 +277,7 @@ fn imported_local_signature_resolves_authored_ancestors_not_placement_scope() {
         arguments: fixture.identity.arguments.clone(),
     };
     let parameter = GenericParam {
-        owner: placement.clone(),
+        owner: (&placement).into(),
         position: 0,
     };
     let mut semantic = fixture.semantic;

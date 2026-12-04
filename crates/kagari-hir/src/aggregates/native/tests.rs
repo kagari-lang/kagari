@@ -333,7 +333,7 @@ fn every_native_signature_retains_resolved_public_types() {
             file.diagnostics()
         );
         for function in file.signatures().facts().functions() {
-            if !matches!(function.implementation, FunctionImplementation::Native(_)) {
+            if !matches!(function.implementation, FunctionImplementation::Native) {
                 continue;
             }
             let substitution: TypeSubstitution = function

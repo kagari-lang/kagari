@@ -54,7 +54,8 @@ pub fn lower_nominal_type(ty: &NominalType) -> NominalTy {
 
 /// Converts HIR semantic types to the shared source-independent type representation.
 ///
-/// Generic parameters and projections are preserved; this does not monomorphize.
+/// Generic binder owners (authored or generated) and projections are preserved;
+/// this does not monomorphize.
 ///
 /// # Panics
 ///
@@ -112,7 +113,9 @@ pub fn raise_nominal_type(ty: &NominalTy) -> NominalType {
     }
 }
 
-/// Reconstructs a HIR semantic type from scoped metadata, synthesizing generic display names where needed.
+/// Reconstructs a HIR semantic type from scoped metadata.
+///
+/// Generic binder owners and positions are preserved, with empty display names.
 pub fn raise_type(ty: &Ty) -> TypeId {
     match ty {
         Ty::Projection {

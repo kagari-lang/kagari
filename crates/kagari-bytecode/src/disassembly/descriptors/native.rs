@@ -68,7 +68,7 @@ pub(super) fn write(
                 "    result_adapter receiver={} target={} implementation=({})",
                 context.ty(receiver),
                 contracts::table_reference(resolution, implementation),
-                contracts::instance(context, implementation)
+                contracts::table_application(context, implementation)
             )?;
         }
     }

@@ -69,7 +69,7 @@ impl ModuleDraft<'_> {
         let owner = self.next_implementation_id()?;
         let parameters = (0..arity)
             .map(|position| GenericParam {
-                owner: owner.clone(),
+                owner: (&owner).into(),
                 position,
             })
             .collect::<Vec<_>>();

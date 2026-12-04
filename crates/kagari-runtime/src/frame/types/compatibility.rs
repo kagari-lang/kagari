@@ -153,7 +153,7 @@ impl<'a> TypeView<'a> {
             match self.ty {
                 Ty::Parameter { owner, position } => {
                     self = if let Some(application) = self.application
-                        && &application.declaration == owner
+                        && owner.authored() == Some(&application.declaration)
                     {
                         *application.arguments.get(*position)?
                     } else {

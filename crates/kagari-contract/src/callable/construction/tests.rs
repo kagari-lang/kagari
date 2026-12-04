@@ -8,7 +8,7 @@ use crate::{
         witness::required_operations,
     },
     types::{
-        ConcreteFunctionIdentity, InterfaceBridge, InterfaceTable,
+        ConcreteFunctionIdentity, InterfaceBridge, InterfaceTable, InterfaceTableApplication,
         proofs::{ProofCatalog, implementation::Implementation},
     },
 };
@@ -40,7 +40,10 @@ impl Fixture {
         let owner = root.child(DefinitionKind::Function, "erase", 0).unwrap();
         Self {
             marker,
-            parameter: GenericParam { owner, position: 0 },
+            parameter: GenericParam {
+                owner: owner.into(),
+                position: 0,
+            },
             contract: TraitDef {
                 name: "Marker".into(),
                 conversion_adapter: None,
@@ -149,7 +152,7 @@ fn methodless_construction_requires_exact_selected_or_forwarded_evidence() {
     let mut selected = ConstructionWitness {
         requirement: forwarded.requirement.apply(&substitution, &cancel).unwrap(),
         selection: ConstructionSelection::Declared {
-            implementation: ConcreteFunctionIdentity {
+            implementation: InterfaceTableApplication {
                 declaration,
                 arguments: vec![],
             },
@@ -373,8 +376,11 @@ fn closed_construction_evidence_substitutes_calls_and_bounds_expansion() {
     let root = DefinitionId::root(ModuleIdentity::single_file("construction.kgr")).unwrap();
     let entry = root.child(DefinitionKind::Function, "main", 0).unwrap();
     let implementation = root.child(DefinitionKind::Impl, "MarkerForBox", 0).unwrap();
+    let direct = root
+        .child(DefinitionKind::Impl, "MarkerForSlice", 0)
+        .unwrap();
     let callee = ConcreteFunctionIdentity {
-        declaration: fixture.parameter.owner.clone(),
+        declaration: fixture.parameter.owner.authored().unwrap().clone(),
         arguments: vec![],
     };
     let scalar = Ty::Builtin(BuiltinType::I32);
@@ -393,31 +399,43 @@ fn closed_construction_evidence_substitutes_calls_and_bounds_expansion() {
         ConstructionBody {
             identity: callee,
             parameters: vec![fixture.parameter.clone()],
-            steps: vec![ConstructionStep::Evidence {
-                operations: vec![],
-                constructions: vec![ConstructionWitness {
-                    requirement: ConstructionRequirement {
-                        receiver: fixture.parameter.as_type(),
-                        interface: fixture.interface(),
-                    },
-                    selection: ConstructionSelection::Declared {
-                        implementation: ConcreteFunctionIdentity {
-                            declaration: implementation.clone(),
-                            arguments: vec![fixture.parameter.as_type()],
+            steps: vec![
+                ConstructionStep::Interface(InterfaceTableApplication {
+                    declaration: direct.clone(),
+                    arguments: vec![fixture.parameter.as_type()],
+                }),
+                ConstructionStep::Evidence {
+                    operations: vec![],
+                    constructions: vec![ConstructionWitness {
+                        requirement: ConstructionRequirement {
+                            receiver: fixture.parameter.as_type(),
+                            interface: fixture.interface(),
                         },
-                        operations: vec![],
-                        constructions: vec![],
-                    },
-                }],
-            }],
+                        selection: ConstructionSelection::Declared {
+                            implementation: InterfaceTableApplication {
+                                declaration: implementation.clone(),
+                                arguments: vec![fixture.parameter.as_type()],
+                            },
+                            operations: vec![],
+                            constructions: vec![],
+                        },
+                    }],
+                },
+            ],
         },
     ];
     assert_eq!(
         closed_constructions(&bodies, &[], 16, &Default::default()).unwrap(),
-        [ConcreteFunctionIdentity {
-            declaration: implementation,
-            arguments: vec![scalar]
-        }]
+        [
+            InterfaceTableApplication {
+                declaration: direct,
+                arguments: vec![scalar.clone()],
+            },
+            InterfaceTableApplication {
+                declaration: implementation,
+                arguments: vec![scalar],
+            },
+        ]
     );
     assert_eq!(
         closed_constructions(&bodies, &[], 1, &Default::default()),

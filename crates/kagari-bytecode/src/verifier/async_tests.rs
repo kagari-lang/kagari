@@ -83,7 +83,7 @@ fn program() -> BytecodeProgram {
                 name: "Future".into(),
                 kind: TypeDefKind::NativeStorage(NativeStorageLayout::Future),
                 generic_params: vec![GenericParam {
-                    owner: id,
+                    owner: id.into(),
                     position: 0,
                 }],
                 bounds: vec![],

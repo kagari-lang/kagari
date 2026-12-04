@@ -231,7 +231,7 @@ fn complete_catalog_checks_nominal_arity_before_binding_preparation() {
     draft.declaration.types[0]
         .generic_params
         .push(GenericParam {
-            owner: choice.clone(),
+            owner: (&choice).into(),
             position: 0,
         });
     let mut container = draft.declaration.types[0].clone();

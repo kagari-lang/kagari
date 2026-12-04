@@ -183,23 +183,17 @@ pub(crate) fn validate_shapes(
         else {
             continue;
         };
-        let canonical = conversion::is_try_from(&actual.id);
-        if !canonical && actual.conversion_adapter.is_none() {
+        if !conversion::is_try_from(&actual.id) {
             continue;
         }
         let exposed = match conversion_exposed(actual, declarations, cancel) {
             Ok(exposed) => exposed,
             Err(_) => return,
         };
-        let canonical_shape = !canonical
-            || (item.visibility == Visibility::Public
-                && item
-                    .conversion_adapter
-                    .as_ref()
-                    .is_none_or(|supplied| actual.conversion_adapter.as_ref() == Some(supplied)));
         if !exposed
-            || !canonical_shape
-            || !conversion_valid(actual, canonical)
+            || item.visibility != Visibility::Public
+            || !projection::simple_trait(actual)
+                .is_some_and(|record| requirements::trait_shape_valid(&actual.id, &record))
             || !shapes::conversion_targets_valid(actual, aggregates)
         {
             diagnostics.push(Diagnostic::error(DiagnosticKind::InvalidLanguageRole {
@@ -221,19 +215,4 @@ fn conversion_exposed(
     Ok(declarations
         .resolve_definition(&adapter.result, NameNamespace::Type, cancel)?
         .is_some())
-}
-
-fn conversion_valid(actual: &TraitSignature, canonical: bool) -> bool {
-    projection::simple_trait(actual).is_some_and(|record| {
-        if canonical {
-            requirements::trait_shape_valid(&actual.id, &record)
-        } else {
-            record.supertraits.is_empty()
-                && record.methods.iter().all(|method| method.bounds.is_empty())
-                && record
-                    .conversion_adapter
-                    .as_ref()
-                    .is_some_and(|adapter| adapter.valid_in(&actual.id, &record))
-        }
-    })
 }

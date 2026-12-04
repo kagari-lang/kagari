@@ -31,7 +31,7 @@ use kagari_contract::{
         result::NativeResultAdapter,
     },
     statics::{StaticContract, StaticDescriptor},
-    types::{ConcreteFunctionIdentity, InterfaceTable, PublicItem},
+    types::{ConcreteFunctionIdentity, InterfaceTable, InterfaceTableApplication, PublicItem},
 };
 use kagari_types::{
     callable::{CallableImplementation, MethodPolicy, Signature},
@@ -83,6 +83,13 @@ fn child(owner: &DefinitionId, kind: DefinitionKind, name: &str) -> DefinitionId
 
 fn identity(declaration: DefinitionId) -> ConcreteFunctionIdentity {
     ConcreteFunctionIdentity {
+        declaration,
+        arguments: vec![],
+    }
+}
+
+fn table_application(declaration: DefinitionId) -> InterfaceTableApplication {
+    InterfaceTableApplication {
         declaration,
         arguments: vec![],
     }
@@ -286,7 +293,7 @@ fn interface_closure_crosses_modules_but_does_not_follow_callee_bodies() {
     ]);
     let parent = |target| InterfaceParentRecord {
         interface: nominal(trait_id.clone()),
-        implementation: identity(target),
+        implementation: table_application(target),
         view: false,
     };
     owner.interface_tables = vec![
@@ -303,7 +310,7 @@ fn interface_closure_crosses_modules_but_does_not_follow_callee_bodies() {
                 interface: nominal(trait_id.clone()),
                 results: vec![InterfaceResultAdapter {
                     method,
-                    implementation: identity(second.clone()),
+                    implementation: table_application(second.clone()),
                 }],
             }),
         },
@@ -450,7 +457,7 @@ fn native_dependencies_use_declaration_owner_and_print_offline_contracts() {
     let mut import = native_import(declaration.clone(), binding.clone());
     import.result_adapter = Some(NativeResultAdapter {
         receiver: integer(),
-        implementation: identity(table.clone()),
+        implementation: table_application(table.clone()),
     });
     import.requirements.push(GenericBound {
         ty: integer(),
@@ -783,17 +790,17 @@ fn symbolic_result_adapters_select_the_canonical_generic_table() {
     let table_id = child(&root, DefinitionKind::Impl, "table");
     let trait_id = child(&root, DefinitionKind::Trait, "Read");
     let parameter = GenericParam {
-        owner: table_id.clone(),
+        owner: (&table_id).into(),
         position: 0,
     };
     let symbolic = Ty::Parameter {
-        owner: declaration.clone(),
+        owner: (&declaration).into(),
         position: 0,
     };
     let mut import = native_import(declaration.clone(), declaration.clone());
     import.result_adapter = Some(NativeResultAdapter {
         receiver: symbolic.clone(),
-        implementation: ConcreteFunctionIdentity {
+        implementation: InterfaceTableApplication {
             declaration: table_id.clone(),
             arguments: vec![symbolic],
         },

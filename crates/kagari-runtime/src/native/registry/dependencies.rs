@@ -454,13 +454,13 @@ mod tests {
     use crate::{Runtime, RuntimeConfig, module::VerifiedProgram};
     use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
     use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-    use kagari_compiler::source::lower::module_contract;
+    use kagari_compiler::source::{admission::CheckedCompilation, lower::module_contract};
     use kagari_contract::{
         layout::{EnumLayout, EnumVariantLayout},
         types::{PublicItem, inherent::InherentTable},
     };
     use kagari_core_source::{include_foundation, packaged_modules};
-    use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
+    use kagari_hir::analysis::AnalysisDatabase;
     use kagari_types::{
         callable::CallableImplementation,
         declaration::{
@@ -481,11 +481,11 @@ mod tests {
         let method = child(&implementation, DefinitionKind::Method, "check");
         let interface = child(&root, DefinitionKind::Trait, "Check");
         let outer = GenericParam {
-            owner: implementation.clone(),
+            owner: (&implementation).into(),
             position: 0,
         };
         let local = GenericParam {
-            owner: method.clone(),
+            owner: (&method).into(),
             position: 0,
         };
         let receiver = Ty::Array(Box::new(outer.as_type()));
@@ -543,7 +543,10 @@ mod tests {
     }
 
     fn option_schema(owner: DefinitionId) -> TypeDef {
-        let parameter = GenericParam { owner, position: 0 };
+        let parameter = GenericParam {
+            owner: owner.into(),
+            position: 0,
+        };
         TypeDef {
             name: "Option".into(),
             kind: TypeDefKind::Enum,

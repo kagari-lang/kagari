@@ -11,15 +11,17 @@ use kagari_common::{
 use kagari_contract::{
     callable::construction::ConstructionMethod,
     native_import::NativeImport,
-    types::ConcreteFunctionIdentity,
-    types::named::correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
+    types::{
+        InterfaceTableApplication,
+        named::correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
+    },
     updates::demands::{Coverage, NativeClosure},
 };
 use kagari_types::ty::Ty;
 use std::fmt;
 pub(crate) struct CoverageFacts {
     pub(super) methods: Vec<ConstructionMethod>,
-    pub(super) constructions: Vec<ConcreteFunctionIdentity>,
+    pub(super) constructions: Vec<InterfaceTableApplication>,
     pub(super) layouts: Vec<Ty>,
     natives: Vec<NativeImport>,
     pub(super) proofs: ProofFacts,

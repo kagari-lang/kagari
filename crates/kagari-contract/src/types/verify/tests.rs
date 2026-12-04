@@ -1,5 +1,6 @@
 use crate::types::identity::last_segment;
 use crate::types::verify::*;
+use crate::types::{InterfaceBridge, named::correspondence::DeclarationCorrespondence};
 use kagari_common::identity::definition::DefinitionId;
 use kagari_types::{
     callable::CallableImplementation,
@@ -7,16 +8,121 @@ use kagari_types::{
         AssociatedConstDef, AssociatedTypeDef, ConstDef, FieldDef, Param, TypeDeclaration, TypeDef,
         conversion::ConversionAdapter, native::NativeStorageLayout, verify::type_definition_valid,
     },
+    language::Protocol,
     scalar::BuiltinType,
     ty::{
         GenericBound,
+        binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
         matching::{ImplementationPattern, projection_output},
     },
 };
 
+use std::slice;
+
 fn owner(module: &ModuleIdentity, kind: DefinitionKind, name: &str) -> DefinitionId {
     let root = DefinitionId::root(module.clone()).unwrap();
     root.child(kind, name, 0).unwrap()
+}
+
+#[test]
+fn tuple_table_requires_its_own_binder_and_derives_the_authored_wrapper_member() {
+    let module = ModuleIdentity::single_file("tuple-bridge.kgr");
+    let declaration = owner(&module, DefinitionKind::Impl, "");
+    let interface = NominalTy {
+        declaration: Protocol::Hash.definition(),
+        arguments: vec![],
+        associated_types: Default::default(),
+    };
+    let member = interface
+        .declaration
+        .child(DefinitionKind::Method, "hash", 0)
+        .unwrap();
+    let tuple = TupleBinder {
+        module: module.clone(),
+        protocol: TupleProtocol::Hash,
+        arity: 1,
+        role: TupleBinderRole::Table,
+    };
+    let table = |owner| {
+        let param = GenericParam { owner, position: 0 };
+        let receiver = Ty::Tuple(vec![param.as_type()]);
+        InterfaceTable {
+            method_origins: vec![],
+            associated_type_families: vec![],
+            associated_consts: vec![],
+            bridge: Some(InterfaceBridge::Intrinsic),
+            declaration: declaration.clone(),
+            name: "tuple Hash bridge".into(),
+            generic_params: vec![param.clone()],
+            bounds: vec![GenericBound {
+                ty: param.as_type(),
+                constraints: vec![interface.clone()],
+            }],
+            trait_type: Ty::Trait(interface.clone()),
+            for_type: receiver.clone(),
+            methods: vec![FnDecl {
+                host_policy: None,
+                method_policy: Default::default(),
+                name: "hash".into(),
+                implementation: CallableImplementation::Script,
+                generic_params: vec![],
+                bounds: vec![],
+                params: vec![Param {
+                    name: "self".into(),
+                    mutable: false,
+                    ty: receiver,
+                }],
+                return_type: Ty::Builtin(BuiltinType::I64),
+            }],
+        }
+    };
+    let cancel = CancellationToken::default();
+    let validate_table = |table: &InterfaceTable| {
+        validate(
+            &[PublicItem::InterfaceTable(Box::new(table.clone()))],
+            &module,
+            &cancel,
+        )
+    };
+    let canonical = table(BinderOwner::Tuple(Box::new(tuple.clone())));
+    assert_eq!(validate_table(&canonical), Ok(()));
+    let wrapper = BinderOwner::Tuple(Box::new(TupleBinder {
+        role: TupleBinderRole::Wrapper(member.clone()),
+        ..tuple
+    }));
+    assert_eq!(canonical.wrapper_binder(&member), Some(wrapper.clone()));
+    let legacy_method = declaration
+        .child(DefinitionKind::Method, "hash", 0)
+        .unwrap();
+    assert_eq!(canonical.wrapper_binder(&legacy_method), None);
+
+    // Both forgeries keep the receiver, bound and method types in scope.
+    for wrong in [BinderOwner::from(&declaration), wrapper.clone()] {
+        let forged = table(wrong);
+        assert_eq!(validate_table(&forged), Err(LayoutValidationError::Invalid));
+        assert_eq!(forged.wrapper_binder(&member), None);
+    }
+
+    let element = Ty::Builtin(BuiltinType::I32);
+    let applied = canonical
+        .instantiate(slice::from_ref(&element), &[])
+        .unwrap();
+    let receiver = Ty::Tuple(vec![element.clone()]);
+    assert_eq!(applied.for_type, receiver);
+    assert_eq!(applied.methods[0].params[0].ty, receiver);
+    assert_eq!(applied.bounds[0].ty, element);
+    assert_eq!(applied.wrapper_binder(&member), None);
+
+    let wrapper_param = GenericParam {
+        owner: wrapper,
+        position: 0,
+    };
+    assert_eq!(
+        DeclarationCorrespondence::default()
+            .import(&wrapper_param, [], &cancel)
+            .unwrap(),
+        wrapper_param
+    );
 }
 
 #[test]
@@ -141,7 +247,7 @@ fn conversion_adapters_validate_shapes_and_member_ownership() {
         .unwrap();
     let result = owner(&module, DefinitionKind::Enum, "Outcome");
     let parameter = GenericParam {
-        owner: interface.clone(),
+        owner: (&interface).into(),
         position: 0,
     };
     let this = Ty::SelfType(interface.clone());
@@ -262,7 +368,7 @@ fn interface_method_contract_substitutes_self_and_method_binders_inside_containe
         implementation: CallableImplementation::Required,
         name: "read".into(),
         generic_params: vec![GenericParam {
-            owner: trait_method.clone(),
+            owner: (&trait_method).into(),
             position: 0,
         }],
         bounds: Vec::new(),
@@ -271,7 +377,7 @@ fn interface_method_contract_substitutes_self_and_method_binders_inside_containe
             ty: Ty::Array(Box::new(Ty::Tuple(vec![
                 Ty::SelfType(trait_owner.clone()),
                 Ty::Parameter {
-                    owner: trait_method.clone(),
+                    owner: (&trait_method).into(),
                     position: 0,
                 },
             ]))),
@@ -285,7 +391,7 @@ fn interface_method_contract_substitutes_self_and_method_binders_inside_containe
         implementation: CallableImplementation::Script,
         name: "read".into(),
         generic_params: vec![GenericParam {
-            owner: impl_method.clone(),
+            owner: (&impl_method).into(),
             position: 0,
         }],
         bounds: Vec::new(),
@@ -294,7 +400,7 @@ fn interface_method_contract_substitutes_self_and_method_binders_inside_containe
             ty: Ty::Array(Box::new(Ty::Tuple(vec![
                 for_type.clone(),
                 Ty::Parameter {
-                    owner: impl_method.clone(),
+                    owner: (&impl_method).into(),
                     position: 0,
                 },
             ]))),
@@ -343,7 +449,7 @@ fn interface_method_contract_substitutes_self_and_method_binders_inside_containe
     implemented.params[0].ty = original_param;
     declared.bounds.push(GenericBound {
         ty: Ty::Parameter {
-            owner: trait_method.clone(),
+            owner: (&trait_method).into(),
             position: 0,
         },
         constraints: vec![NominalTy {
@@ -354,7 +460,7 @@ fn interface_method_contract_substitutes_self_and_method_binders_inside_containe
     });
     implemented.bounds.push(GenericBound {
         ty: Ty::Parameter {
-            owner: impl_method.clone(),
+            owner: (&impl_method).into(),
             position: 0,
         },
         constraints: declared.bounds[0].constraints.clone(),
@@ -375,11 +481,11 @@ fn interface_method_contract_substitutes_self_and_method_binders_inside_containe
         &cancel
     ));
     let marker = owner(&module, DefinitionKind::Trait, "Marker");
-    let applied = |parameter_owner| NominalTy {
+    let applied = |parameter_owner: DefinitionId| NominalTy {
         associated_types: Default::default(),
         declaration: marker.clone(),
         arguments: vec![Ty::Array(Box::new(Ty::Parameter {
-            owner: parameter_owner,
+            owner: parameter_owner.into(),
             position: 0,
         }))],
     };

@@ -17,7 +17,7 @@ fn owner(name: &str) -> DefinitionId {
 
 fn parameter(owner: &DefinitionId, position: usize) -> Ty {
     Ty::Parameter {
-        owner: owner.clone(),
+        owner: owner.into(),
         position,
     }
 }
@@ -33,11 +33,11 @@ fn impl_instantiation_preserves_method_generics_and_substitutes_their_bounds() {
         .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
     let outer = GenericParam {
-        owner: implementation.clone(),
+        owner: (&implementation).into(),
         position: 0,
     };
     let local = GenericParam {
-        owner: method.clone(),
+        owner: (&method).into(),
         position: 0,
     };
     let source = parameter(&method, 0);
@@ -102,11 +102,11 @@ fn native_inherent_bounds_merge_canonically_without_weakening_the_installed_cont
         .child(DefinitionKind::Method, "map", 0)
         .unwrap();
     let outer = GenericParam {
-        owner: implementation.clone(),
+        owner: (&implementation).into(),
         position: 0,
     };
     let local = GenericParam {
-        owner: method.clone(),
+        owner: (&method).into(),
         position: 0,
     };
     // Allocate in reverse semantic order to distinguish identities from slots.

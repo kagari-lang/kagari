@@ -1,7 +1,10 @@
-use crate::source::lower::{MirLoweringError, ModuleLoweringInputs};
+use crate::source::{
+    admission::CheckedCompilation,
+    lower::{MirLoweringError, ModuleLoweringInputs},
+};
 use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_contract::host as module_host;
-use kagari_hir::compile_input::program::CheckedCompilation;
+
 use kagari_mir::function::MirModule;
 use kagari_types::declaration::{
     TypeDeclaration,

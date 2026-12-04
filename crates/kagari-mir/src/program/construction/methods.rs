@@ -8,7 +8,10 @@ use kagari_common::{
 use kagari_contract::{
     callable::construction::ConstructionMethod,
     native_import::NativeImport,
-    types::{ConcreteFunctionIdentity, ModuleContract, PublicItem, trait_contract},
+    types::{
+        ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract, PublicItem,
+        trait_contract,
+    },
 };
 use kagari_types::{
     callable::CallableImplementation,
@@ -22,7 +25,7 @@ pub struct ConstructionModule<'a> {
     pub functions: &'a [MirFunction],
     pub bridge_functions: &'a [MirFunction],
     pub native_targets: &'a [NativeImport],
-    pub interface_instances: &'a [ConcreteFunctionIdentity],
+    pub interface_instances: &'a [InterfaceTableApplication],
     pub abi: &'a ModuleContract,
 }
 
@@ -127,7 +130,7 @@ pub fn construction_methods(
                                 (0..arguments.len())
                                     .map(|position| {
                                         GenericParam {
-                                            owner: declaration.clone(),
+                                            owner: (&declaration).into(),
                                             position,
                                         }
                                         .as_type()

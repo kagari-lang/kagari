@@ -256,7 +256,7 @@ impl ModuleDecl {
             .iter()
             .enumerate()
             .map(|(position, _)| Ty::Parameter {
-                owner: owner.clone(),
+                owner: (&owner).into(),
                 position,
             })
             .collect::<Vec<_>>();
@@ -343,7 +343,7 @@ fn implementation_methods(
             .iter()
             .enumerate()
             .map(|(position, _)| GenericParam {
-                owner: method_owner.clone(),
+                owner: (&method_owner).into(),
                 position,
             })
             .collect::<Vec<_>>();

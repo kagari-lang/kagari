@@ -138,8 +138,7 @@ impl InstancePlanner<'_> {
                 .ok_or_else(invalid)?;
             match method.default {
                 Some(MethodDefault::Script) => {}
-                Some(MethodDefault::Native(_))
-                    if self.native_declaration(declaration).is_some() => {}
+                Some(MethodDefault::Native) if self.native_declaration(declaration).is_some() => {}
                 _ => return Err(invalid()),
             }
             let contract = self.catalog.trait_(&method.owner).ok_or_else(invalid)?;
@@ -180,7 +179,7 @@ impl InstancePlanner<'_> {
             .enumerate()
             .map(|(position, parameter)| {
                 TypeId::Generic(GenericParameterType {
-                    owner: declaration.clone(),
+                    owner: declaration.into(),
                     position,
                     name: parameter.name.clone(),
                 })

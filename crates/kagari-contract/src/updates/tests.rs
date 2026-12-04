@@ -296,7 +296,7 @@ fn substitution_closes_old_shared_body_calls_without_compiling() {
     let mut candidate = f.evidence();
     let mut shared = f.body("shared", vec![]);
     let parameter = GenericParam {
-        owner: shared.requirement.origin.declaration.clone(),
+        owner: (&shared.requirement.origin.declaration).into(),
         position: 0,
     };
     shared.requirement.generic = Some(GenericBody {

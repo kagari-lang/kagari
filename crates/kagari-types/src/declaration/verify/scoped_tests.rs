@@ -8,8 +8,8 @@ use crate::{
         requirement::NativeCallableRequirement,
         script::ScriptExpr,
         verify::{
-            DeclarationValidationError, Parameters, function_valid, scalar_const_valid,
-            trait_valid, types_in_scope, validate_native_declarations,
+            DeclarationValidationError, Parameters, function_valid, native_bounds_valid,
+            scalar_const_valid, trait_valid, types_in_scope, validate_native_declarations,
         },
     },
     range::RangeKind,
@@ -17,6 +17,7 @@ use crate::{
     scalar::BuiltinType,
     ty::{
         GenericBound, GenericParam, NominalTy, Ty,
+        binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
         substitution::{MAX_TYPE_NODES, TypeTransformError},
     },
 };
@@ -305,11 +306,11 @@ fn canonical_type_order_covers_nested_nominals_and_binders() {
         Ty::Trait(nominal(i32_type.clone(), bool_type.clone())),
         Ty::Trait(nominal(bool_type.clone(), i32_type.clone())),
         Ty::Parameter {
-            owner: first.clone(),
+            owner: (&first).into(),
             position: 1,
         },
         Ty::Parameter {
-            owner: last.clone(),
+            owner: (&last).into(),
             position: 0,
         },
         Ty::Function {
@@ -338,7 +339,7 @@ fn canonical_type_order_covers_nested_nominals_and_binders() {
     let mut order = cases.clone();
     order.sort_by_key(|ty| match ty {
         Ty::Projection { .. } => (0, 0),
-        Ty::Parameter { owner, .. } => (1, u8::from(owner == &last)),
+        Ty::Parameter { owner, .. } => (1, u8::from(owner.authored() == Some(&last))),
         Ty::Function { params, .. } => (2, params.len() as u8),
         Ty::Trait(ty) => (3, u8::from(ty.associated_types[&first] == i32_type)),
         _ => unreachable!(),
@@ -369,7 +370,7 @@ fn native_declarations_validate_scoped_binders_and_canonical_constraints() {
     let a = root.child(DefinitionKind::Trait, "A", 0).unwrap();
     let function = root.child(DefinitionKind::Function, "consume", 0).unwrap();
     let argument = Ty::Parameter {
-        owner: function.clone(),
+        owner: (&function).into(),
         position: 0,
     };
     let mut declaration = NativeDeclaration {
@@ -383,7 +384,7 @@ fn native_declarations_validate_scoped_binders_and_canonical_constraints() {
             method_policy: Default::default(),
             implementation: CallableImplementation::Native(function.clone()),
             generic_params: vec![GenericParam {
-                owner: function.clone(),
+                owner: (&function).into(),
                 position: 0,
             }],
             bounds: vec![GenericBound {
@@ -461,11 +462,36 @@ fn native_declarations_validate_scoped_binders_and_canonical_constraints() {
         vec![declaration.clone()]
     );
     let mut wrong_owner = declaration.clone();
-    wrong_owner.function.generic_params[0].owner = a;
+    wrong_owner.function.generic_params[0].owner = a.into();
     assert_eq!(
         validate(&wrong_owner),
         Err(DeclarationValidationError::Invalid)
     );
+    let mut generated = declaration.clone();
+    generated.function.generic_params[0].owner = BinderOwner::Tuple(Box::new(TupleBinder {
+        module: module.clone(),
+        protocol: TupleProtocol::PartialEq,
+        arity: 1,
+        role: TupleBinderRole::Helper,
+    }));
+    let parameter = generated.function.generic_params[0].as_type();
+    generated.function.return_type = parameter.clone();
+    generated.function.bounds[0].ty = parameter;
+    assert!(types_in_scope(
+        [&generated.function.return_type],
+        &generated.function.generic_params,
+        &cancel
+    ));
+    assert!(native_bounds_valid(
+        &generated.function.bounds,
+        &generated.function.generic_params,
+        &cancel
+    ));
+    assert_eq!(
+        validate(&generated),
+        Err(DeclarationValidationError::Invalid)
+    );
+
     let mut wrong_name = declaration.clone();
     wrong_name.function.name = "other".into();
     assert_eq!(

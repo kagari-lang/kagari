@@ -26,7 +26,9 @@ use kagari_contract::{
     native_import::wire::NativeImportRecord,
     slots::wire::SemanticSlotsRecord,
     statics::wire::StaticDescriptorRecord,
-    types::wire::module::{ConcreteFunctionIdentityRecord, ModuleContractRecord},
+    types::wire::module::{
+        ConcreteFunctionIdentityRecord, InterfaceTableApplicationRecord, ModuleContractRecord,
+    },
 };
 use kagari_types::declaration::wire::declarations::TypeDeclarationRecord;
 use serde::{Deserialize, Serialize};
@@ -37,7 +39,7 @@ pub(crate) struct MirModuleRecord {
     #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
     native_targets: Vec<NativeImportRecord>,
     #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
-    interface_instances: Vec<ConcreteFunctionIdentityRecord>,
+    interface_instances: Vec<InterfaceTableApplicationRecord>,
     #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
     external_types: Vec<TypeDeclarationRecord>,
     #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
@@ -73,7 +75,7 @@ impl MirModuleRecord {
             interface_instances: value
                 .interface_instances
                 .iter()
-                .map(|value| ConcreteFunctionIdentityRecord::encode(value, encoding, cancel))
+                .map(|value| InterfaceTableApplicationRecord::encode(value, encoding, cancel))
                 .collect::<Result<_, _>>()?,
             external_types: value
                 .external_types

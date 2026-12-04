@@ -53,7 +53,7 @@ impl<'module> EnumBuilder<'module> {
             ));
         }
         let parameter = GenericParam {
-            owner: self.id.clone(),
+            owner: (&self.id).into(),
             position: self.declaration.generic_params.len(),
         };
         self.parameter_names.push(name);

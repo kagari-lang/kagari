@@ -1,14 +1,13 @@
 //! Owned planner inventories survive processing contexts and candidate snapshots.
 
-use crate::source::lower::instances::{Instance, InstanceKey, InterfaceBridgeRequest};
-use kagari_common::{
-    identity::{ModuleIdentity, definition::DefinitionId},
-    span::Span,
+use crate::source::lower::instances::{
+    Instance, InstanceKey, InterfaceBridgeRequest, lexical_sites::LexicalSites,
 };
+use kagari_common::{identity::definition::DefinitionId, span::Span};
 use kagari_contract::{
-    native_import::NativeImport, statics::StaticDescriptor, types::ConcreteFunctionIdentity,
+    native_import::NativeImport, statics::StaticDescriptor, types::InterfaceTableApplication,
 };
-use kagari_hir::{hir::ids::StaticId, types::TypeId};
+use kagari_hir::types::TypeId;
 use kagari_mir::ids::InstanceId;
 use kagari_source::diagnostic::Diagnostic;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -21,10 +20,10 @@ pub(in crate::source::lower) struct InstanceState {
     pub host_types: BTreeSet<DefinitionId>,
     pub interface_bridges: Vec<InterfaceBridgeRequest>,
     pub native_targets: Vec<NativeImport>,
-    pub interface_instances: Vec<ConcreteFunctionIdentity>,
+    pub interface_instances: Vec<InterfaceTableApplication>,
     pub keys: HashMap<InstanceKey, InstanceId>,
     pub local_function_placements: HashMap<DefinitionId, DefinitionId>,
-    pub static_lexical_tokens: HashMap<(ModuleIdentity, StaticId), Vec<Span>>,
+    pub(super) lexical_sites: LexicalSites,
     pub generic_count: usize,
     pub closed_bridge_instances: HashSet<usize>,
     pub interfaces: HashSet<(DefinitionId, Vec<TypeId>)>,

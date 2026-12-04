@@ -223,6 +223,14 @@ pub(crate) fn validate_shape(
         nested(source.inputs.len())?;
         nested(source.calls.len())?;
         nested(source.bodies.len())?;
+        if source.generic.as_ref().is_some_and(|generic| {
+            generic
+                .parameters
+                .iter()
+                .any(|param| param.owner.authored().is_none())
+        }) {
+            return Err(UpdateError::InvalidEvidence);
+        }
         for operand in &source.inputs {
             operand_valid(operand, source.calls.len())?;
         }
@@ -239,7 +247,16 @@ pub(crate) fn validate_shape(
         if let Some(generic) = &body.requirement.generic {
             nested(generic.parameters.len())?;
             nested(generic.bounds.len())?;
-            if !generic.valid(&body.requirement.origin, budget.cancel) {
+            let intrinsic = matches!(
+                &body.classification,
+                BodyClassification::IntrinsicAdapter(_)
+            );
+            if !generic.valid(&body.requirement.origin, budget.cancel)
+                || generic
+                    .parameters
+                    .iter()
+                    .any(|param| param.owner.authored().is_some() == intrinsic)
+            {
                 return Err(UpdateError::InvalidEvidence);
             }
         }
@@ -278,10 +295,16 @@ pub(crate) fn validate_shape(
     for source in &evidence.sources {
         for body in &source.bodies {
             budget.visit()?;
-            if !body_ids.contains_key(body) {
+            let Some(record) = body_ids.get(body) else {
                 return Err(UpdateError::MissingBody(body.clone()));
-            }
-            if owners.insert(body, source.declaration.clone()).is_some() {
+            };
+            if (record.requirement.generic.is_some()
+                && matches!(
+                    &record.classification,
+                    BodyClassification::IntrinsicAdapter(_)
+                ))
+                || owners.insert(body, source.declaration.clone()).is_some()
+            {
                 return Err(UpdateError::InvalidEvidence);
             }
         }

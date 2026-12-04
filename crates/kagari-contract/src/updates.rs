@@ -23,7 +23,7 @@ use crate::{
     ids::FunctionRef,
     native_import::NativeImport,
     source::manifest::SourceManifest,
-    types::ConcreteFunctionIdentity,
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
 };
 use kagari_common::identity::definition::DefinitionId;
 use kagari_types::{
@@ -201,7 +201,7 @@ pub struct DemandRequests {
     /// Exact shared entry plus checked binder arguments; not a monomorphization.
     pub shared: Vec<BodyApplication>,
     pub interfaces: Vec<InterfaceRequest>,
-    pub constructions: Vec<ConcreteFunctionIdentity>,
+    pub constructions: Vec<InterfaceTableApplication>,
     pub layouts: Vec<Ty>,
 }
 

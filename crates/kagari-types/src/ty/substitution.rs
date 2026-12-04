@@ -1,5 +1,5 @@
 //! Bounded binder substitution over executable types, without source inference.
-use crate::ty::{GenericBound, GenericParam, NominalTy, Ty};
+use crate::ty::{GenericBound, GenericParam, NominalTy, Ty, binder::BinderOwner};
 use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use std::collections::BTreeMap;
 
@@ -13,18 +13,18 @@ pub enum TypeTransformError {
     InvalidContract,
 }
 
-/// Bindings borrow validated contract records. Substitution replaces exactly one
-/// binder layer: a replacement may itself refer to parameters in the caller.
+/// Binder keys are owned; replacement values borrow validated contract records.
+/// Substitution replaces exactly one layer: replacements may refer to the caller's parameters.
 #[derive(Default)]
 pub struct TypeSubstitution<'a> {
-    parameters: BTreeMap<&'a DefinitionId, BTreeMap<usize, &'a Ty>>,
+    parameters: BTreeMap<BinderOwner, BTreeMap<usize, &'a Ty>>,
     receivers: BTreeMap<&'a DefinitionId, &'a Ty>,
 }
 
 impl<'a> TypeSubstitution<'a> {
-    pub fn bind(&mut self, owner: &'a DefinitionId, position: usize, value: &'a Ty) {
+    pub fn bind(&mut self, owner: impl Into<BinderOwner>, position: usize, value: &'a Ty) {
         self.parameters
-            .entry(owner)
+            .entry(owner.into())
             .or_default()
             .insert(position, value);
     }
@@ -33,10 +33,12 @@ impl<'a> TypeSubstitution<'a> {
         self.receivers.insert(owner, value);
     }
 
-    pub fn for_owner(owner: &'a DefinitionId, arguments: &'a [Ty]) -> Self {
+    pub fn for_owner(owner: impl Into<BinderOwner>, arguments: &'a [Ty]) -> Self {
         let mut substitution = Self::default();
-        for (position, argument) in arguments.iter().enumerate() {
-            substitution.bind(owner, position, argument);
+        if !arguments.is_empty() {
+            substitution
+                .parameters
+                .insert(owner.into(), arguments.iter().enumerate().collect());
         }
         substitution
     }
@@ -77,7 +79,7 @@ impl<'a> TypeSubstitution<'a> {
         GenericBound::normalize(applied, cancel)
     }
 
-    pub fn parameter(&self, owner: &DefinitionId, position: usize) -> Option<&'a Ty> {
+    pub fn parameter(&self, owner: &BinderOwner, position: usize) -> Option<&'a Ty> {
         self.parameters.get(owner)?.get(&position).copied()
     }
 
@@ -98,7 +100,7 @@ impl<'a> TypeSubstitution<'a> {
 
     fn replacement(&self, ty: &Ty) -> Option<&'a Ty> {
         match ty {
-            Ty::Parameter { owner, position } => self.parameters.get(owner)?.get(position).copied(),
+            Ty::Parameter { owner, position } => self.parameter(owner, *position),
             Ty::SelfType(owner) => self.receivers.get(owner).copied(),
             _ => None,
         }
@@ -179,7 +181,7 @@ pub fn normalize_projections(
     .run(ty)
 }
 
-type ParameterLookup<'a> = dyn Fn(&DefinitionId, usize) -> Option<&'a Ty> + 'a;
+type ParameterLookup<'a> = dyn Fn(&BinderOwner, usize) -> Option<&'a Ty> + 'a;
 
 /// Apply the same bounded, once-only substitution using an explicit contextual
 /// binder lookup. Runtime frames can retain compact owners without rebuilding

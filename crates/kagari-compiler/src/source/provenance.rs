@@ -4,25 +4,24 @@
 //! For `mod m { fn f() {} }`, `f` belongs to `m`, but its range is in the original
 //! containing document. Named locals are indexed independently of reachability.
 
-use crate::{
-    collections::HashSet,
-    compile_input::program::{CheckedCompilation, CheckedModule},
-    hir::item::Item,
-    resolver::resolved::ResolvedName,
-    semantic::signatures::FunctionImplementation,
-    update_source::SourceBodyKind,
-};
+use self::update::SourceBodyKind;
+use crate::source::admission::{CheckedCompilation, CheckedModule};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,
-        references::DefinitionReferences,
-        references::{DefinitionReferenceError, check_cancel},
+        references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
     span::Span,
 };
+use kagari_hir::{
+    collections::HashSet, hir::item::Item, resolver::resolved::ResolvedName,
+    semantic::signatures::FunctionImplementation,
+};
 use kagari_source::source::SourceFile;
 use std::sync::Arc;
+
+pub mod update;
 
 const MAX_RECORDS: usize = 1_000_000;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -88,7 +87,7 @@ pub fn collect_authored_sources(
                 .find(|typed| typed.id == function.id)
                 .ok_or(DefinitionReferenceError::InvalidContract)?;
             let kind = match typed.implementation {
-                FunctionImplementation::Native(_) => SourceBodyKind::Native,
+                FunctionImplementation::Native => SourceBodyKind::Native,
                 FunctionImplementation::Required => SourceBodyKind::Required,
                 FunctionImplementation::Script if function.is_async => {
                     SourceBodyKind::AsyncFunction

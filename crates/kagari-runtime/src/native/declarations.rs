@@ -312,7 +312,7 @@ impl FunctionBuilder<'_> {
             return Err(conflict("duplicate type parameter"));
         }
         let parameter = GenericParam {
-            owner: self.id.clone(),
+            owner: (&self.id).into(),
             position: self.names.len(),
         };
         let ty = Type::from_semantic(parameter.as_type());

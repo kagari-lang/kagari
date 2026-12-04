@@ -106,7 +106,11 @@ pub(super) fn check(
             .generic_params
             .iter()
             .zip(&signature.generic_params)
-            .filter_map(|(id, param)| (Some(&param.owner) == owner).then_some(id));
+            .filter_map(|(id, param)| {
+                owner
+                    .is_some_and(|owner| param.owner.authored() == Some(owner))
+                    .then_some(id)
+            });
         checker.owner(local, &function.bounds, &signature.bounds);
     }
 }

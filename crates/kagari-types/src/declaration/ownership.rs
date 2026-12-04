@@ -150,7 +150,10 @@ mod tests {
                 crate::range::RangeKind::Exclusive,
             )),
             generic_params: vec![GenericParam {
-                owner: root.child(DefinitionKind::NativeType, "Range", 0).unwrap(),
+                owner: root
+                    .child(DefinitionKind::NativeType, "Range", 0)
+                    .unwrap()
+                    .into(),
                 position: 0,
             }],
             bounds: vec![],

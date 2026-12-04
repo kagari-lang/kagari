@@ -1,6 +1,10 @@
 use super::*;
-use crate::{declarations::DeclarationId, tests::with_foundation_sources, types::TypeId};
-use kagari_common::identity::ModuleIdentity;
+use crate::{
+    declarations::DeclarationId,
+    tests::{authored_sources, with_foundation_sources},
+    types::TypeId,
+};
+use kagari_common::{identity::ModuleIdentity, span::Span};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -14,6 +18,85 @@ fn query(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> SignatureSnapsh
         &Default::default(),
     )
     .unwrap()
+}
+
+#[test]
+fn implementation_overlap_reports_every_reachable_pair_at_its_defining_ranges() {
+    let a = include_str!("../../../tests/fixtures/analysis/impl_overlap/a.kgr");
+    let b = include_str!("../../../tests/fixtures/analysis/impl_overlap/b.kgr");
+    let c = include_str!("../../../tests/fixtures/analysis/impl_overlap/c.kgr");
+    // Each extension owns its concrete trait argument and sees the blanket impl,
+    // but neither reaches the other extension until the app imports both.
+    let sources = authored_sources(
+        &mut SourceDatabase::default(),
+        [
+            (
+                "app",
+                "all",
+                include_str!("../../../tests/fixtures/analysis/impl_overlap/all.kgr"),
+            ),
+            ("alpha", "a", a),
+            ("beta", "b", b),
+            ("common", "c", c),
+            (
+                "common",
+                "api",
+                include_str!("../../../tests/fixtures/analysis/impl_overlap/api.kgr"),
+            ),
+        ],
+        &[
+            ("app", "alpha", "alpha"),
+            ("app", "beta", "beta"),
+            ("alpha", "common", "common"),
+            ("beta", "common", "common"),
+        ],
+    );
+    let signatures = AnalysisDatabase::default()
+        .signatures(with_foundation_sources(sources), &Default::default())
+        .unwrap();
+    let diagnostics = |package, module| {
+        let identity = ModuleIdentity::new(package, [module]).unwrap();
+        let file = signatures
+            .declaration_snapshot()
+            .files()
+            .find(|file| file.source().module_identity() == &identity)
+            .unwrap();
+        signatures.file(file.source().id()).unwrap().diagnostics()
+    };
+    let impl_range = |text: &str| Span::new(text.find("impl").unwrap(), text.trim_end().len());
+    let location = |module, Span { start, end }| format!("{module} (bytes {start}..{end})");
+    let blanket = location("common::c", impl_range(c));
+    let conflict = |module, span| {
+        format!(
+            "overlapping implementations in {} and {blanket}",
+            location(module, span)
+        )
+    };
+    let expected = |reason, span| {
+        let mut diagnostic = Diagnostic::error(DiagnosticKind::InvalidTraitImpl {
+            trait_name: "Marker".into(),
+            type_name: "i32".into(),
+            reason,
+        });
+        diagnostic.span = span;
+        diagnostic
+    };
+    let ac = conflict("alpha::a", impl_range(a));
+    let bc = conflict("beta::b", impl_range(b));
+    assert_eq!(
+        diagnostics("app", "all"),
+        &[expected(ac.clone(), None), expected(bc.clone(), None)]
+    );
+    assert_eq!(
+        diagnostics("alpha", "a"),
+        &[expected(ac, Some(impl_range(a)))]
+    );
+    assert_eq!(
+        diagnostics("beta", "b"),
+        &[expected(bc, Some(impl_range(b)))]
+    );
+    assert_eq!(diagnostics("common", "c"), &[]);
+    assert_eq!(diagnostics("common", "api"), &[]);
 }
 
 #[test]

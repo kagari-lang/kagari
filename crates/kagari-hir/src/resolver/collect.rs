@@ -31,21 +31,18 @@ use {
 pub fn resolve_names(
     lowered: &LoweredModule,
 ) -> Result<AnalysisResult<ResolvedNames>, AnalysisError> {
-    let graph = ModuleGraph::build([lowered], &Default::default())?;
+    let cancel = CancellationToken::default();
+    let graph = ModuleGraph::build([lowered], &cancel)?;
     let unit = graph
         .catalog
         .unit_for_lowering(lowered)
         .expect("indexed source module");
     let imports = graph.imports_for(&unit).unwrap().clone();
-    let declarations =
-        collect_declarations(lowered, imports, graph.catalog.clone(), &Default::default());
+    let declarations = collect_declarations(lowered, imports, graph.catalog.clone(), &cancel);
+    let facts = BodyResolver::constants(&lowered.module, &declarations.facts, &cancel)?
+        .finish(BodySelection::All)?;
     Ok(AnalysisResult {
-        facts: resolve_bodies(
-            lowered,
-            &declarations.facts,
-            BodySelection::All,
-            &Default::default(),
-        ),
+        facts,
         diagnostics: declarations.diagnostics,
     })
 }
@@ -207,79 +204,4 @@ pub(crate) fn collect_declarations(
         },
         diagnostics,
     }
-}
-
-/// Resolves selected function bodies and constant initializers against the prepared declaration environment.
-pub(crate) fn resolve_bodies(
-    lowered: &LoweredModule,
-    names: &DeclarationNames,
-    selection: BodySelection,
-    cancel: &CancellationToken,
-) -> ResolvedNames {
-    let mut resolver = BodyResolver::new(
-        &names.items,
-        &lowered.module,
-        names.imports.clone(),
-        names.catalog.clone(),
-        cancel.clone(),
-    );
-    for const_item in &lowered.module.consts {
-        if cancel.check().is_err() {
-            break;
-        }
-        resolver.resolve_top_level_expr(BodyOwner::Const(const_item.id), const_item.initializer);
-    }
-    for item in &lowered.module.statics {
-        if cancel.check().is_err() {
-            break;
-        }
-        resolver.resolve_top_level_expr(BodyOwner::Static(item.id), item.initializer);
-    }
-    // Resolve only selected bodies and their lexical ancestors. Ancestors supply
-    // declaration-time scopes; their bodies are not type-checked by this traversal.
-    let mut required = HashSet::default();
-    for function in &lowered.module.functions {
-        if !selection.includes(function.id)
-            && lowered
-                .module
-                .static_initializer_for_function(function.id)
-                .is_none()
-        {
-            continue;
-        }
-        let mut id = function.id;
-        while required.insert(id) {
-            if cancel.check().is_err() {
-                break;
-            }
-            let FunctionKind::Local { block } = lowered.module.functions[id.index()].kind else {
-                break;
-            };
-            let HirOwner::Body(BodyOwner::Function(parent)) = block.owner() else {
-                break;
-            };
-            id = parent;
-        }
-    }
-    for function in &lowered.module.functions {
-        if cancel.check().is_err() {
-            break;
-        }
-        if !required.contains(&function.id) {
-            continue;
-        }
-        let Some(body) = function.implementation.script_body() else {
-            continue;
-        };
-        resolver.resolve_function(
-            function.id,
-            function
-                .params
-                .iter()
-                .map(|param| (param.name.as_str(), param.id)),
-            body,
-        );
-    }
-
-    resolver.finish()
 }

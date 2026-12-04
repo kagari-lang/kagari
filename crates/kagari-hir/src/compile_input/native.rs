@@ -3,13 +3,16 @@
 use crate::{
     CheckedAnalysis,
     analysis::signatures::FileSignatures,
-    compile_input::program::AdmissionError,
+    compile_input::program::SourceInputError,
     declarations::Declarations,
     hir::item::function::{Function, FunctionImplementation as HirImplementation, FunctionKind},
     lower::LoweredModule,
     resolver::resolved::ResolvedName,
     semantic::signatures::{FunctionImplementation, TypedFunction},
-    typeck::ModuleSignatures,
+    typeck::{
+        ModuleSignatures,
+        native_contracts::{NativeProofError, NativeProofs},
+    },
     types::{
         GenericParameterType, TypeId,
         semantic::{lower_nominal_type, lower_type},
@@ -22,6 +25,108 @@ use kagari_types::{
     declaration::{FnDecl, Param},
     ty::{GenericBound, GenericParam},
 };
+
+/// A local authored Native implementation and its checked signature facts.
+///
+/// This view retains the owning analysis and cannot be assembled from unrelated
+/// headers, signatures or semantic environments. It carries no provider evidence.
+pub struct AuthoredNative<'a> {
+    module: &'a CheckedAnalysis,
+    declaration: &'a DefinitionId,
+    header: &'a Function,
+    signature: &'a TypedFunction,
+}
+
+impl CheckedAnalysis {
+    /// Finds a local authored Native by its exact declaration ID, not an inherited placement.
+    ///
+    /// Returns an error for a foreign, non-Native or incomplete declaration, or on cancellation.
+    pub fn authored_native(
+        &self,
+        declaration: &DefinitionId,
+        cancel: &CancellationToken,
+    ) -> Result<AuthoredNative<'_>, SourceInputError> {
+        cancel.check().map_err(|_| SourceInputError::Cancelled)?;
+        let (header, signature) = authored_native(
+            &self.lowered,
+            &self.declarations,
+            self.signatures.facts(),
+            declaration,
+        )?;
+        let declaration = self
+            .declarations
+            .definition(ResolvedName::Function(header.id))
+            .filter(|id| *id == declaration)
+            .ok_or(SourceInputError::InvalidModule(
+                "missing authored Native identity",
+            ))?;
+        Ok(AuthoredNative {
+            module: self,
+            declaration,
+            header,
+            signature,
+        })
+    }
+}
+
+impl<'a> AuthoredNative<'a> {
+    /// Borrows the original authored function header in its owning lowering.
+    pub fn header(&self) -> &'a Function {
+        self.header
+    }
+
+    /// Borrows the original checked signature, before body normalization.
+    pub fn signature(&self) -> &'a TypedFunction {
+        self.signature
+    }
+
+    /// Projects the original checked signature for comparison with a provider declaration.
+    /// The returned declaration has no provider policy or evidence.
+    pub fn declared_signature(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<FnDecl, SourceInputError> {
+        project_declared_signature(self.declaration, self.signature, cancel)
+    }
+
+    /// Projects the checked ABI signature, retaining written projections on trait methods.
+    /// The returned declaration has no provider policy or evidence.
+    pub fn normalized_signature(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<FnDecl, SourceInputError> {
+        cancel.check().map_err(|_| SourceInputError::Cancelled)?;
+        let signature = self
+            .module
+            .typed
+            .signatures()
+            .function(self.header.id)
+            .ok_or(SourceInputError::InvalidModule(
+                "missing normalized Native signature",
+            ))?;
+        project_signature(
+            self.module,
+            self.declaration,
+            self.header,
+            signature,
+            cancel,
+        )
+    }
+
+    /// Opens a read-only proof scope using the original checked binders and written bounds.
+    pub fn proofs<'b>(
+        &'b self,
+        cancel: &'b CancellationToken,
+    ) -> Result<NativeProofs<'b>, NativeProofError> {
+        NativeProofs::new(
+            self.module,
+            self.declaration,
+            self.signature,
+            self.header.origin.diagnostic_span(),
+            cancel,
+        )
+    }
+}
 
 /// Projects the checked signature of a local authored Native implementation.
 ///
@@ -37,14 +142,14 @@ pub fn checked_native_signature(
     file: &FileSignatures,
     declaration: &DefinitionId,
     cancel: &CancellationToken,
-) -> Result<FnDecl, AdmissionError> {
-    cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+) -> Result<FnDecl, SourceInputError> {
+    cancel.check().map_err(|_| SourceInputError::Cancelled)?;
     if file
         .diagnostics()
         .iter()
         .any(|diagnostic| diagnostic.severity == Severity::Error)
     {
-        return Err(AdmissionError::InvalidModule(
+        return Err(SourceInputError::InvalidModule(
             "provider source has signature diagnostics",
         ));
     }
@@ -62,9 +167,11 @@ pub(super) fn authored_native<'a>(
     declarations: &Declarations,
     signatures: &'a ModuleSignatures,
     id: &DefinitionId,
-) -> Result<(&'a Function, &'a TypedFunction), AdmissionError> {
+) -> Result<(&'a Function, &'a TypedFunction), SourceInputError> {
     let invalid = || {
-        AdmissionError::InvalidModule("provider callable is not an authored Native implementation")
+        SourceInputError::InvalidModule(
+            "provider callable is not an authored Native implementation",
+        )
     };
     let Some(ResolvedName::Function(function)) = declarations.definition_target(id) else {
         return Err(invalid());
@@ -90,8 +197,10 @@ pub(super) fn authored_native<'a>(
             FunctionKind::User | FunctionKind::TraitMethod | FunctionKind::ImplMethod
         )
         || header.is_async
-        || !matches!((&header.implementation, &typed.implementation),
-            (HirImplementation::Native(input), FunctionImplementation::Native(checked)) if input == checked)
+        || !matches!(
+            (header.implementation, typed.implementation),
+            (HirImplementation::Native, FunctionImplementation::Native)
+        )
         || location.is_none()
         || declarations
             .target(ResolvedName::Function(function))
@@ -107,22 +216,22 @@ pub(super) fn project_declared_signature(
     declaration: &DefinitionId,
     typed: &TypedFunction,
     cancel: &CancellationToken,
-) -> Result<FnDecl, AdmissionError> {
-    let unresolved = || AdmissionError::InvalidModule("unresolved callable signature");
+) -> Result<FnDecl, SourceInputError> {
+    let unresolved = || SourceInputError::InvalidModule("unresolved callable signature");
     typed
         .return_type
         .check_resource_limits(cancel)
-        .map_err(AdmissionError::invalid_evidence)?;
+        .map_err(SourceInputError::invalid_evidence)?;
     if typed.return_type.is_unresolved() {
         return Err(unresolved());
     }
     let mut params = Vec::with_capacity(typed.params.len());
     for param in &typed.params {
-        cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+        cancel.check().map_err(|_| SourceInputError::Cancelled)?;
         param
             .ty
             .check_resource_limits(cancel)
-            .map_err(AdmissionError::invalid_evidence)?;
+            .map_err(SourceInputError::invalid_evidence)?;
         if param.ty.is_unresolved() {
             return Err(unresolved());
         }
@@ -134,12 +243,12 @@ pub(super) fn project_declared_signature(
     }
     let mut bounds = Vec::new();
     for (ty, constraints) in &typed.bounds {
-        cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+        cancel.check().map_err(|_| SourceInputError::Cancelled)?;
         if constraints.is_empty() {
             continue;
         }
         ty.check_resource_limits(cancel)
-            .map_err(AdmissionError::invalid_evidence)?;
+            .map_err(SourceInputError::invalid_evidence)?;
         if ty.is_unresolved()
             || constraints.iter().any(|constraint| {
                 constraint
@@ -168,17 +277,17 @@ pub(super) fn project_declared_signature(
     })
 }
 
-pub(super) fn project_signature(
+fn project_signature(
     module: &CheckedAnalysis,
     declaration: &DefinitionId,
     header: &Function,
     typed: &TypedFunction,
     cancel: &CancellationToken,
-) -> Result<FnDecl, AdmissionError> {
+) -> Result<FnDecl, SourceInputError> {
     let catalog = &module.aggregates;
     let method = catalog.trait_method(declaration);
     if header.kind == FunctionKind::TraitMethod && method.is_none() {
-        return Err(AdmissionError::InvalidModule(
+        return Err(SourceInputError::InvalidModule(
             "missing checked trait method",
         ));
     }
@@ -208,17 +317,17 @@ pub(super) fn project_signature(
             value(&catalog.normalize_type(ty))
         }
     };
-    let unresolved = || AdmissionError::InvalidModule("unresolved callable signature");
+    let unresolved = || SourceInputError::InvalidModule("unresolved callable signature");
     result
         .check_resource_limits(cancel)
-        .map_err(AdmissionError::invalid_evidence)?;
+        .map_err(SourceInputError::invalid_evidence)?;
     if result.is_unresolved() {
         return Err(unresolved());
     }
     let lower_param = |name: &str, ty: &TypeId, mutable| {
-        cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+        cancel.check().map_err(|_| SourceInputError::Cancelled)?;
         ty.check_resource_limits(cancel)
-            .map_err(AdmissionError::invalid_evidence)?;
+            .map_err(SourceInputError::invalid_evidence)?;
         if ty.is_unresolved() {
             return Err(unresolved());
         }
@@ -278,12 +387,12 @@ fn abi_parameters(parameters: &[GenericParameterType]) -> Vec<GenericParam> {
 fn normalize_bounds(
     bounds: impl IntoIterator<Item = GenericBound>,
     cancel: &CancellationToken,
-) -> Result<Vec<GenericBound>, AdmissionError> {
+) -> Result<Vec<GenericBound>, SourceInputError> {
     let bounds = GenericBound::normalize(bounds, cancel).map_err(|_| {
         if cancel.check().is_err() {
-            AdmissionError::Cancelled
+            SourceInputError::Cancelled
         } else {
-            AdmissionError::InvalidModule("invalid checked Native bounds")
+            SourceInputError::InvalidModule("invalid checked Native bounds")
         }
     })?;
     Ok(bounds

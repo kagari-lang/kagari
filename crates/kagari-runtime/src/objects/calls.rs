@@ -24,7 +24,7 @@ use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget};
 use kagari_contract::{
     callable::witness::{OperationWitness, SharedMethodWitness},
     types as abi,
-    types::{ConcreteFunctionIdentity, PublicItem},
+    types::{InterfaceTableApplication, PublicItem},
 };
 use kagari_types::{
     callable::CallableImplementation, declaration::requirement::NativeCallableRequirement, ty::Ty,
@@ -32,7 +32,7 @@ use kagari_types::{
 
 pub(super) fn interface_binding(
     implementation: &ExecutableModule,
-    application: &ConcreteFunctionIdentity,
+    application: &InterfaceTableApplication,
     environment: Option<TypeEnvironment>,
 ) -> Result<InterfaceResultBinding, RuntimeError> {
     let invalid = || RuntimeError::module_validation("invalid selected interface binding");

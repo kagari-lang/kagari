@@ -24,7 +24,7 @@ fn definitions() -> (DefinitionId, DefinitionId) {
 
 fn parameter(owner: &DefinitionId, position: usize) -> Ty {
     Ty::Parameter {
-        owner: owner.clone(),
+        owner: owner.into(),
         position,
     }
 }

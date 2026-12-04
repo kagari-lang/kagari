@@ -2,7 +2,7 @@ use kagari_common::identity::wire::PortableDefinitionTable;
 
 use super::*;
 use crate::callable::construction::evidence::ConstructionRequirement;
-use crate::types::ConcreteFunctionIdentity;
+use crate::types::InterfaceTableApplication;
 use bincode::{DefaultOptions, Options};
 use kagari_common::identity::definition::DefinitionId;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, references::DefinitionReferences};
@@ -35,8 +35,8 @@ fn construction_records_reject_forged_shapes_and_bound_depth() {
         )
         .unwrap(),
         selection: Selection::Declared {
-            implementation: ConcreteFunctionIdentityRecord::encode(
-                &ConcreteFunctionIdentity {
+            implementation: InterfaceTableApplicationRecord::encode(
+                &InterfaceTableApplication {
                     declaration: implementation.clone(),
                     arguments: vec![],
                 },

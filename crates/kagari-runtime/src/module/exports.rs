@@ -216,13 +216,14 @@ mod tests {
     };
     use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
     use kagari_compiler::{
-        bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir,
+        bytecode::lower_program_to_bytecode,
+        source::{admission::CheckedCompilation, program::lower_program_to_mir},
     };
     use kagari_contract::exports::{
         ExportNamespace, ProgramExports,
         path::{PublicPathKind, PublicPathTarget},
     };
-    use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
+    use kagari_hir::analysis::AnalysisDatabase;
     use kagari_source::source_database::{SourceDatabase, SourceLayer};
     use kagari_types::declaration::{
         TypeDef, TypeDefKind, module::ModuleDecl, native::NativeStorageLayout,

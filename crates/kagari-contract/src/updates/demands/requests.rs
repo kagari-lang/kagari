@@ -2,16 +2,16 @@
 use crate::types::identity::wire_error;
 use crate::{
     callable::interface::InterfaceCallContract,
-    types::ConcreteFunctionIdentity,
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     updates::{
         BodyApplication, CallRequirement, DemandRequests, InterfaceRequest,
         limits::{Budget, UpdateError},
-        wire::call_key,
+        wire::{account_construction_request, call_key},
     },
 };
 use kagari_common::identity::{
-    references::DefinitionReferenceError, references::DefinitionReferences,
-    wire::PortableDefinitionTable,
+    references::{DefinitionReferenceError, DefinitionReferences},
+    wire::{DefinitionEncoding, PortableDefinitionTable},
 };
 use kagari_types::ty::Ty;
 use std::collections::HashSet;
@@ -22,8 +22,55 @@ pub(super) enum Request {
     Native(ConcreteFunctionIdentity),
     Shared(BodyApplication),
     Interface(InterfaceRequest),
-    Construction(ConcreteFunctionIdentity),
+    Construction(InterfaceTableApplication),
     Layout(Ty),
+}
+
+impl Request {
+    fn account(&self, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
+        // Accounting uses bounded semantic codecs without authenticating the request.
+        let call = match self {
+            Self::Construction(application) => {
+                let encoding = request_encoding(application, budget)?;
+                return account_construction_request(application, &encoding, budget);
+            }
+            Self::Function(id) | Self::Native(id) => CallRequirement::Direct(id.clone()),
+            Self::Shared(application) => CallRequirement::RetainedBody(application.clone()),
+            Self::Layout(ty) => CallRequirement::Layout(ty.clone()),
+            Self::Interface(call) => CallRequirement::Interface(Box::new(InterfaceCallContract {
+                interface: call.interface.clone(),
+                receiver: call.receiver.clone(),
+                method_slot: call.method_slot,
+                arguments: call.arguments.clone(),
+                operations: vec![],
+                constructions: vec![],
+                normalizations: vec![],
+            })),
+        };
+        let encoding = request_encoding(&call, budget)?;
+        call_key(&call, &encoding, budget)?;
+        Ok(())
+    }
+}
+
+fn request_encoding(
+    value: &impl DefinitionReferences,
+    budget: &mut Budget<'_>,
+) -> Result<DefinitionEncoding, UpdateError> {
+    let mut references = HashSet::new();
+    let cancel = budget.cancel;
+    value.visit_definition_ids(
+        &mut |id| {
+            budget.visit().map_err(|error| match error {
+                UpdateError::Cancelled => DefinitionReferenceError::Cancelled,
+                _ => DefinitionReferenceError::LimitExceeded,
+            })?;
+            references.insert(id.clone());
+            Ok(())
+        },
+        cancel,
+    )?;
+    Ok(PortableDefinitionTable::encode(&references).map_err(wire_error)?)
 }
 
 pub(super) struct Requests {
@@ -61,41 +108,7 @@ impl Requests {
             return Ok(());
         }
 
-        let accounting = match &request {
-            Request::Function(id) | Request::Native(id) | Request::Construction(id) => {
-                CallRequirement::Direct(id.clone())
-            }
-            Request::Shared(application) => CallRequirement::RetainedBody(application.clone()),
-            Request::Layout(ty) => CallRequirement::Layout(ty.clone()),
-            Request::Interface(call) => {
-                CallRequirement::Interface(Box::new(InterfaceCallContract {
-                    interface: call.interface.clone(),
-                    receiver: call.receiver.clone(),
-                    method_slot: call.method_slot,
-                    arguments: call.arguments.clone(),
-                    operations: vec![],
-                    constructions: vec![],
-                    normalizations: vec![],
-                }))
-            }
-        };
-        // Accounting uses the existing bounded identity/semantic codecs; these
-        // temporary records are never passed off as checked call evidence.
-        let mut references = HashSet::new();
-        let cancel = budget.cancel;
-        accounting.visit_definition_ids(
-            &mut |id| {
-                budget.visit().map_err(|error| match error {
-                    UpdateError::Cancelled => DefinitionReferenceError::Cancelled,
-                    _ => DefinitionReferenceError::LimitExceeded,
-                })?;
-                references.insert(id.clone());
-                Ok(())
-            },
-            cancel,
-        )?;
-        let encoding = PortableDefinitionTable::encode(&references).map_err(wire_error)?;
-        let _ = call_key(&accounting, &encoding, budget)?;
+        request.account(budget)?;
         match &request {
             Request::Function(id) | Request::Native(id) => {
                 budget.application(&BodyApplication {

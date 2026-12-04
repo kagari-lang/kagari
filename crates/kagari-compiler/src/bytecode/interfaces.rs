@@ -11,7 +11,7 @@ use kagari_common::identity::{
 use kagari_contract::{
     ids::FunctionRef,
     native_import::NativeImport,
-    types::{ConcreteFunctionIdentity, PublicItem},
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem},
 };
 use kagari_mir::instruction::ConstructionTarget as MirConstruction;
 use kagari_mir::{
@@ -26,7 +26,7 @@ use std::slice;
 pub(super) fn interface_instances(
     ir: &VerifiedMirModule,
     program: Option<&VerifiedMirProgram>,
-) -> Vec<ConcreteFunctionIdentity> {
+) -> Vec<InterfaceTableApplication> {
     let mut instances = ir
         .abi
         .public_items
@@ -35,7 +35,7 @@ pub(super) fn interface_instances(
             let PublicItem::InterfaceTable(table) = item else {
                 return None;
             };
-            Some(ConcreteFunctionIdentity {
+            Some(InterfaceTableApplication {
                 declaration: table.declaration.clone(),
                 arguments: vec![],
             })
@@ -58,7 +58,7 @@ pub(super) fn interface_instances(
                         ..
                     },
                 ..
-            } => Some(ConcreteFunctionIdentity {
+            } => Some(InterfaceTableApplication {
                 declaration: implementation.clone(),
                 arguments: arguments.clone(),
             }),
@@ -175,7 +175,7 @@ pub(super) fn collect_interface_tables(
                                 .enumerate()
                                 .map(|(position, _)| {
                                     GenericParam {
-                                        owner: declaration.clone(),
+                                        owner: (&declaration).into(),
                                         position,
                                     }
                                     .as_type()

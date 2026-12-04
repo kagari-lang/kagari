@@ -1,6 +1,8 @@
 //! Local checked static-expression facts, without transitive dependency protection.
 
-use crate::{
+use super::{BodyBuilder, FactKind, SourceBudget, definition};
+use kagari_common::{identity::references::DefinitionReferenceError, span::Span};
+use kagari_hir::{
     CheckedAnalysis,
     collections::HashMap,
     declarations::DeclarationId,
@@ -13,9 +15,7 @@ use crate::{
         CallTarget, ResolvedCall, ResolvedInterfaceImplementation, ResolvedTypeTarget,
     },
     types::semantic::{lower_nominal_type, lower_type},
-    update_source::{BodyBuilder, FactKind, SourceBudget, definition},
 };
-use kagari_common::{identity::references::DefinitionReferenceError, span::Span};
 use kagari_types::ty::{GenericParam, Ty};
 use std::iter::once;
 
@@ -61,7 +61,7 @@ impl BodyBuilder {
                         vec![],
                         vec![
                             GenericParam {
-                                owner: owner.clone(),
+                                owner: owner.into(),
                                 position,
                             }
                             .as_type(),
@@ -81,13 +81,13 @@ impl BodyBuilder {
                     .local(id)
                     .origin
                     .diagnostic_span(),
-                module.typed.type_table.local_type(id),
+                module.typed.type_table().local_type(id),
             ),
             ResolvedName::Param(id) => (
                 module.lowered.module.parameter(id).binding_span(),
                 module
                     .typed
-                    .signatures
+                    .signatures()
                     .parameter(id)
                     .map(|param| param.ty.clone()),
             ),
@@ -141,7 +141,7 @@ impl BodyBuilder {
             CallTarget::TraitMethod { method, interface } => {
                 let receiver = call
                     .receiver
-                    .and_then(|id| module.typed.type_table.expr_type(id));
+                    .and_then(|id| module.typed.type_table().expr_type(id));
                 types.insert(0, Ty::Trait(lower_nominal_type(interface)));
                 if let Some(receiver) = receiver {
                     types.insert(0, lower_type(&receiver));
@@ -177,7 +177,7 @@ impl BodyBuilder {
         kind: &ExprKind,
         budget: &mut SourceBudget<'_>,
     ) -> Result<(), DefinitionReferenceError> {
-        let table = &module.typed.type_table;
+        let table = module.typed.type_table();
         let span = module.lowered.module.expr(id).origin.diagnostic_span();
         if let Some(ty) = table.expr_type(id) {
             self.fact(span, FactKind::Type, vec![], vec![lower_type(&ty)], budget)?;
@@ -355,7 +355,7 @@ pub(super) fn collect(
     budget: &mut SourceBudget<'_>,
 ) -> Result<(), DefinitionReferenceError> {
     let hir = &module.lowered.module.nodes;
-    let table = &module.typed.type_table;
+    let table = module.typed.type_table();
     for (id, expression) in hir.expressions() {
         budget.charge(1, 0)?;
         if let Some(index) = owners.get(&id.owner()) {

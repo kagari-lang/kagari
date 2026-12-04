@@ -1,31 +1,27 @@
-//! Validate Native contracts in the checked declaration environment.
+//! Read-only type application and Native operation proofs in a checked source environment.
 
 use crate::{
-    DiagnosticBuffer,
+    CheckedAnalysis, DiagnosticBuffer,
     aggregates::{AggregateCatalog, implementations::ImplementationSearchError},
     collections::HashSet,
     declarations::{DeclarationId, Declarations},
-    hir::ids::FunctionId,
-    resolver::resolved::ResolvedName,
     semantic::signatures::TypedFunction,
     typeck::{
         GenericBounds,
         applications::{self, ApplicationContext},
     },
-    types::{
-        GenericParameterType, TypeId, TypeSubstitution,
-        semantic::{raise_nominal_type, raise_type},
-    },
+    types::{GenericParameterType, NominalType, TypeId, TypeSubstitution, semantic::raise_type},
 };
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId, references::DefinitionReferenceError},
     span::Span,
 };
-use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
+use kagari_source::diagnostic::Diagnostic;
 use kagari_types::{
     declaration::{
-        names::NameNamespace, requirement::NativeCallableRequirement, verify::type_valid,
+        names::NameNamespace,
+        verify::{concrete_type_valid, type_valid},
     },
     ty::Ty,
 };
@@ -129,92 +125,367 @@ fn validate_type_access(
     Ok(())
 }
 
-/// Prove the operation's receiver capability and every fully supplied method bound.
-/// Empty method arguments intentionally defer method-owned binders, not known obligations.
-fn validate_operation(
-    context: ApplicationContext<'_>,
-    required: &NativeCallableRequirement,
-    available: &GenericBounds,
-    self_identity: &TypeSubstitution,
-    span: Span,
-    diagnostics: &mut DiagnosticBuffer,
-    cancel: &CancellationToken,
-) -> Result<(), ImplementationSearchError> {
-    let catalog = context.catalog;
-    let interface = raise_nominal_type(&required.interface);
-    let receiver = raise_type(&required.receiver);
-    let contract = catalog
-        .trait_(&interface.declaration)
-        .expect("validated operation trait");
-    let method = catalog
-        .trait_method(&required.member)
-        .expect("validated operation member");
-    let mut substitution: TypeSubstitution = contract
-        .generic_params
-        .iter()
-        .cloned()
-        .zip(interface.arguments.iter().cloned())
-        .chain(
-            method
-                .generic_params
-                .iter()
-                .filter(|parameter| parameter.owner == method.id)
-                .cloned()
-                .zip(required.arguments.iter().map(raise_type)),
-        )
-        .collect();
-    substitution.insert_receiver(contract.id.clone(), receiver.clone());
-    let apply = |ty: &TypeId| {
-        ty.instantiate(&substitution)
-            .with_associated_types(&interface, &receiver)
-    };
-    let mut method_bounds = GenericBounds::default();
-    for (parameter, constraints) in &method.bounds {
-        let parameter = apply(parameter);
-        let constraints = constraints
-            .iter()
-            .map(|constraint| {
-                let TypeId::Trait(applied) = apply(&TypeId::Trait(constraint.clone())) else {
-                    unreachable!()
-                };
-                applied
-            })
-            .filter(|constraint| {
-                !required.arguments.is_empty()
-                    || !mentions_binder(&parameter, method.id.clone())
-                        && !mentions_binder(&TypeId::Trait(constraint.clone()), method.id.clone())
-            })
-            .collect();
-        method_bounds.insert(parameter, constraints);
+impl CheckedAnalysis {
+    /// Checks a provider-supplied portable type in this module's source environment.
+    ///
+    /// Requires a closed type with no callable binders or `Self`. Checks source
+    /// visibility, nominal applications and their bounds, not any provider schema,
+    /// storage layout, or path operation using the type.
+    pub fn validate_provider_type(
+        &self,
+        ty: &Ty,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
+        cancel
+            .check()
+            .map_err(|_| DefinitionReferenceError::Cancelled)?;
+        let shape_valid = ty.within_wire_limits() && concrete_type_valid(ty, cancel);
+        cancel
+            .check()
+            .map_err(|_| DefinitionReferenceError::Cancelled)?;
+        if !shape_valid {
+            return Err(DefinitionReferenceError::InvalidContract);
+        }
+        validate_type_access(ty, &self.declarations, &self.aggregates, cancel)?;
+        let mut diagnostics = DiagnosticBuffer::default();
+        applications::validate(
+            ApplicationContext {
+                catalog: &self.aggregates,
+                receiver: None,
+            },
+            &raise_type(ty),
+            &GenericBounds::default(),
+            Span::default(),
+            &mut diagnostics,
+            cancel,
+        );
+        cancel
+            .check()
+            .map_err(|_| DefinitionReferenceError::Cancelled)?;
+        if diagnostics.is_empty() {
+            Ok(())
+        } else {
+            Err(DefinitionReferenceError::InvalidContract)
+        }
     }
-    applications::validate_requirements(
-        ApplicationContext {
-            catalog,
-            receiver: Some(&receiver),
-        },
-        &method_bounds,
-        self_identity,
-        available,
-        span,
-        diagnostics,
-        cancel,
-    )?;
-    applications::validate_requirements(
-        context,
-        &[(receiver, vec![interface])].into_iter().collect(),
-        self_identity,
-        available,
-        span,
-        diagnostics,
-        cancel,
-    )
 }
 
-fn mentions_binder(ty: &TypeId, owner: DefinitionId) -> bool {
+/// Failure to prove a semantic claim in an authored Native signature's scope.
+#[derive(Debug)]
+pub enum NativeProofError {
+    /// The caller interrupted the proof.
+    Cancelled,
+    /// Trait implementation search or expansion exhausted its budget.
+    LimitExceeded,
+    /// A type or member falls outside the checked scope or is not a valid application.
+    /// Shape and visibility failures may have no accompanying diagnostics.
+    InvalidApplication(Vec<Diagnostic>),
+    /// Well-formed inputs did not establish the required implementation or method bounds.
+    Unsatisfied(Vec<Diagnostic>),
+}
+
+/// Proof scope for one exact authored Native declaration, borrowing its checked source facts.
+///
+/// Only written bounds are available for the enclosing trait's `Self`.
+pub struct NativeProofs<'a> {
+    module: &'a CheckedAnalysis,
+    signature: &'a TypedFunction,
+    self_owner: Option<&'a DefinitionId>,
+    params: HashSet<(DefinitionId, usize)>,
+    self_identity: TypeSubstitution,
+    available: GenericBounds,
+    span: Span,
+    cancel: &'a CancellationToken,
+}
+
+impl<'a> NativeProofs<'a> {
+    pub(crate) fn new(
+        module: &'a CheckedAnalysis,
+        declaration: &DefinitionId,
+        signature: &'a TypedFunction,
+        span: Span,
+        cancel: &'a CancellationToken,
+    ) -> Result<Self, NativeProofError> {
+        cancel.check().map_err(|_| NativeProofError::Cancelled)?;
+        let catalog = &module.aggregates;
+        let self_owner = catalog
+            .trait_method(declaration)
+            .map(|method| &method.owner);
+        let (self_identity, available) = proof_scope(catalog, signature, self_owner);
+        let params = signature
+            .generic_params
+            .iter()
+            .map(|param| Some((param.owner.authored()?.clone(), param.position)))
+            .collect::<Option<_>>()
+            .ok_or_else(|| NativeProofError::InvalidApplication(Vec::new()))?;
+        cancel.check().map_err(|_| NativeProofError::Cancelled)?;
+        Ok(Self {
+            module,
+            signature,
+            self_owner,
+            params,
+            self_identity,
+            available,
+            span,
+            cancel,
+        })
+    }
+
+    /// Proves a receiver has the given trait capability and meets the selected method's bounds.
+    ///
+    /// `interface` must be a `Ty::Trait` application and `member` must belong to it.
+    /// Empty `arguments` defer only obligations mentioning method-owned binders;
+    /// otherwise the method's application must be complete. Portable types are
+    /// validated before raising them; the proof does not validate provider records.
+    pub fn prove_operation(
+        &self,
+        receiver: &Ty,
+        interface: &Ty,
+        member: &DefinitionId,
+        arguments: &[Ty],
+    ) -> Result<(), NativeProofError> {
+        self.cancel
+            .check()
+            .map_err(|_| NativeProofError::Cancelled)?;
+        let invalid = || NativeProofError::InvalidApplication(Vec::new());
+        let Ty::Trait(interface_ty) = interface else {
+            return Err(invalid());
+        };
+        let catalog = &self.module.aggregates;
+        let contract = catalog
+            .trait_(&interface_ty.declaration)
+            .ok_or_else(invalid)?;
+        let method = catalog
+            .trait_method(member)
+            .filter(|method| method.owner == interface_ty.declaration)
+            .ok_or_else(invalid)?;
+        let binders = method
+            .generic_params
+            .iter()
+            .filter(|param| param.owner.authored() == Some(&method.id));
+        if contract.generic_params.len() != interface_ty.arguments.len()
+            || arguments.len() > 4096
+            || !arguments.is_empty() && binders.clone().count() != arguments.len()
+        {
+            return Err(invalid());
+        }
+        let receiver = self.application(receiver, None)?;
+        let TypeId::Trait(interface) = self.application(interface, Some(&receiver))? else {
+            unreachable!("checked trait application")
+        };
+        let defer_method_binders = arguments.is_empty();
+        let arguments = arguments
+            .iter()
+            .map(|argument| self.application(argument, None))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut substitution: TypeSubstitution = contract
+            .generic_params
+            .iter()
+            .cloned()
+            .zip(interface.arguments.iter().cloned())
+            .chain(binders.cloned().zip(arguments))
+            .collect();
+        substitution.insert_receiver(contract.id.clone(), receiver.clone());
+        let bounds = method_bounds(
+            &method.bounds,
+            &method.id,
+            &substitution,
+            &interface,
+            &receiver,
+            defer_method_binders,
+        );
+        let mut diagnostics = DiagnosticBuffer::new();
+        self.require(&bounds, Some(&receiver), &mut diagnostics)?;
+        self.require(
+            &[(receiver, vec![interface])].into_iter().collect(),
+            None,
+            &mut diagnostics,
+        )?;
+        proof_result(diagnostics)
+    }
+
+    /// Proves that a supplied result implements the authored signature's result trait.
+    ///
+    /// Returns `InvalidApplication` if the authored result is not a trait or the
+    /// supplied portable type is not a valid application in this declaration's scope.
+    pub fn prove_concrete_result(&self, result: &Ty) -> Result<(), NativeProofError> {
+        self.cancel
+            .check()
+            .map_err(|_| NativeProofError::Cancelled)?;
+        let TypeId::Trait(interface) = &self.signature.return_type else {
+            return Err(NativeProofError::InvalidApplication(Vec::new()));
+        };
+        let result = self.application(result, None)?;
+        let mut diagnostics = DiagnosticBuffer::new();
+        self.require(
+            &[(result, vec![interface.clone()])].into_iter().collect(),
+            None,
+            &mut diagnostics,
+        )?;
+        proof_result(diagnostics)
+    }
+
+    fn application(&self, ty: &Ty, receiver: Option<&TypeId>) -> Result<TypeId, NativeProofError> {
+        self.cancel
+            .check()
+            .map_err(|_| NativeProofError::Cancelled)?;
+        let valid =
+            ty.within_wire_limits() && type_valid(ty, &self.params, self.self_owner, self.cancel);
+        self.cancel
+            .check()
+            .map_err(|_| NativeProofError::Cancelled)?;
+        if !valid {
+            return Err(NativeProofError::InvalidApplication(Vec::new()));
+        }
+        let catalog = &self.module.aggregates;
+        validate_type_access(ty, &self.module.declarations, catalog, self.cancel).map_err(
+            |error| match error {
+                DefinitionReferenceError::Cancelled => NativeProofError::Cancelled,
+                DefinitionReferenceError::LimitExceeded => NativeProofError::LimitExceeded,
+                DefinitionReferenceError::InvalidContract => {
+                    NativeProofError::InvalidApplication(Vec::new())
+                }
+            },
+        )?;
+        let ty = raise_type(ty);
+        let receiver = receiver.map(|ty| ty.instantiate(&self.self_identity));
+        let mut diagnostics = DiagnosticBuffer::new();
+        applications::validate(
+            ApplicationContext {
+                catalog,
+                receiver: receiver.as_ref(),
+            },
+            &ty.instantiate(&self.self_identity),
+            &self.available,
+            self.span,
+            &mut diagnostics,
+            self.cancel,
+        );
+        self.cancel
+            .check()
+            .map_err(|_| NativeProofError::Cancelled)?;
+        if diagnostics.is_empty() {
+            Ok(ty)
+        } else {
+            Err(NativeProofError::InvalidApplication(diagnostics.into_vec()))
+        }
+    }
+
+    fn require(
+        &self,
+        bounds: &GenericBounds,
+        receiver: Option<&TypeId>,
+        diagnostics: &mut DiagnosticBuffer,
+    ) -> Result<(), NativeProofError> {
+        let result = applications::validate_requirements(
+            ApplicationContext {
+                catalog: &self.module.aggregates,
+                receiver,
+            },
+            bounds,
+            &self.self_identity,
+            &self.available,
+            self.span,
+            diagnostics,
+            self.cancel,
+        );
+        self.cancel
+            .check()
+            .map_err(|_| NativeProofError::Cancelled)?;
+        result.map_err(|error| match error {
+            ImplementationSearchError::Cancelled => NativeProofError::Cancelled,
+            ImplementationSearchError::LimitExceeded => NativeProofError::LimitExceeded,
+        })
+    }
+}
+
+fn proof_result(diagnostics: DiagnosticBuffer) -> Result<(), NativeProofError> {
+    if diagnostics.is_empty() {
+        Ok(())
+    } else {
+        Err(NativeProofError::Unsatisfied(diagnostics.into_vec()))
+    }
+}
+
+fn proof_scope(
+    catalog: &AggregateCatalog,
+    signature: &TypedFunction,
+    self_owner: Option<&DefinitionId>,
+) -> (TypeSubstitution, GenericBounds) {
+    let mut substitution = TypeSubstitution::default();
+    let Some(owner) = self_owner.and_then(|owner| catalog.trait_(owner)) else {
+        return (substitution, signature.bounds.clone());
+    };
+
+    // HIR gives Self its enclosing trait automatically. The portable proof
+    // sees only written bounds: use an opaque, proof-local binder so it cannot
+    // gain that implicit implementation or defer the obligation as unbound Self.
+    substitution.insert_receiver(
+        owner.id.clone(),
+        TypeId::Generic(GenericParameterType {
+            owner: (&owner.id).into(),
+            position: owner.generic_params.len(),
+            name: "Self".into(),
+        }),
+    );
+    let bounds = signature
+        .bounds
+        .iter()
+        .map(|(ty, constraints)| {
+            (
+                ty.instantiate(&substitution),
+                constraints
+                    .iter()
+                    .map(|constraint| constraint.instantiate(&substitution))
+                    .collect(),
+            )
+        })
+        .collect();
+    (substitution, bounds)
+}
+
+fn method_bounds(
+    bounds: &GenericBounds,
+    owner: &DefinitionId,
+    substitution: &TypeSubstitution,
+    interface: &NominalType,
+    receiver: &TypeId,
+    defer_method_binders: bool,
+) -> GenericBounds {
+    let apply = |ty: &TypeId| {
+        ty.instantiate(substitution)
+            .with_associated_types(interface, receiver)
+    };
+    bounds
+        .iter()
+        .map(|(parameter, constraints)| {
+            let parameter = apply(parameter);
+            let constraints = constraints
+                .iter()
+                .map(|constraint| {
+                    let TypeId::Trait(applied) = apply(&TypeId::Trait(constraint.clone())) else {
+                        unreachable!()
+                    };
+                    applied
+                })
+                .filter(|constraint| {
+                    !defer_method_binders
+                        || !mentions_binder(&parameter, owner)
+                            && !mentions_binder(&TypeId::Trait(constraint.clone()), owner)
+                })
+                .collect();
+            (parameter, constraints)
+        })
+        .collect()
+}
+
+fn mentions_binder(ty: &TypeId, owner: &DefinitionId) -> bool {
     let mut pending = vec![ty];
     while let Some(ty) = pending.pop() {
         match ty {
-            TypeId::Generic(parameter) if parameter.owner == owner => return true,
+            TypeId::Generic(parameter) if parameter.owner.authored() == Some(owner) => {
+                return true;
+            }
             TypeId::NativeObject(instance)
             | TypeId::Struct(instance)
             | TypeId::Enum(instance)
@@ -243,244 +514,4 @@ fn mentions_binder(ty: &TypeId, owner: DefinitionId) -> bool {
         }
     }
     false
-}
-
-pub(crate) fn trait_self_owner(
-    declarations: &Declarations,
-    function: FunctionId,
-    catalog: &AggregateCatalog,
-) -> Option<DefinitionId> {
-    let id = declarations.definition(ResolvedName::Function(function))?;
-    Some(catalog.trait_method(id)?.owner.clone())
-}
-
-pub(crate) struct NativeContractCheck<'a> {
-    pub declarations: &'a Declarations,
-    pub catalog: &'a AggregateCatalog,
-    pub cancel: &'a CancellationToken,
-}
-
-impl NativeContractCheck<'_> {
-    /// Check a type supplied by an executable contract, not by source syntax.
-    pub(crate) fn validate_concrete_type(&self, ty: &Ty) -> Result<(), DefinitionReferenceError> {
-        validate_type_access(ty, self.declarations, self.catalog, self.cancel)?;
-        let mut diagnostics = DiagnosticBuffer::default();
-        applications::validate(
-            ApplicationContext {
-                catalog: self.catalog,
-                receiver: None,
-            },
-            &raise_type(ty),
-            &GenericBounds::default(),
-            Span::default(),
-            &mut diagnostics,
-            self.cancel,
-        );
-        self.cancel
-            .check()
-            .map_err(|_| DefinitionReferenceError::Cancelled)?;
-        if diagnostics.is_empty() {
-            Ok(())
-        } else {
-            Err(DefinitionReferenceError::InvalidContract)
-        }
-    }
-
-    fn proof_scope(
-        &self,
-        signature: &TypedFunction,
-        self_owner: Option<DefinitionId>,
-    ) -> (TypeSubstitution, GenericBounds) {
-        let mut substitution = TypeSubstitution::default();
-        let Some(owner) = self_owner
-            .as_ref()
-            .and_then(|owner| self.catalog.trait_(owner))
-        else {
-            return (substitution, signature.bounds.clone());
-        };
-
-        // HIR gives Self its enclosing trait automatically. The portable proof
-        // sees only written bounds: use an opaque, proof-local binder so it cannot
-        // gain that implicit implementation or defer the obligation as unbound Self.
-        substitution.insert_receiver(
-            owner.id.clone(),
-            TypeId::Generic(GenericParameterType {
-                owner: owner.id.clone(),
-                position: owner.generic_params.len(),
-                name: "Self".into(),
-            }),
-        );
-        let bounds = signature
-            .bounds
-            .iter()
-            .map(|(ty, constraints)| {
-                (
-                    ty.instantiate(&substitution),
-                    constraints
-                        .iter()
-                        .map(|constraint| constraint.instantiate(&substitution))
-                        .collect(),
-                )
-            })
-            .collect();
-        (substitution, bounds)
-    }
-
-    pub(crate) fn validate(
-        &self,
-        signature: &TypedFunction,
-        self_owner: Option<DefinitionId>,
-        requirements: &[NativeCallableRequirement],
-        concrete_result: Option<&Ty>,
-        span: Span,
-        diagnostics: &mut DiagnosticBuffer,
-    ) {
-        if requirements.is_empty() && concrete_result.is_none() {
-            return;
-        }
-        let Self {
-            declarations,
-            catalog,
-            cancel,
-        } = *self;
-        let params = signature
-            .generic_params
-            .iter()
-            .map(|param| (param.owner.clone(), param.position))
-            .collect::<HashSet<_>>();
-        let (self_identity, available) = self.proof_scope(signature, self_owner.clone());
-        let valid = |ty: &Ty| {
-            if !ty.within_wire_limits() || !type_valid(ty, &params, self_owner.as_ref(), cancel) {
-                return Err("invalid type scope or shape");
-            }
-            validate_type_access(ty, declarations, catalog, cancel)
-                .map_err(|_| "type dependency, visibility or associated member is not admitted")
-        };
-        let mut malformed = requirements.len() > 4096;
-        let mut invalid_types = Vec::new();
-        let mut check_application = |ty: &Ty, receiver: Option<&TypeId>| {
-            if let Err(reason) = valid(ty) {
-                invalid_types.push(format!("{}: {reason}", raise_type(ty).display_name()));
-                return false;
-            }
-            let diagnostic_start = diagnostics.len();
-            let receiver = receiver.map(|ty| ty.instantiate(&self_identity));
-            applications::validate(
-                ApplicationContext {
-                    catalog,
-                    receiver: receiver.as_ref(),
-                },
-                &raise_type(ty).instantiate(&self_identity),
-                &available,
-                span,
-                diagnostics,
-                cancel,
-            );
-            diagnostics.len() == diagnostic_start
-        };
-        for required in requirements {
-            if cancel.check().is_err() {
-                return;
-            }
-            let method = catalog.trait_method(&required.member);
-            let interface = catalog.trait_(&required.interface.declaration);
-            malformed |= !method.is_some_and(|method| {
-                method.owner == required.interface.declaration
-                    // Empty arguments retain the existing deferred generic-method
-                    // selection contract; explicit applications must be complete.
-                    && (required.arguments.is_empty() || method
-                        .generic_params
-                        .iter()
-                        .filter(|parameter| parameter.owner == method.id)
-                        .count()
-                        == required.arguments.len())
-            }) || !interface.is_some_and(|interface| {
-                interface.generic_params.len() == required.interface.arguments.len()
-            });
-            let receiver_valid = check_application(&required.receiver, None);
-            malformed |= !receiver_valid;
-            let receiver = raise_type(&required.receiver);
-            malformed |= !check_application(
-                &Ty::Trait(required.interface.clone()),
-                receiver_valid.then_some(&receiver),
-            );
-            for argument in &required.arguments {
-                malformed |= !check_application(argument, None);
-            }
-        }
-        if let Some(result) = concrete_result {
-            malformed |= !matches!(signature.return_type, TypeId::Trait(_))
-                || !check_application(result, None);
-        }
-        if !malformed {
-            for required in requirements {
-                if let Err(ImplementationSearchError::LimitExceeded) = validate_operation(
-                    ApplicationContext {
-                        catalog,
-                        receiver: None,
-                    },
-                    required,
-                    &available,
-                    &self_identity,
-                    span,
-                    diagnostics,
-                    cancel,
-                ) {
-                    diagnostics.push(
-                        Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
-                            resource: "Native operation proof",
-                            limit: 4096,
-                        })
-                        .with_span(span),
-                    );
-                }
-            }
-        }
-        if !malformed
-            && let (Some(result), TypeId::Trait(interface)) =
-                (concrete_result, &signature.return_type)
-        {
-            let required = [(raise_type(result), vec![interface.clone()])]
-                .into_iter()
-                .collect();
-            if let Err(ImplementationSearchError::LimitExceeded) =
-                applications::validate_requirements(
-                    ApplicationContext {
-                        catalog,
-                        receiver: None,
-                    },
-                    &required,
-                    &self_identity,
-                    &available,
-                    span,
-                    diagnostics,
-                    cancel,
-                )
-            {
-                diagnostics.push(
-                    Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
-                        resource: "Native concrete-result proof",
-                        limit: 4096,
-                    })
-                    .with_span(span),
-                );
-            }
-        }
-        if malformed {
-            diagnostics.push(
-                Diagnostic::error(DiagnosticKind::InvalidNativeSignature {
-                    function: signature.name.clone(),
-                    binding: format!(
-                        "invalid static Native operation or concrete-result contract: {}",
-                        if invalid_types.is_empty() {
-                            "trait/member identity or generic arity".into()
-                        } else {
-                            invalid_types.join("; ")
-                        }
-                    ),
-                })
-                .with_span(span),
-            );
-        }
-    }
 }

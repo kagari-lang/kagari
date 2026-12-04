@@ -2170,7 +2170,8 @@ records the original direction. The [current identity model](architecture.md#def
 shares declaration names without sharing Runtime object, installation or host-binding
 authority. [FA01](frontend-and-identity-architecture-plan.md#fa01-checkpoint--complete-cutover-and-local-acceptance)
 passed local acceptance; the full test and platform/feature matrices remain in CI.
-FA02 and later frontend changes are queued separately.
+[FA02](frontend-and-identity-architecture-plan.md#fa02-checkpoint--structural-cleanup-and-authored-source-inspection)
+is in progress; FA03 and later frontend changes remain queued.
 
 The 2026-11-09 post-migration repair resolves the 24 reported SDK language
 failures. Executable recipes retain product-local IDs; operation/associated-output

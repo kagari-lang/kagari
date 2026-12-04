@@ -1,0 +1,3 @@
+fn read(counter: api::Counter) -> i32 {
+    counter.value
+}

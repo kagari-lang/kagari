@@ -2,7 +2,7 @@
 use crate::{
     function::MirModule,
     instruction::{CallTarget, ConstructionTarget as MirConstruction, Instruction},
-    program::{bridges, shared},
+    program::shared,
     verify::ValidatedMirModule,
 };
 use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
@@ -11,7 +11,9 @@ use kagari_contract::{
     native_import::{callables::NativeCallableOrigin, foundation::FoundationNative},
     operations::BinaryOp,
     standard::RuntimePrimitive,
-    types::{ConcreteFunctionIdentity, PublicItem, proofs::ProofCatalog},
+    types::{
+        ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, proofs::ProofCatalog,
+    },
 };
 use kagari_types::{
     callable::{CallableImplementation, Signature},
@@ -30,9 +32,6 @@ pub(super) fn validate(
     catalog: &ProofCatalog<'_>,
     cancel: &CancellationToken,
 ) -> Result<bool, TypeTransformError> {
-    if !bridges::valid(caller, cancel)? {
-        return Ok(false);
-    }
     for function in &caller.functions {
         for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
             let primitive = match instruction {
@@ -145,12 +144,7 @@ pub(super) fn validate(
                 }
             }
         }
-        if !function
-            .semantic
-            .protocol_adapter_valid(Some(&function.instance))
-        {
-            return Ok(false);
-        }
+
         if let Some(required) = &function.semantic.protocol_adapter
             && catalog
                 .implicit_callable_signature(
@@ -305,7 +299,7 @@ fn native_slots_valid(
         .iter()
         .filter_map(|item| match item {
             PublicItem::InterfaceTable(table) if table.generic_params.is_empty() => {
-                Some(ConcreteFunctionIdentity {
+                Some(InterfaceTableApplication {
                     declaration: table.declaration.clone(),
                     arguments: vec![],
                 })

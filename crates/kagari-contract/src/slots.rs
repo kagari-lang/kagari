@@ -1,13 +1,18 @@
 use crate::types::identity::last_segment;
 use crate::{
-    callable::generic::GenericBody, native_import::protocol::adapter_arguments,
-    representation::semantic_representation, types::ConcreteFunctionIdentity,
+    callable::{
+        adapter::tuple_helper_binder,
+        generic::{GenericBody, tuple_parameters_match},
+    },
+    native_import::protocol::adapter_arguments,
+    representation::semantic_representation,
+    types::ConcreteFunctionIdentity,
 };
 use kagari_abi::representation::ValueType;
 use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_types::{
     declaration::{requirement::NativeCallableRequirement, verify::types_in_scope},
-    language::{Protocol, adapter::adapter_contract},
+    language::adapter::adapter_contract,
     ty::Ty,
 };
 use std::collections::BTreeMap;
@@ -118,24 +123,15 @@ pub fn protocol_adapter_valid(
     let (parameters, identity_valid) = match &generic {
         Some(body) => (
             body.parameters.as_slice(),
-            matches!(kind, Protocol::PartialEq | Protocol::Hash)
+            tuple_helper_binder(identity, kind, body.parameters.len())
+                .is_some_and(|owner| tuple_parameters_match(&body.parameters, &owner))
                 && required.receiver
                     == Ty::Tuple(
                         body.parameters
                             .iter()
                             .map(|parameter| parameter.as_type())
                             .collect(),
-                    )
-                && identity.arguments.is_empty()
-                && {
-                    let view = &identity.declaration;
-                    view.depth() == 1
-                        && last_segment(view).is_some_and(|part| {
-                            part.kind == DefinitionKind::Function
-                                && part.name == format!("$derived_tuple_{}", kind.name())
-                                && part.occurrence as usize == body.parameters.len()
-                        })
-                },
+                    ),
         ),
         None => (
             &[][..],
